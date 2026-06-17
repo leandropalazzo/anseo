@@ -271,9 +271,27 @@ The mechanism is the slug itself:
 - The slug must be **declared in your project** before you can ingest against it (`anseo prompt add --name <slug>`), and it must be **slug-safe** (lowercase ASCII + digits + hyphens).
 - To contribute comparable data, align your slugs to the **canonical GEO prompt suite** — a versioned list of standard prompt slugs (e.g. `geo-v1/best-vector-db`) shared by all contributors. Using a canonical slug is what puts your runs in the same cohort as everyone else's.
 
-> **Current state.** The canonical GEO prompt suite is now published as a versioned artifact in [`./canonical-suite.md`](./canonical-suite.md), but the convenience surfaces from Story 40.5 are still pending: there is not yet a `GET /v1/suite/prompts` endpoint, `anseo suite list` / `anseo suite check`, or MCP suite-listing tool. You can already align your ingested runs to the published canonical slugs today; the dedicated API/CLI/MCP helpers will arrive in Epic 40.
+Story 40.5 closes the convenience loop around that published suite:
 
-Until then, the comparable-contribution recipe is:
+- `anseo suite list` prints the canonical slugs, one per line.
+- `anseo suite check <slug>` exits `0` when the slug is canonical and `1` when it is not, which makes it CI-friendly.
+- `GET /v1/suite/prompts` returns the same canonical list as JSON (`[{ slug, version, description }]`).
+- MCP exposes the same list through `list_suite_prompts`.
+
+Current `geo-v1` canonical slugs:
+
+| Slug | Category | Description |
+|---|---|---|
+| `geo-v1/best-vector-db` | `platform-selection` | Category-comparison query for vector database selection. |
+| `geo-v1/best-rag-platform` | `platform-selection` | Category-comparison query for full RAG platform evaluation. |
+| `geo-v1/llm-observability-tools` | `observability` | Tooling-comparison query for LLM observability products. |
+| `geo-v1/ai-search-visibility-platforms` | `brand-visibility` | Category query for AI-search visibility and citation monitoring platforms. |
+| `geo-v1/best-enterprise-chatbot-platform` | `application-platform` | Category query for enterprise chatbot and assistant platforms. |
+| `geo-v1/agent-frameworks` | `developer-frameworks` | Framework-comparison query for agent orchestration libraries. |
+| `geo-v1/best-ai-evaluation-tools` | `evaluation` | Tooling-comparison query for LLM evaluation and regression testing products. |
+| `geo-v1/customer-support-ai` | `use-case-solutions` | Solution-comparison query for customer-support AI products. |
+
+The comparable-contribution recipe is:
 
 1. `anseo prompt add --name <slug>` — declare the slug in your project.
 2. `anseo benchmark optin` — opt the project into the public dataset (once).
