@@ -148,6 +148,31 @@ pub struct VerdictSeed<'a> {
     pub provider: Option<&'a str>,
     pub severity: &'a str,
     pub age_minutes: i32,
+    /// Org stamped on the row; `None` = the project's own org (the normal case).
+    pub org: Option<Uuid>,
+}
+
+/// Create a fresh organization and return its id.
+pub async fn create_org(pool: &PgPool) -> Uuid {
+    let slug = format!("acc-{}", Uuid::new_v4().simple());
+    sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $2) RETURNING id")
+        .bind(&slug)
+        .bind("Accuracy test org")
+        .fetch_one(pool)
+        .await
+        .expect("seed organization")
+}
+
+/// Seed a project and move it into `org`.
+pub async fn seed_project_in_org(pool: &PgPool, org: Uuid) -> ProjectId {
+    let (id, _) = seed_project(pool).await;
+    sqlx::query("UPDATE projects SET org_id = $1 WHERE id = $2")
+        .bind(org)
+        .bind(uuid_of(id))
+        .execute(pool)
+        .await
+        .expect("move project into org");
+    id
 }
 
 /// Insert one verdict row. The tests connect as the cluster owner / a superuser
@@ -159,8 +184,10 @@ pub async fn insert_verdict(pool: &PgPool, project: ProjectId, v: &VerdictSeed<'
         r#"
         INSERT INTO accuracy_verdicts
             (claim_id, entity, status, rationale, matched_fact, provider, severity,
-             project_id, evaluated_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() - make_interval(mins => $9::int))
+             project_id, org_id, evaluated_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                COALESCE($10, (SELECT org_id FROM projects WHERE id = $8)),
+                now() - make_interval(mins => $9::int))
         "#,
     )
     .bind(Uuid::new_v4())
@@ -172,6 +199,7 @@ pub async fn insert_verdict(pool: &PgPool, project: ProjectId, v: &VerdictSeed<'
     .bind(v.severity)
     .bind(uuid_of(project))
     .bind(v.age_minutes)
+    .bind(v.org)
     .execute(pool)
     .await
     .expect("seed verdict");
@@ -188,6 +216,13 @@ pub async fn seed_live() -> Seeded {
 
     let (project_a, name_a) = seed_project(&pool).await;
     let (project_b, name_b) = seed_project(&pool).await;
+    let other_org = create_org(&pool).await;
+    sqlx::query("UPDATE projects SET org_id = $1 WHERE id = $2")
+        .bind(other_org)
+        .bind(uuid_of(project_b))
+        .execute(&pool)
+        .await
+        .expect("move project B into another org");
     let (project_c, name_c) = seed_project(&pool).await;
     let key_a = seed_key(&pool, project_a).await;
     let key_c = seed_key(&pool, project_c).await;
@@ -204,6 +239,7 @@ pub async fn seed_live() -> Seeded {
             provider: None,
             severity: "low",
             age_minutes: 60,
+            org: None,
         },
     )
     .await;
@@ -217,6 +253,7 @@ pub async fn seed_live() -> Seeded {
             provider: Some("openai"),
             severity: "high",
             age_minutes: 5,
+            org: None,
         },
     )
     .await;
@@ -231,6 +268,7 @@ pub async fn seed_live() -> Seeded {
             provider: Some("anthropic"),
             severity: "low",
             age_minutes: 1,
+            org: None,
         },
     )
     .await;

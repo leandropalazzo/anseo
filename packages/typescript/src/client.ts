@@ -306,6 +306,11 @@ export type listAccuracyVerdictsResponse403 = {
   status: 403
 }
 
+export type listAccuracyVerdictsResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type listAccuracyVerdictsResponse500 = {
   data: Error
   status: 500
@@ -314,7 +319,7 @@ export type listAccuracyVerdictsResponse500 = {
 export type listAccuracyVerdictsResponseSuccess = (listAccuracyVerdictsResponse200) & {
   headers: Headers;
 };
-export type listAccuracyVerdictsResponseError = (listAccuracyVerdictsResponse401 | listAccuracyVerdictsResponse403 | listAccuracyVerdictsResponse500) & {
+export type listAccuracyVerdictsResponseError = (listAccuracyVerdictsResponse401 | listAccuracyVerdictsResponse403 | listAccuracyVerdictsResponse404 | listAccuracyVerdictsResponse500) & {
   headers: Headers;
 };
 
@@ -1561,6 +1566,11 @@ export type operatorListAccuracyVerdictsResponse403 = {
   status: 403
 }
 
+export type operatorListAccuracyVerdictsResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type operatorListAccuracyVerdictsResponse500 = {
   data: Error
   status: 500
@@ -1569,7 +1579,7 @@ export type operatorListAccuracyVerdictsResponse500 = {
 export type operatorListAccuracyVerdictsResponseSuccess = (operatorListAccuracyVerdictsResponse200) & {
   headers: Headers;
 };
-export type operatorListAccuracyVerdictsResponseError = (operatorListAccuracyVerdictsResponse401 | operatorListAccuracyVerdictsResponse403 | operatorListAccuracyVerdictsResponse500) & {
+export type operatorListAccuracyVerdictsResponseError = (operatorListAccuracyVerdictsResponse401 | operatorListAccuracyVerdictsResponse403 | operatorListAccuracyVerdictsResponse404 | operatorListAccuracyVerdictsResponse500) & {
   headers: Headers;
 };
 

@@ -222,5 +222,11 @@ async fn live_operator_list_requires_the_operator_key() {
     let (status, _) = send(&s.app, Method::GET, &uri, &[]).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
+    // Unknown brand: 404, not an empty list (the org scope cannot be resolved).
+    let unknown = format!("/v1/operator/brands/{}/accuracy", uuid::Uuid::new_v4());
+    let (status, body) = send(&s.app, Method::GET, &unknown, &key_header(&operator_key)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(body["error"], "brand_not_found");
+
     std::env::remove_var("ANSEO_OPERATOR_API_KEY");
 }

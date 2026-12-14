@@ -2303,6 +2303,16 @@
               }
             }
           },
+          "404": {
+            "description": "No brand with this id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "500": {
             "description": "Storage error while reading verdicts.",
             "content": {
@@ -3653,6 +3663,16 @@
           },
           "403": {
             "description": "Forbidden \u2014 non-operator key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No brand with this id.",
             "content": {
               "application/json": {
                 "schema": {
