@@ -37,3 +37,5 @@ OSS-builds-without-Pro is a **compile-time structural property**, not a vigilanc
 `scripts/check-no-docs-internal.sh` enforces it: the `docs-internal-guard` CI job (authoritative) and the
 `.githooks/pre-commit` hook (install with `bash scripts/install-githooks.sh`) both fail on any tracked/staged path under a
 `docs-internal/` directory.
+
+`docs/manual/_full-overlay/` (the workspace-full operator manual) is private-only too and is covered by the same guard.

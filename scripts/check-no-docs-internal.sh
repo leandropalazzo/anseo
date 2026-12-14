@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Open-core boundary guard: no path under a docs-internal/ directory may be
-# tracked (or staged) in the PUBLIC anseo repo.
+# Open-core boundary guard: no private-only documentation path may be
+# tracked (or staged) in the PUBLIC anseo repo. Guarded paths:
+#   * docs-internal/                (any depth, case-insensitive)
+#   * docs/manual/_full-overlay/    (workspace-full operator manual, private-only)
 #
 # docs/open-core-boundary.md: "Internal docs (docs-internal/)" are PRIVATE
 # (anseo-internal overlay only) and "never appear in the public repo".
@@ -21,7 +23,8 @@
 
 set -euo pipefail
 
-PATTERN='(^|/)docs-internal/'
+# docs-internal/ anywhere; docs/manual/_full-overlay/ anchored at the repo root.
+PATTERN='(^|/)docs-internal/|^docs/manual/_full-overlay/'
 
 list_paths() { # <repo-dir> <mode>
   local repo="$1" mode="$2"
@@ -37,14 +40,14 @@ check_repo() { # <repo-dir> <mode>
   # NUL-delimited from git, newline-delimited for matching on whole paths.
   hits="$(list_paths "$repo" "$mode" | tr '\0' '\n' | grep -iE "$PATTERN" || true)"
   if [ -n "$hits" ]; then
-    echo "FAIL: docs-internal/ must not be tracked in the public anseo repo ($mode check):" >&2
+    echo "FAIL: private-only docs (docs-internal/, docs/manual/_full-overlay/) must not be tracked in the public anseo repo ($mode check):" >&2
     printf '%s\n' "$hits" | sed 's/^/  /' >&2
     echo "docs/open-core-boundary.md lists docs-internal/ as PRIVATE (anseo-internal overlay only)." >&2
     echo "Move the file(s) to the private anseo-internal repo; do not 'git add -f' them here." >&2
-    echo "To unstage:  git rm -r --cached docs-internal/" >&2
+    echo "To unstage:  git rm -r --cached docs-internal/ docs/manual/_full-overlay/" >&2
     return 1
   fi
-  echo "OK: no docs-internal/ paths ($mode)."
+  echo "OK: no private-only docs paths (docs-internal/, docs/manual/_full-overlay/) ($mode)."
 }
 
 self_test() {
@@ -69,7 +72,9 @@ self_test() {
 
   expect 0 "clean tree" tracked
   expect 0 "clean index" staged
-  for p in docs-internal/a.md Docs-Internal/b.md pkg/docs-internal/c.md; do
+  for p in docs-internal/a.md Docs-Internal/b.md pkg/docs-internal/c.md \
+           docs/manual/_full-overlay/README.md docs/manual/_full-overlay/x/y.md \
+           docs/manual/_Full-Overlay/z.md; do
     mkdir -p "$tmp/$(dirname "$p")"
     echo x >"$tmp/$p"
     gt add -f "$p"
@@ -79,7 +84,9 @@ self_test() {
     rm -f "$tmp/$p"
   done
   # Lookalikes that are NOT docs-internal/ directories must pass.
-  for p in docs/docs-internal.md docs-internals/x.md my-docs-internal/x.md; do
+  for p in docs/docs-internal.md docs-internals/x.md my-docs-internal/x.md \
+           docs/manual/_full-overlay.md docs/manual/full-overlay/x.md \
+           pkg/docs/manual/_full-overlay/x.md; do
     mkdir -p "$tmp/$(dirname "$p")"
     echo x >"$tmp/$p"
     gt add -f "$p"

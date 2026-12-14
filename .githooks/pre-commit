@@ -3,7 +3,7 @@
 #
 # Checks:
 #   1. open-core boundary — blocks commits that stage anything under
-#      docs-internal/ (private-only per docs/open-core-boundary.md).
+#      docs-internal/ or docs/manual/_full-overlay/ (private-only).
 #      Implemented in scripts/check-no-docs-internal.sh; CI re-runs it as the
 #      authoritative gate (hooks can be bypassed with --no-verify, CI cannot).
 #

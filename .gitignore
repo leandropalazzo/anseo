@@ -44,3 +44,4 @@ clairon_analysis/
 # anseo-internal repo and must never be committed here. .gitignore cannot stop
 # 'git add -f'; scripts/check-no-docs-internal.sh (pre-commit + CI) does.
 docs-internal/
+docs/manual/_full-overlay/
