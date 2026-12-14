@@ -351,7 +351,10 @@ jobs:
 
   web-e2e:
     name: Web — Playwright (E2E + axe)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest now resolves to Ubuntu 26.04, where Playwright's
+    # chromium install fails ("Playwright does not support chromium on
+    # ubuntu26.04-x64"). Move back to ubuntu-latest once Playwright supports it.
+    runs-on: ubuntu-24.04
     needs: [paths-filter, web-lint-unit]
     if: needs.paths-filter.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     strategy:
