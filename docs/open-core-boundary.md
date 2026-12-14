@@ -32,3 +32,10 @@ The following surfaces are Pro/cloud-only and never appear in the public repo:
 ## Structural guarantee
 
 OSS-builds-without-Pro is a **compile-time structural property**, not a vigilance exercise. No OSS crate in the public repo names a Pro crate — a missing Pro crate is a compile error, not a silent missing feature. The leak-check CI gate (Epic 38.2) is release-blocking.
+
+**Internal-docs guard.** `docs-internal/` must never be tracked in the public repo. `.gitignore` lists it, and
+`scripts/check-no-docs-internal.sh` enforces it: the `docs-internal-guard` CI job (authoritative) and the
+`.githooks/pre-commit` hook (install with `bash scripts/install-githooks.sh`) both fail on any tracked/staged path under a
+`docs-internal/` directory.
+
+`docs/manual/_full-overlay/` (the workspace-full operator manual) is private-only too and is covered by the same guard.

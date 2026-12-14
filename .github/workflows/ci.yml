@@ -351,7 +351,10 @@ jobs:
 
   web-e2e:
     name: Web — Playwright (E2E + axe)
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest now resolves to Ubuntu 26.04, where Playwright's
+    # chromium install fails ("Playwright does not support chromium on
+    # ubuntu26.04-x64"). Move back to ubuntu-latest once Playwright supports it.
+    runs-on: ubuntu-24.04
     needs: [paths-filter, web-lint-unit]
     if: needs.paths-filter.outputs.web == 'true' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/')
     strategy:
@@ -599,6 +602,16 @@ jobs:
           cargo test --locked -p anseo-mcp --test plugin_surface_boundary
           grep -q '../plugin-surface-boundary.md' docs/manual/plugin-authoring.md
 
+  docs-internal-guard:
+    name: Open-core boundary — no docs-internal/ or docs/manual/_full-overlay/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fail if any docs-internal/ or docs/manual/_full-overlay/ path is tracked (docs/open-core-boundary.md)
+        run: bash scripts/check-no-docs-internal.sh --tracked
+      - name: Guard self-test (proves it fails on a violation)
+        run: bash scripts/check-no-docs-internal.sh --self-test
+
   ci-summary:
     name: CI summary
     runs-on: ubuntu-latest
@@ -614,6 +627,7 @@ jobs:
         standalone-compose-validate,
         compose-smoke,
         docs-contract,
+        docs-internal-guard,
         release-image-contract,
         plugin-registry-live-smoke,
         parity-plugin-surface-check,
@@ -631,6 +645,7 @@ jobs:
           echo "standalone-compose-validate: ${{ needs.standalone-compose-validate.result }}"
           echo "compose-smoke: ${{ needs.compose-smoke.result }}"
           echo "docs-contract: ${{ needs.docs-contract.result }}"
+          echo "docs-internal-guard: ${{ needs.docs-internal-guard.result }}"
           echo "release-image-contract: ${{ needs.release-image-contract.result }}"
           echo "plugin-registry-live-smoke: ${{ needs.plugin-registry-live-smoke.result }}"
           echo "parity-plugin-surface-check: ${{ needs.parity-plugin-surface-check.result }}"
@@ -641,7 +656,8 @@ jobs:
             "${{ needs.rust-coverage.result }}" "${{ needs.web-lint-unit.result }}" \
             "${{ needs.web-e2e.result }}" "${{ needs.standalone-compose-validate.result }}" \
             "${{ needs.compose-smoke.result }}" \
-            "${{ needs.docs-contract.result }}" "${{ needs.release-image-contract.result }}" \
+            "${{ needs.docs-contract.result }}" "${{ needs.docs-internal-guard.result }}" \
+            "${{ needs.release-image-contract.result }}" \
             "${{ needs.plugin-registry-live-smoke.result }}" \
             "${{ needs.parity-plugin-surface-check.result }}"; do
             if [[ "$r" == "failure" || "$r" == "cancelled" ]]; then
