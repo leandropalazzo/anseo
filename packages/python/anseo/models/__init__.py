@@ -1,5 +1,8 @@
 """Contains all the data models used in inputs/outputs"""
 
+from .accuracy_verdict import AccuracyVerdict
+from .accuracy_verdict_list import AccuracyVerdictList
+from .accuracy_verdict_severity import AccuracyVerdictSeverity
 from .analytics_funnels_period import AnalyticsFunnelsPeriod
 from .analytics_funnels_response_200 import AnalyticsFunnelsResponse200
 from .analytics_site_overview_period import AnalyticsSiteOverviewPeriod
@@ -136,12 +139,16 @@ from .transition_recommendation_response_warnings_item import (
     TransitionRecommendationResponseWarningsItem,
 )
 from .upgrade_plugin_response_200 import UpgradePluginResponse200
+from .upgrade_required import UpgradeRequired
 from .visibility_sentiment_point import VisibilitySentimentPoint
 from .visibility_sentiment_response import VisibilitySentimentResponse
 from .visibility_trend_response import VisibilityTrendResponse
 from .visibility_trend_response_points_item import VisibilityTrendResponsePointsItem
 
 __all__ = (
+    "AccuracyVerdict",
+    "AccuracyVerdictList",
+    "AccuracyVerdictSeverity",
     "AnalyticsFunnelsPeriod",
     "AnalyticsFunnelsResponse200",
     "AnalyticsSiteOverviewPeriod",
@@ -266,6 +273,7 @@ __all__ = (
     "TransitionRecommendationResponse",
     "TransitionRecommendationResponseWarningsItem",
     "UpgradePluginResponse200",
+    "UpgradeRequired",
     "VisibilitySentimentPoint",
     "VisibilitySentimentResponse",
     "VisibilityTrendResponse",
