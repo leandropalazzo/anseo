@@ -3,6 +3,9 @@
  * DO NOT EDIT BY HAND. Regenerate with `make -C infra/codegen ts`.
  */
 
+export * from './accuracyVerdict';
+export * from './accuracyVerdictList';
+export * from './accuracyVerdictSeverity';
 export * from './analyticsFunnels200';
 export * from './analyticsFunnelsParams';
 export * from './analyticsFunnelsPeriod';
@@ -147,6 +150,7 @@ export * from './transitionRecommendationResponse';
 export * from './transitionRecommendationResponseWarningsItem';
 export * from './unauthorizedResponse';
 export * from './upgradePlugin200';
+export * from './upgradeRequired';
 export * from './visibilitySentimentParams';
 export * from './visibilitySentimentPoint';
 export * from './visibilitySentimentResponse';

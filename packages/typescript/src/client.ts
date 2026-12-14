@@ -3,6 +3,7 @@
  * DO NOT EDIT BY HAND. Regenerate with `make -C infra/codegen ts`.
  */
 import type {
+  AccuracyVerdictList,
   AnalyticsFunnels200,
   AnalyticsFunnelsParams,
   AnalyticsSiteOverview200,
@@ -78,6 +79,7 @@ import type {
   TransitionRecommendationResponse,
   UnauthorizedResponse,
   UpgradePlugin200,
+  UpgradeRequired,
   VisibilitySentimentParams,
   VisibilitySentimentResponse,
   VisibilityTrendParams,
@@ -282,6 +284,100 @@ export const listAuditRuns = async (params?: ListAuditRunsParams, options?: Requ
   {
     ...options,
     method: 'GET'
+
+
+  }
+);}
+
+
+
+export type listAccuracyVerdictsResponse200 = {
+  data: AccuracyVerdictList
+  status: 200
+}
+
+export type listAccuracyVerdictsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listAccuracyVerdictsResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type listAccuracyVerdictsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type listAccuracyVerdictsResponseSuccess = (listAccuracyVerdictsResponse200) & {
+  headers: Headers;
+};
+export type listAccuracyVerdictsResponseError = (listAccuracyVerdictsResponse401 | listAccuracyVerdictsResponse403 | listAccuracyVerdictsResponse500) & {
+  headers: Headers;
+};
+
+export type listAccuracyVerdictsResponse = (listAccuracyVerdictsResponseSuccess | listAccuracyVerdictsResponseError)
+
+export const getListAccuracyVerdictsUrl = (brandId: string,) => {
+
+
+
+
+  return `/v1/brands/${encodeURIComponent(String(brandId))}/accuracy`
+}
+
+/**
+ * @summary Story 34.2 — stored brand-accuracy verdicts for a brand, newest first (at most 500). Available on every plan; it only reads existing rows and never triggers an evaluation, so an empty list is a normal answer. The brand must be the one the API key is scoped to.
+ */
+export const listAccuracyVerdicts = async (brandId: string, options?: RequestInit): Promise<listAccuracyVerdictsResponse> => {
+
+  return fetchClient<listAccuracyVerdictsResponse>(getListAccuracyVerdictsUrl(brandId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type evaluateAccuracyResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type evaluateAccuracyResponse402 = {
+  data: UpgradeRequired
+  status: 402
+}
+
+;
+export type evaluateAccuracyResponseError = (evaluateAccuracyResponse401 | evaluateAccuracyResponse402) & {
+  headers: Headers;
+};
+
+export type evaluateAccuracyResponse = (evaluateAccuracyResponseError)
+
+export const getEvaluateAccuracyUrl = (brandId: string,) => {
+
+
+
+
+  return `/v1/brands/${encodeURIComponent(String(brandId))}/accuracy/evaluate`
+}
+
+/**
+ * @summary Story 34.4 — entitlement gate for brand-accuracy evaluation. The open-source build has no evaluator and answers 402 so clients get an explicit upgrade prompt instead of a 404.
+ */
+export const evaluateAccuracy = async (brandId: string, options?: RequestInit): Promise<evaluateAccuracyResponse> => {
+
+  return fetchClient<evaluateAccuracyResponse>(getEvaluateAccuracyUrl(brandId),
+  {
+    ...options,
+    method: 'POST'
 
 
   }
@@ -1440,6 +1536,59 @@ export const getOperatorVerificationThroughputUrl = (params?: OperatorVerificati
 export const operatorVerificationThroughput = async (params?: OperatorVerificationThroughputParams, options?: RequestInit): Promise<operatorVerificationThroughputResponse> => {
 
   return fetchClient<operatorVerificationThroughputResponse>(getOperatorVerificationThroughputUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type operatorListAccuracyVerdictsResponse200 = {
+  data: AccuracyVerdictList
+  status: 200
+}
+
+export type operatorListAccuracyVerdictsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type operatorListAccuracyVerdictsResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type operatorListAccuracyVerdictsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorListAccuracyVerdictsResponseSuccess = (operatorListAccuracyVerdictsResponse200) & {
+  headers: Headers;
+};
+export type operatorListAccuracyVerdictsResponseError = (operatorListAccuracyVerdictsResponse401 | operatorListAccuracyVerdictsResponse403 | operatorListAccuracyVerdictsResponse500) & {
+  headers: Headers;
+};
+
+export type operatorListAccuracyVerdictsResponse = (operatorListAccuracyVerdictsResponseSuccess | operatorListAccuracyVerdictsResponseError)
+
+export const getOperatorListAccuracyVerdictsUrl = (brandId: string,) => {
+
+
+
+
+  return `/v1/operator/brands/${encodeURIComponent(String(brandId))}/accuracy`
+}
+
+/**
+ * @summary Story 34.3 — the brand-accuracy verdict list for the admin console. Same body as the tenant endpoint, but operator-scoped: gated by the global ANSEO_OPERATOR_API_KEY (X-Anseo-API-Key) and not restricted to one brand; tenant project keys are rejected with 403. Read-only.
+ */
+export const operatorListAccuracyVerdicts = async (brandId: string, options?: RequestInit): Promise<operatorListAccuracyVerdictsResponse> => {
+
+  return fetchClient<operatorListAccuracyVerdictsResponse>(getOperatorListAccuracyVerdictsUrl(brandId),
   {
     ...options,
     method: 'GET'

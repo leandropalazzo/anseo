@@ -227,6 +227,9 @@ pub fn router(state: AppState) -> Router {
         // Story 49.0 — Plane-1 OSS substrate (consent/density reads +
         // terms-finalize gate). Same require_operator_key gate as 48.4.
         .merge(routes::operator_plane1::v1_router())
+        // Story 34.3 — brand-accuracy verdict list for the admin console
+        // (same body as `GET /v1/brands/:id/accuracy`, operator-key gated).
+        .merge(routes::claims::operator_router())
         // Story 48.10 — disputes operator review queue + lifecycle actions.
         // Uses operator key (not project API key) so the admin BFF can reach
         // it with ANSEO_OPERATOR_API_KEY; no X-Anseo-Project header needed.

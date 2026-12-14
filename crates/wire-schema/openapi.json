@@ -24,6 +24,76 @@
       }
     },
     "schemas": {
+      "AccuracyVerdict": {
+        "type": "object",
+        "description": "One stored brand-accuracy verdict: how a claim an AI engine made about the brand compares with the registered ground truth.",
+        "required": [
+          "id",
+          "entity",
+          "status",
+          "rationale",
+          "matched_fact",
+          "provider",
+          "severity",
+          "evaluated_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "entity": {
+            "type": "string",
+            "description": "The brand or entity the claim is about."
+          },
+          "status": {
+            "type": "string",
+            "description": "Verdict state: accurate, inaccurate or unverifiable. The set of values may grow; clients should treat unknown values as opaque."
+          },
+          "rationale": {
+            "type": "string",
+            "description": "Human-readable reason for the verdict."
+          },
+          "matched_fact": {
+            "type": "string",
+            "nullable": true,
+            "description": "The ground-truth fact the claim was compared with, when one matched."
+          },
+          "provider": {
+            "type": "string",
+            "nullable": true,
+            "description": "The LLM provider whose response contained the claim."
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ]
+          },
+          "evaluated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AccuracyVerdictList": {
+        "type": "object",
+        "description": "Stored accuracy verdicts for a brand, newest first (at most 500). An empty list is valid: nothing has been evaluated yet.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccuracyVerdict"
+            }
+          }
+        }
+      },
       "AuditFinding": {
         "type": "object",
         "required": [
@@ -1904,6 +1974,28 @@
         ],
         "type": "object"
       },
+      "UpgradeRequired": {
+        "type": "object",
+        "description": "Returned with HTTP 402 when the requested feature needs a plan that includes it.",
+        "required": [
+          "error",
+          "feature",
+          "message"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Machine-readable code: upgrade_required."
+          },
+          "feature": {
+            "type": "string",
+            "description": "Identifier of the gated feature."
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
       "VisibilitySentimentPoint": {
         "type": "object",
         "properties": {
@@ -2164,6 +2256,98 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/brands/{brand_id}/accuracy": {
+      "get": {
+        "operationId": "listAccuracyVerdicts",
+        "summary": "Story 34.2 \u2014 stored brand-accuracy verdicts for a brand, newest first (at most 500). Available on every plan; it only reads existing rows and never triggers an evaluation, so an empty list is a normal answer. The brand must be the one the API key is scoped to.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "name": "brand_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The brand (project) id."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccuracyVerdictList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden \u2014 the API key is not scoped to this brand.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error while reading verdicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/brands/{brand_id}/accuracy/evaluate": {
+      "post": {
+        "operationId": "evaluateAccuracy",
+        "summary": "Story 34.4 \u2014 entitlement gate for brand-accuracy evaluation. The open-source build has no evaluator and answers 402 so clients get an explicit upgrade prompt instead of a 404.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "name": "brand_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The brand (project) id."
+          }
+        ],
+        "responses": {
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "402": {
+            "description": "Payment Required \u2014 evaluation needs a plan that includes it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpgradeRequired"
+                }
+              }
+            }
           }
         }
       }
@@ -3435,6 +3619,59 @@
           }
         },
         "summary": "Story 49.0 (D1) \u2014 recent verification completions/failures over the 48.4 verification_attempts substrate (counts by terminal status over a look-back window). Read-only. Operator-scoped; tenant keys 403."
+      }
+    },
+    "/v1/operator/brands/{brand_id}/accuracy": {
+      "get": {
+        "operationId": "operatorListAccuracyVerdicts",
+        "summary": "Story 34.3 \u2014 the brand-accuracy verdict list for the admin console. Same body as the tenant endpoint, but operator-scoped: gated by the global ANSEO_OPERATOR_API_KEY (X-Anseo-API-Key) and not restricted to one brand; tenant project keys are rejected with 403. Read-only.",
+        "parameters": [
+          {
+            "name": "brand_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "The brand (project) id."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccuracyVerdictList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden \u2014 non-operator key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Storage error while reading verdicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/v1/operator/config/benchmark-gate": {
