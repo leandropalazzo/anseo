@@ -145,14 +145,7 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::verification::v1_router())
         .merge(routes::density_check::v1_router())
         .merge(routes::serve_status::v1_router())
-        .merge(routes::notifications::v1_router())
-        .merge(routes::impersonation::v1_router())
-        .merge(routes::bundle_import::v1_router())
         .merge(routes::account::v1_router())
-        .merge(routes::dsar::v1_router())
-        .merge(routes::portal_grants::v1_router())
-        // Story 21.2 — per-org OIDC SSO connector config store.
-        .merge(routes::sso::v1_router())
         .merge(routes::events::router_under_v1_relative());
 
     // Premium surface — only compiled into the `pro` build. The default OSS
@@ -243,6 +236,33 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::cost::v1_router())
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
+    // Organization administration: per-org impersonation grants, portal
+    // grants, DSAR / offboarding, SSO connector config, org notifications and
+    // bundle import. These act on the org named in the path, so they are
+    // restricted to the operator credential (`require_operator_key`, the same
+    // gate as the other `/v1/orgs/*` admin routes): a project API key gets
+    // 403, a missing key 401, and an unconfigured operator key 503. They keep
+    // the per-org rate limit and the capability check they had before; they
+    // are not project-scoped, so the `X-Anseo-Project` guard does not apply.
+    // `tests/org_admin_surface_guard.rs` pins every `/v1/orgs/**` and
+    // `/v1/admin/**` route to this gate.
+    let v1_org_admin_surface = routes::impersonation::v1_router()
+        .merge(routes::portal_grants::v1_router())
+        .merge(routes::dsar::v1_router())
+        // Story 21.2 — per-org OIDC SSO connector config store.
+        .merge(routes::sso::v1_router())
+        .merge(routes::notifications::v1_router())
+        .merge(routes::bundle_import::v1_router())
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.rate_limit.clone(),
+            middleware::rate_limit::org_rate_limit,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::authz::check_authz,
+        ))
+        .route_layer(axum::middleware::from_fn(require_operator_key));
+
     let phase_1_at_root_gated = phase_1_reads_at_root.route_layer(
         axum::middleware::from_fn_with_state(state.clone(), require_api_key),
     );
@@ -273,6 +293,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/v1", v1_public_surface)
         .nest("/v1", v1_operator_surface)
         .nest("/v1", v1_operator_admin_surface)
+        .nest("/v1", v1_org_admin_surface)
         .nest("/v1", v1_surface)
         // Story 43.7 — public, unauthenticated comms preference center +
         // one-click unsubscribe. No API key: authority is the opaque token in
