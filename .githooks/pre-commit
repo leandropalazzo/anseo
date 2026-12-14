@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Anseo (public repo) pre-commit hook. Plain bash, no lefthook / husky / npm deps.
+#
+# Checks:
+#   1. open-core boundary — blocks commits that stage anything under
+#      docs-internal/ (private-only per docs/open-core-boundary.md).
+#      Implemented in scripts/check-no-docs-internal.sh; CI re-runs it as the
+#      authoritative gate (hooks can be bypassed with --no-verify, CI cannot).
+#
+# Install: bash scripts/install-githooks.sh
+
+set -uo pipefail
+
+ROOT="$(git rev-parse --show-toplevel)"
+cd "$ROOT" || exit 1
+
+bash scripts/check-no-docs-internal.sh --staged
