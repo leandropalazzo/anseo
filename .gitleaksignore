@@ -1,0 +1,13 @@
+# gitleaks allowlist (fingerprints: <commit>:<file>:<rule>:<line>).
+#
+# The entries below are deterministic test-fixture literals in
+# crates/authn/src/invites.rs, inside the #[cfg(test)] test
+# invite_token_hash_is_deterministic (and used only to exercise token hashing).
+# Verified not to be credentials on 2026-12-14 (test-only literals, no vendor
+# prefix, not present in local env/config). Do not add real secrets here.
+85bdc82210cd619ad9cbb0bffb632228a1c81f76:crates/authn/src/invites.rs:generic-api-key:178
+0d2238df8dd90e1b4ac5dd0acc76eae568e03bd3:crates/authn/src/invites.rs:generic-api-key:200
+3dd0961eda62fc56770d531575b2998b3b9541a2:crates/authn/src/invites.rs:generic-api-key:200
+# Same fixture as above, in the fingerprint form gitleaks uses for non-git
+# scans of the working tree ("gitleaks dir"), which omits the commit SHA.
+crates/authn/src/invites.rs:generic-api-key:200
