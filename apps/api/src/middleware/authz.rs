@@ -136,26 +136,23 @@ async fn resolve_role(
     operator_id: Uuid,
     org_id: Uuid,
 ) -> Result<Option<Role>, Response> {
-    // Raw query — we can't use the RLS GUC here (not yet set), but
-    // `operator_org_roles` is a management table not subject to per-org RLS.
-    // Use sqlx::query (not the macro) to avoid offline-mode cache requirements.
-    let row: Option<(String,)> = sqlx::query_as::<_, (String,)>(
-        "SELECT role::text FROM operator_org_roles WHERE operator_id = $1 AND org_id = $2",
-    )
-    .bind(operator_id)
-    .bind(org_id)
-    .fetch_optional(state.storage.pool())
-    .await
-    .map_err(|e| {
-        tracing::error!(error = %e, "authz role lookup failed");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "service_unavailable", "detail": "role lookup failed"})),
-        )
-            .into_response()
-    })?;
+    // `operator_org_roles` is under row-level security; the repository reads
+    // it in a transaction scoped to `org_id` (transaction-local app.org).
+    let row: Option<String> = state
+        .storage
+        .orgs()
+        .member_role(org_id, operator_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "authz role lookup failed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "service_unavailable", "detail": "role lookup failed"})),
+            )
+                .into_response()
+        })?;
 
-    let Some((role_str,)) = row else {
+    let Some(role_str) = row else {
         return Ok(None);
     };
     let role = match role_str.as_str() {

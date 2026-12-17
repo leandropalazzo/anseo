@@ -18,6 +18,12 @@ pub enum Error {
 
     #[error("entity not found")]
     NotFound,
+
+    /// The write was refused because it would overwrite or move a row that
+    /// belongs to another organisation, or because a uniqueness rule is
+    /// already satisfied by another organisation's row.
+    #[error("conflict: {0}")]
+    Conflict(&'static str),
 }
 
 impl From<Error> for OpenGeoError {
