@@ -1,0 +1,80 @@
+# Pending-removal ledger.
+#
+# Each line ADMITS a set of tracked files that match a deny glob in deny.txt.
+# The first field is an exact path or a narrower glob that covers exactly the
+# files that should be allowed until the named story removes them.
+# Examples:
+#   apps/api/src/routes/sso.rs   — admits only that one file
+#   crates/billing/**            — admits every file under the billing crate tree
+#
+# --check fails when:
+#   • A tracked file matches a deny glob but no ledger entry covers it.
+#   • A ledger entry matches no tracked file (stale — delete with the files).
+#
+# Format:  <exact-path-or-glob>  <story-tag>
+#
+# Switched to --enforce mode (failing on non-empty ledger) by story 57.15.
+
+# ---------------------------------------------------------------------------
+# Pro crate dependencies (removed by stories 57.13 / 57.14)
+# ---------------------------------------------------------------------------
+dep:anseo-authn          57.13
+dep:anseo-billing        57.14
+dep:anseo-authz          57.14
+dep:async-stripe         57.14
+dep:async-stripe-webhook 57.14
+
+# ---------------------------------------------------------------------------
+# Pro route files (story 57.14)
+# ---------------------------------------------------------------------------
+apps/api/src/routes/billing.rs       57.14
+apps/api/src/routes/sso.rs           57.14
+apps/api/src/routes/orgs.rs          57.14
+apps/api/src/routes/org_audit.rs     57.14
+apps/api/src/routes/org_branding.rs  57.14
+apps/api/src/routes/portal_grants.rs 57.14
+apps/api/src/routes/impersonation.rs 57.14
+apps/api/src/routes/signup.rs        57.14
+
+# ---------------------------------------------------------------------------
+# Pro middleware (story 57.14)
+# ---------------------------------------------------------------------------
+apps/api/src/middleware/org_guc.rs   57.14
+
+# ---------------------------------------------------------------------------
+# Pro storage repository files (story 57.14)
+# ---------------------------------------------------------------------------
+crates/storage/src/repositories/organizations.rs    57.14
+crates/storage/src/repositories/org_dunning.rs      57.14
+crates/storage/src/repositories/org_entitlements.rs 57.14
+crates/storage/src/repositories/org_audit.rs        57.14
+crates/storage/src/repositories/org_branding.rs     57.14
+crates/storage/src/repositories/impersonation.rs    57.14
+crates/storage/src/repositories/provisioning_saga.rs 57.14
+crates/storage/src/repositories/oidc_sso.rs         57.14
+
+# ---------------------------------------------------------------------------
+# Pro storage tests (story 57.13)
+# ---------------------------------------------------------------------------
+crates/storage/tests/rls_matrix.rs           57.13
+crates/storage/tests/rls_fail_closed.rs      57.13
+crates/storage/tests/rls_org_scoped_tables.rs 57.13
+crates/storage/tests/cross_org_isolation.rs  57.13
+crates/storage/tests/guc_pool_race.rs        57.13
+crates/storage/tests/org_id_backfill.rs      57.13
+crates/storage/tests/org_entitlements.rs     57.13
+crates/storage/tests/org_scoped_repos_rls.rs 57.13
+crates/storage/tests/orgs_model.rs           57.13
+
+# ---------------------------------------------------------------------------
+# Pro internal runbook docs (story 57.13)
+# ---------------------------------------------------------------------------
+docs/runbooks/dr-rto-rpo-drill.md        57.13
+docs/runbooks/terraform-stubs/rds_dr.tf  57.13
+
+# ---------------------------------------------------------------------------
+# Pro crate source trees (story 57.13 for authn; 57.14 for billing and authz)
+# ---------------------------------------------------------------------------
+crates/authn/**   57.13
+crates/billing/** 57.14
+crates/authz/**   57.14

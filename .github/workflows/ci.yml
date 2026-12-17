@@ -124,16 +124,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
       - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@v2
-      - name: leak-guard — OSS graph is premium-free
-        run: |
-          if cargo tree -e normal 2>/dev/null | grep -qiE 'anseo-hallucination'; then
-            echo "::error::premium crate reachable in the public OSS graph"; exit 1
-          fi
-          # Also ensure no premium/hallucination symbols leak into generated packages
-          if grep -rqiE 'hallucination|premium_disabled|premium_enabled' packages/ 2>/dev/null; then
-            echo "::error::premium symbol leaked into packages/ (generated SDKs or openapi artifact)"; exit 1
-          fi
-          echo "leak-guard: OSS graph is premium-free ✓"
+      - name: open-core-boundary — deny list check
+        run: bash scripts/check-open-core-boundary.sh --check
+      - name: open-core-boundary — self-test
+        run: bash scripts/check-open-core-boundary.sh --self-test
       - name: cargo build --workspace
         run: cargo build --workspace --locked
       - name: Audit CLI gate smoke (Story 32.3 — --fail-on flag exists)
