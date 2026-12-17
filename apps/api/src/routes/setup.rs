@@ -1018,6 +1018,7 @@ async fn post_api_key_revoke(
     // `probe_api_keys`.
     let wire_for_task = wire.clone();
     let join = tokio::task::spawn_blocking(move || {
+        anseo_core::forbid_keyring();
         let store = anseo_core::default_chain();
         // Hard delete across every leg of the chain. After this returns Ok,
         // `get` resolves NotFound.
@@ -1116,6 +1117,7 @@ async fn post_api_key_set(
     // the store write on a blocking thread — mirroring `post_api_key_revoke`.
     let wire_for_task = wire.clone();
     let join = tokio::task::spawn_blocking(move || {
+        anseo_core::forbid_keyring();
         let store = anseo_core::default_chain();
         store.set(&wire_for_task, Secret::new(key))
     })
@@ -1196,6 +1198,7 @@ mod tests {
     fn state_for(pool: sqlx::PgPool, project_id: ProjectId) -> AppState {
         let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
         let (events, _rx) = anseo_scheduler::worker::event_channel();
+        anseo_core::forbid_keyring();
         AppState::new(storage, project_id, events, Arc::new("default".to_string()))
             .with_setup_install_state(Arc::new(tokio::sync::RwLock::new(
                 std::collections::HashMap::new(),
@@ -1545,6 +1548,7 @@ mod tests {
 
         // The stored key must be resolvable through the same chain the live
         // provider registry reads.
+        anseo_core::forbid_keyring();
         let got = anseo_core::default_chain().get("openai");
         assert_eq!(
             got.unwrap().expose(),
@@ -1553,6 +1557,7 @@ mod tests {
         );
 
         // Clean up so a real keyring (dev box) isn't left polluted.
+        anseo_core::forbid_keyring();
         let _ = anseo_core::default_chain().remove("openai");
         std::env::remove_var("XDG_CONFIG_HOME");
         std::env::remove_var(anseo_core::AGE_PASSPHRASE_ENV);

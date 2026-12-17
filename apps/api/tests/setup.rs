@@ -27,6 +27,7 @@ fn build_router() -> (axum::Router, ProjectId) {
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     let project_id = ProjectId::new();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
     (router(state), project_id)
 }
@@ -43,6 +44,7 @@ fn build_setup_only_router() -> axum::Router {
         .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         ProjectId::new(),

@@ -44,6 +44,7 @@ pub fn is_public_exception(method: &str, path: &str) -> bool {
 
 pub fn state_for(pool: sqlx::PgPool, project_id: ProjectId) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     AppState::new(
         Arc::new(anseo_storage::Storage::from_pool(pool)),
         project_id,

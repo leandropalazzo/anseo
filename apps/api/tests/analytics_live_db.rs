@@ -152,6 +152,7 @@ async fn seed() -> (axum::Router, String, PgPool) {
         .expect("seed api key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         project_id,
@@ -424,6 +425,7 @@ async fn openrouter_runs_split_by_upstream_model() {
         .await
         .expect("seed api key");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         Arc::new(storage),
         project_id,

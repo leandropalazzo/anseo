@@ -28,6 +28,7 @@ fn lazy_router() -> axum::Router {
             .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         ProjectId::new(),
@@ -116,6 +117,7 @@ async fn live_app() -> Option<(axum::Router, String)> {
         .expect("archive home");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage, home, events, Arc::new("home".to_string()));
     Some((router(state), key.plaintext))
 }

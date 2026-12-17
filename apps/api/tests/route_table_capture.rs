@@ -12,6 +12,7 @@ async fn capture() {
         .connect_lazy("postgres://anseo:anseo@127.0.0.1:1/__route_table__")
         .unwrap();
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         Arc::new(anseo_storage::Storage::from_pool(pool)),
         ProjectId::new(),

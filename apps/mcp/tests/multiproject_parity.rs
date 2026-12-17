@@ -118,6 +118,7 @@ async fn boot() -> Option<Harness> {
         .expect("seed key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage_arc, id_a, events, Arc::new(project_a.clone()));
 
     // Bind the real router to an OS-assigned port, then serve in the background.

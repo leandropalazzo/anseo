@@ -22,6 +22,7 @@ fn offline_router() -> axum::Router {
         .connect_lazy("postgres://anseo:anseo@127.0.0.1:1/__org_admin_unconfigured__")
         .expect("connect_lazy never IOs synchronously");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     router(AppState::new(
         Arc::new(anseo_storage::Storage::from_pool(pool)),
         ProjectId::new(),

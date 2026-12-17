@@ -32,6 +32,7 @@ fn lazy_state() -> AppState {
             .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     AppState::new(
         storage,
         ProjectId::new(),
@@ -152,6 +153,7 @@ async fn seed_and_route() -> (axum::Router, String, PgPool) {
         .expect("seed api key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
     (router(state), key.plaintext, pool)
 }

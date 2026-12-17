@@ -50,6 +50,7 @@ async fn seed() -> (axum::Router, String) {
         .await
         .expect("seed key");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         project_id,

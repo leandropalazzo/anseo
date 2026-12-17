@@ -45,6 +45,7 @@ async fn api_router_builds_with_minimal_state() {
             .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         ProjectId::new(),

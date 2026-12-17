@@ -35,6 +35,7 @@ async fn app() -> (axum::Router, sqlx::PgPool) {
     let project_name = format!("site-events-fixture-{}", ProjectId::new());
     let project_id = anseo_core::project_id_for_name(&project_name);
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage, project_id, events, Arc::new(project_name))
         .with_setup_install_state(Arc::new(tokio::sync::RwLock::new(HashMap::new())));
     (router(state), pool)

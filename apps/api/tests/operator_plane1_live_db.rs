@@ -63,6 +63,7 @@ async fn setup() -> (axum::Router, String, PgPool, ProjectId) {
         .expect("seed tenant key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
     (router(state), tenant.plaintext, pool, project_id)
 }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 fn state(pool: sqlx::PgPool, project_id: anseo_core::ProjectId) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     AppState::new(
         Arc::new(anseo_storage::Storage::from_pool(pool)),
         project_id,

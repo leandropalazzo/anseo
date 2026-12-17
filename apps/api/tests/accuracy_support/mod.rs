@@ -29,6 +29,7 @@ pub const BRAND: &str = "7d0e6a52-4f3c-4c7e-9a41-0c1d2e3f4a5b";
 pub fn state_with_pool(pool: PgPool, project_id: ProjectId) -> AppState {
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     AppState::new(storage, project_id, events, Arc::new("default".to_string()))
 }
 

@@ -80,6 +80,7 @@ async fn seeded_router_and_project() -> (axum::Router, ProjectId, String) {
         .expect("seed api key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         project_id,
@@ -272,6 +273,7 @@ providers:
     // same `unregistered_record` code path as the "no key" case.
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     let empty_registry: anseo_providers::ProviderRegistry = std::collections::HashMap::new();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         project_id,
@@ -401,6 +403,7 @@ providers:
     let registry =
         anseo_providers::registry::build_real_registry(&cfg).expect("build real registry");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         storage,
         project_id,

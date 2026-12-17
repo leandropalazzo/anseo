@@ -72,6 +72,7 @@ async fn seed_api_key(pool: &sqlx::PgPool, project_id: ProjectId) -> String {
 fn state_for(pool: &sqlx::PgPool, project_id: ProjectId) -> AppState {
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     AppState::new(storage, project_id, events, Arc::new("default".to_string()))
 }
 
@@ -172,6 +173,7 @@ providers:
 
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()))
         .with_config(Some(Arc::new(cfg)));
     let app = router(state);

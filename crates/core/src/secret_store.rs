@@ -637,8 +637,41 @@ impl std::fmt::Debug for KeyringStore {
     }
 }
 
+/// Process-wide switch set by [`forbid_keyring`].
+static KEYRING_FORBIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Forbid OS-keychain access for the rest of this process.
+///
+/// Test harnesses call this before they exercise any code path that builds a
+/// [`default_chain`]: from then on [`default_chain`] leaves out the keyring leg
+/// (as if [`DISABLE_KEYRING_ENV`] were set), and any [`KeyringStore`] operation
+/// panics instead of reaching the OS keychain, so a missed call site fails the
+/// test loudly rather than raising a keychain prompt on a developer machine.
+/// Unlike setting [`DISABLE_KEYRING_ENV`], it does not mutate the process
+/// environment, so it is safe to call from parallel tests.
+pub fn forbid_keyring() {
+    KEYRING_FORBIDDEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True once [`forbid_keyring`] has been called in this process, and always
+/// in this crate's own unit tests.
+pub fn keyring_forbidden() -> bool {
+    cfg!(test) || KEYRING_FORBIDDEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+impl KeyringStore {
+    fn assert_keyring_allowed(&self) {
+        assert!(
+            !keyring_forbidden(),
+            "OS keychain access is forbidden in this process (service {:?});              tests must use an in-memory or age-file secret store",
+            self.service
+        );
+    }
+}
+
 impl SecretStore for KeyringStore {
     fn get(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        self.assert_keyring_allowed();
         let entry = keyring::Entry::new(&self.service, provider).map_err(map_keyring)?;
         match entry.get_password() {
             Ok(s) => Ok(Secret::new(s)),
@@ -650,11 +683,13 @@ impl SecretStore for KeyringStore {
     }
 
     fn set(&self, provider: &str, secret: Secret) -> Result<(), SecretStoreError> {
+        self.assert_keyring_allowed();
         let entry = keyring::Entry::new(&self.service, provider).map_err(map_keyring)?;
         entry.set_password(secret.expose()).map_err(map_keyring)
     }
 
     fn remove(&self, provider: &str) -> Result<(), SecretStoreError> {
+        self.assert_keyring_allowed();
         let entry = keyring::Entry::new(&self.service, provider).map_err(map_keyring)?;
         match entry.delete_credential() {
             Ok(()) => Ok(()),
@@ -1139,7 +1174,7 @@ fn keyring_disabled() -> bool {
 /// to skip the keyring leg (see its docs for why).
 pub fn default_chain() -> ChainedStore {
     let mut legs: Vec<Box<dyn SecretStore>> = Vec::new();
-    if !keyring_disabled() {
+    if !keyring_disabled() && !KEYRING_FORBIDDEN.load(std::sync::atomic::Ordering::SeqCst) {
         legs.push(Box::new(KeyringStore::new()));
     }
     if let Some(file) = AgeFileStore::default_path() {
@@ -1609,6 +1644,30 @@ mod tests {
             Some(v) => std::env::set_var(DISABLE_KEYRING_ENV, v),
             None => std::env::remove_var(DISABLE_KEYRING_ENV),
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "OS keychain access is forbidden")]
+    fn keyring_store_panics_instead_of_reaching_the_keychain_in_tests() {
+        use crate::SecretStore as _;
+        let _ = KeyringStore::with_service("anseo-guard-test").get("openai");
+    }
+
+    #[test]
+    fn forbid_keyring_drops_the_keyring_leg() {
+        let _env_guard = AGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prior = std::env::var_os(DISABLE_KEYRING_ENV);
+        std::env::remove_var(DISABLE_KEYRING_ENV);
+        forbid_keyring();
+        let legs = format!("{:?}", default_chain());
+        KEYRING_FORBIDDEN.store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(v) = prior {
+            std::env::set_var(DISABLE_KEYRING_ENV, v);
+        }
+        assert!(
+            !legs.contains("keyring"),
+            "keyring leg should be skipped once forbidden: {legs}"
+        );
     }
 
     #[test]

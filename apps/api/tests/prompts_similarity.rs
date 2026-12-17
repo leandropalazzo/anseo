@@ -51,6 +51,7 @@ fn make_config(prompts: &[(&str, &str)]) -> Config {
 
 fn build_app(config: Option<Config>) -> axum::Router {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
     let state = AppState::new(
         lazy_storage(),
         ProjectId::new(),
