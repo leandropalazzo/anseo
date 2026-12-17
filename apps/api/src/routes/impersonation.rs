@@ -174,7 +174,7 @@ async fn revoke_grant(
     let revoked = state
         .storage
         .impersonation()
-        .revoke(grant_id, support_operator_id)
+        .revoke(grant_id, support_operator_id, org_id)
         .await
         .map_err(|_| {
             (

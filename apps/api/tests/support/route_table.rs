@@ -1,4 +1,5 @@
-//! Shared route-table helpers for the Story 57.1 seam tests.
+//! Shared route-table helpers: the committed (METHOD, path) table of the
+//! public anseo-api router.
 //!
 //! axum 0.7 cannot enumerate a built `Router`, so the committed route table
 //! (`tests/fixtures/route_table.txt`) is proven in BOTH directions:
@@ -17,8 +18,8 @@
 //! surface, and say so in the PR) with:
 //!
 //! ```text
-//! ANSEO_UPDATE_ROUTE_TABLE=1 cargo test -p anseo-api --test extension_seam \
-//!     route_table_matches_committed_list_both_directions
+//! ANSEO_UPDATE_ROUTE_TABLE=1 cargo test -p anseo-api --test org_admin_surface_guard \
+//!     route_table_matches_router_and_source
 //! ```
 //!
 //! The generator resolves each scanned registration to its mounted path by
@@ -70,9 +71,8 @@ pub fn load_route_table() -> BTreeSet<(String, String)> {
 
 pub fn render_route_table(routes: &BTreeSet<(String, String)>) -> String {
     let mut out = String::from(
-        "# Story 57.1: committed (METHOD, path) table of the public anseo-api router\n\
-         # built with no extensions and LegacyProSurface::Include (the deployed OSS\n\
-         # binary). Proven in both directions by tests/extension_seam.rs; regenerate\n\
+        "# Committed (METHOD, path) table of the public anseo-api router.\n\
+         # Proven in both directions by tests/org_admin_surface_guard.rs; regenerate\n\
          # with ANSEO_UPDATE_ROUTE_TABLE=1 (see tests/support/route_table.rs).\n",
     );
     for (m, p) in routes {
