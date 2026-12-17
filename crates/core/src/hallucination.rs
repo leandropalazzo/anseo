@@ -14,6 +14,13 @@
 //! and replace the default with `AppState::with_hallucination` before building
 //! the router; the evaluator then lives in the `AppState.hallucination` field
 //! (`Arc<dyn HallucinationEvaluator>`).
+//!
+//! # Entitlements slug
+//!
+//! The [`crate::entitlements`] seam gates brand-accuracy evaluation under the
+//! feature slug `"hallucination.premium"`. Story 34-2 wires the 402 response
+//! from `claims.rs` through `Entitlements::check` using that slug; this crate
+//! documents the slug so both sides of the boundary agree on the name.
 
 /// Evaluation outcome for a single extracted claim.
 #[derive(Debug, Clone, PartialEq)]

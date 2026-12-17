@@ -11,8 +11,8 @@ use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use anseo_billing::{plan_inclusions, Plan};
-use anseo_core::access::caps;
+use anseo_core::access::{caps, CallerContext};
+use anseo_core::entitlements::EntitlementDecision;
 
 use crate::color_validator::validate_accent_hex;
 use crate::middleware::authz::{CallerRoleSlug, RequiredCapability};
@@ -138,26 +138,22 @@ async fn update_branding(
         }
     }
 
-    let entitlement = state
-        .storage
-        .org_entitlements()
-        .get(org_id)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-
-    let plan: Plan = entitlement
-        .and_then(|e| e.plan.parse().ok())
-        .unwrap_or(Plan::Free);
-
-    let inclusions = plan_inclusions(plan);
-    if !inclusions.branding_enabled {
-        return Err((
-            StatusCode::PAYMENT_REQUIRED,
-            Json(serde_json::json!({
-                "error": "plan_upgrade_required",
-                "message": "org branding is available on Pro and Enterprise plans",
-            })),
-        ));
+    let ctx = CallerContext {
+        org_id,
+        operator_id: None,
+    };
+    match state.entitlements.check(&ctx, "org.white_label").await {
+        EntitlementDecision::UpgradeRequired => {
+            return Err((
+                StatusCode::PAYMENT_REQUIRED,
+                Json(serde_json::json!({
+                    "error": "plan_upgrade_required",
+                    "message": "org branding is available on Pro and Enterprise plans",
+                })),
+            ));
+        }
+        EntitlementDecision::Granted => {}
+        EntitlementDecision::Unavailable { detail } => return Err(internal(detail)),
     }
 
     if let Some(ref hex) = body.accent_hex {

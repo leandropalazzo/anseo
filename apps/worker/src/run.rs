@@ -9,6 +9,7 @@
 //! implementation instead of duplicating the dispatch/reaper/webhook/ETL sweep.
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anseo_scheduler::events::{LifecycleEvent, SchedulePayload};
@@ -36,13 +37,18 @@ pub const SITE_MAINT_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 pub const SITE_EVENT_RETENTION_DAYS: i64 = 30;
 
 /// Deployment-wide substrate the per-tick fan-out clones per project: the base
-/// `Config` (provider keys + concurrency) and the live `ProviderRegistry`.
-/// When `None`, schedule dispatch is inert (reaper + webhooks + ETL still run),
-/// matching the binary's "no readable config / registry" degraded mode.
+/// `Config` (provider keys + concurrency), the live `ProviderRegistry`, and the
+/// `RunQuota` that gates per-org daily dispatch. When `None`, schedule dispatch
+/// is inert (reaper + webhooks + ETL still run), matching the binary's "no
+/// readable config / registry" degraded mode.
 pub struct DispatchContext {
     pub config: anseo_core::Config,
     pub registry: anseo_providers::ProviderRegistry,
     pub worker_id: String,
+    /// Per-org daily run quota. The default is `PlanRunQuota` (billing-backed),
+    /// threaded through `fan_out_dispatch` each tick. Story 57.14 replaces
+    /// this with `anseo_core::quota::Unlimited` for OSS deployments.
+    pub run_quota: Arc<dyn anseo_core::quota::RunQuota>,
 }
 
 /// Run the worker poll loop until `shutdown` resolves.
@@ -262,6 +268,7 @@ async fn run_tick(
             &ctx.worker_id,
             chrono::Utc::now(),
             crate::dispatch::DEFAULT_MAX_PROJECT_CONCURRENCY,
+            Arc::clone(&ctx.run_quota),
         )
         .await
         {
@@ -354,11 +361,17 @@ async fn run_tick(
     }
 }
 
-/// Build the [`DispatchContext`] from the deployment's `anseo.yaml` + the live
-/// provider registry, mirroring the binary's boot logic. Returns `None` when the
+/// Build the [`DispatchContext`] from the deployment's `anseo.yaml`, the live
+/// provider registry, and the supplied `run_quota`. Returns `None` when the
 /// config is unreadable or the registry can't be built (degraded mode: reaper +
 /// webhooks + ETL still run). Shared so `ogeo serve` reuses the same wiring.
-pub fn load_dispatch_context(config_path: &str) -> Option<DispatchContext> {
+///
+/// `run_quota` is typically `Arc::new(PlanRunQuota::new(storage.clone()))` from
+/// the caller; story 57.14 will pass `Arc::new(Unlimited)` instead.
+pub fn load_dispatch_context(
+    config_path: &str,
+    run_quota: Arc<dyn anseo_core::quota::RunQuota>,
+) -> Option<DispatchContext> {
     let config: Option<anseo_core::Config> = std::fs::read_to_string(config_path)
         .ok()
         .and_then(|yaml| anseo_core::Config::from_yaml_str(&yaml).ok());
@@ -399,5 +412,6 @@ pub fn load_dispatch_context(config_path: &str) -> Option<DispatchContext> {
         config,
         registry,
         worker_id: format!("anseo-worker-{}", ulid::Ulid::new()),
+        run_quota,
     })
 }

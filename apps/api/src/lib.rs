@@ -14,7 +14,9 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anseo_core::access::{AccessPolicy, AllowAll, CallerResolver, NoCaller};
+use anseo_billing::{plan_inclusions, Plan};
+use anseo_core::access::{AccessPolicy, AllowAll, CallerContext, CallerResolver, NoCaller};
+use anseo_core::entitlements::{EntitlementDecision, Entitlements};
 use anseo_core::hallucination::{HallucinationEvaluator, NoopEvaluator};
 use anseo_core::{Config, ProjectId};
 use anseo_providers::ProviderRegistry;
@@ -34,6 +36,57 @@ use crate::routes::setup::InstallState;
 use crate::middleware::auth::{require_api_key, require_operator_key};
 use crate::middleware::geo_gate::geo_gate_middleware;
 use crate::middleware::rate_limit::RateLimitStore;
+
+/// Plan-based entitlements: the transitional default for `AppState.entitlements`.
+///
+/// Consults `org_entitlements` and `anseo_billing::plan_inclusions` to decide
+/// whether a feature slug is available to the caller's org. Reproduces today's
+/// billing-based behaviour exactly until story 57.14 swaps in `OssEntitlements`.
+///
+/// Feature slug → billing field mapping:
+///   - `"org.white_label"` → `PlanInclusions::branding_enabled`
+///   - all other slugs   → `Granted` (unknown slugs are forward-compatible)
+struct PlanEntitlements {
+    storage: Arc<Storage>,
+}
+
+impl PlanEntitlements {
+    fn new(storage: Arc<Storage>) -> Self {
+        Self { storage }
+    }
+}
+
+#[async_trait::async_trait]
+impl Entitlements for PlanEntitlements {
+    fn kind(&self) -> &'static str {
+        "plan"
+    }
+
+    async fn check(&self, ctx: &CallerContext, feature: &str) -> EntitlementDecision {
+        let entitlement = match self.storage.org_entitlements().get(ctx.org_id).await {
+            Ok(e) => e,
+            Err(e) => {
+                return EntitlementDecision::Unavailable {
+                    detail: e.to_string(),
+                }
+            }
+        };
+        let plan: Plan = entitlement
+            .and_then(|e| e.plan.parse().ok())
+            .unwrap_or(Plan::Free);
+
+        let granted = match feature {
+            "org.white_label" => plan_inclusions(plan).branding_enabled,
+            _ => true,
+        };
+
+        if granted {
+            EntitlementDecision::Granted
+        } else {
+            EntitlementDecision::UpgradeRequired
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct AppState {
@@ -102,6 +155,10 @@ pub struct AppState {
     /// inserted). Composed deployments replace it via
     /// [`AppState::with_caller_resolver`].
     pub caller_resolver: Arc<dyn CallerResolver>,
+    /// Story 57.3 — plan-feature gate seam. Defaults to [`PlanEntitlements`]
+    /// (billing-backed, reproduces today's behaviour). Composed deployments
+    /// replace it via [`AppState::with_entitlements`].
+    pub entitlements: Arc<dyn Entitlements>,
 }
 
 impl AppState {
@@ -119,6 +176,7 @@ impl AppState {
         events: broadcast::Sender<LifecycleEvent>,
         configured_project: Arc<String>,
     ) -> Self {
+        let plan_entitlements = Arc::new(PlanEntitlements::new(storage.clone()));
         Self {
             storage,
             project_id,
@@ -133,6 +191,7 @@ impl AppState {
             hallucination: Arc::new(NoopEvaluator),
             policy: Arc::new(AllowAll),
             caller_resolver: Arc::new(NoCaller),
+            entitlements: plan_entitlements,
         }
     }
 
@@ -193,6 +252,12 @@ impl AppState {
     /// Replace the caller resolver (default [`NoCaller`]).
     pub fn with_caller_resolver(mut self, resolver: Arc<dyn CallerResolver>) -> Self {
         self.caller_resolver = resolver;
+        self
+    }
+
+    /// Replace the entitlements gate (default [`PlanEntitlements`]).
+    pub fn with_entitlements(mut self, entitlements: Arc<dyn Entitlements>) -> Self {
+        self.entitlements = entitlements;
         self
     }
 }
@@ -587,4 +652,29 @@ pub fn bootstrap_key_material(plaintext: &str) -> Result<(String, String), Strin
     let random = &plaintext[KEY_PREFIX.len()..];
     let display_prefix: String = random.chars().take(DISPLAY_PREFIX_LEN).collect();
     Ok((sha256_hex(plaintext), display_prefix))
+}
+
+#[cfg(test)]
+mod plan_entitlements_tests {
+    use super::*;
+
+    /// A failed plan lookup is reported as Unavailable (the handler keeps its
+    /// 500 response), never as a grant or an upgrade prompt.
+    #[tokio::test]
+    async fn plan_entitlements_lookup_failure_is_unavailable() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(100))
+            .connect_lazy("postgres://anseo:anseo@127.0.0.1:1/__entitlements_test__")
+            .expect("connect_lazy does no IO");
+        let ents = PlanEntitlements::new(Arc::new(Storage::from_pool(pool)));
+        let ctx = CallerContext {
+            org_id: uuid::Uuid::new_v4(),
+            operator_id: None,
+        };
+        let decision = ents.check(&ctx, "org.white_label").await;
+        assert!(
+            matches!(decision, EntitlementDecision::Unavailable { .. }),
+            "expected Unavailable, got {decision:?}"
+        );
+    }
 }
