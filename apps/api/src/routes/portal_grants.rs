@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use anseo_authz::matrix::Capability;
+use anseo_core::access::caps;
 use anseo_core::ids::ProjectId;
 use ulid::Ulid;
 
@@ -34,12 +34,11 @@ pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route(
             "/orgs/:org_id/brands/:brand_id/portal-grants",
-            post(grant_portal).layer(Extension(RequiredCapability(Capability::BrandGrantManage))),
+            post(grant_portal).layer(Extension(RequiredCapability(caps::BRAND_GRANT_MANAGE))),
         )
         .route(
             "/orgs/:org_id/brands/:brand_id/portal-grants/:operator_id",
-            delete(revoke_portal)
-                .layer(Extension(RequiredCapability(Capability::BrandGrantManage))),
+            delete(revoke_portal).layer(Extension(RequiredCapability(caps::BRAND_GRANT_MANAGE))),
         )
         .route("/orgs/:org_id/portal-scope", get(get_portal_scope))
 }

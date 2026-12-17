@@ -30,6 +30,8 @@ keyring = { workspace = true }
 age = { workspace = true }
 sqlx = { workspace = true, optional = true }
 uuid = { workspace = true }
+async-trait = "0.1"
+http = "1"
 aes-gcm = "0.10"
 base64 = "0.22"
 getrandom = "0.3"
@@ -38,4 +40,5 @@ getrandom = "0.3"
 insta = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+tokio = { workspace = true }
 tracing-test = { workspace = true }

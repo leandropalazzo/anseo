@@ -5,8 +5,8 @@
 //! read or write brand tables or set brand GUC. The Billing role can only
 //! access `/v1/billing/*`; it has zero brand-data capability.
 
-use anseo_authz::matrix::Capability;
 use anseo_billing::{compute_overage, parse_subscription_webhook, plan_inclusions, Plan};
+use anseo_core::access::caps;
 use anseo_storage::repositories::org_entitlements::EntitlementRow;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
@@ -24,15 +24,15 @@ pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route(
             "/orgs/:org_id/billing",
-            get(get_billing).layer(Extension(RequiredCapability(Capability::BillingRead))),
+            get(get_billing).layer(Extension(RequiredCapability(caps::BILLING_READ))),
         )
         .route(
             "/orgs/:org_id/billing/usage",
-            get(get_billing_usage).layer(Extension(RequiredCapability(Capability::BillingRead))),
+            get(get_billing_usage).layer(Extension(RequiredCapability(caps::BILLING_READ))),
         )
         .route(
             "/orgs/:org_id/billing/dunning",
-            get(get_dunning).layer(Extension(RequiredCapability(Capability::BillingRead))),
+            get(get_dunning).layer(Extension(RequiredCapability(caps::BILLING_READ))),
         )
 }
 
@@ -78,7 +78,7 @@ async fn get_billing(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::BillingRead,
+        caps::BILLING_READ,
     )
     .await
     .map_err(response_to_tuple)?;
@@ -114,7 +114,7 @@ async fn get_billing_usage(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::BillingRead,
+        caps::BILLING_READ,
     )
     .await
     .map_err(response_to_tuple)?;
@@ -264,7 +264,7 @@ async fn get_dunning(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::BillingRead,
+        caps::BILLING_READ,
     )
     .await
     .map_err(response_to_tuple)?;

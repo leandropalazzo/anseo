@@ -13,7 +13,7 @@
 //!   AC-2: impersonated session cannot read provider keys (capability not granted).
 //!   AC-3: audit event attributes both real support operator + impersonated org.
 
-use anseo_authz::matrix::Capability;
+use anseo_core::access::caps;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, post};
@@ -35,11 +35,11 @@ pub fn v1_router() -> Router<AppState> {
             "/admin/orgs/:org_id/impersonate",
             post(create_grant)
                 .get(list_grants)
-                .layer(Extension(RequiredCapability(Capability::OrgRead))),
+                .layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/admin/orgs/:org_id/impersonate/:grant_id",
-            delete(revoke_grant).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            delete(revoke_grant).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
 }
 
@@ -80,7 +80,7 @@ async fn create_grant(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -163,7 +163,7 @@ async fn revoke_grant(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -220,7 +220,7 @@ async fn list_grants(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {

@@ -1,16 +1,17 @@
 //! Story 22.2 — AuthZ enforcement middleware (single policy point).
+//! Story 57.2 — Migrated to the `AccessPolicy` seam (async, slug-based).
 //!
 //! AC coverage:
-//!   - AC-1: every privileged route calls `authz::decide` (enforced by RequireCapability)
+//!   - AC-1: every privileged route calls `check_authz` (enforced by RequiredCapability)
 //!   - AC-2: denial returns 403 `auth_forbidden` (JSON error envelope)
-//!   - AC-3: authZ resolves before the org GUC is set
+//!   - AC-3: `Unavailable` from the policy returns 503 `service_unavailable`
 //!
-//! Usage: wrap routes with `RequireCapability::layer(Capability::X)` which
-//! inserts a `RequiredCapability` extension; the `check_authz` middleware reads
-//! it and calls `anseo_authz::matrix::is_allowed` with the caller's role.
+//! Usage: wrap routes with `RequireCapability::layer(caps::X)` which inserts a
+//! `RequiredCapability` extension; `check_authz` reads it and calls
+//! `state.policy.authorize` with the caller's [`CallerContext`].
 //!
 //! Static grep-guard: `tests/authz_surface_coverage.rs` asserts that every
-//! non-read-only v1 route either has `RequireCapability` in the layer stack
+//! non-read-only v1 route either has `RequiredCapability` in the layer stack
 //! or is explicitly documented as public (health, badge, OpenAPI schema).
 
 use axum::body::Body;
@@ -20,101 +21,78 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
-use uuid::Uuid;
 
-use anseo_authz::matrix::{is_allowed, Capability, Role};
+use anseo_core::access::{CallerContext, Decision};
 
 use crate::AppState;
 
 /// Extension injected by `RequireCapability::layer` — tells `check_authz`
-/// which capability to enforce on the current route.
+/// which capability slug to enforce on the current route.
 #[derive(Clone, Copy)]
-pub struct RequiredCapability(pub Capability);
+pub struct RequiredCapability(pub &'static str);
 
-/// Caller role resolved from the DB — stamped into extensions by
-/// `check_authz` so downstream handlers can read it without a second lookup.
-#[derive(Clone, Copy, Debug)]
-pub struct CallerRole(pub Role);
+/// Resolved caller role slug — stamped into extensions by `check_authz` when
+/// the policy returns `Allow { role: Some(_) }`. Handlers that need the role
+/// read this extension without a second lookup.
+#[derive(Clone, Debug)]
+pub struct CallerRoleSlug(pub String);
 
-/// Middleware: resolves the caller's role and checks the required capability.
+/// Middleware: calls the access policy and enforces the required capability.
 ///
 /// Requires:
-/// - `OrgContext` in extensions (set by auth middleware; carries operator_id + org_id)
-/// - `RequiredCapability` in extensions (set by `RequireCapability::layer` per-route)
+/// - [`CallerContext`] in extensions (populated by `populate_caller`)
+/// - [`RequiredCapability`] in extensions (set by `RequireCapability::layer`)
 ///
-/// On deny: returns `403 auth_forbidden`.
-/// On missing org context (self-host ApiKeyAuth mode): skips the check (all
-/// capabilities allowed for the single-tenant default operator).
+/// When [`CallerContext`] is absent (self-host single-tenant mode), the check
+/// is skipped and all capabilities are allowed — same behaviour as before the
+/// seam, now by construction rather than by accident.
+///
+/// On deny: `403 auth_forbidden`.
+/// On lookup failure (`Decision::Unavailable`): `503 service_unavailable`.
 pub async fn check_authz(
     State(state): State<AppState>,
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    use crate::middleware::org_guc::OrgContext;
-
     // No required capability registered for this route → pass-through.
     let Some(&RequiredCapability(cap)) = request.extensions().get::<RequiredCapability>() else {
         return Ok(next.run(request).await);
     };
 
-    // No OrgContext → self-host single-tenant mode → skip RBAC.
-    let Some(ctx) = request.extensions().get::<OrgContext>().copied() else {
+    // No CallerContext → self-host single-tenant mode → skip RBAC.
+    let Some(ctx) = request.extensions().get::<CallerContext>().copied() else {
         return Ok(next.run(request).await);
     };
 
-    let Some(operator_id) = ctx.operator_id else {
-        // API-key auth with no operator_id — treat as Operator role.
-        request.extensions_mut().insert(CallerRole(Role::Operator));
-        return Ok(next.run(request).await);
-    };
-
-    // Resolve role from DB. DB errors become 503, not 403.
-    let role = resolve_role(&state, operator_id, ctx.org_id).await?;
-
-    match role {
-        None => Err(forbidden_response("not a member of this org")),
-        Some(role) => {
-            if is_allowed(role, cap) {
-                request.extensions_mut().insert(CallerRole(role));
-                Ok(next.run(request).await)
-            } else {
-                Err(forbidden_response(&format!(
-                    "role {role:?} is not permitted to perform {cap:?}"
-                )))
+    match state.policy.authorize(&ctx, cap).await {
+        Decision::Allow { role } => {
+            if let Some(slug) = role {
+                request.extensions_mut().insert(CallerRoleSlug(slug));
             }
+            Ok(next.run(request).await)
         }
+        Decision::Deny { detail } => Err(forbidden_response(&detail)),
+        Decision::Unavailable => Err(service_unavailable_response("role lookup failed")),
     }
 }
 
+/// Programmatic capability check used by handlers that need to gate on a
+/// capability without route-level `RequiredCapability` layering.
+///
+/// Returns `Ok(role_slug)` on allow, `Err(403)` on deny, `Err(503)` on
+/// lookup failure.
 pub async fn enforce_capability(
     state: &AppState,
-    ctx: Option<crate::middleware::org_guc::OrgContext>,
-    cap: Capability,
-) -> Result<Option<Role>, Response> {
+    ctx: Option<CallerContext>,
+    cap: &str,
+) -> Result<Option<String>, Response> {
     let Some(ctx) = ctx else {
         return Ok(None);
     };
-
-    let Some(operator_id) = ctx.operator_id else {
-        if is_allowed(Role::Operator, cap) {
-            return Ok(Some(Role::Operator));
-        }
-        return Err(forbidden_response(&format!(
-            "role Operator is not permitted to perform {cap:?}"
-        )));
-    };
-
-    match resolve_role(state, operator_id, ctx.org_id).await? {
-        None => Err(forbidden_response("not a member of this org")),
-        Some(role) => {
-            if is_allowed(role, cap) {
-                Ok(Some(role))
-            } else {
-                Err(forbidden_response(&format!(
-                    "role {role:?} is not permitted to perform {cap:?}"
-                )))
-            }
-        }
+    match state.policy.authorize(&ctx, cap).await {
+        Decision::Allow { role } => Ok(role),
+        Decision::Deny { detail } => Err(forbidden_response(&detail)),
+        Decision::Unavailable => Err(service_unavailable_response("role lookup failed")),
     }
 }
 
@@ -129,41 +107,15 @@ fn forbidden_response(detail: &str) -> Response {
         .into_response()
 }
 
-/// Look up the caller's role in the org from `operator_org_roles`.
-/// Returns `Err(503)` on DB failure so transient errors don't masquerade as 403.
-async fn resolve_role(
-    state: &AppState,
-    operator_id: Uuid,
-    org_id: Uuid,
-) -> Result<Option<Role>, Response> {
-    // `operator_org_roles` is under row-level security; the repository reads
-    // it in a transaction scoped to `org_id` (transaction-local app.org).
-    let row: Option<String> = state
-        .storage
-        .orgs()
-        .member_role(org_id, operator_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "authz role lookup failed");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "service_unavailable", "detail": "role lookup failed"})),
-            )
-                .into_response()
-        })?;
-
-    let Some(role_str) = row else {
-        return Ok(None);
-    };
-    let role = match role_str.as_str() {
-        "owner" => Role::Owner,
-        "admin" => Role::Admin,
-        "billing" => Role::Billing,
-        "operator" => Role::Operator,
-        "viewer" => Role::Viewer,
-        _ => return Ok(None),
-    };
-    Ok(Some(role))
+fn service_unavailable_response(detail: &str) -> Response {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "error": "service_unavailable",
+            "detail": detail
+        })),
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -177,8 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn caller_role_is_copy() {
-        let r = CallerRole(Role::Admin);
-        let _ = r; // test Copy impl
+    fn service_unavailable_response_has_correct_shape() {
+        let resp = service_unavailable_response("lookup failed");
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[test]
+    fn caller_role_slug_is_clone() {
+        let r = CallerRoleSlug("admin".to_string());
+        let _ = r.clone();
     }
 }

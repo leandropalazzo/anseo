@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anseo_core::access::{AccessPolicy, AllowAll, CallerResolver, NoCaller};
 use anseo_core::hallucination::{HallucinationEvaluator, NoopEvaluator};
 use anseo_core::{Config, ProjectId};
 use anseo_providers::ProviderRegistry;
@@ -92,6 +93,15 @@ pub struct AppState {
     /// binary replaces it with [`AppState::with_hallucination`] before it
     /// builds the router.
     pub hallucination: Arc<dyn HallucinationEvaluator>,
+    /// Story 57.2 — access policy seam. Defaults to [`AllowAll`] (lookup-free,
+    /// every call allows without a role). Composed deployments replace it via
+    /// [`AppState::with_policy`].
+    pub policy: Arc<dyn AccessPolicy>,
+    /// Story 57.2 — caller resolver seam. Defaults to [`NoCaller`] (always
+    /// returns `Ok(None)` so no [`anseo_core::access::CallerContext`] is ever
+    /// inserted). Composed deployments replace it via
+    /// [`AppState::with_caller_resolver`].
+    pub caller_resolver: Arc<dyn CallerResolver>,
 }
 
 impl AppState {
@@ -121,6 +131,8 @@ impl AppState {
             loaded_plugins: Arc::new(Vec::new()),
             rate_limit: RateLimitStore::new(),
             hallucination: Arc::new(NoopEvaluator),
+            policy: Arc::new(AllowAll),
+            caller_resolver: Arc::new(NoCaller),
         }
     }
 
@@ -169,6 +181,18 @@ impl AppState {
     /// Replace the brand-accuracy evaluator (default [`NoopEvaluator`]).
     pub fn with_hallucination(mut self, evaluator: Arc<dyn HallucinationEvaluator>) -> Self {
         self.hallucination = evaluator;
+        self
+    }
+
+    /// Replace the access policy (default [`AllowAll`]).
+    pub fn with_policy(mut self, policy: Arc<dyn AccessPolicy>) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Replace the caller resolver (default [`NoCaller`]).
+    pub fn with_caller_resolver(mut self, resolver: Arc<dyn CallerResolver>) -> Self {
+        self.caller_resolver = resolver;
         self
     }
 }
@@ -285,6 +309,12 @@ pub fn router_with(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             extractors::project_header_guard,
+        ))
+        // Story 57.2 — Caller resolution. Runs after auth (has AuthenticatedProject)
+        // and before project_header_guard / check_authz.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::caller::populate_caller,
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -404,6 +434,12 @@ pub fn router_with(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::authz::check_authz,
+        ))
+        // Story 57.2 — Caller resolution for org-admin surface.
+        // Runs after require_operator_key, before check_authz.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::caller::populate_caller,
         ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 

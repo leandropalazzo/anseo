@@ -8,7 +8,7 @@
 //! [p4-cost-1] evidence: per-brand LLM cost/usage queryable by Owner/Admin,
 //! bounded by brand grants; org-level margin inputs derivable.
 
-use anseo_authz::matrix::Capability;
+use anseo_core::access::{caps, CallerContext};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
@@ -17,13 +17,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
-use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new().route(
         "/orgs/:org_id/cost",
-        get(org_cost).layer(Extension(RequiredCapability(Capability::OrgRead))),
+        get(org_cost).layer(Extension(RequiredCapability(caps::ORG_READ))),
     )
 }
 
@@ -54,12 +53,12 @@ async fn org_cost(
     Path(org_id): Path<Uuid>,
     Query(q): Query<CostQuery>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<OrgCostResponse>, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {

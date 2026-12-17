@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::middleware::auth::AuthenticatedOperator;
-use crate::middleware::authz::CallerRole;
+use crate::middleware::authz::CallerRoleSlug;
 use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
@@ -185,7 +185,7 @@ async fn get_org(
 async fn list_org_brands(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    caller_role: Option<Extension<CallerRole>>,
+    caller_role: Option<Extension<CallerRoleSlug>>,
     org_context: Option<Extension<OrgContext>>,
 ) -> Result<Json<BrandsListResponse>, (StatusCode, Json<serde_json::Value>)> {
     // Verify org exists first.
@@ -207,15 +207,15 @@ async fn list_org_brands(
 
     let role = caller_role.map(|Extension(role)| role.0);
     let operator_id = org_context.and_then(|Extension(ctx)| ctx.operator_id);
-    let brands = if let (Some(role), Some(operator_id)) = (role, operator_id) {
-        if anseo_authz::role_bypasses_brand_grants(role) {
+    let brands = if let (Some(role), Some(operator_id)) = (role.as_deref(), operator_id) {
+        if matches!(role, "owner" | "admin") {
             state
                 .storage
                 .orgs()
                 .list_brands(org_id)
                 .await
                 .map_err(|e| internal(e.to_string()))?
-        } else if anseo_authz::role_requires_brand_grant(role) {
+        } else if matches!(role, "operator" | "viewer") {
             state
                 .storage
                 .orgs()

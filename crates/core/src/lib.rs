@@ -13,6 +13,7 @@
 //! API keys and other in-memory secrets MUST be held in [`secret::Secret`], which redacts
 //! in `Debug`/`Display` and refuses to `Serialize`. See NFR-6 (Privacy-by-default).
 
+pub mod access;
 pub mod config;
 pub mod egress;
 pub mod error;
@@ -25,6 +26,9 @@ pub mod api_key;
 pub mod hallucination;
 pub mod similarity;
 
+pub use access::{
+    AllowAll, AuthScope, CallerContext, CallerResolver, Decision, NoCaller, ResolveError,
+};
 pub use api_key::{GeneratedApiKey, API_KEY_HEADER, KEY_PREFIX as API_KEY_PREFIX};
 pub use config::{
     project_id_for_name, prompt_id_for, AnomalySensitivity, BrandConfig, CompetitorConfig, Config,

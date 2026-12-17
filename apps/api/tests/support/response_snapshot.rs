@@ -161,10 +161,21 @@ async fn one(app: &Router, method: &str, path: &str, headers: &[(&str, String)])
     format!("{status} {ct} {body}")
 }
 
+/// Routes whose response is proxied from a third-party service, so the body
+/// and status depend on that service and the network, not on this code. They
+/// stay in the route list (the route table test covers their registration)
+/// but are recorded with a fixed marker instead of the live response.
+const EXTERNAL_UPSTREAM_ROUTES: &[&str] = &["/v1/providers/openrouter/models"];
+const EXTERNAL_UPSTREAM_MARKER: &str = "<external upstream response, not snapshotted>";
+
 /// Run both passes over every listed route; one line per (pass, route).
 pub async fn snapshot(project_app: &Router, operator_app: &Router, project_header: &str) -> String {
     let mut out = String::new();
     for (m, p) in super::route_table::load_route_table() {
+        if EXTERNAL_UPSTREAM_ROUTES.contains(&p.as_str()) {
+            out.push_str(&format!("project  {m} {p} => {EXTERNAL_UPSTREAM_MARKER}\n"));
+            continue;
+        }
         let line = one(
             project_app,
             &m,
@@ -178,6 +189,10 @@ pub async fn snapshot(project_app: &Router, operator_app: &Router, project_heade
         out.push_str(&format!("project  {m} {p} => {line}\n"));
     }
     for (m, p) in super::route_table::load_route_table() {
+        if EXTERNAL_UPSTREAM_ROUTES.contains(&p.as_str()) {
+            out.push_str(&format!("operator {m} {p} => {EXTERNAL_UPSTREAM_MARKER}\n"));
+            continue;
+        }
         let line = one(
             operator_app,
             &m,

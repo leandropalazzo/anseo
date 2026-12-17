@@ -16,14 +16,13 @@
 //!   GET    /v1/auth/sso/redirect?org_id=&connector_id=   (public stub)
 //!   GET    /v1/auth/sso/callback?code=&state=            (public stub)
 
+use anseo_core::access::caps;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-use anseo_authz::matrix::Capability;
 
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
 use crate::middleware::org_guc::OrgContext;
@@ -38,15 +37,15 @@ pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route(
             "/orgs/:org_id/sso",
-            get(list_connectors).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            get(list_connectors).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/orgs/:org_id/sso",
-            post(create_connector).layer(Extension(RequiredCapability(Capability::OrgUpdate))),
+            post(create_connector).layer(Extension(RequiredCapability(caps::ORG_UPDATE))),
         )
         .route(
             "/orgs/:org_id/sso/:connector_id",
-            delete(delete_connector).layer(Extension(RequiredCapability(Capability::OrgUpdate))),
+            delete(delete_connector).layer(Extension(RequiredCapability(caps::ORG_UPDATE))),
         )
 }
 
@@ -128,7 +127,7 @@ async fn list_connectors(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -156,7 +155,7 @@ async fn create_connector(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgUpdate,
+        caps::ORG_UPDATE,
     )
     .await
     .map_err(|r| {
@@ -190,7 +189,7 @@ async fn delete_connector(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgUpdate,
+        caps::ORG_UPDATE,
     )
     .await
     .map_err(|r| {

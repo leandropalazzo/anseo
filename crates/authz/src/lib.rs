@@ -15,6 +15,7 @@
 //!   to rollback on error rather than continue to a data-reading query).
 
 pub mod matrix;
+pub mod policy;
 
 use matrix::Role;
 use uuid::Uuid;
@@ -44,7 +45,7 @@ pub trait AuthzDecider: Send + Sync {
     /// Returns `Allow` if the caller may access the given org, `Deny` otherwise.
     ///
     /// This MUST be called before setting `app.org` — it is the invariant
-    /// enforced by the ordering test in `crates/storage/tests/authz_ordering.rs`.
+    /// enforced by the ordering test in `crates/authz/tests/authz_ordering.rs`.
     fn decide(&self, caller_id: Uuid, org_id: Uuid) -> Result<Decision, AuthzError>;
 }
 

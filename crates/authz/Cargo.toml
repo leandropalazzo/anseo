@@ -8,4 +8,13 @@ publish = false
 
 [dependencies]
 uuid = { workspace = true }
+ulid = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
+sqlx = { workspace = true }
+async-trait = "0.1"
+anseo-core = { path = "../core" }
+anseo-storage = { path = "../storage" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
