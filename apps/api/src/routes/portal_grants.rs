@@ -82,7 +82,7 @@ async fn grant_portal(
             caller_id,
         )
         .await
-        .map_err(|e| internal(e.to_string()))?;
+        .map_err(grant_error)?;
 
     // Audit — fire-and-forget; failure must not fail the primary operation.
     let actor_login = caller_id
@@ -122,7 +122,7 @@ async fn revoke_portal(
     let removed = state
         .storage
         .orgs()
-        .revoke_portal_brand(operator_id, uuid_to_project_id(brand_id))
+        .revoke_portal_brand(org_id, operator_id, uuid_to_project_id(brand_id))
         .await
         .map_err(|e| internal(e.to_string()))?;
 
@@ -178,12 +178,10 @@ async fn get_portal_scope(
             )
         })?;
 
-    let _ = org_id; // org scoping enforced by authz middleware above
-
     let portal_brand = state
         .storage
         .orgs()
-        .portal_brand_for(operator_id)
+        .portal_brand_for(org_id, operator_id)
         .await
         .map_err(|e| internal(e.to_string()))?;
 
@@ -192,6 +190,28 @@ async fn get_portal_scope(
         portal_brand_id: portal_brand.map(|p| Uuid::from_bytes(p.0.to_bytes())),
         is_portal: portal_brand.is_some(),
     }))
+}
+
+/// Map a portal-grant write failure to its HTTP response: a brand outside the
+/// org is 404, a grant held under another org is 409, anything else is 500.
+fn grant_error(err: anseo_storage::Error) -> (StatusCode, Json<serde_json::Value>) {
+    match err {
+        anseo_storage::Error::NotFound => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({
+                "error": "brand_not_found",
+                "message": "brand not found in this organization",
+            })),
+        ),
+        anseo_storage::Error::Conflict(_) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "error": "portal_grant_conflict",
+                "message": "the portal grant cannot be recorded in this organization",
+            })),
+        ),
+        other => internal(other.to_string()),
+    }
 }
 
 fn internal(msg: String) -> (StatusCode, Json<serde_json::Value>) {
@@ -238,6 +258,30 @@ mod tests {
         let json = serde_json::to_value(&resp).expect("serialize");
         assert_eq!(json["is_portal"], false);
         assert!(json["portal_brand_id"].is_null());
+    }
+
+    #[test]
+    fn grant_error_maps_brand_outside_org_to_404() {
+        let (status, Json(body)) = grant_error(anseo_storage::Error::NotFound);
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "brand_not_found");
+    }
+
+    #[test]
+    fn grant_error_maps_conflict_to_409() {
+        let (status, Json(body)) = grant_error(anseo_storage::Error::Conflict(
+            "brand grant belongs to another organization",
+        ));
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "portal_grant_conflict");
+    }
+
+    #[test]
+    fn grant_error_maps_other_failures_to_500() {
+        let (status, Json(body)) =
+            grant_error(anseo_storage::Error::Sqlx(sqlx::Error::PoolTimedOut));
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(body["error"], "internal_error");
     }
 
     /// [p4-portal-1] Evidence sentinel.

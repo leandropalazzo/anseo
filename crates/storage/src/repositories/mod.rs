@@ -27,6 +27,7 @@ pub mod org_audit;
 pub mod org_branding;
 pub mod org_dunning;
 pub mod org_entitlements;
+pub(crate) mod org_scope;
 pub mod organizations;
 pub mod plugin_installs;
 pub mod projects;

@@ -10,7 +10,14 @@ use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+use crate::repositories::org_scope::{
+    begin_in_org, is_row_security_violation, is_unique_violation_on,
+};
 use crate::Error;
+
+/// Partial unique index enforcing one portal brand per operator
+/// (migration 20260618220000_portal_grants.sql).
+const PORTAL_UNIQUE_INDEX: &str = "brand_grants_portal_unique";
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct OrgRow {
@@ -111,6 +118,7 @@ impl<'a> OrgsRepo<'a> {
         operator_id: Uuid,
         project_id: ProjectId,
     ) -> Result<bool, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let exists = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (\
                 SELECT 1 FROM brand_grants \
@@ -120,8 +128,9 @@ impl<'a> OrgsRepo<'a> {
         .bind(org_id)
         .bind(operator_id)
         .bind(project_id)
-        .fetch_one(self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(exists)
     }
 
@@ -132,6 +141,7 @@ impl<'a> OrgsRepo<'a> {
         org_id: Uuid,
         operator_id: Uuid,
     ) -> Result<Vec<OrgBrandRow>, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let rows = sqlx::query_as::<_, OrgBrandRow>(
             "SELECT b.id, b.brand_id, b.name, b.site_url, b.created_at, b.archived_at \
              FROM brands b \
@@ -144,12 +154,19 @@ impl<'a> OrgsRepo<'a> {
         )
         .bind(org_id)
         .bind(operator_id)
-        .fetch_all(self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(rows)
     }
 
-    /// Grant an operator access to a brand. Idempotent for repeated grants.
+    /// Grant an operator access to a brand of the org. Idempotent for repeated
+    /// grants within the same org.
+    ///
+    /// Errors:
+    /// - [Error::NotFound] when the brand does not belong to the org.
+    /// - [Error::Conflict] when the operator already holds a grant for this
+    ///   brand recorded under another org; that row is left unchanged.
     pub async fn grant_brand(
         &self,
         org_id: Uuid,
@@ -157,45 +174,66 @@ impl<'a> OrgsRepo<'a> {
         project_id: ProjectId,
         granted_by: Option<Uuid>,
     ) -> Result<(), Error> {
-        sqlx::query(
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        ensure_brand_in_org(&mut tx, org_id, project_id).await?;
+        let result = sqlx::query(
             "INSERT INTO brand_grants (operator_id, project_id, org_id, granted_by) \
              VALUES ($1, $2, $3, $4) \
              ON CONFLICT (operator_id, project_id) DO UPDATE \
-             SET org_id = EXCLUDED.org_id, \
-                 granted_by = EXCLUDED.granted_by, \
-                 granted_at = now()",
+             SET granted_by = EXCLUDED.granted_by, \
+                 granted_at = now() \
+             WHERE brand_grants.org_id = EXCLUDED.org_id",
         )
         .bind(operator_id)
         .bind(project_id)
         .bind(org_id)
         .bind(granted_by)
-        .execute(self.pool)
-        .await?;
+        .execute(&mut *tx)
+        .await
+        .map_err(map_grant_write_error)?;
+        if result.rows_affected() == 0 {
+            return Err(Error::Conflict(
+                "brand grant belongs to another organization",
+            ));
+        }
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Revoke an operator's brand access. Idempotent; returns true when a row
-    /// was actually removed.
+    /// Revoke an operator's brand access within the org. Idempotent; returns
+    /// true when a row was actually removed. Grants recorded under another
+    /// org are never touched.
     pub async fn revoke_brand_grant(
         &self,
+        org_id: Uuid,
         operator_id: Uuid,
         project_id: ProjectId,
     ) -> Result<bool, Error> {
-        let result =
-            sqlx::query("DELETE FROM brand_grants WHERE operator_id = $1 AND project_id = $2")
-                .bind(operator_id)
-                .bind(project_id)
-                .execute(self.pool)
-                .await?;
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let result = sqlx::query(
+            "DELETE FROM brand_grants \
+             WHERE org_id = $1 AND operator_id = $2 AND project_id = $3",
+        )
+        .bind(org_id)
+        .bind(operator_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
     /// Story 25.3 — grant portal access to a brand.
     ///
     /// Sets is_portal=true, replacing any prior portal grant for this operator
-    /// (one portal brand per operator — enforced by partial unique index).
-    /// The operator must already hold the Viewer role in the org; role management
-    /// is the caller's responsibility.
+    /// within the org (one portal brand per operator — enforced by partial
+    /// unique index). The operator must already hold the Viewer role in the
+    /// org; role management is the caller's responsibility.
+    ///
+    /// Errors:
+    /// - [Error::NotFound] when the brand does not belong to the org.
+    /// - [Error::Conflict] when the operator's portal grant, or a grant for
+    ///   this brand, is recorded under another org; nothing is changed.
     pub async fn grant_portal_brand(
         &self,
         org_id: Uuid,
@@ -203,49 +241,66 @@ impl<'a> OrgsRepo<'a> {
         project_id: ProjectId,
         granted_by: Option<Uuid>,
     ) -> Result<(), Error> {
-        let mut tx = self.pool.begin().await?;
-        // Clear any existing portal grant for this operator first.
-        sqlx::query("DELETE FROM brand_grants WHERE operator_id = $1 AND is_portal = true")
-            .bind(operator_id)
-            .execute(&mut *tx)
-            .await?;
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        ensure_brand_in_org(&mut tx, org_id, project_id).await?;
+        // Clear this operator's existing portal grant in this org first.
         sqlx::query(
+            "DELETE FROM brand_grants \
+             WHERE org_id = $1 AND operator_id = $2 AND is_portal = true",
+        )
+        .bind(org_id)
+        .bind(operator_id)
+        .execute(&mut *tx)
+        .await?;
+        let result = sqlx::query(
             "INSERT INTO brand_grants \
              (operator_id, project_id, org_id, granted_by, is_portal) \
              VALUES ($1, $2, $3, $4, true) \
              ON CONFLICT (operator_id, project_id) DO UPDATE \
-             SET org_id = EXCLUDED.org_id, \
-                 granted_by = EXCLUDED.granted_by, \
+             SET granted_by = EXCLUDED.granted_by, \
                  granted_at = now(), \
-                 is_portal = true",
+                 is_portal = true \
+             WHERE brand_grants.org_id = EXCLUDED.org_id",
         )
         .bind(operator_id)
         .bind(project_id)
         .bind(org_id)
         .bind(granted_by)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(map_grant_write_error)?;
+        if result.rows_affected() == 0 {
+            return Err(Error::Conflict(
+                "brand grant belongs to another organization",
+            ));
+        }
         tx.commit().await?;
         Ok(())
     }
 
     /// Story 25.3 — revoke a portal brand grant.
     ///
-    /// Deletes the is_portal grant row. Returns true when a row was removed.
-    /// Revocation takes effect immediately on the next request (no cache).
+    /// Deletes the org's is_portal grant row. Returns true when a row was
+    /// removed. Revocation takes effect immediately on the next request (no
+    /// cache). Grants recorded under another org are never touched.
     pub async fn revoke_portal_brand(
         &self,
+        org_id: Uuid,
         operator_id: Uuid,
         project_id: ProjectId,
     ) -> Result<bool, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let result = sqlx::query(
             "DELETE FROM brand_grants \
-             WHERE operator_id = $1 AND project_id = $2 AND is_portal = true",
+             WHERE org_id = $1 AND operator_id = $2 AND project_id = $3 \
+               AND is_portal = true",
         )
+        .bind(org_id)
         .bind(operator_id)
         .bind(project_id)
-        .execute(self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(result.rows_affected() > 0)
     }
 
@@ -276,13 +331,15 @@ impl<'a> OrgsRepo<'a> {
     /// Story 27.1 — add an operator to an org with the given role.
     ///
     /// `role` must be a valid `org_role` enum value (owner/admin/operator/viewer/billing).
-    /// Uses ON CONFLICT DO NOTHING so this is idempotent.
+    /// Uses ON CONFLICT DO NOTHING so this is idempotent. The membership is
+    /// written in a transaction scoped to org_id.
     pub async fn add_member(
         &self,
         org_id: Uuid,
         operator_id: Uuid,
         role: &str,
     ) -> Result<(), Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         sqlx::query(
             "INSERT INTO operator_org_roles (operator_id, org_id, role) \
              VALUES ($1, $2, $3::org_role) \
@@ -291,9 +348,30 @@ impl<'a> OrgsRepo<'a> {
         .bind(operator_id)
         .bind(org_id)
         .bind(role)
-        .execute(self.pool)
+        .execute(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// The operator's role in the org as its org_role text, or None when the
+    /// operator is not a member. Read in a transaction scoped to org_id.
+    pub async fn member_role(
+        &self,
+        org_id: Uuid,
+        operator_id: Uuid,
+    ) -> Result<Option<String>, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT role::text FROM operator_org_roles \
+             WHERE org_id = $1 AND operator_id = $2",
+        )
+        .bind(org_id)
+        .bind(operator_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(role)
     }
 
     /// Story 27.1 — set the org lifecycle state.
@@ -311,20 +389,60 @@ impl<'a> OrgsRepo<'a> {
         Ok(())
     }
 
-    /// Story 25.3 — returns the portal brand (project_id) for an operator, if any.
+    /// Story 25.3 — returns the operator's portal brand (project_id) in the
+    /// org, if any.
     ///
     /// Used to verify portal scoping: if is_portal=true, the operator may only
-    /// access this single brand. Absence means no portal grant.
-    pub async fn portal_brand_for(&self, operator_id: Uuid) -> Result<Option<ProjectId>, Error> {
+    /// access this single brand. Absence means no portal grant in this org.
+    pub async fn portal_brand_for(
+        &self,
+        org_id: Uuid,
+        operator_id: Uuid,
+    ) -> Result<Option<ProjectId>, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let row: Option<(ProjectId,)> = sqlx::query_as::<_, (ProjectId,)>(
             "SELECT project_id FROM brand_grants \
-             WHERE operator_id = $1 AND is_portal = true \
+             WHERE org_id = $1 AND operator_id = $2 AND is_portal = true \
              LIMIT 1",
         )
+        .bind(org_id)
         .bind(operator_id)
-        .fetch_optional(self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(row.map(|(id,)| id))
+    }
+}
+
+/// [Error::NotFound] unless the brand (project) belongs to the org. Runs on
+/// the caller's org-scoped transaction.
+async fn ensure_brand_in_org(
+    tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+    org_id: Uuid,
+    project_id: ProjectId,
+) -> Result<(), Error> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM projects WHERE id = $1 AND org_id = $2)")
+            .bind(project_id)
+            .bind(org_id)
+            .fetch_one(&mut **tx)
+            .await?;
+    if exists {
+        Ok(())
+    } else {
+        Err(Error::NotFound)
+    }
+}
+
+/// Map a brand_grants write failure: a row-level-security rejection (the
+/// conflicting row belongs to another org) and the one-portal-brand index
+/// (the operator's portal grant lives in another org) become
+/// [Error::Conflict]; anything else is returned unchanged.
+fn map_grant_write_error(err: sqlx::Error) -> Error {
+    if is_row_security_violation(&err) || is_unique_violation_on(&err, PORTAL_UNIQUE_INDEX) {
+        Error::Conflict("brand grant belongs to another organization")
+    } else {
+        Error::Sqlx(err)
     }
 }
 

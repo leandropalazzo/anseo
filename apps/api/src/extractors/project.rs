@@ -258,21 +258,21 @@ async fn ensure_brand_visible(
         return Err(forbidden_body());
     }
 
-    let role: Option<String> = sqlx::query_scalar(
-        "SELECT role::text FROM operator_org_roles WHERE operator_id = $1 AND org_id = $2",
-    )
-    .bind(operator_id)
-    .bind(ctx.org_id)
-    .fetch_optional(state.storage.pool())
-    .await
-    .map_err(|e| {
-        tracing::error!(error = %e, "brand grant role lookup failed");
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "service_unavailable", "detail": "role lookup failed"})),
-        )
-            .into_response()
-    })?;
+    // operator_org_roles is under row-level security; member_role reads it in
+    // a transaction scoped to the caller's org.
+    let role: Option<String> = state
+        .storage
+        .orgs()
+        .member_role(ctx.org_id, operator_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "brand grant role lookup failed");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error": "service_unavailable", "detail": "role lookup failed"})),
+            )
+                .into_response()
+        })?;
 
     let Some(role) = role.and_then(|r| parse_role(&r)) else {
         return Err(forbidden_body());
