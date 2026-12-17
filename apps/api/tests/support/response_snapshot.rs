@@ -11,8 +11,8 @@
 //! values that are UUIDs, ULIDs or RFC 3339 timestamps are replaced with
 //! placeholders (fresh `sqlx::test` databases mint new ids), and streaming
 //! bodies (SSE) are recorded as `<stream>`. The committed fixture
-//! `tests/fixtures/response_snapshot.txt` was captured on anseo main 4f1ba67
-//! (before Epic 57) with exactly this code.
+//! `tests/fixtures/response_snapshot.txt` was captured on anseo main f2d3954
+//! (merge of main fe14730 before the seam) with exactly this code.
 
 #![allow(dead_code)]
 
@@ -46,6 +46,37 @@ fn is_timestamp(s: &str) -> bool {
     chrono::DateTime::parse_from_rfc3339(s).is_ok()
 }
 
+fn replace_id_query_params(s: &str) -> String {
+    if !s.contains('=') {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut rest = s;
+    loop {
+        match rest.find('=') {
+            None => {
+                out.push_str(rest);
+                break;
+            }
+            Some(eq_pos) => {
+                out.push_str(&rest[..eq_pos + 1]);
+                rest = &rest[eq_pos + 1..];
+                let val_end = rest
+                    .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                    .unwrap_or(rest.len());
+                let val = &rest[..val_end];
+                if is_ulid(val) || is_uuid(val) {
+                    out.push_str("<id>");
+                } else {
+                    out.push_str(val);
+                }
+                rest = &rest[val_end..];
+            }
+        }
+    }
+    out
+}
+
 fn normalise_str(s: &str) -> String {
     if is_uuid(s) {
         "<uuid>".into()
@@ -54,14 +85,14 @@ fn normalise_str(s: &str) -> String {
     } else if is_timestamp(s) {
         "<ts>".into()
     } else {
-        // Ids embedded in messages ("project 0193… not found").
+        // Ids embedded in messages ("project 0193… not found") or query params.
         s.split(' ')
             .map(|w| {
                 let t = w.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
                 if is_uuid(t) || is_ulid(t) {
                     w.replace(t, "<id>")
                 } else {
-                    w.to_string()
+                    replace_id_query_params(w)
                 }
             })
             .collect::<Vec<_>>()

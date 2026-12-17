@@ -167,7 +167,7 @@ project  POST /v1/setup/api-keys/:provider => 415 text/plain; charset=utf-8 Expe
 project  POST /v1/setup/api-keys/:provider/revoke => 400 application/json {"error":"unknown_provider","message":"unsupported provider `<id>`; expected one of openai, anthropic, gemini, perplexity, grok, mistral, openrouter"}
 project  POST /v1/setup/brand/suggest-competitors => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 project  POST /v1/setup/clickhouse/connect => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
-project  POST /v1/setup/clickhouse/install => 202 application/json {"install_id":"<ulid>","stream":"/v1/setup/clickhouse/install-stream?id=01MA1XA3CRW1R4D2WMEEN9HET3"}
+project  POST /v1/setup/clickhouse/install => 202 application/json {"install_id":"<ulid>","stream":"/v1/setup/clickhouse/install-stream?id=<id>"}
 project  POST /v1/setup/clickhouse/resume => 202 application/json {"job_id":"<uuid>","message":"ETL migration enqueued; the worker will resume from the last completed batch on its next poll","triggered":true}
 project  POST /v1/setup/webhook/test => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 project  POST /v1/site-events => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
