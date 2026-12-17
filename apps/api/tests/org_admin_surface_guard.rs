@@ -329,7 +329,16 @@ mod operator_key_keeps_access_per_family {
     async fn portal_grants(pool: sqlx::PgPool) {
         let f = fixture(pool).await;
         let org = f.org_other;
+        // A portal grant names a brand (project) of the org in the path, so
+        // seed one there first.
         let new_brand = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name, org_id) VALUES ($1, $2, $3)")
+            .bind(new_brand)
+            .bind("portal-grant-brand")
+            .bind(org)
+            .execute(&f.pool)
+            .await
+            .expect("seed brand in org");
         let (st, body) = send(
             &f.app,
             "POST",
