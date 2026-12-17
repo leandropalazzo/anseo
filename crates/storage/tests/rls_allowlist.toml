@@ -1,0 +1,26 @@
+# RLS catalog lint allow-list.
+#
+# Every public-schema table with an org_id or *_org_id column must have
+# ENABLE ROW LEVEL SECURITY, FORCE ROW LEVEL SECURITY and at least one
+# policy, unless it appears here with an explicit owned reason.
+#
+# Fields:
+#   table   — exact table name in the public schema
+#   reason  — why the exception is accepted (must be non-empty)
+#   pending — optional ticket/story reference if a corrective is planned
+#
+# A stale entry — one whose table does not exist or whose table already
+# has all three controls — fails the lint. Remove entries promptly once
+# the corrective migration lands.
+#
+# impersonation_grants, operator_org_roles, brand_grants and org_invites are
+# covered by migration 20261214210000_org_scoped_tables_rls.sql and must not
+# appear here (rls_catalog_lint::org_scoped_access_tables_have_full_row_security).
+
+[[entry]]
+table  = "org_provisioning_sagas"
+reason = "ENABLE ROW LEVEL SECURITY is added by a follow-up migration (FORCE and two policies are already defined by 20260619110000). Remove this entry in the same change."
+
+[[entry]]
+table  = "operator_notifications"
+reason = "ENABLE ROW LEVEL SECURITY is added by a follow-up migration (FORCE and two policies are already defined by 20260619120000). Remove this entry in the same change."
