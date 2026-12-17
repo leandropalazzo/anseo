@@ -1032,6 +1032,11 @@ impl ChainedStore {
     pub fn new(legs: Vec<Box<dyn SecretStore>>) -> Self {
         Self { legs }
     }
+
+    /// Backend names of the configured legs, in lookup order.
+    pub fn leg_names(&self) -> Vec<&'static str> {
+        self.legs.iter().map(|l| l.backend_name()).collect()
+    }
 }
 
 impl std::fmt::Debug for ChainedStore {

@@ -159,6 +159,9 @@ pub struct AppState {
     /// (billing-backed, reproduces today's behaviour). Composed deployments
     /// replace it via [`AppState::with_entitlements`].
     pub entitlements: Arc<dyn Entitlements>,
+    /// Optional secret-store override for setup API-key handlers. Defaults to
+    /// `None`, which uses [`anseo_core::default_chain`] on every call.
+    pub secret_store: Option<Arc<dyn anseo_core::SecretStore>>,
 }
 
 impl AppState {
@@ -192,6 +195,7 @@ impl AppState {
             policy: Arc::new(AllowAll),
             caller_resolver: Arc::new(NoCaller),
             entitlements: plan_entitlements,
+            secret_store: None,
         }
     }
 
@@ -258,6 +262,13 @@ impl AppState {
     /// Replace the entitlements gate (default [`PlanEntitlements`]).
     pub fn with_entitlements(mut self, entitlements: Arc<dyn Entitlements>) -> Self {
         self.entitlements = entitlements;
+        self
+    }
+
+    /// Override the secret store used by the setup API-key set/revoke handlers
+    /// (default `None`, which resolves [`anseo_core::default_chain`]).
+    pub fn with_secret_store(mut self, store: Arc<dyn anseo_core::SecretStore>) -> Self {
+        self.secret_store = Some(store);
         self
     }
 }

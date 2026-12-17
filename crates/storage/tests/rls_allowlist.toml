@@ -19,8 +19,8 @@
 
 [[entry]]
 table  = "org_provisioning_sagas"
-reason = "ENABLE ROW LEVEL SECURITY is added by a follow-up migration (FORCE and two policies are already defined by 20260619110000). Remove this entry in the same change."
+reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provisioning_sagas and operator_notifications (adds ENABLE ROW LEVEL SECURITY; FORCE and two policies are already defined by 20260619110000). Remove this entry in the same change."
 
 [[entry]]
 table  = "operator_notifications"
-reason = "ENABLE ROW LEVEL SECURITY is added by a follow-up migration (FORCE and two policies are already defined by 20260619120000). Remove this entry in the same change."
+reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provisioning_sagas and operator_notifications (adds ENABLE ROW LEVEL SECURITY; FORCE and two policies are already defined by 20260619120000). Remove this entry in the same change."

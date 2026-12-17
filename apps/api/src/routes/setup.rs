@@ -992,7 +992,7 @@ pub struct ApiKeyRevokeResult {
 }
 
 async fn post_api_key_revoke(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(provider): Path<String>,
 ) -> (StatusCode, Json<serde_json::Value>) {
     use anseo_core::{ProviderName, SecretStore as _};
@@ -1017,12 +1017,14 @@ async fn post_api_key_revoke(
     // IO), so run the store interaction on a blocking thread — mirroring
     // `probe_api_keys`.
     let wire_for_task = wire.clone();
+    let custom_store = state.secret_store.clone();
     let join = tokio::task::spawn_blocking(move || {
-        anseo_core::forbid_keyring();
-        let store = anseo_core::default_chain();
         // Hard delete across every leg of the chain. After this returns Ok,
         // `get` resolves NotFound.
-        store.remove(&wire_for_task)
+        match custom_store {
+            Some(store) => store.remove(&wire_for_task),
+            None => anseo_core::default_chain().remove(&wire_for_task),
+        }
     })
     .await;
 
@@ -1072,7 +1074,7 @@ pub struct ApiKeySetRequest {
 }
 
 async fn post_api_key_set(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     Path(provider): Path<String>,
     Json(body): Json<ApiKeySetRequest>,
 ) -> (StatusCode, Json<serde_json::Value>) {
@@ -1116,10 +1118,10 @@ async fn post_api_key_set(
     // Keyring/age-file backends can block (keychain prompt, file IO), so run
     // the store write on a blocking thread — mirroring `post_api_key_revoke`.
     let wire_for_task = wire.clone();
-    let join = tokio::task::spawn_blocking(move || {
-        anseo_core::forbid_keyring();
-        let store = anseo_core::default_chain();
-        store.set(&wire_for_task, Secret::new(key))
+    let custom_store = state.secret_store.clone();
+    let join = tokio::task::spawn_blocking(move || match custom_store {
+        Some(store) => store.set(&wire_for_task, Secret::new(key)),
+        None => anseo_core::default_chain().set(&wire_for_task, Secret::new(key)),
     })
     .await;
 
