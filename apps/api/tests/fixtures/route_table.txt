@@ -1,5 +1,5 @@
 # Committed (METHOD, path) table of the public anseo-api router.
-# Proven in both directions by tests/org_admin_surface.rs; regenerate
+# Proven in both directions by tests/org_admin_surface_guard.rs; regenerate
 # with ANSEO_UPDATE_ROUTE_TABLE=1 (see tests/support/route_table.rs).
 DELETE /v1/account/mfa
 DELETE /v1/account/sessions/:session_id
@@ -48,6 +48,7 @@ GET /v1/benchmark/density-check
 GET /v1/benchmark/leaderboard
 GET /v1/benchmark/profile/:domain
 GET /v1/brands
+GET /v1/brands/:brand_id/accuracy
 GET /v1/citations/summary
 GET /v1/citations/trend
 GET /v1/comparisons
@@ -62,6 +63,7 @@ GET /v1/marketplace/plugins
 GET /v1/mcp/calls
 GET /v1/mcp/stats
 GET /v1/mcp/tools
+GET /v1/operator/brands/:brand_id/accuracy
 GET /v1/operator/config/benchmark-gate
 GET /v1/operator/consent/events
 GET /v1/operator/consent/kek-status
@@ -113,7 +115,6 @@ GET /v1/setup/clickhouse/install-stream
 GET /v1/setup/clickhouse/status
 GET /v1/setup/status
 GET /v1/suite/prompts
-GET /v1/v1/brands/:brand_id/accuracy/evaluate
 GET /v1/verify/:token
 GET /v1/visibility/overall
 GET /v1/visibility/sentiment
@@ -134,6 +135,7 @@ POST /v1/audit
 POST /v1/auth/signup
 POST /v1/auth/verify-email
 POST /v1/benchmark/contributions
+POST /v1/brands/:brand_id/accuracy/evaluate
 POST /v1/crawlers/ingest
 POST /v1/disputes
 POST /v1/disputes/:id/adjudicate

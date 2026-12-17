@@ -283,6 +283,13 @@ async fn stripe_webhook_stays_public() {
         vec!["POST /v1/orgs/:org_id/billing/stripe-webhook".to_string()],
         "the public exception list is reviewed; extend it deliberately"
     );
+    let table = route_table::load_route_table();
+    for (m, p, _) in PUBLIC_EXCEPTIONS {
+        assert!(
+            table.contains(&(m.to_string(), p.to_string())),
+            "{m} {p}: public exception missing from the route table"
+        );
+    }
     let app = offline_router();
     for (m, p, _) in PUBLIC_EXCEPTIONS {
         let uri = route_table::concrete_path(p);
@@ -295,136 +302,187 @@ async fn stripe_webhook_stays_public() {
 }
 
 // ---------------------------------------------------------------------------
-// Live DB: the operator key keeps working on every family
+// Live DB: the operator key keeps working, one test per route family
 // ---------------------------------------------------------------------------
 
-/// One request per route family with the operator key: the admin console's
-/// operator paths keep working.
-#[sqlx::test(migrations = "../../crates/storage/migrations")]
-#[ignore]
-async fn operator_key_keeps_access_per_family(pool: sqlx::PgPool) {
-    let f = fixture(pool).await;
-    let org = f.org_other;
-    let op = Some(OPERATOR_KEY);
+/// One test per route family with the operator key. Families moved behind the
+/// operator credential answer with exactly the handler outcome they had before
+/// the change; families that were already operator-only are unchanged
+/// controls.
+mod operator_key_keeps_access_per_family {
+    use super::*;
 
-    // Impersonation grants: list.
-    let (st, body) = send(
-        &f.app,
-        "GET",
-        &format!("/v1/admin/orgs/{org}/impersonate"),
-        op,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "impersonate list: {body}");
-    assert!(body.contains("scheduled support"));
+    const OP: Option<&str> = Some(OPERATOR_KEY);
 
-    // DSAR: list.
-    let (st, body) = send(
-        &f.app,
-        "GET",
-        &format!("/v1/admin/orgs/{org}/dsar"),
-        op,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "dsar list: {body}");
-    assert!(body.contains("subject@example.com"));
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn impersonation(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/admin/orgs/{}/impersonate", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "impersonate list: {body}");
+        assert!(body.contains("scheduled support"));
+    }
 
-    // Offboarding: read (no record yet).
-    let (st, body) = send(
-        &f.app,
-        "GET",
-        &format!("/v1/admin/orgs/{org}/offboard"),
-        op,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "offboard read: {body}");
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn portal_grants(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let org = f.org_other;
+        let new_brand = Uuid::new_v4();
+        let (st, body) = send(
+            &f.app,
+            "POST",
+            &format!("/v1/orgs/{org}/brands/{new_brand}/portal-grants"),
+            OP,
+            Some(serde_json::json!({ "operator_id": f.operator })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "portal grant: {body}");
+        let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT project_id, org_id FROM brand_grants WHERE operator_id = $1 AND is_portal",
+        )
+        .bind(f.operator)
+        .fetch_all(&f.pool)
+        .await
+        .expect("grants");
+        assert_eq!(rows, vec![(new_brand, org)]);
+        let (st, body) = send(
+            &f.app,
+            "DELETE",
+            &format!(
+                "/v1/orgs/{org}/brands/{new_brand}/portal-grants/{}",
+                f.operator
+            ),
+            OP,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::NO_CONTENT, "portal revoke: {body}");
+        // The portal-scope self-check still needs an operator identity, which
+        // the operator credential does not carry: the handler answers 401
+        // with its own JSON body (the gate itself answers with an empty body).
+        let (st, body) = send(
+            &f.app,
+            "GET",
+            &format!("/v1/orgs/{org}/portal-scope"),
+            OP,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+        assert!(body.contains("operator identity required"), "{body}");
+    }
 
-    // SSO connectors: list.
-    let (st, body) = send(&f.app, "GET", &format!("/v1/orgs/{org}/sso"), op, None).await;
-    assert_eq!(st, StatusCode::OK, "sso list: {body}");
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn dsar(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/admin/orgs/{}/dsar", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "dsar list: {body}");
+        assert!(body.contains("subject@example.com"));
+    }
 
-    // Org notifications: list.
-    let (st, body) = send(
-        &f.app,
-        "GET",
-        &format!("/v1/orgs/{org}/notifications"),
-        op,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "notifications list: {body}");
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn offboarding(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/admin/orgs/{}/offboard", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "offboard read: {body}");
+        assert!(body.contains("no offboarding record"), "{body}");
+    }
 
-    // Bundle import: reaches the handler (an empty upload is rejected by it).
-    let (st, body) = send(
-        &f.app,
-        "POST",
-        &format!("/v1/orgs/{org}/import/bundle"),
-        op,
-        None,
-    )
-    .await;
-    assert!(
-        st != StatusCode::UNAUTHORIZED && st != StatusCode::FORBIDDEN,
-        "bundle import: {st} {body}"
-    );
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn sso_connectors(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/orgs/{}/sso", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "sso list: {body}");
+        assert_eq!(body, r#"{"connectors":[]}"#);
+    }
 
-    // Portal grants: create, then revoke.
-    let new_brand = Uuid::new_v4();
-    let (st, body) = send(
-        &f.app,
-        "POST",
-        &format!("/v1/orgs/{org}/brands/{new_brand}/portal-grants"),
-        op,
-        Some(serde_json::json!({ "operator_id": f.operator })),
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "portal grant: {body}");
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT project_id, org_id FROM brand_grants WHERE operator_id = $1 AND is_portal",
-    )
-    .bind(f.operator)
-    .fetch_all(&f.pool)
-    .await
-    .expect("grants");
-    assert_eq!(rows, vec![(new_brand, org)]);
-    let (st, body) = send(
-        &f.app,
-        "DELETE",
-        &format!(
-            "/v1/orgs/{org}/brands/{new_brand}/portal-grants/{}",
-            f.operator
-        ),
-        op,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::NO_CONTENT, "portal revoke: {body}");
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn notifications(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/orgs/{}/notifications", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "notifications list: {body}");
+        assert_eq!(body, r#"{"notifications":[],"unread_count":0}"#);
+    }
 
-    // Existing operator-surface org routes are unchanged.
-    let (st, body) = send(&f.app, "GET", &format!("/v1/orgs/{org}"), op, None).await;
-    assert_eq!(st, StatusCode::OK, "org read: {body}");
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn bundle_import(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/orgs/{}/import/bundle", f.org_other);
+        let (st, body) = send(&f.app, "POST", &uri, OP, None).await;
+        // An empty upload reaches the handler, which rejects it.
+        assert_eq!(
+            st,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "bundle import: {body}"
+        );
+    }
 
-    // Families that were already operator-only: unchanged controls.
-    let (st, body) = send(
-        &f.app,
-        "GET",
-        &format!("/v1/orgs/{org}/billing/usage"),
-        op,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK, "billing usage: {body}");
-    let (st, body) = send(&f.app, "GET", &format!("/v1/orgs/{org}/cost"), op, None).await;
-    assert_eq!(st, StatusCode::OK, "cost: {body}");
-    let (st, body) = send(&f.app, "GET", &format!("/v1/orgs/{org}/branding"), op, None).await;
-    assert_eq!(st, StatusCode::NOT_FOUND, "branding: {body}");
-    let (st, _) = send(&f.app, "GET", "/v1/orgs/{org_id}/audit-log", op, None).await;
-    assert!(
-        st != StatusCode::UNAUTHORIZED && st != StatusCode::FORBIDDEN,
-        "audit log: {st}"
-    );
-    let _: Uuid = f.org_home;
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn orgs(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let (st, body) = send(
+            &f.app,
+            "GET",
+            &format!("/v1/orgs/{}", f.org_other),
+            OP,
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "org read: {body}");
+        let (st, body) = send(&f.app, "GET", "/v1/orgs", OP, None).await;
+        assert_eq!(st, StatusCode::OK, "org list: {body}");
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn billing_unchanged(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/orgs/{}/billing/usage", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "billing usage: {body}");
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn cost_unchanged(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/orgs/{}/cost", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "cost: {body}");
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn branding_unchanged(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let uri = format!("/v1/orgs/{}/branding", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::NOT_FOUND, "branding: {body}");
+    }
+
+    /// The org audit routes are registered with a literal path segment that
+    /// never matches a real org id (tracked separately); this only proves the
+    /// operator credential still passes the gate.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    #[ignore]
+    async fn org_audit_unchanged(pool: sqlx::PgPool) {
+        let f = fixture(pool).await;
+        let (st, body) = send(&f.app, "GET", "/v1/orgs/{org_id}/audit-log", OP, None).await;
+        assert!(
+            st != StatusCode::UNAUTHORIZED && st != StatusCode::FORBIDDEN && !body.is_empty(),
+            "audit log: {st} {body}"
+        );
+    }
 }

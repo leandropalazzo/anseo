@@ -196,29 +196,26 @@ pub async fn fixture(pool: sqlx::PgPool) -> Fixture {
     }
 }
 
-/// Snapshot of every table the org-administration routes write.
+/// Snapshot of every table the org-administration routes write: the full,
+/// ordered contents of each one (not just row counts).
 pub async fn table_state(pool: &sqlx::PgPool) -> Vec<String> {
     let mut out = Vec::new();
-    let grants: Vec<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as(
-        "SELECT operator_id, project_id, org_id, is_portal FROM brand_grants \
-         ORDER BY operator_id, project_id",
-    )
-    .fetch_all(pool)
-    .await
-    .expect("brand_grants");
-    out.push(format!("brand_grants={grants:?}"));
     for table in [
+        "brand_grants",
         "impersonation_grants",
         "dsar_requests",
         "org_offboarding",
         "oidc_sso_connectors",
         "org_audit_events",
     ] {
-        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
-            .fetch_one(pool)
-            .await
-            .expect("count");
-        out.push(format!("{table}={n}"));
+        let rows: String = sqlx::query_scalar(&format!(
+            "SELECT count(*)::text || ':' || coalesce(string_agg(t::text, '|' ORDER BY t::text), '') \
+             FROM {table} t"
+        ))
+        .fetch_one(pool)
+        .await
+        .expect("table contents");
+        out.push(format!("{table}={rows}"));
     }
     out
 }

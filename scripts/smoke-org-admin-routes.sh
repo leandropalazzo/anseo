@@ -14,8 +14,9 @@
 #   * unsigned POST to the billing provider webhook       -> 400 or 503 (never 401/403/404)
 #
 # Keys are read from the environment and never printed. Exits non-zero on any
-# failed check. Read-only except for the unsigned webhook POST, which the
-# server rejects before doing any work.
+# failed check. Read-only: the two POSTs carry an empty JSON object, which the
+# portal-grant handler rejects before any write (422) and the billing webhook
+# rejects without a signature (400, or 503 when it is not configured).
 set -euo pipefail
 
 BASE="${1:?usage: $0 <base-url> [org-uuid]}"
@@ -56,16 +57,30 @@ ROUTES=(
   "GET /v1/admin/orgs/$ORG/offboard"
   "GET /v1/orgs/$ORG/sso"
   "GET /v1/orgs/$ORG/notifications"
-  "GET /v1/orgs/$ORG/portal-scope"
-  "DELETE /v1/orgs/$ORG/brands/$NIL/portal-grants/$NIL"
+  "POST /v1/orgs/$ORG/brands/$NIL/portal-grants"
 )
 
 for r in "${ROUTES[@]}"; do
   m="${r%% *}"; p="${r#* }"
   check "$m $p (no key)"       "$(status "$m" "$p")"                              "401"
   check "$m $p (project key)"  "$(status "$m" "$p" "$ANSEO_SMOKE_PROJECT_KEY")"   "403"
-  check "$m $p (operator key)" "$(status "$m" "$p" "$ANSEO_SMOKE_OPERATOR_KEY")"  "200|204|400|404|409|415|422|500"
+  check "$m $p (operator key)" "$(status "$m" "$p" "$ANSEO_SMOKE_OPERATOR_KEY")"  "200|204|400|404|409|415|422"
 done
+# Portal scope: past the gate, the handler itself needs an operator identity
+# that the operator credential does not carry, so it answers 401 with a JSON
+# body (the gate's own 401/403 have an empty body).
+PS="/v1/orgs/$ORG/portal-scope"
+check "GET $PS (no key)"      "$(status GET "$PS")"                             "401"
+check "GET $PS (project key)" "$(status GET "$PS" "$ANSEO_SMOKE_PROJECT_KEY")"  "403"
+ps_body="$(curl -s --max-time 20 -H "X-Anseo-API-Key: $ANSEO_SMOKE_OPERATOR_KEY" "$BASE$PS" || true)"
+if [[ "$ps_body" == *"operator identity required"* ]]; then
+  printf 'ok    %-70s %s
+' "GET $PS (operator key, handler answer)" "401+body"
+else
+  printf 'FAIL  %-70s %s
+' "GET $PS (operator key, handler answer)" "unexpected body"
+  fail=1
+fi
 # The operator-key 404 above is acceptable only as a handler answer for a
 # missing record; a routing 404 would also show 404 for the no-key probe,
 # which the 401 check rules out.
