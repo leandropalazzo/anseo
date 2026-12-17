@@ -63,18 +63,7 @@ async fn setup() -> (axum::Router, String, PgPool, ProjectId) {
         .expect("seed tenant key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage,
-        project_id,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
     (router(state), tenant.plaintext, pool, project_id)
 }
 

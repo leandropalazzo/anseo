@@ -44,18 +44,12 @@ pub fn is_public_exception(method: &str, path: &str) -> bool {
 
 pub fn state_for(pool: sqlx::PgPool, project_id: ProjectId) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    AppState {
-        storage: Arc::new(anseo_storage::Storage::from_pool(pool)),
+    AppState::new(
+        Arc::new(anseo_storage::Storage::from_pool(pool)),
         project_id,
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new(PROJECT_BRAND.to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    }
+        Arc::new(PROJECT_BRAND.to_string()),
+    )
 }
 
 /// State over a pool that never connects: every DB call fails fast.

@@ -60,8 +60,6 @@ tempfile = { workspace = true }
 
 [features]
 default = []
-# Premium / closed-source surface. Enables the entitlement-gated
-# hallucination (brand-accuracy) evaluator and its REST routes. The
-# default OSS build must NOT enable this — it pulls in the premium
-# boundary test in `tests/open_core_boundary.rs`.
-pro = []
+# No premium feature: composition is runtime (Story 57.1). A composing binary
+# builds on `anseo_api::boot::build_parts` and `anseo_api::router_with`; see
+# `tests/open_core_boundary.rs`.

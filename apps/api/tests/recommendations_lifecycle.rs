@@ -72,18 +72,7 @@ async fn seed_api_key(pool: &sqlx::PgPool, project_id: ProjectId) -> String {
 fn state_for(pool: &sqlx::PgPool, project_id: ProjectId) -> AppState {
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    AppState {
-        storage,
-        project_id,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    }
+    AppState::new(storage, project_id, events, Arc::new("default".to_string()))
 }
 
 /// Seed an active recommendation in `generated` state and return its UUID.
@@ -183,18 +172,8 @@ providers:
 
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage,
-        project_id,
-        events,
-        config: Some(Arc::new(cfg)),
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()))
+        .with_config(Some(Arc::new(cfg)));
     let app = router(state);
 
     let response = app

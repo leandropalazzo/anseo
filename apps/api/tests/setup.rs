@@ -27,18 +27,7 @@ fn build_router() -> (axum::Router, ProjectId) {
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     let project_id = ProjectId::new();
-    let state = AppState {
-        storage,
-        project_id,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
     (router(state), project_id)
 }
 
@@ -54,18 +43,12 @@ fn build_setup_only_router() -> axum::Router {
         .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
+    let state = AppState::new(
         storage,
-        project_id: ProjectId::new(),
+        ProjectId::new(),
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        Arc::new("default".to_string()),
+    );
     axum::Router::new()
         .nest("/v1", anseo_api::routes::setup::v1_router())
         .with_state(state)

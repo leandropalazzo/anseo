@@ -32,18 +32,12 @@ fn lazy_state() -> AppState {
             .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    AppState {
+    AppState::new(
         storage,
-        project_id: ProjectId::new(),
+        ProjectId::new(),
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    }
+        Arc::new("default".to_string()),
+    )
 }
 
 #[tokio::test]
@@ -158,18 +152,7 @@ async fn seed_and_route() -> (axum::Router, String, PgPool) {
         .expect("seed api key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage,
-        project_id,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
     (router(state), key.plaintext, pool)
 }
 

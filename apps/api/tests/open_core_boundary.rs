@@ -1,9 +1,10 @@
 //! Open-core boundary leak-guard for the OSS API binary.
 //!
-//! The default (OSS) build of `anseo-api` must NOT pull in any premium
-//! crate. The premium brand-accuracy / hallucination evaluator lives behind
-//! the `pro` cargo feature; with default features it must be entirely absent
-//! from the dependency graph.
+//! The OSS build of `anseo-api` must NOT pull in any premium crate. There is
+//! no premium cargo feature: a composing binary injects its evaluator at
+//! runtime through `AppState::with_hallucination` (Story 57.1), so the premium
+//! brand-accuracy evaluator must be entirely absent from this crate's
+//! dependency graph.
 //!
 //! This mirrors `crates/storage/tests/open_core_boundary.rs`: a cheap,
 //! committed guard that fails CI the moment the coupling is reintroduced.
@@ -23,7 +24,7 @@ fn api_manifest_keeps_hallucination_optional_and_feature_gated() {
             ),
             "anseo-hallucination must be an OPTIONAL dependency of the OSS API"
         );
-        // And only reachable through the `pro` feature.
+        // And only reachable through a feature (there is none today).
         assert!(
             manifest.contains("pro = [\"dep:anseo-hallucination\"]"),
             "the hallucination crate must be gated behind the `pro` feature"

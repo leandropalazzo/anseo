@@ -118,18 +118,7 @@ async fn boot() -> Option<Harness> {
         .expect("seed key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage: storage_arc,
-        project_id: id_a,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new(project_a.clone()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    let state = AppState::new(storage_arc, id_a, events, Arc::new(project_a.clone()));
 
     // Bind the real router to an OS-assigned port, then serve in the background.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

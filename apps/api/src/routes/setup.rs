@@ -1196,20 +1196,10 @@ mod tests {
     fn state_for(pool: sqlx::PgPool, project_id: ProjectId) -> AppState {
         let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
         let (events, _rx) = anseo_scheduler::worker::event_channel();
-        AppState {
-            storage,
-            project_id,
-            events,
-            config: None,
-            provider_registry: None,
-            configured_project: Arc::new("default".to_string()),
-            setup_install_state: Arc::new(tokio::sync::RwLock::new(
+        AppState::new(storage, project_id, events, Arc::new("default".to_string()))
+            .with_setup_install_state(Arc::new(tokio::sync::RwLock::new(
                 std::collections::HashMap::new(),
-            )),
-            serve_info: None,
-            loaded_plugins: Arc::new(Vec::new()),
-            rate_limit: crate::middleware::rate_limit::RateLimitStore::new(),
-        }
+            )))
     }
 
     /// A resolved project scope for handlers that now take `ProjectScope`

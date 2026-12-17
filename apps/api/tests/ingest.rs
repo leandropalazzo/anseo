@@ -106,18 +106,8 @@ async fn seeded() -> (axum::Router, ProjectId, String, String) {
         analytics: None,
         tier: 0,
     };
-    let state = AppState {
-        storage,
-        project_id,
-        events,
-        config: Some(Arc::new(config)),
-        provider_registry: None,
-        configured_project: Arc::new(project_name.clone()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    let state = AppState::new(storage, project_id, events, Arc::new(project_name.clone()))
+        .with_config(Some(Arc::new(config)));
     (router(state), project_id, project_name, key.plaintext)
 }
 

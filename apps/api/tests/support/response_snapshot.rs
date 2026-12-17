@@ -131,11 +131,7 @@ async fn one(app: &Router, method: &str, path: &str, headers: &[(&str, String)])
 }
 
 /// Run both passes over every listed route; one line per (pass, route).
-pub async fn snapshot(
-    project_app: &Router,
-    operator_app: &Router,
-    project_header: &str,
-) -> String {
+pub async fn snapshot(project_app: &Router, operator_app: &Router, project_header: &str) -> String {
     let mut out = String::new();
     for (m, p) in super::route_table::load_route_table() {
         let line = one(

@@ -4,6 +4,7 @@
 
 pub mod boot;
 pub mod color_validator;
+pub mod extension;
 pub mod extractors;
 pub mod middleware;
 pub mod routes;
@@ -13,6 +14,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anseo_core::hallucination::{HallucinationEvaluator, NoopEvaluator};
 use anseo_core::{Config, ProjectId};
 use anseo_providers::ProviderRegistry;
 use anseo_scheduler::events::LifecycleEvent;
@@ -23,6 +25,8 @@ use tokio::sync::{broadcast, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 use ulid::Ulid;
 
+use crate::extension::merge_family;
+pub use crate::extension::{ApiExtension, LegacyProSurface, LEGACY_PRO_ROUTE_FAMILIES};
 use crate::routes::serve_status::ServeInfo;
 use crate::routes::setup::InstallState;
 
@@ -83,9 +87,110 @@ pub struct AppState {
     /// (restarts reset all buckets) — acceptable for the current single-node
     /// deployment. Multi-node would need a shared store (e.g. Redis).
     pub rate_limit: RateLimitStore,
+    /// Story 57.1 — brand-accuracy evaluator. Defaults to [`NoopEvaluator`]
+    /// (every evaluation reports that a paid plan is required); a composing
+    /// binary replaces it with [`AppState::with_hallucination`] before it
+    /// builds the router.
+    pub hallucination: Arc<dyn HallucinationEvaluator>,
 }
 
+impl AppState {
+    /// Build the state from the fields every deployment supplies. Every other
+    /// field starts at its default and is set with the matching `with_*`
+    /// method: no config, no provider registry, an empty setup-install map,
+    /// no serve metadata, no loaded plugins, a fresh rate limiter and the
+    /// [`NoopEvaluator`].
+    ///
+    /// This is the only place an `AppState` is assembled field by field, so a
+    /// new field touches one constructor instead of every test fixture.
+    pub fn new(
+        storage: Arc<Storage>,
+        project_id: ProjectId,
+        events: broadcast::Sender<LifecycleEvent>,
+        configured_project: Arc<String>,
+    ) -> Self {
+        Self {
+            storage,
+            project_id,
+            events,
+            config: None,
+            provider_registry: None,
+            configured_project,
+            setup_install_state: Arc::new(RwLock::new(HashMap::new())),
+            serve_info: None,
+            loaded_plugins: Arc::new(Vec::new()),
+            rate_limit: RateLimitStore::new(),
+            hallucination: Arc::new(NoopEvaluator),
+        }
+    }
+
+    /// Set the project `Config` loaded from `anseo.yaml`.
+    pub fn with_config(mut self, config: Option<Arc<Config>>) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Set the live provider registry.
+    pub fn with_provider_registry(mut self, registry: Option<Arc<ProviderRegistry>>) -> Self {
+        self.provider_registry = registry;
+        self
+    }
+
+    /// Share an existing setup-install progress map.
+    pub fn with_setup_install_state(
+        mut self,
+        setup_install_state: Arc<RwLock<HashMap<Ulid, InstallState>>>,
+    ) -> Self {
+        self.setup_install_state = setup_install_state;
+        self
+    }
+
+    /// Set the supervisor metadata injected by `anseo serve`.
+    pub fn with_serve_info(mut self, serve_info: Option<Arc<ServeInfo>>) -> Self {
+        self.serve_info = serve_info;
+        self
+    }
+
+    /// Set the plugin load report computed at boot.
+    pub fn with_loaded_plugins(
+        mut self,
+        loaded_plugins: Arc<Vec<anseo_plugin_host::loader::LoadedPlugin>>,
+    ) -> Self {
+        self.loaded_plugins = loaded_plugins;
+        self
+    }
+
+    /// Share an existing per-org rate limiter.
+    pub fn with_rate_limit(mut self, rate_limit: RateLimitStore) -> Self {
+        self.rate_limit = rate_limit;
+        self
+    }
+
+    /// Replace the brand-accuracy evaluator (default [`NoopEvaluator`]).
+    pub fn with_hallucination(mut self, evaluator: Arc<dyn HallucinationEvaluator>) -> Self {
+        self.hallucination = evaluator;
+        self
+    }
+}
+
+/// Build the public API router: every public route family, no extensions.
+///
+/// Equivalent to `router_with(state, &[], LegacyProSurface::Include)`.
 pub fn router(state: AppState) -> Router {
+    router_with(state, &[], LegacyProSurface::Include)
+}
+
+/// Build the API router with route extensions (Story 57.1).
+///
+/// Each extension's routes are merged into the surface they belong to before
+/// that surface's layers are applied, so they inherit its authentication and
+/// middleware (see [`ApiExtension`]). `legacy` controls whether the route
+/// families in [`LEGACY_PRO_ROUTE_FAMILIES`] are registered.
+pub fn router_with(
+    state: AppState,
+    extensions: &[Arc<dyn ApiExtension>],
+    legacy: LegacyProSurface,
+) -> Router {
     // Two coexisting surfaces, both gated by `require_api_key` when active
     // keys exist (operators can still run un-keyed against `127.0.0.1` for
     // dev; the boot-time bind refusal at `apps/api/src/main` covers the
@@ -147,9 +252,10 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::serve_status::v1_router())
         .merge(routes::account::v1_router())
         .merge(routes::events::router_under_v1_relative());
+    let v1_routes = extensions
+        .iter()
+        .fold(v1_routes, |routes, ext| routes.merge(ext.tenant_routes()));
 
-    // Premium surface — only compiled into the `pro` build. The default OSS
-    // build never references the entitlement-gated hallucination evaluator.
     let v1_surface = v1_routes
         // Story 27.4 — Per-org token-bucket rate limiter. Applied FIRST (outermost)
         // so requests from a flooded org are rejected before any downstream work.
@@ -229,11 +335,36 @@ pub fn router(state: AppState) -> Router {
         .merge(routes::disputes::v1_router())
         // Admin BFF surfaces — reached with ANSEO_OPERATOR_API_KEY,
         // no X-Anseo-Project header needed (global operator state).
-        .merge(routes::orgs::v1_router())
-        .merge(routes::org_audit::v1_router())
-        .merge(routes::org_branding::v1_router())
-        .merge(routes::billing::v1_router())
-        .merge(routes::cost::v1_router())
+        .merge(routes::cost::v1_router());
+    let v1_operator_admin_surface = merge_family(
+        v1_operator_admin_surface,
+        legacy,
+        "orgs",
+        routes::orgs::v1_router,
+    );
+    let v1_operator_admin_surface = merge_family(
+        v1_operator_admin_surface,
+        legacy,
+        "org_audit",
+        routes::org_audit::v1_router,
+    );
+    let v1_operator_admin_surface = merge_family(
+        v1_operator_admin_surface,
+        legacy,
+        "org_branding",
+        routes::org_branding::v1_router,
+    );
+    let v1_operator_admin_surface = merge_family(
+        v1_operator_admin_surface,
+        legacy,
+        "billing",
+        routes::billing::v1_router,
+    );
+    let v1_operator_admin_surface = extensions
+        .iter()
+        .fold(v1_operator_admin_surface, |routes, ext| {
+            routes.merge(ext.operator_admin_routes())
+        })
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     // Organization administration: per-org impersonation grants, portal
@@ -246,11 +377,24 @@ pub fn router(state: AppState) -> Router {
     // are not project-scoped, so the `X-Anseo-Project` guard does not apply.
     // `tests/org_admin_surface_guard.rs` pins every `/v1/orgs/**` and
     // `/v1/admin/**` route to this gate.
-    let v1_org_admin_surface = routes::impersonation::v1_router()
-        .merge(routes::portal_grants::v1_router())
-        .merge(routes::dsar::v1_router())
-        // Story 21.2 — per-org OIDC SSO connector config store.
-        .merge(routes::sso::v1_router())
+    let v1_org_admin_surface = Router::new();
+    let v1_org_admin_surface = merge_family(
+        v1_org_admin_surface,
+        legacy,
+        "impersonation",
+        routes::impersonation::v1_router,
+    );
+    let v1_org_admin_surface = merge_family(
+        v1_org_admin_surface,
+        legacy,
+        "portal_grants",
+        routes::portal_grants::v1_router,
+    );
+    let v1_org_admin_surface = v1_org_admin_surface.merge(routes::dsar::v1_router());
+    // Story 21.2 — per-org OIDC SSO connector config store.
+    let v1_org_admin_surface =
+        merge_family(v1_org_admin_surface, legacy, "sso", routes::sso::v1_router);
+    let v1_org_admin_surface = v1_org_admin_surface
         .merge(routes::notifications::v1_router())
         .merge(routes::bundle_import::v1_router())
         .route_layer(axum::middleware::from_fn_with_state(
@@ -278,15 +422,29 @@ pub fn router(state: AppState) -> Router {
     let v1_public_surface = routes::badge::v1_router()
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
-        .merge(routes::site_events::v1_router())
-        .merge(routes::billing::public_router())
-        // Story 27.1 — public signup + email-verify (no API key required).
-        .merge(routes::signup::public_router())
-        // Story 21.2 — public OAuth stub (redirect + callback, no API key).
-        .merge(routes::sso::public_router())
-        // Leaderboard is public aggregate data — no API key required.
-        // Client-side fetches from the web app hit this unauthenticated.
-        .merge(routes::leaderboard::v1_router());
+        .merge(routes::site_events::v1_router());
+    let v1_public_surface = merge_family(
+        v1_public_surface,
+        legacy,
+        "billing",
+        routes::billing::public_router,
+    );
+    // Story 27.1 — public signup + email-verify (no API key required).
+    let v1_public_surface = merge_family(
+        v1_public_surface,
+        legacy,
+        "signup",
+        routes::signup::public_router,
+    );
+    // Story 21.2 — public OAuth stub (redirect + callback, no API key).
+    let v1_public_surface =
+        merge_family(v1_public_surface, legacy, "sso", routes::sso::public_router);
+    // Leaderboard is public aggregate data — no API key required.
+    // Client-side fetches from the web app hit this unauthenticated.
+    let v1_public_surface = v1_public_surface.merge(routes::leaderboard::v1_router());
+    let v1_public_surface = extensions.iter().fold(v1_public_surface, |routes, ext| {
+        routes.merge(ext.public_routes())
+    });
 
     let mut base = Router::new()
         .merge(phase_1_at_root_gated)
