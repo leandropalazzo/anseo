@@ -1,0 +1,364 @@
+project  DELETE /v1/account/mfa => 401 application/json {"error":"operator identity required"}
+project  DELETE /v1/account/sessions/:session_id => 401 application/json {"error":"operator identity required"}
+project  DELETE /v1/admin/orgs/:org_id/impersonate/:grant_id => 403 - 
+project  DELETE /v1/alert-rules/:name => 404 application/json {"error":"not_found","message":"no alert rule with that name"}
+project  DELETE /v1/orgs/:org_id/branding/domain => 403 - 
+project  DELETE /v1/orgs/:org_id/brands/:brand_id/portal-grants/:operator_id => 403 - 
+project  DELETE /v1/orgs/:org_id/sso/:connector_id => 403 - 
+project  DELETE /v1/plugins/:id => 404 application/json {"error":"not_installed","message":"no active install found for `<id>`"}
+project  DELETE /v1/prompts/:id => 400 application/json {"error":"invalid_id","message":"`<id>` is not a valid prompt id"}
+project  DELETE /v1/schedules/:id => 404 application/json {"error":"schedule_not_found","message":"no schedule with that id is declared in this project"}
+project  GET /api/citations/summary => 200 application/json {"citation_score":{"distinct_domains":0,"diversity_component":0.0,"growth_rate":null,"quality_component":0.0,"quality_share":0.0,"score":0.0,"total_citations":0,"volume_component":0.0},"domains":[],"growth_rate":null,"provider_breakdown":[],"top_domains":[],"window_days":30}
+project  GET /api/citations/trend => 200 application/json {"trend":{}}
+project  GET /api/runs => 200 application/json {"runs":[]}
+project  GET /api/runs/:id => 400 - 
+project  GET /api/runs/:id/citations => 400 - 
+project  GET /api/runs/:id/mentions => 400 - 
+project  GET /api/runs/:id/provenance => 400 - 
+project  GET /api/runs/:id/responses => 400 - 
+project  GET /api/visibility/overall => 200 application/json {"brand":"snapshot-brand-57-2","matrix":[],"trend":[],"window_days":30}
+project  GET /api/visibility/sentiment => 200 application/json {"points":[],"window_days":30}
+project  GET /api/visibility/trend => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `prompt`
+project  GET /healthz => 200 text/plain; charset=utf-8 ok
+project  GET /preferences/:token => 404 text/html; charset=utf-8 <38 bytes text/html; charset=utf-8>
+project  GET /u/:token => 200 text/html; charset=utf-8 <30 bytes text/html; charset=utf-8>
+project  GET /v1/account/mfa => 401 application/json {"error":"operator identity required"}
+project  GET /v1/account/sessions => 401 application/json {"error":"operator identity required"}
+project  GET /v1/admin/orgs/:org_id/dsar => 403 - 
+project  GET /v1/admin/orgs/:org_id/dsar/:request_id/export => 403 - 
+project  GET /v1/admin/orgs/:org_id/impersonate => 403 - 
+project  GET /v1/admin/orgs/:org_id/offboard => 403 - 
+project  GET /v1/alert-rules => 200 application/json {"items":[]}
+project  GET /v1/analytics/citation-graph => 200 application/json {"edges":[],"nodes":[]}
+project  GET /v1/analytics/funnels => 200 application/json {"badge_embeds_per_day":[],"contribute":[{"count":0,"drop_off_pct":null,"label":"contribute_start"},{"count":0,"drop_off_pct":null,"label":"contribute_step"},{"count":0,"drop_off_pct":null,"label":"contribute_complete"}],"period_days":7,"verify":[]}
+project  GET /v1/analytics/heatmap => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `brand`
+project  GET /v1/analytics/site-overview => 200 application/json {"period_days":7,"sessions_per_day":[],"top_pages":[],"top_referrers":[]}
+project  GET /v1/analytics/volatility => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `prompt`
+project  GET /v1/anomalies => 200 application/json {"items":[],"trace_id":"<ulid>"}
+project  GET /v1/audit/runs => 200 application/json {"items":[]}
+project  GET /v1/auth/sso/callback => 200 application/json {"operator_id":null,"token":"stub-bearer-token"}
+project  GET /v1/auth/sso/redirect => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `org_id`
+project  GET /v1/badge/:domain/:variant => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+project  GET /v1/badge/:domain/:variant/embed => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+project  GET /v1/benchmark/brands/leaderboard => 403 application/json {"error":"feature_disabled","message":"The named brand leaderboard is not currently enabled. Set ANSEO_NAMED_BRAND_LEADERBOARD=true to activate."}
+project  GET /v1/benchmark/density-check => 200 application/json {"density_thresholds_met":false,"evaluated_at":"<ts>","g_name_enabled":false,"methodology_version":"anseo-v1.0","named_mode_active":false,"thresholds":[{"actual":0,"passed":false,"required":20,"threshold_name":"distinct_contributors"},{"actual":0,"passed":false,"required":20,"threshold_name":"categories_above_k5_floor"},{"actual":0,"passed":false,"required":10,"threshold_name":"ranked_domains_per_category"},{"actual":0,"passed":false,"required":100,"threshold_name":"prompt_runs_per_segment"}]}
+project  GET /v1/benchmark/leaderboard => 200 application/json {"items":[],"statement":"Rankings are based on measured data. Entities cannot influence their own rank."}
+project  GET /v1/benchmark/profile/:domain => 200 application/json {"claim_status":"unclaimed","contributor_count":0,"current_rank":null,"display_name":"<uuid>","domain":"<uuid>","methodology_url":"/methodology","owner_managed_blurb":"","role":null,"statement":"Rankings are based on measured data. Entities cannot influence their own rank.","total_citations":0,"verification_method":null,"verified_at":null}
+project  GET /v1/brands => 200 application/json {"items":[{"avg_rank_7d":null,"is_primary":true,"mention_count_7d":0,"name":"snapshot-brand-57-2","providers_with_data":[]}]}
+project  GET /v1/brands/:brand_id/accuracy => 403 application/json {"error":"forbidden","message":"the API key is not scoped to this brand"}
+project  GET /v1/citations/summary => 200 application/json {"citation_score":{"distinct_domains":0,"diversity_component":0.0,"growth_rate":null,"quality_component":0.0,"quality_share":0.0,"score":0.0,"total_citations":0,"volume_component":0.0},"domains":[],"growth_rate":null,"provider_breakdown":[],"top_domains":[],"window_days":30}
+project  GET /v1/citations/trend => 200 application/json {"trend":{}}
+project  GET /v1/comparisons => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `brands`
+project  GET /v1/crawlers/metrics => 200 application/json {"bots":[],"error_paths":[],"include_unverified":false,"top_paths":[],"trend":[],"window_end":"<ts>","window_start":"<ts>"}
+project  GET /v1/crawlers/ratio => 200 application/json {"bots":[],"state":"crawls_only","window_end":"<ts>","window_start":"<ts>"}
+project  GET /v1/disputes => 403 - 
+project  GET /v1/disputes/:id => 404 application/json {"error":"dispute_not_found","id":"<uuid>"}
+project  GET /v1/disputes/:id/events => 200 application/json []
+project  GET /v1/entities/:domain => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
+project  GET /v1/healthz => 200 text/plain; charset=utf-8 ok
+project  GET /v1/marketplace/plugins => 200 application/json {"plugins":[]}
+project  GET /v1/mcp/calls => 200 application/json {"calls":[]}
+project  GET /v1/mcp/stats => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `tool`
+project  GET /v1/mcp/tools => 200 application/json {"tools":[{"category":"runs","doc":"Execute a prompt across selected providers.","id":"run_prompt","sig":"(prompt: string, providers?: string[])"},{"category":"visibility","doc":"Return visibility trend points for a prompt.","id":"get_visibility","sig":"(prompt: string, days: number = 7)"},{"category":"visibility","doc":"Side-by-side ranking comparison.","id":"compare_brands","sig":"(brands: string[], prompt: string)"},{"category":"analytics","doc":"Aggregated citations with frequency + source type.","id":"get_citations","sig":"(prompt?: string, since?: string)"},{"category":"analytics","doc":"Volatility + delta leaderboard across all prompts.","id":"list_trends","sig":"(days: number = 30)"},{"category":"search","doc":"Public benchmark dataset search.","id":"search_benchmarks","sig":"(query: string)"},{"category":"analytics","doc":"List active recommendations for the current project.","id":"recommend.list","sig":"()"},{"category":"analytics","doc":"Show one recommendation by id.","id":"recommend.show","sig":"(id: string)"},{"category":"analytics","doc":"Acknowledge a recommendation.","id":"recommend.ack","sig":"(id: string)"},{"category":"analytics","doc":"Dismiss a recommendation.","id":"recommend.dismiss","sig":"(id: string)"},{"category":"analytics","doc":"Mark a recommendation as acted with optional note/evidence.","id":"recommend.mark_acted","sig":"(id: string, note?: string, evidence_url?: string)"},{"category":"analytics","doc":"Crawl a URL/sitemap and score citation-readiness (Identity, Extractability, Corroboration).","id":"audit","sig":"(target: string, max_pages?: number, fail_on?: string[])"},{"category":"runs","doc":"Record an externally-executed prompt run so it flows through extraction, redaction, and benchmark contribution.","id":"ingest_run","sig":"(provider: string, prompt_slug: string, response_text?: string, raw_response?: object)"},{"category":"search","doc":"List currently-installed Anseo plugins.","id":"list_plugins","sig":"()"},{"category":"search","doc":"Install a plugin from the live registry by id.","id":"install_plugin","sig":"(id: string, acknowledge_unsigned?: boolean)"},{"category":"search","doc":"List the canonical GEO benchmark prompt slugs used for comparable benchmark cohorts.","id":"list_suite_prompts","sig":"()"}]}
+project  GET /v1/operator/brands/:brand_id/accuracy => 403 - 
+project  GET /v1/operator/config/benchmark-gate => 403 - 
+project  GET /v1/operator/consent/events => 403 - 
+project  GET /v1/operator/consent/kek-status => 403 - 
+project  GET /v1/operator/consent/records => 403 - 
+project  GET /v1/operator/contributions/density => 403 - 
+project  GET /v1/operator/entities => 403 - 
+project  GET /v1/operator/entities/:domain => 403 - 
+project  GET /v1/operator/verification/throughput => 403 - 
+project  GET /v1/orgs => 403 - 
+project  GET /v1/orgs/:org_id => 403 - 
+project  GET /v1/orgs/:org_id/billing => 403 - 
+project  GET /v1/orgs/:org_id/billing/dunning => 403 - 
+project  GET /v1/orgs/:org_id/billing/usage => 403 - 
+project  GET /v1/orgs/:org_id/branding => 403 - 
+project  GET /v1/orgs/:org_id/branding/domain/status => 403 - 
+project  GET /v1/orgs/:org_id/brands => 403 - 
+project  GET /v1/orgs/:org_id/cost => 403 - 
+project  GET /v1/orgs/:org_id/notifications => 403 - 
+project  GET /v1/orgs/:org_id/portal-scope => 403 - 
+project  GET /v1/orgs/:org_id/sso => 403 - 
+project  GET /v1/orgs/{org_id}/audit-log => 403 - 
+project  GET /v1/orgs/{org_id}/audit-log/export => 403 - 
+project  GET /v1/orgs/{org_id}/audit-log/retention => 403 - 
+project  GET /v1/plugins => 200 application/json []
+project  GET /v1/projects => 200 application/json {"projects":[{"created_at":"<ts>","name":"snapshot-brand-57-2","project_id":"<ulid>"}]}
+project  GET /v1/projects/:id => 404 application/json {"error":"project_not_found","message":"`<id>` is not a valid project id"}
+project  GET /v1/projects/:project_id/events => 403 - 
+project  GET /v1/prompts => 200 application/json []
+project  GET /v1/prompts/kpi-trend => 200 application/json {"points":[]}
+project  GET /v1/prompts/run-summary => 200 application/json {"items":[],"since":"<ts>"}
+project  GET /v1/prompts/similarity-index => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `text`
+project  GET /v1/prompts/tag-summary => 200 application/json {"items":[],"since":"<ts>"}
+project  GET /v1/providers/openrouter/models => 200 application/json {"models":[{"id":"anthropic/claude-fable-5","name":"Anthropic: Claude Fable 5"},{"id":"anthropic/claude-fable-5.1","name":"Anthropic: Claude Fable 5.1"},{"id":"anthropic/claude-fable-5.1:batch","name":"Anthropic: Claude Fable 5.1 (batch)"},{"id":"anthropic/claude-fable-5.2","name":"Anthropic: Claude Fable 5.2"},{"id":"anthropic/claude-fable-5.2:batch","name":"Anthropic: Claude Fable 5.2 (batch)"},{"id":"anthropic/claude-fable-5:batch","name":"Anthropic: Claude Fable 5 (batch)"},{"id":"anthropic/claude-haiku-4.5","name":"Anthropic: Claude Haiku 4.5"},{"id":"anthropic/claude-haiku-4.5:batch","name":"Anthropic: Claude Haiku 4.5 (batch)"},{"id":"anthropic/claude-haiku-5.5","name":"Anthropic: Claude Haiku 5.5"},{"id":"anthropic/claude-haiku-5.5:batch","name":"Anthropic: Claude Haiku 5.5 (batch)"},{"id":"anthropic/claude-mythos-5","name":"Anthropic: Claude Mythos 5"},{"id":"anthropic/claude-mythos-5.1","name":"Anthropic: Claude Mythos 5.1"},{"id":"anthropic/claude-mythos-5.2","name":"Anthropic: Claude Mythos 5.2"},{"id":"anthropic/claude-opus-4.1","name":"Anthropic: Claude Opus 4.1"},{"id":"anthropic/claude-opus-4.1:batch","name":"Anthropic: Claude Opus 4.1 (batch)"},{"id":"anthropic/claude-opus-4.5","name":"Anthropic: Claude Opus 4.5"},{"id":"anthropic/claude-opus-4.5:batch","name":"Anthropic: Claude Opus 4.5 (batch)"},{"id":"anthropic/claude-opus-4.6","name":"Anthropic: Claude Opus 4.6"},{"id":"anthropic/claude-opus-4.6:batch","name":"Anthropic: Claude Opus 4.6 (batch)"},{"id":"anthropic/claude-opus-4.7","name":"Anthropic: Claude Opus 4.7"},{"id":"anthropic/claude-opus-4.7:batch","name":"Anthropic: Claude Opus 4.7 (batch)"},{"id":"anthropic/claude-opus-4.8","name":"Anthropic: Claude Opus 4.8"},{"id":"anthropic/claude-opus-4.8:batch","name":"Anthropic: Claude Opus 4.8 (batch)"},{"id":"anthropic/claude-opus-5","name":"Anthropic: Claude Opus 5"},{"id":"anthropic/claude-opus-5.5","name":"Anthropic: Claude Opus 5.5"},{"id":"anthropic/claude-opus-5.5:batch","name":"Anthropic: Claude Opus 5.5 (batch)"},{"id":"anthropic/claude-opus-5:batch","name":"Anthropic: Claude Opus 5 (batch)"},{"id":"anthropic/claude-sonnet-4.5","name":"Anthropic: Claude Sonnet 4.5"},{"id":"anthropic/claude-sonnet-4.6","name":"Anthropic: Claude Sonnet 4.6"},{"id":"anthropic/claude-sonnet-4.6:batch","name":"Anthropic: Claude Sonnet 4.6 (batch)"},{"id":"anthropic/claude-sonnet-5","name":"Anthropic: Claude Sonnet 5"},{"id":"anthropic/claude-sonnet-5.5","name":"Anthropic: Claude Sonnet 5.5"},{"id":"anthropic/claude-sonnet-5.5:batch","name":"Anthropic: Claude Sonnet 5.5 (batch)"},{"id":"anthropic/claude-sonnet-5:batch","name":"Anthropic: Claude Sonnet 5 (batch)"},{"id":"google/gemini-2.5-flash-image","name":"Google: Nano Banana (Gemini 2.5 Flash Image)"},{"id":"google/gemini-2.5-flash-lite","name":"Google: Gemini 2.5 Flash Lite"},{"id":"google/gemini-2.5-pro-preview","name":"Google: Gemini 2.5 Pro Preview 06-05"},{"id":"google/gemini-3-flash-preview","name":"Google: Gemini 3 Flash Preview"},{"id":"google/gemini-3-flash-preview:batch","name":"Google: Gemini 3 Flash Preview (batch)"},{"id":"google/gemini-3-pro-image","name":"Google: Nano Banana Pro (Gemini 3 Pro Image)"},{"id":"google/gemini-3-pro-image-preview","name":"Google: Nano Banana Pro (Gemini 3 Pro Image Preview)"},{"id":"google/gemini-3.1-flash-image","name":"Google: Nano Banana 2 (Gemini 3.1 Flash Image)"},{"id":"google/gemini-3.1-flash-image-preview","name":"Google: Nano Banana 2 (Gemini 3.1 Flash Image Preview)"},{"id":"google/gemini-3.1-flash-lite","name":"Google: Gemini 3.1 Flash Lite"},{"id":"google/gemini-3.1-flash-lite-image","name":"Google: Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)"},{"id":"google/gemini-3.1-flash-lite-image:batch","name":"Google: Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image) (batch)"},{"id":"google/gemini-3.1-flash-lite-preview","name":"Google: Gemini 3.1 Flash Lite Preview"},{"id":"google/gemini-3.1-flash-lite:batch","name":"Google: Gemini 3.1 Flash Lite (batch)"},{"id":"google/gemini-3.1-pro-preview","name":"Google: Gemini 3.1 Pro Preview"},{"id":"google/gemini-3.1-pro-preview-customtools","name":"Google: Gemini 3.1 Pro Preview Custom Tools"},{"id":"google/gemini-3.1-pro-preview:batch","name":"Google: Gemini 3.1 Pro Preview (batch)"},{"id":"google/gemini-3.5-flash","name":"Google: Gemini 3.5 Flash"},{"id":"google/gemini-3.5-flash-lite","name":"Google: Gemini 3.5 Flash Lite"},{"id":"google/gemini-3.5-flash-lite:batch","name":"Google: Gemini 3.5 Flash Lite (batch)"},{"id":"google/gemini-3.5-flash:batch","name":"Google: Gemini 3.5 Flash (batch)"},{"id":"google/gemini-3.6-flash","name":"Google: Gemini 3.6 Flash"},{"id":"google/gemini-3.6-flash:batch","name":"Google: Gemini 3.6 Flash (batch)"},{"id":"google/gemini-3.7-flash","name":"Google: Gemini 3.7 Flash"},{"id":"google/gemini-3.7-flash:batch","name":"Google: Gemini 3.7 Flash (batch)"},{"id":"google/gemini-3.8-flash","name":"Google: Gemini 3.8 Flash"},{"id":"google/gemini-3.8-flash:batch","name":"Google: Gemini 3.8 Flash (batch)"},{"id":"google/gemini-4-argon","name":"Google: Gemini 4 Argon"},{"id":"google/gemini-4-argon:batch","name":"Google: Gemini 4 Argon (batch)"},{"id":"google/gemini-4-carbon","name":"Google: Gemini 4 Carbon"},{"id":"google/gemini-4-carbon:batch","name":"Google: Gemini 4 Carbon (batch)"},{"id":"google/gemini-4-hydrogen","name":"Google: Gemini 4 Hydrogen"},{"id":"google/gemini-4-hydrogen:batch","name":"Google: Gemini 4 Hydrogen (batch)"},{"id":"google/gemini-4-neon","name":"Google: Gemini 4 Neon"},{"id":"google/gemini-4-neon:batch","name":"Google: Gemini 4 Neon (batch)"},{"id":"google/gemini-nano-banana-2.1","name":"Google: Nano Banana 2.1"},{"id":"google/gemini-nano-banana-2.1:batch","name":"Google: Nano Banana 2.1 (batch)"},{"id":"google/gemini-nano-banana-3","name":"Google: Nano Banana 3"},{"id":"google/gemini-omni-1.1-flash","name":"Google: Gemini Omni 1.1 Flash"},{"id":"google/gemini-omni-1.2-flash","name":"Google: Gemini Omni 1.2 Flash"},{"id":"google/gemma-2-27b-it","name":"Google: Gemma 2 27B"},{"id":"google/gemma-3-12b-it","name":"Google: Gemma 3 12B"},{"id":"google/gemma-3-27b-it","name":"Google: Gemma 3 27B"},{"id":"google/gemma-3-4b-it","name":"Google: Gemma 3 4B"},{"id":"google/gemma-4-26b-a4b-it","name":"Google: Gemma 4 26B A4B "},{"id":"google/gemma-4-26b-a4b-it:free","name":"Google: Gemma 4 26B A4B  (free)"},{"id":"google/gemma-4-26b-a4b-it:tee","name":"Google: Gemma 4 26B A4B  (TEE)"},{"id":"google/gemma-4-31b-it","name":"Google: Gemma 4 31B"},{"id":"google/gemma-4-31b-it:free","name":"Google: Gemma 4 31B (free)"},{"id":"google/gemma-4-31b-it:tee","name":"Google: Gemma 4 31B (TEE)"},{"id":"google/lyria-3-clip-preview","name":"Google: Lyria 3 Clip Preview"},{"id":"google/lyria-3-pro-preview","name":"Google: Lyria 3 Pro Preview"},{"id":"google/lyria-4","name":"Google: Lyria 4"},{"id":"mistralai/codestral-2508","name":"Mistral: Codestral 2508"},{"id":"mistralai/codestral-2508:batch","name":"Mistral: Codestral 2508 (batch)"},{"id":"mistralai/ministral-14b-2512","name":"Mistral: Ministral 3 14B 2512"},{"id":"mistralai/ministral-3b-2512","name":"Mistral: Ministral 3 3B 2512"},{"id":"mistralai/ministral-8b-2512","name":"Mistral: Ministral 3 8B 2512"},{"id":"mistralai/ministral-8b-2512:batch","name":"Mistral: Ministral 3 8B 2512 (batch)"},{"id":"mistralai/mistral-large-2512","name":"Mistral: Mistral Large 3 2512"},{"id":"mistralai/mistral-large-2512:batch","name":"Mistral: Mistral Large 3 2512 (batch)"},{"id":"mistralai/mistral-large-4-0","name":"Mistral: Mistral Large 4"},{"id":"mistralai/mistral-medium-3-5","name":"Mistral: Mistral Medium 3.5"},{"id":"mistralai/mistral-medium-3-5:batch","name":"Mistral: Mistral Medium 3.5 (batch)"},{"id":"mistralai/mistral-nemo","name":"Mistral: Mistral Nemo"},{"id":"mistralai/mistral-small-24b-instruct-2501","name":"Mistral: Mistral Small 3"},{"id":"mistralai/mistral-small-2603","name":"Mistral: Mistral Small 4"},{"id":"mistralai/mistral-small-2603:batch","name":"Mistral: Mistral Small 4 (batch)"},{"id":"mistralai/mistral-small-3.1-24b-instruct","name":"Mistral: Mistral Small 3.1 24B"},{"id":"mistralai/mistral-small-3.2-24b-instruct","name":"Mistral: Mistral Small 3.2 24B"},{"id":"mistralai/pixtral-large-2502","name":"Mistral: Pixtral Large 2502"},{"id":"mistralai/voxtral-small-24b-2507","name":"Mistral: Voxtral Small 24B 2507"},{"id":"openai/gpt-4.1","name":"OpenAI: GPT-4.1"},{"id":"openai/gpt-4.1-mini","name":"OpenAI: GPT-4.1 Mini"},{"id":"openai/gpt-4.1-mini:batch","name":"OpenAI: GPT-4.1 Mini (batch)"},{"id":"openai/gpt-4.1-nano","name":"OpenAI: GPT-4.1 Nano"},{"id":"openai/gpt-4.1:batch","name":"OpenAI: GPT-4.1 (batch)"},{"id":"openai/gpt-4o","name":"OpenAI: GPT-4o"},{"id":"openai/gpt-4o-2024-05-13","name":"OpenAI: GPT-4o (2024-05-13)"},{"id":"openai/gpt-4o-2024-08-06","name":"OpenAI: GPT-4o (2024-08-06)"},{"id":"openai/gpt-4o-2024-11-20","name":"OpenAI: GPT-4o (2024-11-20)"},{"id":"openai/gpt-4o-mini","name":"OpenAI: GPT-4o-mini"},{"id":"openai/gpt-4o-mini-2024-07-18","name":"OpenAI: GPT-4o-mini (2024-07-18)"},{"id":"openai/gpt-4o-mini:batch","name":"OpenAI: GPT-4o-mini (batch)"},{"id":"openai/gpt-4o:batch","name":"OpenAI: GPT-4o (batch)"},{"id":"openai/gpt-5","name":"OpenAI: GPT-5"},{"id":"openai/gpt-5-mini","name":"OpenAI: GPT-5 Mini"},{"id":"openai/gpt-5-nano","name":"OpenAI: GPT-5 Nano"},{"id":"openai/gpt-5.1","name":"OpenAI: GPT-5.1"},{"id":"openai/gpt-5.1-codex","name":"OpenAI: GPT-5.1-Codex"},{"id":"openai/gpt-5.1-codex-max","name":"OpenAI: GPT-5.1-Codex-Max"},{"id":"openai/gpt-5.1-codex-mini","name":"OpenAI: GPT-5.1-Codex-Mini"},{"id":"openai/gpt-5.1:batch","name":"OpenAI: GPT-5.1 (batch)"},{"id":"openai/gpt-5.2","name":"OpenAI: GPT-5.2"},{"id":"openai/gpt-5.2-chat","name":"OpenAI: GPT-5.2 Chat"},{"id":"openai/gpt-5.2-codex","name":"OpenAI: GPT-5.2-Codex"},{"id":"openai/gpt-5.2-pro","name":"OpenAI: GPT-5.2 Pro"},{"id":"openai/gpt-5.2-pro:batch","name":"OpenAI: GPT-5.2 Pro (batch)"},{"id":"openai/gpt-5.2:batch","name":"OpenAI: GPT-5.2 (batch)"},{"id":"openai/gpt-5.3-codex","name":"OpenAI: GPT-5.3-Codex"},{"id":"openai/gpt-5.4","name":"OpenAI: GPT-5.4"},{"id":"openai/gpt-5.4-image-2","name":"OpenAI: GPT-5.4 Image 2"},{"id":"openai/gpt-5.4-mini","name":"OpenAI: GPT-5.4 Mini"},{"id":"openai/gpt-5.4-mini:batch","name":"OpenAI: GPT-5.4 Mini (batch)"},{"id":"openai/gpt-5.4-nano","name":"OpenAI: GPT-5.4 Nano"},{"id":"openai/gpt-5.4-nano:batch","name":"OpenAI: GPT-5.4 Nano (batch)"},{"id":"openai/gpt-5.4-pro","name":"OpenAI: GPT-5.4 Pro"},{"id":"openai/gpt-5.4-pro:batch","name":"OpenAI: GPT-5.4 Pro (batch)"},{"id":"openai/gpt-5.4:batch","name":"OpenAI: GPT-5.4 (batch)"},{"id":"openai/gpt-5.5","name":"OpenAI: GPT-5.5"},{"id":"openai/gpt-5.5-pro","name":"OpenAI: GPT-5.5 Pro"},{"id":"openai/gpt-5.5-pro:batch","name":"OpenAI: GPT-5.5 Pro (batch)"},{"id":"openai/gpt-5.5:batch","name":"OpenAI: GPT-5.5 (batch)"},{"id":"openai/gpt-5.6-cyber","name":"OpenAI: GPT-5.6 Cyber"},{"id":"openai/gpt-5.6-luna","name":"OpenAI: GPT-5.6 Luna"},{"id":"openai/gpt-5.6-luna-pro","name":"OpenAI: GPT-5.6 Luna Pro"},{"id":"openai/gpt-5.6-luna-pro:batch","name":"OpenAI: GPT-5.6 Luna Pro (batch)"},{"id":"openai/gpt-5.6-luna:batch","name":"OpenAI: GPT-5.6 Luna (batch)"},{"id":"openai/gpt-5.6-sol","name":"OpenAI: GPT-5.6 Sol"},{"id":"openai/gpt-5.6-sol-pro","name":"OpenAI: GPT-5.6 Sol Pro"},{"id":"openai/gpt-5.6-sol-pro:batch","name":"OpenAI: GPT-5.6 Sol Pro (batch)"},{"id":"openai/gpt-5.6-sol:batch","name":"OpenAI: GPT-5.6 Sol (batch)"},{"id":"openai/gpt-5.6-terra","name":"OpenAI: GPT-5.6 Terra"},{"id":"openai/gpt-5.6-terra-pro","name":"OpenAI: GPT-5.6 Terra Pro"},{"id":"openai/gpt-5.6-terra-pro:batch","name":"OpenAI: GPT-5.6 Terra Pro (batch)"},{"id":"openai/gpt-5.6-terra:batch","name":"OpenAI: GPT-5.6 Terra (batch)"},{"id":"openai/gpt-6-astra","name":"OpenAI: GPT-6 Astra"},{"id":"openai/gpt-6-astra-pro","name":"OpenAI: GPT-6 Astra Pro"},{"id":"openai/gpt-6-astra-pro:batch","name":"OpenAI: GPT-6 Astra Pro (batch)"},{"id":"openai/gpt-6-astra:batch","name":"OpenAI: GPT-6 Astra (batch)"},{"id":"openai/gpt-6-luna","name":"OpenAI: GPT-6 Luna"},{"id":"openai/gpt-6-luna-pro","name":"OpenAI: GPT-6 Luna Pro"},{"id":"openai/gpt-6-luna-pro:batch","name":"OpenAI: GPT-6 Luna Pro (batch)"},{"id":"openai/gpt-6-luna:batch","name":"OpenAI: GPT-6 Luna (batch)"},{"id":"openai/gpt-6-sol","name":"OpenAI: GPT-6 Sol"},{"id":"openai/gpt-6-sol-pro","name":"OpenAI: GPT-6 Sol Pro"},{"id":"openai/gpt-6-sol-pro:batch","name":"OpenAI: GPT-6 Sol Pro (batch)"},{"id":"openai/gpt-6-sol:batch","name":"OpenAI: GPT-6 Sol (batch)"},{"id":"openai/gpt-6.1-sol","name":"OpenAI: GPT-6.1 Sol"},{"id":"openai/gpt-6.1-sol-pro","name":"OpenAI: GPT-6.1 Sol Pro"},{"id":"openai/gpt-6.1-sol-pro:batch","name":"OpenAI: GPT-6.1 Sol Pro (batch)"},{"id":"openai/gpt-6.1-sol:batch","name":"OpenAI: GPT-6.1 Sol (batch)"},{"id":"openai/gpt-6.1-terra","name":"OpenAI: GPT-6.1 Terra"},{"id":"openai/gpt-6.1-terra-pro","name":"OpenAI: GPT-6.1 Terra Pro"},{"id":"openai/gpt-6.1-terra-pro:batch","name":"OpenAI: GPT-6.1 Terra Pro (batch)"},{"id":"openai/gpt-6.1-terra:batch","name":"OpenAI: GPT-6.1 Terra (batch)"},{"id":"openai/gpt-6.2-astra","name":"OpenAI: GPT-6.2 Astra"},{"id":"openai/gpt-6.2-astra-pro","name":"OpenAI: GPT-6.2 Astra Pro"},{"id":"openai/gpt-6.2-astra-pro:batch","name":"OpenAI: GPT-6.2 Astra Pro (batch)"},{"id":"openai/gpt-6.2-astra:batch","name":"OpenAI: GPT-6.2 Astra (batch)"},{"id":"openai/gpt-6.2-sol","name":"OpenAI: GPT-6.2 Sol"},{"id":"openai/gpt-6.2-sol-pro","name":"OpenAI: GPT-6.2 Sol Pro"},{"id":"openai/gpt-6.2-sol-pro:batch","name":"OpenAI: GPT-6.2 Sol Pro (batch)"},{"id":"openai/gpt-6.2-sol:batch","name":"OpenAI: GPT-6.2 Sol (batch)"},{"id":"openai/gpt-6.3-astra","name":"OpenAI: GPT-6.3 Astra"},{"id":"openai/gpt-6.3-astra:batch","name":"OpenAI: GPT-6.3 Astra (batch)"},{"id":"openai/gpt-audio","name":"OpenAI: GPT Audio"},{"id":"openai/gpt-audio-mini","name":"OpenAI: GPT Audio Mini"},{"id":"openai/gpt-chat-latest","name":"OpenAI: GPT Chat Latest"},{"id":"openai/gpt-oss-120b","name":"OpenAI: gpt-oss-120b"},{"id":"openai/gpt-oss-120b:batch","name":"OpenAI: gpt-oss-120b (batch)"},{"id":"openai/gpt-oss-20b","name":"OpenAI: gpt-oss-20b"},{"id":"openai/gpt-oss-20b:batch","name":"OpenAI: gpt-oss-20b (batch)"},{"id":"openai/gpt-oss-safeguard-20b","name":"OpenAI: gpt-oss-safeguard-20b"},{"id":"perplexity/sonar","name":"Perplexity: Sonar"},{"id":"perplexity/sonar-deep-research","name":"Perplexity: Sonar Deep Research"},{"id":"perplexity/sonar-pro","name":"Perplexity: Sonar Pro"},{"id":"perplexity/sonar-pro-search","name":"Perplexity: Sonar Pro Search"},{"id":"perplexity/sonar-reasoning-pro","name":"Perplexity: Sonar Reasoning Pro"},{"id":"x-ai/grok-4.20","name":"SpaceXSI: Grok 4.20"},{"id":"x-ai/grok-4.20-multi-agent","name":"SpaceXSI: Grok 4.20 Multi-Agent"},{"id":"x-ai/grok-4.3","name":"SpaceXSI: Grok 4.3"},{"id":"x-ai/grok-4.3:batch","name":"SpaceXSI: Grok 4.3 (batch)"},{"id":"x-ai/grok-4.5","name":"SpaceXSI: Grok 4.5"},{"id":"x-ai/grok-4.6","name":"SpaceXSI: Grok 4.6"},{"id":"x-ai/grok-4.6:batch","name":"SpaceXSI: Grok 4.6 (batch)"},{"id":"x-ai/grok-4.7","name":"SpaceXSI: Grok 4.7"},{"id":"x-ai/grok-4.7:batch","name":"SpaceXSI: Grok 4.7 (batch)"}]}
+project  GET /v1/recommendations => 200 application/json {"items":[],"next_cursor":null}
+project  GET /v1/recommendations/:id => 404 application/json {"error":"not_found","message":"recommendation not found"}
+project  GET /v1/recommendations/intelligence => 200 application/json {"by_kind":[]}
+project  GET /v1/recommendations/metrics => 200 application/json {"denominator":0,"numerator":0,"rate":null}
+project  GET /v1/runs => 200 application/json {"runs":[]}
+project  GET /v1/runs/:id => 400 - 
+project  GET /v1/runs/:id/citations => 400 - 
+project  GET /v1/runs/:id/mentions => 400 - 
+project  GET /v1/runs/:id/provenance => 400 - 
+project  GET /v1/runs/:id/responses => 400 - 
+project  GET /v1/schedules => 200 application/json {"schedules":[]}
+project  GET /v1/schedules/:id => 404 application/json {"error":"schedule_not_found","message":"no schedule with that id is declared in this project"}
+project  GET /v1/serve/status => 200 application/json {"components":{"api":{"status":"running"},"worker":{"status":"unknown"}},"mode":"standalone","tier":"standalone"}
+project  GET /v1/setup/brand => 200 application/json {"competitors":[],"name":"snapshot-brand-57-2","project_id":"<ulid>","variants":[]}
+project  GET /v1/setup/clickhouse/install-stream => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `id`
+project  GET /v1/setup/clickhouse/status => 200 application/json {"batches_done":null,"batches_total":null,"error":null,"finished_at":null,"last_heartbeat_at":null,"state":"idle"}
+project  GET /v1/setup/status => 200 application/json {"api_keys":[{"configured":false,"last_used_at":null,"provider":"openai"},{"configured":false,"last_used_at":null,"provider":"anthropic"},{"configured":false,"last_used_at":null,"provider":"gemini"},{"configured":false,"last_used_at":null,"provider":"perplexity"},{"configured":false,"last_used_at":null,"provider":"grok"},{"configured":false,"last_used_at":null,"provider":"mistral"},{"configured":false,"last_used_at":null,"provider":"openrouter"}],"clickhouse":{"etl_lag_seconds":null,"row_count":null,"state":"not_configured","url":null},"docker":{"present":true,"version":"29.4.0"},"postgres":{"last_write_at":null,"row_count_estimate":-1,"schema_version":20261214210000,"state":"healthy"},"webhook_target":{"configured":false,"last_delivery_at":null,"last_status":null},"worker":{"queue_depth":0,"state":"stopped","uptime_seconds":null}}
+project  GET /v1/suite/prompts => 200 application/json [{"description":"Category-comparison query for vector database selection.","slug":"geo-v1/best-vector-db","version":"geo-v1"},{"description":"Category-comparison query for full RAG platform evaluation.","slug":"geo-v1/best-rag-platform","version":"geo-v1"},{"description":"Tooling-comparison query for LLM observability products.","slug":"geo-v1/llm-observability-tools","version":"geo-v1"},{"description":"Category query for platforms that monitor AI-search visibility and citations.","slug":"geo-v1/ai-search-visibility-platforms","version":"geo-v1"},{"description":"Category query for enterprise chatbot and assistant platforms.","slug":"geo-v1/best-enterprise-chatbot-platform","version":"geo-v1"},{"description":"Framework-comparison query for agent orchestration libraries.","slug":"geo-v1/agent-frameworks","version":"geo-v1"},{"description":"Tooling-comparison query for LLM evaluation and regression testing products.","slug":"geo-v1/best-ai-evaluation-tools","version":"geo-v1"},{"description":"Solution-comparison query for customer-support AI products.","slug":"geo-v1/customer-support-ai","version":"geo-v1"}]
+project  GET /v1/verify/:token => 404 application/json {"error":"not_found","message":"unknown verification link"}
+project  GET /v1/visibility/overall => 200 application/json {"brand":"snapshot-brand-57-2","matrix":[],"trend":[],"window_days":30}
+project  GET /v1/visibility/sentiment => 200 application/json {"points":[],"window_days":30}
+project  GET /v1/visibility/trend => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `prompt`
+project  PATCH /v1/alert-rules/:name => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  PATCH /v1/orgs/:org_id/notifications/:notif_id/read => 403 - 
+project  PATCH /v1/recommendations/:id/state => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /preferences/:token => 415 text/plain; charset=utf-8 Form requests must have `Content-Type: application/x-www-form-urlencoded`
+project  POST /u/:token => 200 text/html; charset=utf-8 <30 bytes text/html; charset=utf-8>
+project  POST /v1/admin/orgs/:org_id/dsar => 403 - 
+project  POST /v1/admin/orgs/:org_id/dsar/:request_id/execute => 403 - 
+project  POST /v1/admin/orgs/:org_id/impersonate => 403 - 
+project  POST /v1/admin/orgs/:org_id/offboard => 403 - 
+project  POST /v1/admin/orgs/:org_id/offboard/complete => 403 - 
+project  POST /v1/admin/orgs/:org_id/offboard/shred => 403 - 
+project  POST /v1/alert-rules => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/audit => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/auth/signup => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/auth/verify-email => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/benchmark/contributions => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/brands/:brand_id/accuracy/evaluate => 402 application/json {"error":"upgrade_required","feature":"hallucination_evaluation","message":"Brand-accuracy evaluation requires a Pro or Enterprise plan. Claim storage and verdict listing are available on all plans."}
+project  POST /v1/crawlers/ingest => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/disputes => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/disputes/:id/adjudicate => 403 - 
+project  POST /v1/disputes/:id/approve => 403 - 
+project  POST /v1/disputes/:id/gdpr-assess => 403 - 
+project  POST /v1/disputes/:id/reject => 403 - 
+project  POST /v1/disputes/:id/transfer => 403 - 
+project  POST /v1/entities => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/grafana/crawlers/query => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/ingest/run => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/operator/entities/:domain/erase => 403 - 
+project  POST /v1/operator/entities/:domain/override-verify => 403 - 
+project  POST /v1/operator/entities/:domain/retrigger => 403 - 
+project  POST /v1/operator/entities/:domain/revoke => 403 - 
+project  POST /v1/orgs => 403 - 
+project  POST /v1/orgs/:org_id/billing/stripe-webhook => 503 application/json {"error":"stripe_webhook_not_configured","message":"STRIPE_WEBHOOK_SECRET is not configured"}
+project  POST /v1/orgs/:org_id/branding/domain/verify => 403 - 
+project  POST /v1/orgs/:org_id/brands/:brand_id/portal-grants => 403 - 
+project  POST /v1/orgs/:org_id/import/bundle => 403 - 
+project  POST /v1/orgs/:org_id/sso => 403 - 
+project  POST /v1/plugins/:id/upgrade => 404 application/json {"error":"unknown_plugin","message":"`00000000-0000-0000-0000-000000000000@latest` is not in the registry index"}
+project  POST /v1/plugins/install => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/projects => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/projects/:id/archive => 404 application/json {"error":"project_not_found","message":"`<id>` is not a valid project id"}
+project  POST /v1/prompt-runs => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/prompts => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/prompts/suggest => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/recommendations/generate => 503 application/json {"error":"config_unavailable","message":"no anseo.yaml loaded; cannot assemble recommendation inputs"}
+project  POST /v1/schedules => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/schedules/:id/run => 503 application/json {"error":"config_unavailable","message":"no project config loaded; cannot run schedules until `anseo.yaml` is readable"}
+project  POST /v1/setup/api-keys/:provider => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/setup/api-keys/:provider/revoke => 400 application/json {"error":"unknown_provider","message":"unsupported provider `<id>`; expected one of openai, anthropic, gemini, perplexity, grok, mistral, openrouter"}
+project  POST /v1/setup/brand/suggest-competitors => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/setup/clickhouse/connect => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/setup/clickhouse/install => 202 application/json {"install_id":"<ulid>","stream":"/v1/setup/clickhouse/install-stream?id=01MA1XA3CRW1R4D2WMEEN9HET3"}
+project  POST /v1/setup/clickhouse/resume => 202 application/json {"job_id":"<uuid>","message":"ETL migration enqueued; the worker will resume from the last completed batch on its next poll","triggered":true}
+project  POST /v1/setup/webhook/test => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/site-events => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/verification/check => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/verification/start => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/verify/:token => 401 application/json {"error":"invalid_token","message":"unknown token"}
+project  PUT /v1/operator/config/benchmark-gate => 403 - 
+project  PUT /v1/orgs/:org_id/branding => 403 - 
+project  PUT /v1/orgs/:org_id/branding/domain => 403 - 
+project  PUT /v1/prompts/:id => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  PUT /v1/schedules/:id => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  PUT /v1/setup/brand => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator DELETE /v1/account/mfa => 401 - 
+operator DELETE /v1/account/sessions/:session_id => 401 - 
+operator DELETE /v1/admin/orgs/:org_id/impersonate/:grant_id => 401 application/json {"error":"operator identity required"}
+operator DELETE /v1/alert-rules/:name => 401 - 
+operator DELETE /v1/orgs/:org_id/branding/domain => 204 - 
+operator DELETE /v1/orgs/:org_id/brands/:brand_id/portal-grants/:operator_id => 404 application/json {"error":"portal_grant_not_found","message":"no portal grant found for this operator and brand"}
+operator DELETE /v1/orgs/:org_id/sso/:connector_id => 404 application/json {"error":"connector_not_found","message":"no SSO connector found with this id for the org"}
+operator DELETE /v1/plugins/:id => 401 - 
+operator DELETE /v1/prompts/:id => 401 - 
+operator DELETE /v1/schedules/:id => 401 - 
+operator GET /api/citations/summary => 401 - 
+operator GET /api/citations/trend => 401 - 
+operator GET /api/runs => 401 - 
+operator GET /api/runs/:id => 401 - 
+operator GET /api/runs/:id/citations => 401 - 
+operator GET /api/runs/:id/mentions => 401 - 
+operator GET /api/runs/:id/provenance => 401 - 
+operator GET /api/runs/:id/responses => 401 - 
+operator GET /api/visibility/overall => 401 - 
+operator GET /api/visibility/sentiment => 401 - 
+operator GET /api/visibility/trend => 401 - 
+operator GET /healthz => 401 - 
+operator GET /preferences/:token => 404 text/html; charset=utf-8 <38 bytes text/html; charset=utf-8>
+operator GET /u/:token => 200 text/html; charset=utf-8 <30 bytes text/html; charset=utf-8>
+operator GET /v1/account/mfa => 401 - 
+operator GET /v1/account/sessions => 401 - 
+operator GET /v1/admin/orgs/:org_id/dsar => 200 application/json {"requests":[]}
+operator GET /v1/admin/orgs/:org_id/dsar/:request_id/export => 404 application/json {"error":"DSAR request not found"}
+operator GET /v1/admin/orgs/:org_id/impersonate => 200 application/json {"grants":[]}
+operator GET /v1/admin/orgs/:org_id/offboard => 404 application/json {"error":"no offboarding record for this org"}
+operator GET /v1/alert-rules => 401 - 
+operator GET /v1/analytics/citation-graph => 401 - 
+operator GET /v1/analytics/funnels => 401 - 
+operator GET /v1/analytics/heatmap => 401 - 
+operator GET /v1/analytics/site-overview => 401 - 
+operator GET /v1/analytics/volatility => 401 - 
+operator GET /v1/anomalies => 401 - 
+operator GET /v1/audit/runs => 401 - 
+operator GET /v1/auth/sso/callback => 200 application/json {"operator_id":null,"token":"stub-bearer-token"}
+operator GET /v1/auth/sso/redirect => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `org_id`
+operator GET /v1/badge/:domain/:variant => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+operator GET /v1/badge/:domain/:variant/embed => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+operator GET /v1/benchmark/brands/leaderboard => 403 application/json {"error":"feature_disabled","message":"The named brand leaderboard is not currently enabled. Set ANSEO_NAMED_BRAND_LEADERBOARD=true to activate."}
+operator GET /v1/benchmark/density-check => 401 - 
+operator GET /v1/benchmark/leaderboard => 401 - 
+operator GET /v1/benchmark/profile/:domain => 401 - 
+operator GET /v1/brands => 401 - 
+operator GET /v1/brands/:brand_id/accuracy => 401 - 
+operator GET /v1/citations/summary => 401 - 
+operator GET /v1/citations/trend => 401 - 
+operator GET /v1/comparisons => 401 - 
+operator GET /v1/crawlers/metrics => 401 - 
+operator GET /v1/crawlers/ratio => 401 - 
+operator GET /v1/disputes => 200 application/json []
+operator GET /v1/disputes/:id => 404 application/json {"error":"dispute_not_found","id":"<uuid>"}
+operator GET /v1/disputes/:id/events => 200 application/json []
+operator GET /v1/entities/:domain => 401 - 
+operator GET /v1/healthz => 401 - 
+operator GET /v1/marketplace/plugins => 401 - 
+operator GET /v1/mcp/calls => 401 - 
+operator GET /v1/mcp/stats => 401 - 
+operator GET /v1/mcp/tools => 401 - 
+operator GET /v1/operator/brands/:brand_id/accuracy => 404 application/json {"error":"brand_not_found","message":"no brand with this id"}
+operator GET /v1/operator/config/benchmark-gate => 200 application/json {"density_floor":5,"terms_finalized":false,"terms_version":"unset","updated_at":null,"updated_by":null}
+operator GET /v1/operator/consent/events => 200 application/json {"count":0,"events":[],"limit":50,"offset":0}
+operator GET /v1/operator/consent/kek-status => 200 application/json {"count":0,"projects":[]}
+operator GET /v1/operator/consent/records => 200 application/json {"count":0,"limit":50,"offset":0,"records":[]}
+operator GET /v1/operator/contributions/density => 200 application/json {"count":0,"density_floor":5,"segments":[],"window_days":30}
+operator GET /v1/operator/entities => 200 application/json {"count":0,"entities":[],"limit":50,"offset":0}
+operator GET /v1/operator/entities/:domain => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
+operator GET /v1/operator/verification/throughput => 200 application/json {"expired":0,"failed":0,"pending":0,"revoked":0,"total":0,"verified":0,"window_hours":24}
+operator GET /v1/orgs => 200 application/json {"items":[{"created_at":"<ts>","id":"<uuid>","name":"Default Organization","region":null,"slug":"default"}]}
+operator GET /v1/orgs/:org_id => 404 application/json {"error":"org_not_found","message":"organization not found"}
+operator GET /v1/orgs/:org_id/billing => 404 application/json {"error":"entitlement_not_found","message":"billing entitlement not found"}
+operator GET /v1/orgs/:org_id/billing/dunning => 404 application/json {"error":"entitlement_not_found","message":"no billing entitlement for this org"}
+operator GET /v1/orgs/:org_id/billing/usage => 200 application/json {"active_brands":0,"active_seats":0,"brand_overage":0,"included_brands":1,"included_seats":1,"plan":"free","seat_overage":0}
+operator GET /v1/orgs/:org_id/branding => 404 application/json {"error":"branding_not_found","message":"no branding configuration exists for this org"}
+operator GET /v1/orgs/:org_id/branding/domain/status => 404 application/json {"error":"branding_not_found","message":"no branding configuration exists for this org"}
+operator GET /v1/orgs/:org_id/brands => 404 application/json {"error":"org_not_found","message":"organization not found"}
+operator GET /v1/orgs/:org_id/cost => 200 application/json {"by_brand":[],"org_id":"<uuid>","total_estimated_cost_usd":-0.0,"total_runs":0}
+operator GET /v1/orgs/:org_id/notifications => 200 application/json {"notifications":[],"unread_count":0}
+operator GET /v1/orgs/:org_id/portal-scope => 401 application/json {"error":"unauthenticated","message":"operator identity required"}
+operator GET /v1/orgs/:org_id/sso => 200 application/json {"connectors":[]}
+operator GET /v1/orgs/{org_id}/audit-log => 500 text/plain; charset=utf-8 Wrong number of path arguments for `Path`. Expected 1 but got 0. Note that multiple parameters must be extracted with a tuple `Path<(_, _)>` or a struct `Path<YourParams>`
+operator GET /v1/orgs/{org_id}/audit-log/export => 500 text/plain; charset=utf-8 Wrong number of path arguments for `Path`. Expected 1 but got 0. Note that multiple parameters must be extracted with a tuple `Path<(_, _)>` or a struct `Path<YourParams>`
+operator GET /v1/orgs/{org_id}/audit-log/retention => 500 text/plain; charset=utf-8 Wrong number of path arguments for `Path`. Expected 1 but got 0. Note that multiple parameters must be extracted with a tuple `Path<(_, _)>` or a struct `Path<YourParams>`
+operator GET /v1/plugins => 401 - 
+operator GET /v1/projects => 401 - 
+operator GET /v1/projects/:id => 401 - 
+operator GET /v1/projects/:project_id/events => 401 - 
+operator GET /v1/prompts => 401 - 
+operator GET /v1/prompts/kpi-trend => 401 - 
+operator GET /v1/prompts/run-summary => 401 - 
+operator GET /v1/prompts/similarity-index => 401 - 
+operator GET /v1/prompts/tag-summary => 401 - 
+operator GET /v1/providers/openrouter/models => 401 - 
+operator GET /v1/recommendations => 401 - 
+operator GET /v1/recommendations/:id => 401 - 
+operator GET /v1/recommendations/intelligence => 401 - 
+operator GET /v1/recommendations/metrics => 401 - 
+operator GET /v1/runs => 401 - 
+operator GET /v1/runs/:id => 401 - 
+operator GET /v1/runs/:id/citations => 401 - 
+operator GET /v1/runs/:id/mentions => 401 - 
+operator GET /v1/runs/:id/provenance => 401 - 
+operator GET /v1/runs/:id/responses => 401 - 
+operator GET /v1/schedules => 401 - 
+operator GET /v1/schedules/:id => 401 - 
+operator GET /v1/serve/status => 401 - 
+operator GET /v1/setup/brand => 401 - 
+operator GET /v1/setup/clickhouse/install-stream => 401 - 
+operator GET /v1/setup/clickhouse/status => 401 - 
+operator GET /v1/setup/status => 401 - 
+operator GET /v1/suite/prompts => 401 - 
+operator GET /v1/verify/:token => 404 application/json {"error":"not_found","message":"unknown verification link"}
+operator GET /v1/visibility/overall => 401 - 
+operator GET /v1/visibility/sentiment => 401 - 
+operator GET /v1/visibility/trend => 401 - 
+operator PATCH /v1/alert-rules/:name => 401 - 
+operator PATCH /v1/orgs/:org_id/notifications/:notif_id/read => 204 - 
+operator PATCH /v1/recommendations/:id/state => 401 - 
+operator POST /preferences/:token => 415 text/plain; charset=utf-8 Form requests must have `Content-Type: application/x-www-form-urlencoded`
+operator POST /u/:token => 200 text/html; charset=utf-8 <30 bytes text/html; charset=utf-8>
+operator POST /v1/admin/orgs/:org_id/dsar => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/admin/orgs/:org_id/dsar/:request_id/execute => 404 application/json {"error":"DSAR request not found"}
+operator POST /v1/admin/orgs/:org_id/impersonate => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/admin/orgs/:org_id/offboard => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/admin/orgs/:org_id/offboard/complete => 409 application/json {"error":"offboarding not in shredded state"}
+operator POST /v1/admin/orgs/:org_id/offboard/shred => 409 application/json {"error":"offboarding not in pending_shred state or legal hold active"}
+operator POST /v1/alert-rules => 401 - 
+operator POST /v1/audit => 401 - 
+operator POST /v1/auth/signup => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/auth/verify-email => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/benchmark/contributions => 401 - 
+operator POST /v1/brands/:brand_id/accuracy/evaluate => 401 - 
+operator POST /v1/crawlers/ingest => 401 - 
+operator POST /v1/disputes => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/disputes/:id/adjudicate => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/disputes/:id/approve => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/disputes/:id/gdpr-assess => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/disputes/:id/reject => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/disputes/:id/transfer => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/entities => 401 - 
+operator POST /v1/grafana/crawlers/query => 401 - 
+operator POST /v1/ingest/run => 401 - 
+operator POST /v1/operator/entities/:domain/erase => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
+operator POST /v1/operator/entities/:domain/override-verify => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/operator/entities/:domain/retrigger => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/operator/entities/:domain/revoke => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
+operator POST /v1/orgs => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/orgs/:org_id/billing/stripe-webhook => 503 application/json {"error":"stripe_webhook_not_configured","message":"STRIPE_WEBHOOK_SECRET is not configured"}
+operator POST /v1/orgs/:org_id/branding/domain/verify => 500 application/json {"error":"internal_error","message":"no rows returned by a query that expected to return at least one row"}
+operator POST /v1/orgs/:org_id/brands/:brand_id/portal-grants => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/orgs/:org_id/import/bundle => 422 application/json {"error":"decompression failed: unexpected end of file"}
+operator POST /v1/orgs/:org_id/sso => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/plugins/:id/upgrade => 401 - 
+operator POST /v1/plugins/install => 401 - 
+operator POST /v1/projects => 401 - 
+operator POST /v1/projects/:id/archive => 401 - 
+operator POST /v1/prompt-runs => 401 - 
+operator POST /v1/prompts => 401 - 
+operator POST /v1/prompts/suggest => 401 - 
+operator POST /v1/recommendations/generate => 401 - 
+operator POST /v1/schedules => 401 - 
+operator POST /v1/schedules/:id/run => 401 - 
+operator POST /v1/setup/api-keys/:provider => 401 - 
+operator POST /v1/setup/api-keys/:provider/revoke => 401 - 
+operator POST /v1/setup/brand/suggest-competitors => 401 - 
+operator POST /v1/setup/clickhouse/connect => 401 - 
+operator POST /v1/setup/clickhouse/install => 401 - 
+operator POST /v1/setup/clickhouse/resume => 401 - 
+operator POST /v1/setup/webhook/test => 401 - 
+operator POST /v1/site-events => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator POST /v1/verification/check => 401 - 
+operator POST /v1/verification/start => 401 - 
+operator POST /v1/verify/:token => 401 application/json {"error":"invalid_token","message":"unknown token"}
+operator PUT /v1/operator/config/benchmark-gate => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator PUT /v1/orgs/:org_id/branding => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator PUT /v1/orgs/:org_id/branding/domain => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+operator PUT /v1/prompts/:id => 401 - 
+operator PUT /v1/schedules/:id => 401 - 
+operator PUT /v1/setup/brand => 401 - 
