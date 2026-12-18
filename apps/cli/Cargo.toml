@@ -69,6 +69,7 @@ clickhouse = ["anseo-analytics/clickhouse", "anseo-worker/clickhouse"]
 
 [dev-dependencies]
 assert_cmd = { workspace = true }
+clap = { workspace = true }
 predicates = { workspace = true }
 tempfile = { workspace = true }
 ed25519-dalek = { workspace = true }

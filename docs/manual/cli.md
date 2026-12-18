@@ -151,9 +151,11 @@ Migrate Postgres analytics into ClickHouse pre-aggregated tables (idempotent).
 | `anseo plugin validate <path>` | Validate a manifest YAML (no load/verify) | — |
 | `anseo plugin search <query>` | Search the registry index | `--registry <DIR>` `--refresh` |
 | `anseo plugin install <ns/name[@ver]>` | Download, verify signature, install | `--registry` `--allow-unsigned` |
-| `anseo plugin list` | List installed plugins | — |
+| `anseo plugin list` | List installed plugins | `--allow-unsigned` |
 | `anseo plugin remove <id>` | Remove a plugin | — |
 | `anseo plugin upgrade <ns/name[@ver]>` | Upgrade | `--registry` `--allow-unsigned` `--accept-new-capabilities` |
+| `anseo plugin keygen` | Generate an Ed25519 signing keypair | `--out <PATH>` (write secret seed to file; prints public key to stdout) |
+| `anseo plugin sign <VERSION_DIR>` | Sign a plugin bundle and emit its namespace claim | `--namespace <NS>` (required) `--keyid <ID>` (default `root`) `--author-key-file <PATH>` `--key-file <PATH>` |
 
 - **Use case:** extend the platform (providers, trend kinds) via the plugin SDK / registry. By default, search reads the live GitHub registry at `leandropalazzo/plugin-registry` and caches `index.toml` for up to one hour; `--refresh` forces a re-check. Capability widening on upgrade requires explicit `--accept-new-capabilities`.
 - **Surface boundary:** plugins reach users through *existing* surfaces only (the `plugin:<id>:<kind>` namespace) — they cannot mint new MCP tools, Web routes, or CLI verbs. See the [Plugin Surface Boundary](../plugin-surface-boundary.md) for the load-path gates, signing requirements, and the one accepted parity exception.
@@ -165,7 +167,8 @@ Migrate Postgres analytics into ClickHouse pre-aggregated tables (idempotent).
 | Command | Purpose | Key flags |
 |---|---|---|
 | `anseo mcp serve` | Start the MCP server | `--transport stdio\|http+sse` `--bind <addr>` (default `127.0.0.1:7071`) `--allow-public` |
-| `anseo mcp status` | Probe a running server | `--url` |
+| `anseo mcp status` | Probe a running server | `--base-url <URL>` (default `http://127.0.0.1:7071`) |
+| `anseo mcp tools` | List the registered MCP tools from the local `/v1/mcp/tools` catalog | `--api-url <URL>` (default `http://127.0.0.1:8080`) `--json` |
 | `anseo mcp install-config [client]` | Write an MCP config snippet | `client` = `claude-desktop`(default)\|`cursor`\|`zed` · `--config-path` · `--api-key` (or `ANSEO_API_KEY`) |
 
 - **Use case:** expose Anseo to AI assistants. `install-config` writes the editor/desktop snippet for you. See the [MCP manual](./mcp.md).
@@ -184,6 +187,71 @@ Crawl owned pages and score citation-readiness (Identity / Extractability / Corr
 - `target` = URL, sitemap URL, `file://`, or local HTML fixture.
 - `--format report|json` · `--max-pages <N>` (default 25) · `--timeout-ms <N>` (default 10000) · `--fail-on <id|low|medium|high>` (repeatable/csv).
 - **Use case:** **audit-as-code** — score your pages for LLM citation-readiness; gate CI on rule id or severity via `--fail-on`.
+
+---
+
+## 14. Single-binary server — `anseo serve`  *(Story 37.1)*
+
+Runs the HTTP API and the background worker in one process. With no `DATABASE_URL` set it provisions and supervises a managed child Postgres; set `DATABASE_URL` to use external Postgres. Binds `127.0.0.1` by default.
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--projects-dir <DIR>` | cwd | Directory containing `anseo.yaml` |
+| `--bind <ADDR>` | `127.0.0.1:<port>` | Full bind address (`host:port`) — overrides `--port` |
+| `--port <PORT>` | `8080` | Port to bind on `127.0.0.1` when `--bind` is not given |
+
+Binding to a non-loopback address prints a startup warning because the web and MCP surfaces are not key-gated; put a reverse proxy + TLS + auth in front. See [Production deployment](../production-deployment.md).
+
+```bash
+anseo serve                                        # managed child Postgres; API+worker on :8080
+DATABASE_URL=postgres://… anseo serve --port 8080  # bring your own Postgres
+```
+
+---
+
+## 15. Project management — `anseo project`  *(Story 36.6)*
+
+Multi-project management. All verbs require `DATABASE_URL`. See ADR-004 for the project-selection precedence (`--project` > `ogeo project use` marker > `anseo.yaml` brand > sole active project).
+
+| Command | Purpose | Key flags |
+|---|---|---|
+| `anseo project list` | List active (non-archived) projects | `--json` (machine-readable) |
+| `anseo project create <brand>` | Create a project from a brand name | `--variant <NAME>` (repeatable) `--site-url <URL>` |
+| `anseo project use <project>` | Select a project as the working-dir default (writes `.opengeo/selected-project`) | — |
+| `anseo project shred` | **IRREVERSIBLE** crypto-shred this project's benchmark key (GDPR Art. 17 right to erasure). Destroys the per-project KEK so every sealed benchmark contribution — native and ingested — becomes permanently undecryptable. | `--project <ID\|NAME>` `--yes` (skip confirmation prompt) `--actor <ID>` `--note <TEXT>` |
+
+- **Use case:** provision and switch between multiple brand/project contexts in one Anseo deployment. Use `shred` for right-to-erasure compliance (irreversible — confirmation required unless `--yes`).
+
+---
+
+## 16. Recommendations — `anseo recommend`  *(Phase 3 Story 19.7)*
+
+GEO recommendation lifecycle. All verbs require `DATABASE_URL`. Use `--project` (global flag) to select the project.
+
+| Command | Purpose | Key flags |
+|---|---|---|
+| `anseo recommend generate` | Assemble live project facts, run the engine, and persist results (dedup-aware) | `--config <PATH>` (default `anseo.yaml`) |
+| `anseo recommend list` | List active recommendations for the current project, newest first | `--config <PATH>` (default `anseo.yaml`) |
+| `anseo recommend show` | Show one recommendation by id (full JSON) | `--id <ID>` (required) `--config <PATH>` |
+| `anseo recommend ack` | Surfaced → Acknowledged | `--id <ID>` (required) `--config <PATH>` |
+| `anseo recommend dismiss` | Dismiss a recommendation (from Surfaced or Acknowledged) | `--id <ID>` (required) `--config <PATH>` |
+| `anseo recommend mark-acted` | Acknowledged → Acted; missing evidence emits a `lifecycle.evidence_missing` warning | `--id <ID>` (required) `--evidence-url <URL>` `--note <TEXT>` `--config <PATH>` |
+
+- **Use case:** triage and close GEO recommendations from the CLI. Pairs with `GET /v1/recommendations` and the MCP `recommend.*` tools.
+
+---
+
+## 17. Export archive — `anseo export`  *(Story 27.7)*
+
+### `anseo export bundle`
+Export all brands, prompts, and run history to a portable checksummed gzip archive for self-host migration. **Provider keys are never included.**
+
+| Flag | Default | Purpose |
+|---|---|---|
+| `--output <PATH>` | `anseo-bundle-<ISO-date>.json.gz` in cwd | Archive output path |
+| `--database-url <URL>` | `DATABASE_URL` env | Postgres connection string |
+
+Prints the archive path and an uncompressed SHA-256 checksum on success.
 
 ---
 
@@ -214,5 +282,5 @@ To feed **externally-executed** LLM runs into Anseo from your own application
 (the OpenTelemetry pattern), use the thin instrumentation SDKs in
 [`packages/`](../../packages/) — Python (`sdk-python`, `anseo_observe`),
 TypeScript (`sdk-typescript`, `@anseo/observe`), and Go (`sdk-go`). They wrap a
-call and POST the run to `/v1/ingest/run`, best-effort. Full usage docs:
-documented separately (Story 40.5).
+call and POST the run to `/v1/ingest/run`, best-effort. Full usage: see the
+[Instrumentation SDK manual](./instrumentation.md).
