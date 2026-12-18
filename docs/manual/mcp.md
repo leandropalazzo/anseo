@@ -76,6 +76,19 @@ The registry is a **closed set**: there is no tool-registration API, so plugins 
 | **`run_prompt`** | `POST /v1/prompt-runs` | `project`, `prompt` (name/ULID, req), `providers?` (default `["mock"]`), `idempotency_key?` | Per-provider results {status, ranking, mentions, citations, duration}; flagged `non_deterministic_pipeline: true`. *"Probe my visibility live right now."* |
 | **`audit`** | `POST /v1/audit` | `target` (URL/sitemap/`file://`, req), `max_pages?` (25, 1–200), `fail_on?: string[]` | overall_score, pages_crawled, non-pass findings {page, rule_id, category, severity}, `gate_passed?` (only when fail_on given). Same engine as `anseo audit`. *"Audit my pages for citation-readiness."* |
 
+### Ingest
+
+| Tool | Backs | Input | Returns / use case |
+|---|---|---|---|
+| **`ingest_run`** | `POST /v1/ingest/run` | `project`, `prompt_slug` (req), `provider` (req), `model` (req), `response_text` (req), `citation_domains?`, `observed_rank?`, `observed_at?`, `contribute?` (default false) | 202 with `run_id`, `contribution.status` (`sealed` / `skipped_not_opted_in` / `redaction_rejected`). Record an externally-executed run — same extraction, redaction, and benchmark-contribution path as a native run. `contribute: true` requires project KEK and opt-in. *"Ship a run I executed outside Anseo into the same pipeline."* |
+
+### Plugins (operator)
+
+| Tool | Backs | Input | Returns / use case |
+|---|---|---|---|
+| **`list_plugins`** | `GET /v1/plugins` | — | Currently-installed plugins with `id`, `version`, `kind`, and `signature_status`. *"What plugins are loaded?"* |
+| **`install_plugin`** | `POST /v1/plugins/install` | `id` (req, e.g. `namespace/name`), `acknowledge_unsigned?` (default false) | Install result with `id`, `version`, `install_dir`, `signature_status`. Verifies artifact checksum + signature; set `acknowledge_unsigned` to allow unsigned plugins. *"Install a plugin from the registry."* |
+
 ### Recommendations lifecycle (`recommend.*`)
 Each item is the engine wire envelope passed through **verbatim** (tags, `reproducibility.class`, `non_deterministic_pipeline` reach the LLM unchanged); every description carries the best-effort/non-deterministic caveat.
 
