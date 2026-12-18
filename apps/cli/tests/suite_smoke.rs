@@ -2,7 +2,7 @@ use assert_cmd::Command;
 use predicates::str::contains;
 
 fn anseo() -> Command {
-    Command::cargo_bin("anseo").expect("anseo binary built")
+    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
 }
 
 #[test]
@@ -30,4 +30,11 @@ fn suite_check_returns_one_for_non_canonical_slug() {
         .assert()
         .code(1)
         .stderr(contains("suite check failed"));
+}
+
+/// The CLI under test never reaches the OS keychain: its secret store falls
+/// back to the age-file and in-memory legs.
+fn with_keyring_disabled(mut cmd: Command) -> Command {
+    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
+    cmd
 }

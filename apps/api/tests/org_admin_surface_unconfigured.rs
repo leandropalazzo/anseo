@@ -22,18 +22,13 @@ fn offline_router() -> axum::Router {
         .connect_lazy("postgres://anseo:anseo@127.0.0.1:1/__org_admin_unconfigured__")
         .expect("connect_lazy never IOs synchronously");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    router(AppState {
-        storage: Arc::new(anseo_storage::Storage::from_pool(pool)),
-        project_id: ProjectId::new(),
+    anseo_core::forbid_keyring();
+    router(AppState::new(
+        Arc::new(anseo_storage::Storage::from_pool(pool)),
+        ProjectId::new(),
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    })
+        Arc::new("default".to_string()),
+    ))
 }
 
 #[tokio::test]

@@ -25,8 +25,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
+use anseo_core::access::CallerContext;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new()
@@ -39,7 +39,7 @@ pub fn v1_router() -> Router<AppState> {
 }
 
 fn operator_id_from_ctx(
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Uuid, (StatusCode, Json<serde_json::Value>)> {
     org_context
         .and_then(|Extension(ctx)| ctx.operator_id)
@@ -67,7 +67,7 @@ pub struct SessionResponse {
 
 async fn list_sessions(
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let operator_id = operator_id_from_ctx(org_context)?;
 
@@ -122,7 +122,7 @@ async fn list_sessions(
 async fn revoke_session(
     Path(session_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     let operator_id = operator_id_from_ctx(org_context)?;
 
@@ -160,7 +160,7 @@ async fn revoke_session(
 
 async fn mfa_status(
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let operator_id = operator_id_from_ctx(org_context)?;
 
@@ -198,7 +198,7 @@ async fn mfa_status(
 
 async fn revoke_mfa_enrollment(
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     let operator_id = operator_id_from_ctx(org_context)?;
 

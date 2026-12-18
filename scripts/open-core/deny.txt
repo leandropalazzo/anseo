@@ -1,0 +1,92 @@
+# Open-core boundary deny list.
+#
+# Three entry types:
+#   dep:<name>              — package name that must not appear in
+#                             `cargo tree -e normal` output.
+#   content:<dir>:<regex>   — no git-tracked file under <dir> may contain a
+#                             line matching <regex> (ERE); never ledger-exempt.
+#   <glob>                  — no git-tracked file may match this glob without a
+#                             matching ledger entry in pending-removal.txt that
+#                             ADMITS the file (an exact path or a narrower glob,
+#                             e.g. crates/billing/** for a whole crate tree).
+#
+# Glob matching: * matches any char except /; ** matches any chars including /.
+# Deny globs are written at the Pro-family level so that any new variant
+# (e.g. apps/api/src/routes/sso_v2.rs against apps/api/src/routes/sso*)
+# fails --check before it can be admitted, forcing an explicit ledger entry.
+#
+# Globs must NOT match the following stay-public paths (docs/open-core-boundary.md):
+#   crates/audit/**                               Epic 32 site-audit engine (L-1)
+#   apps/api/src/routes/audit.rs                  OSS site-audit route
+#   apps/web/app/settings/_components/billing.tsx free billing empty-state (L-5)
+#   crates/storage/migrations/                    shared schema substrate (L-2)
+
+# ---------------------------------------------------------------------------
+# Pro crate dependencies — must never appear in the OSS dependency graph.
+# ---------------------------------------------------------------------------
+dep:anseo-hallucination
+dep:anseo-billing
+dep:anseo-authn
+dep:anseo-authz
+dep:async-stripe
+dep:async-stripe-webhook
+dep:stripe
+
+# ---------------------------------------------------------------------------
+# Content deny — generated SDK files must not contain premium symbols.
+# ---------------------------------------------------------------------------
+content:packages/:hallucination|premium_disabled|premium_enabled
+
+# ---------------------------------------------------------------------------
+# Pro route files — family globs covering story 57.14 removal set.
+# Each glob matches the current Pro route and any future variant of it.
+# ---------------------------------------------------------------------------
+apps/api/src/routes/billing*
+apps/api/src/routes/sso*
+apps/api/src/routes/orgs*
+apps/api/src/routes/org_audit*
+apps/api/src/routes/org_branding*
+apps/api/src/routes/portal_grants*
+apps/api/src/routes/impersonation*
+apps/api/src/routes/signup*
+
+# ---------------------------------------------------------------------------
+# Pro middleware — story 57.14 removal set.
+# ---------------------------------------------------------------------------
+apps/api/src/middleware/org_guc*
+
+# ---------------------------------------------------------------------------
+# Pro storage repository files — story 57.14 removal set.
+# ---------------------------------------------------------------------------
+crates/storage/src/repositories/organizations*
+crates/storage/src/repositories/org_dunning*
+crates/storage/src/repositories/org_entitlements*
+crates/storage/src/repositories/org_audit*
+crates/storage/src/repositories/org_branding*
+crates/storage/src/repositories/impersonation*
+crates/storage/src/repositories/provisioning_saga*
+crates/storage/src/repositories/oidc_sso*
+
+# ---------------------------------------------------------------------------
+# Pro storage tests — story 57.13 removal set.
+# ---------------------------------------------------------------------------
+crates/storage/tests/rls_matrix*
+crates/storage/tests/rls_fail_closed*
+crates/storage/tests/rls_org_scoped_tables*
+crates/storage/tests/cross_org_*
+crates/storage/tests/guc_pool_*
+crates/storage/tests/org_*
+crates/storage/tests/orgs_*
+
+# ---------------------------------------------------------------------------
+# Pro internal runbook docs — story 57.13 removal set.
+# ---------------------------------------------------------------------------
+docs/runbooks/dr-rto-rpo-drill*
+docs/runbooks/terraform-stubs/rds_*
+
+# ---------------------------------------------------------------------------
+# Pro crate source trees — story 57.13 (authn) and 57.14 (billing, authz).
+# ---------------------------------------------------------------------------
+crates/billing/**
+crates/authn/**
+crates/authz/**

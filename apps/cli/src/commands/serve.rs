@@ -26,6 +26,7 @@ use anseo_api::boot::{build_api, serve_with_shutdown, ApiBootConfig};
 use anseo_api::routes::serve_status::ServeInfo;
 use anseo_core::OpenGeoError;
 use anseo_storage::Storage;
+use anseo_worker::dispatch::default_run_quota;
 use anseo_worker::run::{load_dispatch_context, run_poll_loop};
 use clap::Args;
 
@@ -176,10 +177,14 @@ pub async fn run(args: ServeArgs) -> Result<(), OpenGeoError> {
 
     // Worker substrate: a second Storage handle over its own pool (the API owns
     // its pool inside `AppState`). External `DATABASE_URL` for this story.
-    let worker_storage = Storage::connect(&database_url)
-        .await
-        .map_err(|e| OpenGeoError::Config(format!("worker failed to connect to Postgres: {e}")))?;
-    let dispatch = load_dispatch_context(&config_path);
+    let worker_storage =
+        Arc::new(Storage::connect(&database_url).await.map_err(|e| {
+            OpenGeoError::Config(format!("worker failed to connect to Postgres: {e}"))
+        })?);
+    // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
+    // in Unlimited when the OSS binary no longer enforces plan-based caps.
+    let run_quota = default_run_quota(Arc::clone(&worker_storage));
+    let dispatch = load_dispatch_context(&config_path, run_quota);
     if dispatch.is_none() {
         tracing::warn!(
             event = "serve.dispatch_disabled",

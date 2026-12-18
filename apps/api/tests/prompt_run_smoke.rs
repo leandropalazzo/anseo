@@ -45,20 +45,16 @@ async fn api_router_builds_with_minimal_state() {
             .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(anseo_storage::Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
         storage,
-        project_id: ProjectId::new(),
+        ProjectId::new(),
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: std::sync::Arc::new("default".to_string()),
-        setup_install_state: std::sync::Arc::new(tokio::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        std::sync::Arc::new("default".to_string()),
+    )
+    .with_setup_install_state(std::sync::Arc::new(tokio::sync::RwLock::new(
+        std::collections::HashMap::new(),
+    )));
     let _r = router(state);
     // No assertions needed: the test passes by building. If routes::test_seed
     // or any of the merged routers grow a type-shape mismatch, the workspace

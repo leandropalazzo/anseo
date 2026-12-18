@@ -29,18 +29,8 @@ pub const BRAND: &str = "7d0e6a52-4f3c-4c7e-9a41-0c1d2e3f4a5b";
 pub fn state_with_pool(pool: PgPool, project_id: ProjectId) -> AppState {
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    AppState {
-        storage,
-        project_id,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    }
+    anseo_core::forbid_keyring();
+    AppState::new(storage, project_id, events, Arc::new("default".to_string()))
 }
 
 /// State over a lazy pool that never performs IO: enough for every route test

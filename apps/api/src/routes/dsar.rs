@@ -12,7 +12,7 @@
 //!   POST   /v1/admin/orgs/:org_id/offboard/shred  — record CMK deletion (crypto-shred)
 //!   POST   /v1/admin/orgs/:org_id/offboard/complete — confirm billing teardown done
 
-use anseo_authz::matrix::Capability;
+use anseo_core::access::{caps, CallerContext};
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -22,7 +22,6 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
-use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -31,29 +30,29 @@ pub fn v1_router() -> Router<AppState> {
             "/admin/orgs/:org_id/dsar",
             post(create_dsar)
                 .get(list_dsar)
-                .layer(Extension(RequiredCapability(Capability::OrgRead))),
+                .layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/admin/orgs/:org_id/dsar/:request_id/execute",
-            post(execute_erasure).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            post(execute_erasure).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/admin/orgs/:org_id/dsar/:request_id/export",
-            get(export_access).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            get(export_access).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/admin/orgs/:org_id/offboard",
             post(initiate_offboard)
                 .get(get_offboard)
-                .layer(Extension(RequiredCapability(Capability::OrgRead))),
+                .layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/admin/orgs/:org_id/offboard/shred",
-            post(record_shredded).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            post(record_shredded).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/admin/orgs/:org_id/offboard/complete",
-            post(complete_offboard).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            post(complete_offboard).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
 }
 
@@ -84,7 +83,7 @@ pub struct DsarResponse {
 async fn create_dsar(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
     Json(body): Json<CreateDsarBody>,
 ) -> Result<(StatusCode, Json<DsarResponse>), (StatusCode, Json<serde_json::Value>)> {
     let operator_id = org_context
@@ -94,7 +93,7 @@ async fn create_dsar(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -146,12 +145,12 @@ async fn create_dsar(
 async fn list_dsar(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -192,12 +191,12 @@ async fn list_dsar(
 async fn execute_erasure(
     Path((org_id, request_id)): Path<(Uuid, Uuid)>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<DsarResponse>, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -266,12 +265,12 @@ async fn execute_erasure(
 async fn export_access(
     Path((org_id, request_id)): Path<(Uuid, Uuid)>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -352,7 +351,7 @@ pub struct OffboardResponse {
 async fn initiate_offboard(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
     Json(body): Json<InitiateOffboardBody>,
 ) -> Result<(StatusCode, Json<OffboardResponse>), (StatusCode, Json<serde_json::Value>)> {
     let operator_id = org_context
@@ -362,7 +361,7 @@ async fn initiate_offboard(
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -410,12 +409,12 @@ async fn initiate_offboard(
 async fn get_offboard(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<OffboardResponse>, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -457,12 +456,12 @@ async fn get_offboard(
 async fn record_shredded(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -497,12 +496,12 @@ async fn record_shredded(
 async fn complete_offboard(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {

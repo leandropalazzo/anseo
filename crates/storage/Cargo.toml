@@ -32,3 +32,5 @@ anseo-recommendations = { path = "../recommendations" }
 # Story 43.7 comms integration test: exercise the comms repo against the
 # embedded migrations. anseo-comms depends only on core, so this is cycle-free.
 anseo-comms = { path = "../comms" }
+# Story 57.9b catalog lint: parse rls_allowlist.toml in tests.
+toml = "1"

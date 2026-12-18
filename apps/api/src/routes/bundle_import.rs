@@ -10,7 +10,7 @@
 //!   AC-2: Import is idempotent (INSERT … ON CONFLICT DO NOTHING by id).
 //!   AC-3: Provider keys are absent from the bundle format by construction.
 
-use anseo_authz::matrix::Capability;
+use anseo_core::access::{caps, CallerContext};
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -23,13 +23,12 @@ use std::io::Read as _;
 use uuid::Uuid;
 
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
-use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new().route(
         "/orgs/:org_id/import/bundle",
-        post(import_bundle).layer(Extension(RequiredCapability(Capability::OrgRead))),
+        post(import_bundle).layer(Extension(RequiredCapability(caps::ORG_READ))),
     )
 }
 
@@ -83,13 +82,13 @@ pub struct ImportSummary {
 async fn import_bundle(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<ImportSummary>), (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {

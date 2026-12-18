@@ -80,20 +80,16 @@ async fn seeded_router_and_project() -> (axum::Router, ProjectId, String) {
         .expect("seed api key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
         storage,
         project_id,
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: std::sync::Arc::new("default".to_string()),
-        setup_install_state: std::sync::Arc::new(tokio::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        std::sync::Arc::new("default".to_string()),
+    )
+    .with_setup_install_state(std::sync::Arc::new(tokio::sync::RwLock::new(
+        std::collections::HashMap::new(),
+    )));
     (router(state), project_id, key.plaintext)
 }
 
@@ -277,20 +273,18 @@ providers:
     // same `unregistered_record` code path as the "no key" case.
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     let empty_registry: anseo_providers::ProviderRegistry = std::collections::HashMap::new();
-    let state = AppState {
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
         storage,
         project_id,
         events,
-        config: Some(std::sync::Arc::new(cfg)),
-        provider_registry: Some(std::sync::Arc::new(empty_registry)),
-        configured_project: std::sync::Arc::new("default".to_string()),
-        setup_install_state: std::sync::Arc::new(tokio::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        std::sync::Arc::new("default".to_string()),
+    )
+    .with_config(Some(std::sync::Arc::new(cfg)))
+    .with_provider_registry(Some(std::sync::Arc::new(empty_registry)))
+    .with_setup_install_state(std::sync::Arc::new(tokio::sync::RwLock::new(
+        std::collections::HashMap::new(),
+    )));
     (router(state), project_id, key.plaintext)
 }
 
@@ -409,20 +403,18 @@ providers:
     let registry =
         anseo_providers::registry::build_real_registry(&cfg).expect("build real registry");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
         storage,
         project_id,
         events,
-        config: Some(std::sync::Arc::new(cfg)),
-        provider_registry: Some(std::sync::Arc::new(registry)),
-        configured_project: std::sync::Arc::new("default".to_string()),
-        setup_install_state: std::sync::Arc::new(tokio::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        std::sync::Arc::new("default".to_string()),
+    )
+    .with_config(Some(std::sync::Arc::new(cfg)))
+    .with_provider_registry(Some(std::sync::Arc::new(registry)))
+    .with_setup_install_state(std::sync::Arc::new(tokio::sync::RwLock::new(
+        std::collections::HashMap::new(),
+    )));
     let app = router(state);
 
     let body = serde_json::json!({

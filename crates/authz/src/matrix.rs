@@ -82,6 +82,108 @@ pub enum Role {
     Viewer,
 }
 
+impl Capability {
+    /// Returns the slug string for this capability (matches a constant in
+    /// `anseo_core::access::caps`).
+    pub fn slug(self) -> &'static str {
+        use anseo_core::access::caps::*;
+        match self {
+            Capability::OrgRead => ORG_READ,
+            Capability::OrgUpdate => ORG_UPDATE,
+            Capability::OrgDelete => ORG_DELETE,
+            Capability::OrgMfaPolicySet => ORG_MFA_POLICY_SET,
+            Capability::MemberList => MEMBER_LIST,
+            Capability::MemberInvite => MEMBER_INVITE,
+            Capability::MemberDeactivate => MEMBER_DEACTIVATE,
+            Capability::MemberRoleAssign => MEMBER_ROLE_ASSIGN,
+            Capability::BillingRead => BILLING_READ,
+            Capability::BillingUpdate => BILLING_UPDATE,
+            Capability::BillingPortalAccess => BILLING_PORTAL_ACCESS,
+            Capability::ProjectCreate => PROJECT_CREATE,
+            Capability::ProjectRead => PROJECT_READ,
+            Capability::ProjectUpdate => PROJECT_UPDATE,
+            Capability::ProjectDelete => PROJECT_DELETE,
+            Capability::ProjectArchive => PROJECT_ARCHIVE,
+            Capability::BrandCreate => BRAND_CREATE,
+            Capability::BrandRead => BRAND_READ,
+            Capability::BrandUpdate => BRAND_UPDATE,
+            Capability::BrandDelete => BRAND_DELETE,
+            Capability::PromptCreate => PROMPT_CREATE,
+            Capability::PromptRead => PROMPT_READ,
+            Capability::PromptUpdate => PROMPT_UPDATE,
+            Capability::PromptDelete => PROMPT_DELETE,
+            Capability::RunCreate => RUN_CREATE,
+            Capability::RunRead => RUN_READ,
+            Capability::ApiKeyCreate => API_KEY_CREATE,
+            Capability::ApiKeyRevoke => API_KEY_REVOKE,
+            Capability::ApiKeyList => API_KEY_LIST,
+            Capability::WebhookCreate => WEBHOOK_CREATE,
+            Capability::WebhookUpdate => WEBHOOK_UPDATE,
+            Capability::WebhookDelete => WEBHOOK_DELETE,
+            Capability::WebhookRead => WEBHOOK_READ,
+            Capability::AuditRead => AUDIT_READ,
+            Capability::BrandGrantManage => BRAND_GRANT_MANAGE,
+        }
+    }
+
+    /// Returns the `Capability` for the given slug, or `None` for unknown slugs.
+    pub fn from_slug(s: &str) -> Option<Capability> {
+        use anseo_core::access::caps::*;
+        match s {
+            ORG_READ => Some(Capability::OrgRead),
+            ORG_UPDATE => Some(Capability::OrgUpdate),
+            ORG_DELETE => Some(Capability::OrgDelete),
+            ORG_MFA_POLICY_SET => Some(Capability::OrgMfaPolicySet),
+            MEMBER_LIST => Some(Capability::MemberList),
+            MEMBER_INVITE => Some(Capability::MemberInvite),
+            MEMBER_DEACTIVATE => Some(Capability::MemberDeactivate),
+            MEMBER_ROLE_ASSIGN => Some(Capability::MemberRoleAssign),
+            BILLING_READ => Some(Capability::BillingRead),
+            BILLING_UPDATE => Some(Capability::BillingUpdate),
+            BILLING_PORTAL_ACCESS => Some(Capability::BillingPortalAccess),
+            PROJECT_CREATE => Some(Capability::ProjectCreate),
+            PROJECT_READ => Some(Capability::ProjectRead),
+            PROJECT_UPDATE => Some(Capability::ProjectUpdate),
+            PROJECT_DELETE => Some(Capability::ProjectDelete),
+            PROJECT_ARCHIVE => Some(Capability::ProjectArchive),
+            BRAND_CREATE => Some(Capability::BrandCreate),
+            BRAND_READ => Some(Capability::BrandRead),
+            BRAND_UPDATE => Some(Capability::BrandUpdate),
+            BRAND_DELETE => Some(Capability::BrandDelete),
+            PROMPT_CREATE => Some(Capability::PromptCreate),
+            PROMPT_READ => Some(Capability::PromptRead),
+            PROMPT_UPDATE => Some(Capability::PromptUpdate),
+            PROMPT_DELETE => Some(Capability::PromptDelete),
+            RUN_CREATE => Some(Capability::RunCreate),
+            RUN_READ => Some(Capability::RunRead),
+            API_KEY_CREATE => Some(Capability::ApiKeyCreate),
+            API_KEY_REVOKE => Some(Capability::ApiKeyRevoke),
+            API_KEY_LIST => Some(Capability::ApiKeyList),
+            WEBHOOK_CREATE => Some(Capability::WebhookCreate),
+            WEBHOOK_UPDATE => Some(Capability::WebhookUpdate),
+            WEBHOOK_DELETE => Some(Capability::WebhookDelete),
+            WEBHOOK_READ => Some(Capability::WebhookRead),
+            AUDIT_READ => Some(Capability::AuditRead),
+            BRAND_GRANT_MANAGE => Some(Capability::BrandGrantManage),
+            _ => None,
+        }
+    }
+}
+
+impl Role {
+    /// Returns the `Role` for the given slug, or `None` for unknown role strings.
+    pub fn from_slug(s: &str) -> Option<Role> {
+        match s {
+            "owner" => Some(Role::Owner),
+            "admin" => Some(Role::Admin),
+            "billing" => Some(Role::Billing),
+            "operator" => Some(Role::Operator),
+            "viewer" => Some(Role::Viewer),
+            _ => None,
+        }
+    }
+}
+
 /// Returns `true` if `role` is allowed to perform `capability`.
 ///
 /// This is the single policy point referenced by Story 22.2:
@@ -401,6 +503,76 @@ mod tests {
             assert!(
                 is_allowed(Role::Viewer, cap),
                 "Viewer must be allowed read cap: {cap:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn all_capabilities_round_trip_through_slug() {
+        for &cap in ALL_CAPABILITIES {
+            let slug = cap.slug();
+            let back = Capability::from_slug(slug);
+            assert_eq!(
+                back,
+                Some(cap),
+                "Capability {cap:?} failed round-trip: slug={slug:?} maps back to {back:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn caps_module_and_capability_variants_in_sync() {
+        use anseo_core::access::caps::*;
+        let all_core_slugs: &[&str] = &[
+            ORG_READ,
+            ORG_UPDATE,
+            ORG_DELETE,
+            ORG_MFA_POLICY_SET,
+            MEMBER_LIST,
+            MEMBER_INVITE,
+            MEMBER_DEACTIVATE,
+            MEMBER_ROLE_ASSIGN,
+            BILLING_READ,
+            BILLING_UPDATE,
+            BILLING_PORTAL_ACCESS,
+            PROJECT_CREATE,
+            PROJECT_READ,
+            PROJECT_UPDATE,
+            PROJECT_DELETE,
+            PROJECT_ARCHIVE,
+            BRAND_CREATE,
+            BRAND_READ,
+            BRAND_UPDATE,
+            BRAND_DELETE,
+            PROMPT_CREATE,
+            PROMPT_READ,
+            PROMPT_UPDATE,
+            PROMPT_DELETE,
+            RUN_CREATE,
+            RUN_READ,
+            API_KEY_CREATE,
+            API_KEY_REVOKE,
+            API_KEY_LIST,
+            WEBHOOK_CREATE,
+            WEBHOOK_UPDATE,
+            WEBHOOK_DELETE,
+            WEBHOOK_READ,
+            AUDIT_READ,
+            BRAND_GRANT_MANAGE,
+        ];
+        // Every core slug maps to a Capability.
+        for slug in all_core_slugs {
+            assert!(
+                Capability::from_slug(slug).is_some(),
+                "core caps slug {slug:?} has no matching Capability variant"
+            );
+        }
+        // Every Capability's slug is in the core caps module.
+        for &cap in ALL_CAPABILITIES {
+            let slug = cap.slug();
+            assert!(
+                all_core_slugs.contains(&slug),
+                "Capability {cap:?} slug {slug:?} is absent from anseo_core::access::caps"
             );
         }
     }

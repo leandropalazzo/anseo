@@ -106,18 +106,9 @@ async fn seeded() -> (axum::Router, ProjectId, String, String) {
         analytics: None,
         tier: 0,
     };
-    let state = AppState {
-        storage,
-        project_id,
-        events,
-        config: Some(Arc::new(config)),
-        provider_registry: None,
-        configured_project: Arc::new(project_name.clone()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    anseo_core::forbid_keyring();
+    let state = AppState::new(storage, project_id, events, Arc::new(project_name.clone()))
+        .with_config(Some(Arc::new(config)));
     (router(state), project_id, project_name, key.plaintext)
 }
 
@@ -330,6 +321,7 @@ async fn ingest_contribute_true_without_kek_is_rejected() {
 #[ignore = "requires DATABASE_URL"]
 async fn ingest_contribute_true_persists_sealed_anonymous_contribution() {
     let (app, project_id, project_name, api_key) = seeded().await;
+    anseo_core::forbid_keyring();
     let store = anseo_core::default_chain();
     let project_id_str = project_id.to_string();
     let _kek = ProjectKek::load_or_create(&store, &project_id_str).unwrap();

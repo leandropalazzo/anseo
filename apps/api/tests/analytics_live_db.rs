@@ -152,20 +152,16 @@ async fn seed() -> (axum::Router, String, PgPool) {
         .expect("seed api key");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
         storage,
         project_id,
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: std::sync::Arc::new("default".to_string()),
-        setup_install_state: std::sync::Arc::new(tokio::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        std::sync::Arc::new("default".to_string()),
+    )
+    .with_setup_install_state(std::sync::Arc::new(tokio::sync::RwLock::new(
+        std::collections::HashMap::new(),
+    )));
     (router(state), key.plaintext, pool)
 }
 
@@ -429,20 +425,16 @@ async fn openrouter_runs_split_by_upstream_model() {
         .await
         .expect("seed api key");
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage: Arc::new(storage),
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
+        Arc::new(storage),
         project_id,
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: std::sync::Arc::new("default".to_string()),
-        setup_install_state: std::sync::Arc::new(tokio::sync::RwLock::new(
-            std::collections::HashMap::new(),
-        )),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        std::sync::Arc::new("default".to_string()),
+    )
+    .with_setup_install_state(std::sync::Arc::new(tokio::sync::RwLock::new(
+        std::collections::HashMap::new(),
+    )));
     let app = router(state);
     let (status, body) = get_json(
         &app,

@@ -6,7 +6,7 @@
 //! `[p4-notify-1]` evidence: account-affecting events stored + retrievable;
 //! read/unread states tracked.
 
-use anseo_authz::matrix::Capability;
+use anseo_core::access::{caps, CallerContext};
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, patch};
@@ -15,18 +15,17 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
-use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route(
             "/orgs/:org_id/notifications",
-            get(list_notifications).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            get(list_notifications).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
         .route(
             "/orgs/:org_id/notifications/:notif_id/read",
-            patch(mark_read).layer(Extension(RequiredCapability(Capability::OrgRead))),
+            patch(mark_read).layer(Extension(RequiredCapability(caps::ORG_READ))),
         )
 }
 
@@ -49,12 +48,12 @@ pub struct ListNotificationsResponse {
 async fn list_notifications(
     Path(org_id): Path<Uuid>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<Json<ListNotificationsResponse>, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {
@@ -96,12 +95,12 @@ async fn list_notifications(
 async fn mark_read(
     Path((org_id, notif_id)): Path<(Uuid, Uuid)>,
     State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
+    org_context: Option<Extension<CallerContext>>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     enforce_capability(
         &state,
         org_context.map(|Extension(ctx)| ctx),
-        Capability::OrgRead,
+        caps::ORG_READ,
     )
     .await
     .map_err(|r| {

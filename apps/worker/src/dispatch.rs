@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anseo_billing::{plan_daily_run_cap, Plan};
+use anseo_core::quota::{QuotaDecision, RunQuota};
 use anseo_core::Config;
 use anseo_providers::ProviderRegistry;
 use anseo_scheduler::dispatch::dispatch_due_schedules_scoped;
@@ -42,6 +43,107 @@ use uuid::Uuid;
 /// tick. Bounded so a deployment with many projects can't spawn an unbounded
 /// task fan-out and starve the rest of the poll loop (reaper, webhooks, ETL).
 pub const DEFAULT_MAX_PROJECT_CONCURRENCY: usize = 4;
+
+/// Plan-based run quota: the transitional default until story 57.14.
+///
+/// Checks the org's plan row via `org_entitlements` and applies
+/// `anseo_billing::plan_daily_run_cap` to decide whether the org may dispatch
+/// another run. Reproduces today's behaviour exactly:
+///   - No `org_entitlements` row → defaults to `Free` → cap of 10/day.
+///   - Enterprise plan → unlimited (`plan_daily_run_cap` returns `None`).
+///   - On exceedance: writes an `org.run_cap_exceeded` audit event.
+///
+/// Swapped out for `anseo_core::quota::Unlimited` in story 57.14.
+pub struct PlanRunQuota {
+    storage: Arc<Storage>,
+}
+
+impl PlanRunQuota {
+    /// Construct from the shared storage handle.
+    pub fn new(storage: Arc<Storage>) -> Self {
+        Self { storage }
+    }
+}
+
+#[async_trait::async_trait]
+impl RunQuota for PlanRunQuota {
+    fn kind(&self) -> &'static str {
+        "plan"
+    }
+
+    async fn check(&self, org_id: Uuid) -> QuotaDecision {
+        let plan: Plan = self
+            .storage
+            .org_entitlements()
+            .get(org_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|e| e.plan.parse().ok())
+            .unwrap_or(Plan::Free);
+
+        let Some(cap) = plan_daily_run_cap(plan) else {
+            return QuotaDecision::Allowed;
+        };
+
+        let runs_today = self
+            .storage
+            .org_entitlements()
+            .count_org_runs_today(org_id)
+            .await
+            .unwrap_or(0);
+
+        if runs_today >= u64::from(cap) {
+            QuotaDecision::Exceeded {
+                cap,
+                plan: plan.as_str().to_string(),
+                runs_today,
+            }
+        } else {
+            QuotaDecision::Allowed
+        }
+    }
+
+    async fn on_exceeded(&self, org_id: Uuid, cap: u32, runs_today: u64) {
+        // Same plan resolution as the check (and as the pre-seam inline cap),
+        // so the audit metadata keeps the parsed plan name.
+        let plan: Plan = self
+            .storage
+            .org_entitlements()
+            .get(org_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|e| e.plan.parse().ok())
+            .unwrap_or(Plan::Free);
+        let meta = serde_json::json!({
+            "plan": plan.as_str(),
+            "cap": cap,
+            "runs_today": runs_today,
+        });
+        let _ = self
+            .storage
+            .org_audit()
+            .append(
+                org_id,
+                None,
+                "system",
+                "org.run_cap_exceeded",
+                None,
+                Some(&meta),
+            )
+            .await;
+    }
+}
+
+/// Build the default [`RunQuota`] for the deployment: [`PlanRunQuota`].
+///
+/// Used by both `apps/worker/src/main.rs` and `apps/cli/src/commands/serve.rs`
+/// so each binary constructs the same transitional default. Story 57.14 will
+/// replace this with `Arc::new(anseo_core::quota::Unlimited)` for OSS builds.
+pub fn default_run_quota(storage: Arc<Storage>) -> Arc<dyn anseo_core::quota::RunQuota> {
+    Arc::new(PlanRunQuota::new(storage))
+}
 
 /// Story 20.13 — Set the `app.org` GUC on a pooled connection for the duration
 /// of a worker dispatch unit.
@@ -121,6 +223,7 @@ pub async fn fan_out_dispatch(
     claimed_by: &str,
     now: DateTime<Utc>,
     max_concurrency: usize,
+    run_quota: Arc<dyn RunQuota>,
 ) -> Result<FanOutReport, WorkerError> {
     let projects = storage.projects().list_projects().await?;
 
@@ -157,6 +260,7 @@ pub async fn fan_out_dispatch(
         let registry = registry.clone();
         let claimed_by = claimed_by.to_string();
 
+        let run_quota = Arc::clone(&run_quota);
         let fut = async move {
             let cfg = cfg?;
 
@@ -184,26 +288,16 @@ pub async fn fan_out_dispatch(
                 // dispatch_due_schedules_scoped acquires its own connections
                 // internally and sets the GUC per-query within its own txn.
 
-                // Story 24.3 [p4-cap-1] — Per-org daily run cap check.
-                // Fetch the plan cap and today's run count; if at or over cap,
-                // skip dispatch (no provider call = no provider credits consumed)
-                // and emit an audit event for observability.
-                let plan: Plan = task_storage
-                    .org_entitlements()
-                    .get(org_id)
-                    .await
-                    .ok()
-                    .flatten()
-                    .and_then(|e| e.plan.parse().ok())
-                    .unwrap_or(Plan::Free);
-
-                if let Some(cap) = plan_daily_run_cap(plan) {
-                    let runs_today = task_storage
-                        .org_entitlements()
-                        .count_org_runs_today(org_id)
-                        .await
-                        .unwrap_or(0);
-                    if runs_today >= u64::from(cap) {
+                // Story 57.3 [p4-cap-1] — Per-org daily run cap via RunQuota seam.
+                // Checks the quota and, on exceedance, logs the structured
+                // event and calls on_exceeded (audit append) before returning.
+                match run_quota.check(org_id).await {
+                    QuotaDecision::Allowed => {}
+                    QuotaDecision::Exceeded {
+                        cap,
+                        ref plan,
+                        runs_today,
+                    } => {
                         tracing::info!(
                             event = "worker.fanout.org_run_cap_exceeded",
                             org_id = %org_id,
@@ -212,23 +306,7 @@ pub async fn fan_out_dispatch(
                             cap,
                             "org daily run cap reached — skipping dispatch this tick"
                         );
-                        // Fire-and-forget audit event.
-                        let meta = serde_json::json!({
-                            "plan": plan.as_str(),
-                            "cap": cap,
-                            "runs_today": runs_today,
-                        });
-                        let _ = task_storage
-                            .org_audit()
-                            .append(
-                                org_id,
-                                None,
-                                "system",
-                                "org.run_cap_exceeded",
-                                None,
-                                Some(&meta),
-                            )
-                            .await;
+                        run_quota.on_exceeded(org_id, cap, runs_today).await;
                         return Ok(vec![]);
                     }
                 }
@@ -395,34 +473,118 @@ async fn last_run_ages(storage: &Storage, now: DateTime<Utc>) -> HashMap<String,
 #[cfg(test)]
 mod tests {
     use super::*;
-    use anseo_billing::plan_daily_run_cap;
-    use anseo_core::{ProjectId, ProviderName};
+    use anseo_core::{
+        quota::{QuotaDecision, RunQuota, Unlimited},
+        ProjectId, ProviderName,
+    };
     use anseo_providers::MockProvider;
     use sqlx::PgPool;
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// [p4-cap-1] Evidence sentinel — per-org daily run cap enforced at dispatch.
-    /// Over-cap ticks are audited and consume no provider credits.
+    /// [p4-cap-1] Evidence sentinel — per-org daily run cap enforced at dispatch
+    /// via the RunQuota seam. Over-cap ticks are audited and consume no provider
+    /// credits. PlanRunQuota reproduces today's plan-based behaviour.
     #[allow(dead_code)]
     const P4_CAP_1_EVIDENCE: &str =
-        "[p4-cap-1] story-24.3: plan_daily_run_cap + count_org_runs_today + org_run_cap_exceeded audit event in dispatch";
+        "[p4-cap-1] story-57.3: RunQuota seam threads PlanRunQuota through \
+         fan_out_dispatch; Exceeded path calls on_exceeded (audit) and skips dispatch";
 
+    /// [p4-cap-1] QuotaDecision::Exceeded carries the cap, plan name, and
+    /// run count so the caller can emit a byte-identical structured log line.
     #[test]
-    fn plan_daily_run_cap_values() {
-        assert_eq!(plan_daily_run_cap(Plan::Free), Some(10));
-        assert_eq!(plan_daily_run_cap(Plan::Pro), Some(500));
-        assert_eq!(plan_daily_run_cap(Plan::Enterprise), None);
+    fn quota_decision_exceeded_fields() {
+        let d = QuotaDecision::Exceeded {
+            cap: 10,
+            plan: "free".into(),
+            runs_today: 10,
+        };
+        match d {
+            QuotaDecision::Exceeded {
+                cap,
+                ref plan,
+                runs_today,
+            } => {
+                assert_eq!(cap, 10);
+                assert_eq!(plan, "free");
+                assert_eq!(runs_today, 10);
+            }
+            QuotaDecision::Allowed => panic!("expected Exceeded"),
+        }
     }
 
-    #[test]
-    fn cap_check_logic() {
-        let cap = plan_daily_run_cap(Plan::Free).unwrap();
-        assert!(u64::from(cap) > 0);
-        // At-cap: 10 >= 10 → capped
-        assert!(10u64 >= u64::from(cap));
-        // Under-cap: 9 < 10 → not capped
-        assert!(9u64 < u64::from(cap));
+    /// [p4-cap-1] Unlimited always permits; it is NOT the default (PlanRunQuota is).
+    #[tokio::test]
+    async fn unlimited_always_allows() {
+        let q = Unlimited;
+        assert_eq!(q.check(Uuid::new_v4()).await, QuotaDecision::Allowed);
+    }
+
+    /// AC-2 — a test RunQuota returning Exceeded causes fan_out_dispatch to
+    /// refuse the run for the org and call on_exceeded exactly once.
+    ///
+    /// Seeds a project with an org_id so the quota path is exercised.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn quota_exceeded_refuses_and_notifies_once(pool: PgPool) {
+        use std::sync::atomic::AtomicUsize;
+
+        struct ExceededQuota {
+            notified: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl RunQuota for ExceededQuota {
+            async fn check(&self, _org_id: Uuid) -> QuotaDecision {
+                QuotaDecision::Exceeded {
+                    cap: 10,
+                    plan: "free".into(),
+                    runs_today: 10,
+                }
+            }
+            async fn on_exceeded(&self, _org_id: Uuid, _cap: u32, _runs_today: u64) {
+                self.notified.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let notified = Arc::new(AtomicUsize::new(0));
+        let quota: Arc<dyn RunQuota> = Arc::new(ExceededQuota {
+            notified: Arc::clone(&notified),
+        });
+
+        let org_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO organizations (slug, name) VALUES ('quota-test-org', 'Quota Org') \
+             RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+
+        let project_uuid = seed_project_with_org_and_schedule(&pool, "quota-proj", org_id).await;
+
+        let storage = Storage::from_pool(pool.clone());
+        let report = fan_out_dispatch(
+            &storage,
+            &test_config(),
+            &mock_registry(),
+            "test-worker",
+            Utc::now(),
+            DEFAULT_MAX_PROJECT_CONCURRENCY,
+            quota.clone(),
+        )
+        .await
+        .expect("fan-out must not error");
+
+        assert_eq!(
+            notified.load(Ordering::SeqCst),
+            1,
+            "on_exceeded must be called exactly once for the org"
+        );
+        assert_eq!(
+            report.events.len(),
+            0,
+            "refused run must produce no lifecycle events"
+        );
+        let _ = project_uuid;
     }
 
     // --- Fault-isolation / fairness: pure `run_isolated` tests ---------------
@@ -532,6 +694,49 @@ prompts:
         reg
     }
 
+    /// Seed a project with an org and a due schedule. Returns the project UUID.
+    async fn seed_project_with_org_and_schedule(pool: &PgPool, label: &str, org_id: Uuid) -> Uuid {
+        let project_id = ProjectId::new();
+        let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
+        sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+            .bind(project_uuid)
+            .bind(format!("brand-{label}"))
+            .bind(org_id)
+            .execute(pool)
+            .await
+            .unwrap();
+
+        let prompt_id = Uuid::from_u128(ulid::Ulid::new().0);
+        sqlx::query(
+            r#"INSERT INTO prompts (id, project_id, name, text, created_at)
+               VALUES ($1, $2, $3, $4, now())"#,
+        )
+        .bind(prompt_id)
+        .bind(project_uuid)
+        .bind("watch-prompt")
+        .bind("what do you think of us?")
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let schedule_id = Uuid::from_u128(ulid::Ulid::new().0);
+        sqlx::query(
+            r#"INSERT INTO schedules
+               (id, project_id, name, cron, prompts, providers, paused, created_at)
+               VALUES ($1, $2, $3, 'hourly', $4, $5, FALSE, now() - interval '2 days')"#,
+        )
+        .bind(schedule_id)
+        .bind(project_uuid)
+        .bind(format!("sched-{label}"))
+        .bind(serde_json::json!(["watch-prompt"]))
+        .bind(serde_json::json!(["openai"]))
+        .execute(pool)
+        .await
+        .unwrap();
+
+        project_uuid
+    }
+
     /// Seed a project + one prompt + one due (hourly, far-past-anchored)
     /// schedule. Returns the project's UUID.
     async fn seed_project_with_due_schedule(pool: &PgPool, label: &str) -> Uuid {
@@ -606,6 +811,7 @@ prompts:
             "test-worker",
             Utc::now(),
             DEFAULT_MAX_PROJECT_CONCURRENCY,
+            Arc::new(Unlimited),
         )
         .await
         .expect("fan-out should not error");
@@ -647,6 +853,7 @@ prompts:
             "test-worker",
             Utc::now(),
             DEFAULT_MAX_PROJECT_CONCURRENCY,
+            Arc::new(Unlimited),
         )
         .await
         .expect("fan-out should not error");

@@ -11,11 +11,11 @@ use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use anseo_authz::matrix::{Capability, Role};
-use anseo_billing::{plan_inclusions, Plan};
+use anseo_core::access::{caps, CallerContext};
+use anseo_core::entitlements::EntitlementDecision;
 
 use crate::color_validator::validate_accent_hex;
-use crate::middleware::authz::{CallerRole, RequiredCapability};
+use crate::middleware::authz::{CallerRoleSlug, RequiredCapability};
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -23,16 +23,16 @@ pub fn v1_router() -> Router<AppState> {
         .route("/orgs/:org_id/branding", get(get_branding))
         .route(
             "/orgs/:org_id/branding",
-            put(update_branding).layer(Extension(RequiredCapability(Capability::OrgUpdate))),
+            put(update_branding).layer(Extension(RequiredCapability(caps::ORG_UPDATE))),
         )
         // Story 25.2 — custom domain routes
         .route(
             "/orgs/:org_id/branding/domain",
-            put(put_domain).layer(Extension(RequiredCapability(Capability::OrgUpdate))),
+            put(put_domain).layer(Extension(RequiredCapability(caps::ORG_UPDATE))),
         )
         .route(
             "/orgs/:org_id/branding/domain/verify",
-            post(post_domain_verify).layer(Extension(RequiredCapability(Capability::OrgUpdate))),
+            post(post_domain_verify).layer(Extension(RequiredCapability(caps::ORG_UPDATE))),
         )
         .route(
             "/orgs/:org_id/branding/domain/status",
@@ -40,7 +40,7 @@ pub fn v1_router() -> Router<AppState> {
         )
         .route(
             "/orgs/:org_id/branding/domain",
-            delete(delete_domain).layer(Extension(RequiredCapability(Capability::OrgUpdate))),
+            delete(delete_domain).layer(Extension(RequiredCapability(caps::ORG_UPDATE))),
         )
 }
 
@@ -120,13 +120,13 @@ async fn get_branding(
 
 async fn update_branding(
     Path(org_id): Path<Uuid>,
-    caller_role: Option<Extension<CallerRole>>,
+    caller_role: Option<Extension<CallerRoleSlug>>,
     State(state): State<AppState>,
     Json(body): Json<UpdateBrandingRequest>,
 ) -> Result<Json<BrandingResponse>, (StatusCode, Json<serde_json::Value>)> {
     let role = caller_role.map(|Extension(r)| r.0);
-    match role {
-        Some(Role::Owner) | Some(Role::Admin) | None => {}
+    match role.as_deref() {
+        Some("owner") | Some("admin") | None => {}
         Some(_) => {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -138,26 +138,22 @@ async fn update_branding(
         }
     }
 
-    let entitlement = state
-        .storage
-        .org_entitlements()
-        .get(org_id)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-
-    let plan: Plan = entitlement
-        .and_then(|e| e.plan.parse().ok())
-        .unwrap_or(Plan::Free);
-
-    let inclusions = plan_inclusions(plan);
-    if !inclusions.branding_enabled {
-        return Err((
-            StatusCode::PAYMENT_REQUIRED,
-            Json(serde_json::json!({
-                "error": "plan_upgrade_required",
-                "message": "org branding is available on Pro and Enterprise plans",
-            })),
-        ));
+    let ctx = CallerContext {
+        org_id,
+        operator_id: None,
+    };
+    match state.entitlements.check(&ctx, "org.white_label").await {
+        EntitlementDecision::UpgradeRequired => {
+            return Err((
+                StatusCode::PAYMENT_REQUIRED,
+                Json(serde_json::json!({
+                    "error": "plan_upgrade_required",
+                    "message": "org branding is available on Pro and Enterprise plans",
+                })),
+            ));
+        }
+        EntitlementDecision::Granted => {}
+        EntitlementDecision::Unavailable { detail } => return Err(internal(detail)),
     }
 
     if let Some(ref hex) = body.accent_hex {

@@ -28,18 +28,13 @@ fn lazy_router() -> axum::Router {
             .expect("connect_lazy never IOs synchronously");
     let storage = Arc::new(Storage::from_pool(lazy_pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
         storage,
-        project_id: ProjectId::new(),
+        ProjectId::new(),
         events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        Arc::new("default".to_string()),
+    );
     router(state)
 }
 
@@ -122,18 +117,8 @@ async fn live_app() -> Option<(axum::Router, String)> {
         .expect("archive home");
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage,
-        project_id: home,
-        events,
-        config: None,
-        provider_registry: None,
-        configured_project: Arc::new("home".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+    anseo_core::forbid_keyring();
+    let state = AppState::new(storage, home, events, Arc::new("home".to_string()));
     Some((router(state), key.plaintext))
 }
 

@@ -339,20 +339,11 @@ mod tests {
             .expect("seed api key");
 
         let (events, _rx) = anseo_scheduler::worker::event_channel();
-        let state = AppState {
-            storage,
-            project_id,
-            events,
-            config: None,
-            provider_registry: None,
-            configured_project: Arc::new("default".to_string()),
-            setup_install_state: Arc::new(tokio::sync::RwLock::new(
+        anseo_core::forbid_keyring();
+        let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()))
+            .with_setup_install_state(Arc::new(tokio::sync::RwLock::new(
                 std::collections::HashMap::new(),
-            )),
-            serve_info: None,
-            loaded_plugins: Arc::new(Vec::new()),
-            rate_limit: crate::middleware::rate_limit::RateLimitStore::new(),
-        };
+            )));
         (crate::router(state), key.plaintext, run_id)
     }
 

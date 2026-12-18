@@ -33,7 +33,7 @@
 //! resolved [`ProjectScope`] into request extensions; the typed extractor is a
 //! noop lookup of that extension.
 
-use anseo_authz::matrix::Role;
+use anseo_core::access::{CallerContext, Decision};
 use anseo_core::{project_id_for_name, ProjectId as CoreProjectId};
 use anseo_storage::Storage;
 use axum::body::Body;
@@ -43,8 +43,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
+use uuid::Uuid;
 
-use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 /// Canonical header name. The static value is the form clients see on the wire;
@@ -219,8 +219,8 @@ pub async fn project_header_guard(
 
     match resolve_project(&state.storage, None, header_value.as_deref()).await {
         Ok(scope) => {
-            let org_context = request.extensions().get::<OrgContext>().copied();
-            ensure_brand_visible(&state, org_context, &scope).await?;
+            let caller_ctx = request.extensions().get::<CallerContext>().copied();
+            ensure_brand_visible(&state, caller_ctx, &scope).await?;
             request.extensions_mut().insert(scope);
             Ok(next.run(request).await)
         }
@@ -231,83 +231,22 @@ pub async fn project_header_guard(
 
 async fn ensure_brand_visible(
     state: &AppState,
-    org_context: Option<OrgContext>,
+    caller_ctx: Option<CallerContext>,
     scope: &ProjectScope,
 ) -> Result<(), Response> {
-    let Some(ctx) = org_context else {
+    let Some(ctx) = caller_ctx else {
         return Ok(());
     };
-    let Some(operator_id) = ctx.operator_id else {
-        return Ok(());
-    };
-
-    let project_org_id: Option<uuid::Uuid> =
-        sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
-            .bind(scope.id)
-            .fetch_optional(state.storage.pool())
-            .await
-            .map_err(|e| {
-                tracing::error!(error = %e, "project org lookup failed");
-                (
+    // Convert ProjectId (ULID-backed) to Uuid for the policy call.
+    let brand_uuid = Uuid::from_bytes(scope.id.0.to_bytes());
+    match state.policy.can_access_brand(&ctx, brand_uuid).await {
+        Decision::Allow { .. } => Ok(()),
+        Decision::Deny { .. } => Err(forbidden_body()),
+        Decision::Unavailable => Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "service_unavailable", "detail": "project org lookup failed"})),
+            Json(json!({"error": "service_unavailable", "detail": "brand access check failed"})),
         )
-            .into_response()
-            })?;
-    if project_org_id != Some(ctx.org_id) {
-        return Err(forbidden_body());
-    }
-
-    // operator_org_roles is under row-level security; member_role reads it in
-    // a transaction scoped to the caller's org.
-    let role: Option<String> = state
-        .storage
-        .orgs()
-        .member_role(ctx.org_id, operator_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "brand grant role lookup failed");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "service_unavailable", "detail": "role lookup failed"})),
-            )
-                .into_response()
-        })?;
-
-    let Some(role) = role.and_then(|r| parse_role(&r)) else {
-        return Err(forbidden_body());
-    };
-    let has_grant = state
-        .storage
-        .orgs()
-        .has_brand_grant(ctx.org_id, operator_id, scope.id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "brand grant lookup failed");
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(
-                    json!({"error": "service_unavailable", "detail": "brand grant lookup failed"}),
-                ),
-            )
-                .into_response()
-        })?;
-
-    if anseo_authz::can_access_brand(role, has_grant) {
-        Ok(())
-    } else {
-        Err(forbidden_body())
-    }
-}
-
-fn parse_role(role: &str) -> Option<Role> {
-    match role {
-        "owner" => Some(Role::Owner),
-        "admin" => Some(Role::Admin),
-        "billing" => Some(Role::Billing),
-        "operator" => Some(Role::Operator),
-        "viewer" => Some(Role::Viewer),
-        _ => None,
+            .into_response()),
     }
 }
 

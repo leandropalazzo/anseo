@@ -51,18 +51,14 @@ fn make_config(prompts: &[(&str, &str)]) -> Config {
 
 fn build_app(config: Option<Config>) -> axum::Router {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState {
-        storage: lazy_storage(),
-        project_id: ProjectId::new(),
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
+        lazy_storage(),
+        ProjectId::new(),
         events,
-        config: config.map(Arc::new),
-        provider_registry: None,
-        configured_project: Arc::new("default".to_string()),
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info: None,
-        loaded_plugins: std::sync::Arc::new(Vec::new()),
-        rate_limit: anseo_api::middleware::rate_limit::RateLimitStore::new(),
-    };
+        Arc::new("default".to_string()),
+    )
+    .with_config(config.map(Arc::new));
     prompts_similarity::v1_router().with_state(state)
 }
 

@@ -14,7 +14,9 @@
 //!   `get(`/`post(`/... constructors in its method-router expression) and must
 //!   appear in the list, mounted either at the root or under the `/v1` nest.
 //!
-//! Regenerate the list (only when a story intentionally changes the route
+//! Proven in both directions by `tests/org_admin_surface_guard.rs` and
+//! `tests/extension_seam.rs`; regenerate
+//! the list (only when a story intentionally changes the route
 //! surface, and say so in the PR) with:
 //!
 //! ```text
@@ -72,8 +74,9 @@ pub fn load_route_table() -> BTreeSet<(String, String)> {
 pub fn render_route_table(routes: &BTreeSet<(String, String)>) -> String {
     let mut out = String::from(
         "# Committed (METHOD, path) table of the public anseo-api router.\n\
-         # Proven in both directions by tests/org_admin_surface_guard.rs; regenerate\n\
-         # with ANSEO_UPDATE_ROUTE_TABLE=1 (see tests/support/route_table.rs).\n",
+         # Proven in both directions by tests/org_admin_surface_guard.rs and\n\
+         # tests/extension_seam.rs; regenerate with ANSEO_UPDATE_ROUTE_TABLE=1\n\
+         # (see tests/support/route_table.rs).\n",
     );
     for (m, p) in routes {
         out.push_str(&format!("{m} {p}\n"));

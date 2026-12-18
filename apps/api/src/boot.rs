@@ -15,8 +15,11 @@ use anseo_scheduler::worker::event_channel;
 use anseo_storage::Storage;
 use axum::Router;
 
+use crate::extension::{ApiExtension, LegacyProSurface};
 use crate::routes::serve_status::ServeInfo;
-use crate::{bootstrap_key_material, check_bind_acceptable, parse_project_id, router, AppState};
+use crate::{
+    bootstrap_key_material, check_bind_acceptable, parse_project_id, router_with, AppState,
+};
 
 /// A fully-assembled, ready-to-bind API: the validated socket address and the
 /// axum router wired to its [`AppState`].
@@ -26,6 +29,34 @@ pub struct BootedApi {
     /// Kept so the caller (and the NOTIFY bridge) share the same broadcast
     /// channel the router's SSE subscribers read from.
     pub events: tokio::sync::broadcast::Sender<anseo_scheduler::events::LifecycleEvent>,
+}
+
+/// Everything [`build_api`] assembles before it builds the router: the
+/// validated socket, the [`AppState`] and the lifecycle broadcast channel.
+///
+/// Story 57.1 boot seam. A composing binary calls [`build_parts`], adjusts the
+/// state with the `AppState::with_*` setters, then builds its router with
+/// [`crate::router_with`] and serves it with [`serve_with_shutdown`].
+pub struct BootedParts {
+    pub socket: std::net::SocketAddr,
+    pub state: AppState,
+    pub events: tokio::sync::broadcast::Sender<anseo_scheduler::events::LifecycleEvent>,
+}
+
+impl BootedParts {
+    /// Build the router over these parts and return a ready-to-serve
+    /// [`BootedApi`].
+    pub fn into_api(
+        self,
+        extensions: &[Arc<dyn ApiExtension>],
+        legacy: LegacyProSurface,
+    ) -> BootedApi {
+        BootedApi {
+            socket: self.socket,
+            app: router_with(self.state, extensions, legacy),
+            events: self.events,
+        }
+    }
 }
 
 /// Options for [`build_api`]. Mirrors the env-var reads the binary used to do
@@ -41,12 +72,27 @@ pub struct ApiBootConfig {
 }
 
 /// Connect storage, apply migrations, resolve the project + brand overlay, seed
-/// bootstrap key/prompts, run the bind guard, and return a [`BootedApi`].
+/// bootstrap key/prompts, run the bind guard, and return a [`BootedApi`] serving
+/// the public router (no extensions, every public route family).
 ///
 /// Reads the same optional env vars the binary historically honored
 /// (`ANSEO_PROJECT_ID`, `ANSEO_TEST_MODE`, `ANSEO_BOOTSTRAP_API_KEY`) so
 /// behavior is unchanged for the standalone binary.
 pub async fn build_api(opts: ApiBootConfig) -> Result<BootedApi, Box<dyn std::error::Error>> {
+    build_api_with(opts, &[], LegacyProSurface::Include).await
+}
+
+/// [`build_api`] with route extensions and the legacy route-family switch.
+pub async fn build_api_with(
+    opts: ApiBootConfig,
+    extensions: &[Arc<dyn ApiExtension>],
+    legacy: LegacyProSurface,
+) -> Result<BootedApi, Box<dyn std::error::Error>> {
+    Ok(build_parts(opts).await?.into_api(extensions, legacy))
+}
+
+/// Everything [`build_api`] does up to (not including) building the router.
+pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std::error::Error>> {
     let ApiBootConfig {
         database_url,
         bind_addr,
@@ -214,23 +260,15 @@ pub async fn build_api(opts: ApiBootConfig) -> Result<BootedApi, Box<dyn std::er
     let (events_tx, _rx) = event_channel();
     spawn_notify_bridge(database_url.clone(), events_tx.clone());
 
-    let state = AppState {
-        storage,
-        project_id,
-        events: events_tx.clone(),
-        config: loaded_config,
-        provider_registry,
-        configured_project,
-        setup_install_state: Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
-        serve_info,
-        loaded_plugins,
-        rate_limit: crate::middleware::rate_limit::RateLimitStore::new(),
-    };
-    let app = router(state);
+    let state = AppState::new(storage, project_id, events_tx.clone(), configured_project)
+        .with_config(loaded_config)
+        .with_provider_registry(provider_registry)
+        .with_serve_info(serve_info)
+        .with_loaded_plugins(loaded_plugins);
 
-    Ok(BootedApi {
+    Ok(BootedParts {
         socket,
-        app,
+        state,
         events: events_tx,
     })
 }

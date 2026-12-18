@@ -30,14 +30,12 @@ use uuid::Uuid;
 
 use crate::AppState;
 
-/// Org context stamped into request extensions by the auth middleware or by
-/// the Phase 4 BearerTokenAuth middleware. When absent, this middleware is a
-/// no-op (self-host single-operator mode).
-#[derive(Debug, Clone, Copy)]
-pub struct OrgContext {
-    pub org_id: Uuid,
-    pub operator_id: Option<Uuid>,
-}
+/// Re-export so callers that import from this module still compile.
+pub use anseo_core::access::CallerContext;
+
+/// Transitional alias — will be removed in story 57.14 when every call site
+/// has been migrated to [`CallerContext`] directly.
+pub type OrgContext = CallerContext;
 
 /// Axum middleware that sets `app.org` (and optionally `app.operator`) as
 /// `SET LOCAL` GUCs inside the request transaction.

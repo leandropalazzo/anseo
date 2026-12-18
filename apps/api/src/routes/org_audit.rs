@@ -23,9 +23,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use anseo_authz::matrix::Role;
-
-use crate::middleware::authz::CallerRole;
+use crate::middleware::authz::CallerRoleSlug;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -125,7 +123,7 @@ pub struct ExportQuery {
 async fn export_audit_log(
     Path(org_id): Path<Uuid>,
     Query(q): Query<ExportQuery>,
-    caller_role: Option<Extension<CallerRole>>,
+    caller_role: Option<Extension<CallerRoleSlug>>,
     State(state): State<AppState>,
 ) -> Result<axum::response::Response, (StatusCode, Json<serde_json::Value>)> {
     use axum::response::IntoResponse;
@@ -133,9 +131,9 @@ async fn export_audit_log(
     let role_opt = caller_role.map(|Extension(cr)| cr.0);
 
     // Determine action prefix based on role. No role → self-host mode → allow full.
-    let action_prefix: Option<&str> = match role_opt {
-        Some(Role::Owner) | Some(Role::Admin) | None => None,
-        Some(Role::Billing) => Some("billing."),
+    let action_prefix: Option<&str> = match role_opt.as_deref() {
+        Some("owner") | Some("admin") | None => None,
+        Some("billing") => Some("billing."),
         Some(_) => {
             return Err((
                 StatusCode::FORBIDDEN,
