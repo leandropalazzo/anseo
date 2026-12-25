@@ -481,17 +481,15 @@ mod operator_key_keeps_access_per_family {
         assert_eq!(st, StatusCode::NOT_FOUND, "branding: {body}");
     }
 
-    /// The org audit routes are registered with a literal path segment that
-    /// never matches a real org id (tracked separately); this only proves the
-    /// operator credential still passes the gate.
+    /// The org audit routes (Story 57.17: registered with axum 0.7 `:org_id`
+    /// syntax) are reached with the operator credential and answer 200 for an
+    /// existing org.
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
     #[ignore]
     async fn org_audit_unchanged(pool: sqlx::PgPool) {
         let f = fixture(pool).await;
-        let (st, body) = send(&f.app, "GET", "/v1/orgs/{org_id}/audit-log", OP, None).await;
-        assert!(
-            st != StatusCode::UNAUTHORIZED && st != StatusCode::FORBIDDEN && !body.is_empty(),
-            "audit log: {st} {body}"
-        );
+        let uri = format!("/v1/orgs/{}/audit-log", f.org_other);
+        let (st, body) = send(&f.app, "GET", &uri, OP, None).await;
+        assert_eq!(st, StatusCode::OK, "audit log: {st} {body}");
     }
 }

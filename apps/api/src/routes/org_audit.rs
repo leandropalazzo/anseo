@@ -28,10 +28,10 @@ use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new()
-        .route("/orgs/{org_id}/audit-log", get(list_audit_log))
-        .route("/orgs/{org_id}/audit-log/export", get(export_audit_log))
+        .route("/orgs/:org_id/audit-log", get(list_audit_log))
+        .route("/orgs/:org_id/audit-log/export", get(export_audit_log))
         .route(
-            "/orgs/{org_id}/audit-log/retention",
+            "/orgs/:org_id/audit-log/retention",
             get(get_retention_policy),
         )
 }
