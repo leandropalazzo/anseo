@@ -1,6 +1,7 @@
 # Committed (METHOD, path) table of the public anseo-api router.
-# Proven in both directions by tests/org_admin_surface_guard.rs; regenerate
-# with ANSEO_UPDATE_ROUTE_TABLE=1 (see tests/support/route_table.rs).
+# Proven in both directions by tests/org_admin_surface_guard.rs and
+# tests/extension_seam.rs; regenerate with ANSEO_UPDATE_ROUTE_TABLE=1
+# (see tests/support/route_table.rs).
 DELETE /v1/account/mfa
 DELETE /v1/account/sessions/:session_id
 DELETE /v1/admin/orgs/:org_id/impersonate/:grant_id
@@ -74,6 +75,9 @@ GET /v1/operator/entities/:domain
 GET /v1/operator/verification/throughput
 GET /v1/orgs
 GET /v1/orgs/:org_id
+GET /v1/orgs/:org_id/audit-log
+GET /v1/orgs/:org_id/audit-log/export
+GET /v1/orgs/:org_id/audit-log/retention
 GET /v1/orgs/:org_id/billing
 GET /v1/orgs/:org_id/billing/dunning
 GET /v1/orgs/:org_id/billing/usage
@@ -84,9 +88,6 @@ GET /v1/orgs/:org_id/cost
 GET /v1/orgs/:org_id/notifications
 GET /v1/orgs/:org_id/portal-scope
 GET /v1/orgs/:org_id/sso
-GET /v1/orgs/{org_id}/audit-log
-GET /v1/orgs/{org_id}/audit-log/export
-GET /v1/orgs/{org_id}/audit-log/retention
 GET /v1/plugins
 GET /v1/projects
 GET /v1/projects/:id
