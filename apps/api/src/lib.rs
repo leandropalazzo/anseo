@@ -348,7 +348,6 @@ pub fn router_with(
         .merge(routes::mcp::v1_router())
         .merge(routes::entities::v1_router())
         .merge(routes::verification::v1_router())
-        .merge(routes::density_check::v1_router())
         .merge(routes::serve_status::v1_router())
         .merge(routes::account::v1_router())
         .merge(routes::events::router_under_v1_relative());
@@ -554,6 +553,14 @@ pub fn router_with(
     // Leaderboard is public aggregate data — no API key required.
     // Client-side fetches from the web app hit this unauthenticated.
     let v1_public_surface = v1_public_surface.merge(routes::leaderboard::v1_router());
+    // Story 59.5 AC-1: density-check and benchmark leaderboard/profile are
+    // public read-only endpoints. Moved from the authenticated `v1_routes`
+    // surface to this public surface so they are reachable without an API key.
+    // The k≥5 privacy floor in `entities::get_leaderboard` and
+    // `entities::get_brand_profile` protects operator privacy.
+    let v1_public_surface = v1_public_surface
+        .merge(routes::density_check::public_router())
+        .merge(routes::entities::public_benchmark_router());
     let v1_public_surface = extensions.iter().fold(v1_public_surface, |routes, ext| {
         routes.merge(ext.public_routes())
     });
@@ -568,7 +575,11 @@ pub fn router_with(
         // Story 43.7 — public, unauthenticated comms preference center +
         // one-click unsubscribe. No API key: authority is the opaque token in
         // the URL (resolves to one recipient). NOT under the /v1 auth gate.
-        .merge(routes::comms::public_router());
+        .merge(routes::comms::public_router())
+        // Story 59.5 AC-4 — root-level badge routes outside the /v1 nest.
+        // Same handlers as /v1/badge/:domain/:variant; allows proxies that
+        // forward /badge/* to the API to work without a /v1 prefix.
+        .merge(routes::badge::root_router());
 
     // `POST /test/seed` is registered only when ANSEO_TEST_MODE=1. The
     // env-var gate lives at router build time so production binaries never

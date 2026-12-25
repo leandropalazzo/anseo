@@ -1,4 +1,4 @@
-//! Entity registry API — Story 43.1 / 43.3 / 43.4.
+//! Entity registry API — Story 43.1 / 43.3 / 43.4 / 59.5.
 //!
 //! `GET /v1/entities/:domain` — internal lookup by normalized domain.
 //! Returns the full entity record (display_name, role, claim_status, etc.)
@@ -8,13 +8,23 @@
 //! Returns 200 + existing record when the domain is already registered,
 //! with `inserted: false` in the body (Story 43.3 AC-1 collision detection).
 //!
-//! `GET /v1/benchmark/leaderboard` — public leaderboard surface (Story 43.4).
+//! `GET /v1/benchmark/leaderboard` — public leaderboard surface (Story 43.4 / 59.5).
 //! Returns domains ranked by citation frequency, enriched with entity
-//! registry state (display_name + claim_status).
+//! registry state (display_name + claim_status). Enforces k≥5 privacy floor:
+//! domains with fewer than K_FLOOR distinct contributing projects are suppressed
+//! and their counts are never disclosed.
 //!
 //! `GET /v1/benchmark/profile/:domain` — brand/source profile page backend
-//! (Story 43.4 AC-4). Returns full entity profile with rank history,
-//! contributor count, role, and owner-managed blurb.
+//! (Story 43.4 AC-4 / 59.5). Returns full entity profile with rank history,
+//! contributor count, role, and owner-managed blurb. Suppresses citation stats
+//! when contributor_count < K_FLOOR to protect operator privacy.
+//!
+//! ## Contributor definition (k≥5 privacy floor)
+//!
+//! A "contributor" is a **distinct project** (`prompts.project_id`) that has
+//! produced at least one citation for the domain via its prompt runs. This
+//! matches the density-check methodology and is consistent with how
+//! `benchmark_segment_stats.contributor_count` is populated by the worker.
 
 use anseo_storage::repositories::entities::{
     display_name_similarity, EntityRecord, AUTO_MERGE_THRESHOLD, REVIEW_QUEUE_THRESHOLD,
@@ -28,10 +38,25 @@ use sqlx::Row as _;
 
 use crate::AppState;
 
+/// Privacy floor: suppress any domain whose distinct contributing project count
+/// (via `prompts.project_id`) falls below this threshold. Must equal the floor
+/// used in `benchmark_segment_stats.contributor_count`.
+const K_FLOOR: i64 = 5;
+
+/// Authenticated entity-registry routes (require API key + project header).
+/// `POST /entities` and `GET /entities/:domain` are write/read operations on
+/// the registry and must stay authenticated per AC-2 of Story 59.5.
 pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route("/entities/:domain", get(get_entity))
         .route("/entities", post(create_entity))
+}
+
+/// Public (unauthenticated) benchmark read routes (Story 59.5 AC-1).
+/// These are merged into `v1_public_surface` in `lib.rs` so they are
+/// accessible without an API key. The k≥5 privacy floor is enforced here.
+pub fn public_benchmark_router() -> Router<AppState> {
+    Router::new()
         .route("/benchmark/leaderboard", get(get_leaderboard))
         .route("/benchmark/profile/:domain", get(get_brand_profile))
 }
@@ -204,6 +229,11 @@ pub struct LeaderboardResponse {
     pub items: Vec<LeaderboardEntry>,
     /// Mandatory header copy for the UI (Story 43.4 AC-3).
     pub statement: &'static str,
+    /// Count of domains suppressed by the k≥5 privacy floor. These domains
+    /// exist in the citations table but have fewer than K_FLOOR distinct
+    /// contributing projects, so they are excluded from `items` and their
+    /// citation counts are not disclosed.
+    pub floor_suppressed_count: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -220,17 +250,20 @@ pub struct LeaderboardEntry {
 async fn get_leaderboard(
     State(state): State<AppState>,
 ) -> Result<Json<LeaderboardResponse>, (StatusCode, Json<serde_json::Value>)> {
-    // Aggregate citation counts from the citations table (cross-project).
-    // For each domain, look up entity registry enrichment.
+    // Aggregate citation counts and distinct contributing project counts from
+    // the citations table (cross-project). A "contributor" is a distinct
+    // project (prompt_runs.project_id) that produced at least one citation.
     let rows = sqlx::query(
         r#"
         SELECT
-            domain,
-            SUM(frequency)::bigint AS citation_count
-        FROM citations
-        GROUP BY domain
+            c.domain,
+            SUM(c.frequency)::bigint AS citation_count,
+            COUNT(DISTINCT p.project_id)::bigint AS contributor_count
+        FROM citations c
+        JOIN prompt_runs pr ON pr.id = c.prompt_run_id
+        JOIN prompts p ON p.id = pr.prompt_id
+        GROUP BY c.domain
         ORDER BY citation_count DESC
-        LIMIT 100
         "#,
     )
     .fetch_all(state.storage.pool())
@@ -243,10 +276,26 @@ async fn get_leaderboard(
     })?;
 
     let repo = state.storage.entities();
-    let mut items = Vec::with_capacity(rows.len());
-    for (i, row) in rows.iter().enumerate() {
+    let mut items: Vec<LeaderboardEntry> = Vec::new();
+    let mut floor_suppressed_count: i64 = 0;
+
+    for row in &rows {
         let raw_domain: String = row.get("domain");
         let citation_count: i64 = row.get("citation_count");
+        let contributor_count: i64 = row.get("contributor_count");
+
+        // k≥5 privacy floor: suppress any domain whose distinct contributing
+        // project count is below the threshold. Never return their citation
+        // counts or identity in the public response.
+        if contributor_count < K_FLOOR {
+            floor_suppressed_count += 1;
+            continue;
+        }
+
+        if items.len() >= 100 {
+            continue; // top-100 cap for shown domains
+        }
+
         let normalized =
             anseo_storage::repositories::entities::EntityRepo::normalize_domain(&raw_domain);
         let (display_name, claim_status) =
@@ -257,14 +306,13 @@ async fn get_leaderboard(
                 )
             })?;
 
-        // Fetch role + verified_at from entity registry if present.
         let (role, verified_at) = match repo.get(&normalized).await {
             Ok(Some(e)) => (Some(e.role), e.verified_at),
             _ => (None, None),
         };
 
         items.push(LeaderboardEntry {
-            rank: (i as i64) + 1,
+            rank: items.len() as i64 + 1,
             domain: normalized,
             display_name,
             claim_status,
@@ -277,6 +325,7 @@ async fn get_leaderboard(
     Ok(Json(LeaderboardResponse {
         items,
         statement: "Rankings are based on measured data. Entities cannot influence their own rank.",
+        floor_suppressed_count,
     }))
 }
 
@@ -293,6 +342,10 @@ async fn get_leaderboard(
 /// `claim_status` field and `current_rank` are kept as separate fields
 /// so the frontend cannot accidentally place the ✓ chip adjacent to the
 /// rank number.
+///
+/// Privacy floor (Story 59.5 AC-3): when `suppressed = true`, `total_citations`
+/// and `contributor_count` are null — no below-floor count (1, 2, 3, or 4)
+/// is ever disclosed to callers.
 #[derive(Debug, Serialize)]
 pub struct BrandProfileResponse {
     pub domain: String,
@@ -302,12 +355,14 @@ pub struct BrandProfileResponse {
     pub claim_status: String,
     pub verification_method: Option<String>,
     pub verified_at: Option<chrono::DateTime<chrono::Utc>>,
-    /// Current citation rank (null if not in top 100).
+    /// Current citation rank (null if not in top 100 or suppressed).
     pub current_rank: Option<i64>,
-    /// Total citation count across all time.
-    pub total_citations: i64,
-    /// Number of contributing deployments that have cited this domain.
-    pub contributor_count: i64,
+    /// Total citation count across all time. Null when suppressed by the
+    /// k≥5 privacy floor.
+    pub total_citations: Option<i64>,
+    /// Number of distinct contributing projects that have cited this domain.
+    /// Null when suppressed by the k≥5 privacy floor.
+    pub contributor_count: Option<i64>,
     /// Owner-managed blurb; empty string when unclaimed (Story 43.4 AC-4).
     pub owner_managed_blurb: String,
     /// "Rankings are based on measured data. Entities cannot influence their own rank."
@@ -315,6 +370,10 @@ pub struct BrandProfileResponse {
     pub statement: &'static str,
     /// Link to methodology page (Story 43.4 AC-4 "methodology link").
     pub methodology_url: &'static str,
+    /// True when the k≥5 privacy floor suppresses citation stats for this
+    /// domain. When true, `total_citations` and `contributor_count` are null
+    /// and no below-floor count is disclosed.
+    pub suppressed: bool,
 }
 
 async fn get_brand_profile(
@@ -331,14 +390,17 @@ async fn get_brand_profile(
         )
     })?;
 
-    // Citation stats from the citations table.
+    // Citation stats: total citations and distinct contributing project count.
+    // A "contributor" is a distinct project (prompt_runs.project_id) that has
+    // produced at least one citation for this domain.
     let stats_row = sqlx::query(
         r#"
         SELECT
-            SUM(frequency)::bigint AS total_citations,
-            COUNT(DISTINCT pr.id)::bigint AS contributor_count
+            SUM(c.frequency)::bigint AS total_citations,
+            COUNT(DISTINCT p.project_id)::bigint AS contributor_count
         FROM citations c
         JOIN prompt_runs pr ON pr.id = c.prompt_run_id
+        JOIN prompts p ON p.id = pr.prompt_id
         WHERE c.domain = $1
         "#,
     )
@@ -352,7 +414,7 @@ async fn get_brand_profile(
         )
     })?;
 
-    let total_citations: i64 = stats_row
+    let total_citations_raw: i64 = stats_row
         .as_ref()
         .and_then(|r| {
             r.try_get::<Option<i64>, _>("total_citations")
@@ -360,7 +422,7 @@ async fn get_brand_profile(
                 .flatten()
         })
         .unwrap_or(0);
-    let contributor_count: i64 = stats_row
+    let contributor_count_raw: i64 = stats_row
         .as_ref()
         .and_then(|r| {
             r.try_get::<Option<i64>, _>("contributor_count")
@@ -368,37 +430,6 @@ async fn get_brand_profile(
                 .flatten()
         })
         .unwrap_or(0);
-
-    // Compute rank by counting domains with more citations.
-    let rank_row = sqlx::query(
-        r#"
-        SELECT (
-            SELECT COUNT(DISTINCT c2.domain)::bigint
-            FROM citations c2
-            GROUP BY c2.domain
-            HAVING SUM(c2.frequency) > (
-                SELECT COALESCE(SUM(c3.frequency), 0)
-                FROM citations c3
-                WHERE c3.domain = $1
-            )
-        ) AS domains_above
-        "#,
-    )
-    .bind(&domain)
-    .fetch_optional(state.storage.pool())
-    .await
-    .ok()
-    .flatten();
-
-    let current_rank: Option<i64> = if total_citations > 0 {
-        rank_row
-            .as_ref()
-            .and_then(|r| r.try_get::<Option<i64>, _>("domains_above").ok().flatten())
-            .map(|above| above + 1)
-            .or(Some(1))
-    } else {
-        None
-    };
 
     let (display_name, claim_status, role, verification_method, verified_at) = match entity {
         Some(e) => (
@@ -411,6 +442,65 @@ async fn get_brand_profile(
         None => (domain.clone(), "unclaimed".to_owned(), None, None, None),
     };
 
+    // k≥5 privacy floor: when the distinct contributing project count is below
+    // K_FLOOR, return a suppressed payload. No citation count or contributor
+    // count is disclosed — not even as a small number like 1, 2, 3, or 4.
+    if contributor_count_raw < K_FLOOR {
+        return Ok(Json(BrandProfileResponse {
+            domain,
+            display_name,
+            role,
+            claim_status,
+            verification_method,
+            verified_at,
+            current_rank: None,
+            total_citations: None,
+            contributor_count: None,
+            owner_managed_blurb: String::new(),
+            statement:
+                "Rankings are based on measured data. Entities cannot influence their own rank.",
+            methodology_url: "/methodology",
+            suppressed: true,
+        }));
+    }
+
+    // Contributor count >= K_FLOOR: count k-eligible domains (>= K_FLOOR distinct
+    // contributing projects) that have MORE total citations than this domain.
+    // rank = domains_above + 1.  A single COUNT(*) aggregate always returns
+    // exactly one row, avoiding the multi-row cardinality issue of the previous
+    // scalar subquery.  Binding K_FLOOR also excludes suppressed domains from the
+    // rank computation so below-floor domains don't inflate anyone's rank.
+    let domains_above: i64 = sqlx::query_scalar(
+        r#"
+        SELECT COUNT(*)::bigint
+        FROM (
+            SELECT c2.domain
+            FROM citations c2
+            JOIN prompt_runs pr2 ON pr2.id = c2.prompt_run_id
+            JOIN prompts p2 ON p2.id = pr2.prompt_id
+            GROUP BY c2.domain
+            HAVING COUNT(DISTINCT p2.project_id) >= $1
+               AND SUM(c2.frequency)::bigint > $2
+        ) ranked_above
+        "#,
+    )
+    .bind(K_FLOOR)
+    .bind(total_citations_raw)
+    .fetch_one(state.storage.pool())
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "storage_error", "message": e.to_string() })),
+        )
+    })?;
+
+    let current_rank: Option<i64> = if total_citations_raw > 0 {
+        Some(domains_above + 1)
+    } else {
+        None
+    };
+
     Ok(Json(BrandProfileResponse {
         domain,
         display_name,
@@ -419,10 +509,11 @@ async fn get_brand_profile(
         verification_method,
         verified_at,
         current_rank,
-        total_citations,
-        contributor_count,
+        total_citations: Some(total_citations_raw),
+        contributor_count: Some(contributor_count_raw),
         owner_managed_blurb: String::new(), // populated when owner claims + edits profile
         statement: "Rankings are based on measured data. Entities cannot influence their own rank.",
         methodology_url: "/methodology",
+        suppressed: false,
     }))
 }
