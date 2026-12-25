@@ -22,6 +22,8 @@ GET /api/runs/:id/responses
 GET /api/visibility/overall
 GET /api/visibility/sentiment
 GET /api/visibility/trend
+GET /badge/:domain/:variant
+GET /badge/:domain/:variant/embed
 GET /healthz
 GET /preferences/:token
 GET /u/:token

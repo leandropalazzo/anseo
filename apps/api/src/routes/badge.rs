@@ -63,6 +63,19 @@ pub fn v1_router() -> Router<AppState> {
         .route("/badge/:domain/:variant/embed", get(get_embed_snippet))
 }
 
+/// Root-level badge router (Story 59.5 AC-4). Serves the same handlers as
+/// `v1_router()` but mounted at the router root (outside the `/v1` nest),
+/// so proxies forwarding `/badge/*` to the API work without a `/v1` prefix.
+///
+/// Note: `anseo.ai/badge/:domain/brand` will still 404 until `anseo-web` adds
+/// a rewrite or route for `/badge/:domain/:variant` → API; that web change is
+/// out of scope for this PR and must be filed as a follow-up for the PM.
+pub fn root_router() -> Router<AppState> {
+    Router::new()
+        .route("/badge/:domain/:variant", get(serve_badge))
+        .route("/badge/:domain/:variant/embed", get(get_embed_snippet))
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Variant + size models
 // ─────────────────────────────────────────────────────────────────────────────

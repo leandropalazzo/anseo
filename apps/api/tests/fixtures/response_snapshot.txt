@@ -19,6 +19,8 @@ project  GET /api/runs/:id/responses => 400 -
 project  GET /api/visibility/overall => 200 application/json {"brand":"snapshot-brand-57-2","matrix":[],"trend":[],"window_days":30}
 project  GET /api/visibility/sentiment => 200 application/json {"points":[],"window_days":30}
 project  GET /api/visibility/trend => 400 text/plain; charset=utf-8 Failed to deserialize query string: missing field `prompt`
+project  GET /badge/:domain/:variant => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+project  GET /badge/:domain/:variant/embed => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
 project  GET /healthz => 200 text/plain; charset=utf-8 ok
 project  GET /preferences/:token => 404 text/html; charset=utf-8 <38 bytes text/html; charset=utf-8>
 project  GET /u/:token => 200 text/html; charset=utf-8 <30 bytes text/html; charset=utf-8>
@@ -42,8 +44,8 @@ project  GET /v1/badge/:domain/:variant => 400 application/json {"allowed":["bra
 project  GET /v1/badge/:domain/:variant/embed => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
 project  GET /v1/benchmark/brands/leaderboard => 403 application/json {"error":"feature_disabled","message":"The named brand leaderboard is not currently enabled. Set ANSEO_NAMED_BRAND_LEADERBOARD=true to activate."}
 project  GET /v1/benchmark/density-check => 200 application/json {"density_thresholds_met":false,"evaluated_at":"<ts>","g_name_enabled":false,"methodology_version":"anseo-v1.0","named_mode_active":false,"thresholds":[{"actual":0,"passed":false,"required":20,"threshold_name":"distinct_contributors"},{"actual":0,"passed":false,"required":20,"threshold_name":"categories_above_k5_floor"},{"actual":0,"passed":false,"required":10,"threshold_name":"ranked_domains_per_category"},{"actual":0,"passed":false,"required":100,"threshold_name":"prompt_runs_per_segment"}]}
-project  GET /v1/benchmark/leaderboard => 200 application/json {"items":[],"statement":"Rankings are based on measured data. Entities cannot influence their own rank."}
-project  GET /v1/benchmark/profile/:domain => 200 application/json {"claim_status":"unclaimed","contributor_count":0,"current_rank":null,"display_name":"<uuid>","domain":"<uuid>","methodology_url":"/methodology","owner_managed_blurb":"","role":null,"statement":"Rankings are based on measured data. Entities cannot influence their own rank.","total_citations":0,"verification_method":null,"verified_at":null}
+project  GET /v1/benchmark/leaderboard => 200 application/json {"floor_suppressed_count":0,"items":[],"statement":"Rankings are based on measured data. Entities cannot influence their own rank."}
+project  GET /v1/benchmark/profile/:domain => 200 application/json {"claim_status":"unclaimed","contributor_count":null,"current_rank":null,"display_name":"<uuid>","domain":"<uuid>","methodology_url":"/methodology","owner_managed_blurb":"","role":null,"statement":"Rankings are based on measured data. Entities cannot influence their own rank.","suppressed":true,"total_citations":null,"verification_method":null,"verified_at":null}
 project  GET /v1/brands => 200 application/json {"items":[{"avg_rank_7d":null,"is_primary":true,"mention_count_7d":0,"name":"snapshot-brand-57-2","providers_with_data":[]}]}
 project  GET /v1/brands/:brand_id/accuracy => 403 application/json {"error":"forbidden","message":"the API key is not scoped to this brand"}
 project  GET /v1/citations/summary => 200 application/json {"citation_score":{"distinct_domains":0,"diversity_component":0.0,"growth_rate":null,"quality_component":0.0,"quality_share":0.0,"score":0.0,"total_citations":0,"volume_component":0.0},"domains":[],"growth_rate":null,"provider_breakdown":[],"top_domains":[],"window_days":30}
@@ -200,8 +202,10 @@ operator GET /api/runs/:id/provenance => 401 -
 operator GET /api/runs/:id/responses => 401 - 
 operator GET /api/visibility/overall => 401 - 
 operator GET /api/visibility/sentiment => 401 - 
-operator GET /api/visibility/trend => 401 - 
-operator GET /healthz => 401 - 
+operator GET /api/visibility/trend => 401 -
+operator GET /badge/:domain/:variant => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+operator GET /badge/:domain/:variant/embed => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
+operator GET /healthz => 401 -
 operator GET /preferences/:token => 404 text/html; charset=utf-8 <38 bytes text/html; charset=utf-8>
 operator GET /u/:token => 200 text/html; charset=utf-8 <30 bytes text/html; charset=utf-8>
 operator GET /v1/account/mfa => 401 - 
@@ -223,9 +227,9 @@ operator GET /v1/auth/sso/redirect => 400 text/plain; charset=utf-8 Failed to de
 operator GET /v1/badge/:domain/:variant => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
 operator GET /v1/badge/:domain/:variant/embed => 400 application/json {"allowed":["brand","source"],"error":"invalid_variant"}
 operator GET /v1/benchmark/brands/leaderboard => 403 application/json {"error":"feature_disabled","message":"The named brand leaderboard is not currently enabled. Set ANSEO_NAMED_BRAND_LEADERBOARD=true to activate."}
-operator GET /v1/benchmark/density-check => 401 - 
-operator GET /v1/benchmark/leaderboard => 401 - 
-operator GET /v1/benchmark/profile/:domain => 401 - 
+operator GET /v1/benchmark/density-check => 200 application/json {"density_thresholds_met":false,"evaluated_at":"<ts>","g_name_enabled":false,"methodology_version":"anseo-v1.0","named_mode_active":false,"thresholds":[{"actual":0,"passed":false,"required":20,"threshold_name":"distinct_contributors"},{"actual":0,"passed":false,"required":20,"threshold_name":"categories_above_k5_floor"},{"actual":0,"passed":false,"required":10,"threshold_name":"ranked_domains_per_category"},{"actual":0,"passed":false,"required":100,"threshold_name":"prompt_runs_per_segment"}]}
+operator GET /v1/benchmark/leaderboard => 200 application/json {"floor_suppressed_count":0,"items":[],"statement":"Rankings are based on measured data. Entities cannot influence their own rank."}
+operator GET /v1/benchmark/profile/:domain => 200 application/json {"claim_status":"unclaimed","contributor_count":null,"current_rank":null,"display_name":"<uuid>","domain":"<uuid>","methodology_url":"/methodology","owner_managed_blurb":"","role":null,"statement":"Rankings are based on measured data. Entities cannot influence their own rank.","suppressed":true,"total_citations":null,"verification_method":null,"verified_at":null}
 operator GET /v1/brands => 401 - 
 operator GET /v1/brands/:brand_id/accuracy => 401 - 
 operator GET /v1/citations/summary => 401 - 

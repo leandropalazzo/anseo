@@ -22,7 +22,17 @@ use serde::Serialize;
 
 use crate::AppState;
 
+/// Authenticated router retained for backward compatibility with the route
+/// scanner. The route is now served from `public_router()` which is merged
+/// into `v1_public_surface` in `lib.rs` (Story 59.5 AC-1).
 pub fn v1_router() -> Router<AppState> {
+    public_router()
+}
+
+/// Public (unauthenticated) router merged into `v1_public_surface` (Story 59.5).
+/// No API key or project header required — density-check is aggregate,
+/// read-only data that must be accessible without credentials.
+pub fn public_router() -> Router<AppState> {
     Router::new().route("/benchmark/density-check", get(density_check_handler))
 }
 
