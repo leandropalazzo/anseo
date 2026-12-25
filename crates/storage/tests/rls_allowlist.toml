@@ -16,11 +16,9 @@
 # impersonation_grants, operator_org_roles, brand_grants and org_invites are
 # covered by migration 20261214210000_org_scoped_tables_rls.sql and must not
 # appear here (rls_catalog_lint::org_scoped_access_tables_have_full_row_security).
+#
+# org_provisioning_sagas and operator_notifications were covered by migration
+# 20261225000000_enable_rls_provisioning_tables.sql (Story 57.18) and are no
+# longer on the allow-list.
 
-[[entry]]
-table  = "org_provisioning_sagas"
-reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provisioning_sagas and operator_notifications (adds ENABLE ROW LEVEL SECURITY; FORCE and two policies are already defined by 20260619110000). Remove this entry in the same change."
-
-[[entry]]
-table  = "operator_notifications"
-reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provisioning_sagas and operator_notifications (adds ENABLE ROW LEVEL SECURITY; FORCE and two policies are already defined by 20260619120000). Remove this entry in the same change."
+entry = []
