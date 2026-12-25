@@ -2,6 +2,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::Error;
+use crate::repositories::org_scope::begin_in_org;
 
 #[derive(Debug, Clone, sqlx::FromRow, serde::Serialize)]
 pub struct NotificationRow {
@@ -32,6 +33,7 @@ impl<'a> NotificationsRepo<'a> {
         subject: &str,
         body_text: &str,
     ) -> Result<Uuid, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let id: Uuid = sqlx::query_scalar(
             r#"
             INSERT INTO operator_notifications
@@ -46,8 +48,9 @@ impl<'a> NotificationsRepo<'a> {
         .bind(kind)
         .bind(subject)
         .bind(body_text)
-        .fetch_one(self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(id)
     }
 
@@ -56,6 +59,7 @@ impl<'a> NotificationsRepo<'a> {
         org_id: Uuid,
         limit: i64,
     ) -> Result<Vec<NotificationRow>, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let rows: Vec<NotificationRow> = sqlx::query_as(
             r#"
             SELECT
@@ -70,12 +74,14 @@ impl<'a> NotificationsRepo<'a> {
         )
         .bind(org_id)
         .bind(limit)
-        .fetch_all(self.pool)
+        .fetch_all(&mut *tx)
         .await?;
+        tx.commit().await?;
         Ok(rows)
     }
 
     pub async fn mark_read(&self, id: Uuid, org_id: Uuid) -> Result<bool, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let rows = sqlx::query(
             r#"
             UPDATE operator_notifications
@@ -85,9 +91,10 @@ impl<'a> NotificationsRepo<'a> {
         )
         .bind(id)
         .bind(org_id)
-        .execute(self.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
+        tx.commit().await?;
         Ok(rows > 0)
     }
 }

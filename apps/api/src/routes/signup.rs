@@ -140,7 +140,7 @@ async fn signup(
     state
         .storage
         .provisioning_sagas()
-        .advance_kms_done(saga.id)
+        .advance_kms_done(saga.id, saga.org_id)
         .await
         .map_err(|e| internal(e.to_string()))?;
 
@@ -155,7 +155,7 @@ async fn signup(
     state
         .storage
         .provisioning_sagas()
-        .advance_entitlement(saga.id)
+        .advance_entitlement(saga.id, saga.org_id)
         .await
         .map_err(|e| internal(e.to_string()))?;
 
@@ -170,7 +170,7 @@ async fn signup(
     state
         .storage
         .provisioning_sagas()
-        .advance_owner_set(saga.id)
+        .advance_owner_set(saga.id, saga.org_id)
         .await
         .map_err(|e| internal(e.to_string()))?;
 
@@ -217,7 +217,7 @@ async fn verify_email(
     let completed = state
         .storage
         .provisioning_sagas()
-        .complete(saga.id, &token_hash)
+        .complete(saga.id, &token_hash, saga.org_id)
         .await
         .map_err(|e| internal(e.to_string()))?;
 
