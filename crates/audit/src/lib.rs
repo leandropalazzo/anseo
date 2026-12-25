@@ -228,6 +228,13 @@ pub struct CrawlMeta {
     pub llms_txt_present: bool,
 }
 
+#[derive(Debug, Default)]
+struct JsonLdTypes {
+    faq_page: bool,
+    howto: bool,
+    speakable: bool,
+}
+
 pub async fn crawl_and_audit(
     target: &str,
     options: AuditOptions,
@@ -411,8 +418,12 @@ impl Crawler {
 fn audit_page(page: PageInput, llms_txt_present: bool) -> PageAudit {
     let title = extract_tag_text(&page.html, "title").map(clean_text);
     let doc = DocumentFacts::from_html(&page.url, &page.html);
+    let ld_types = collect_json_ld_types(&page.html);
     let findings = vec![
         rule_schema_org(&doc),
+        rule_schema_type_faq_page(&ld_types),
+        rule_schema_type_howto(&ld_types),
+        rule_schema_type_speakable(&ld_types),
         rule_canonical_url(&doc),
         rule_site_name(&doc),
         rule_llms_txt(&doc, llms_txt_present),
@@ -505,6 +516,55 @@ fn rule_schema_org(doc: &DocumentFacts) -> AuditFinding {
         "Add JSON-LD or schema.org markup that names the entity being audited.",
         structural_kind(),
         evidence_if(pass, "found JSON-LD/schema.org marker"),
+    )
+}
+
+// Rule: identity.schema_type_faq_page
+fn rule_schema_type_faq_page(types: &JsonLdTypes) -> AuditFinding {
+    finding(
+        "identity.schema_type_faq_page",
+        AuditCategory::Identity,
+        Severity::Medium,
+        types.faq_page,
+        "found JSON-LD @type FAQPage",
+        "Add FAQPage JSON-LD (Question/Answer pairs) so answer engines can extract your FAQs directly.",
+        structural_kind(),
+        evidence_if(types.faq_page, "found JSON-LD @type FAQPage"),
+    )
+}
+
+// Rule: identity.schema_type_howto
+fn rule_schema_type_howto(types: &JsonLdTypes) -> AuditFinding {
+    finding(
+        "identity.schema_type_howto",
+        AuditCategory::Identity,
+        Severity::Medium,
+        types.howto,
+        "found JSON-LD @type HowTo",
+        "Add HowTo JSON-LD with ordered steps so answer engines can extract your instructions.",
+        structural_kind(),
+        evidence_if(types.howto, "found JSON-LD @type HowTo"),
+    )
+}
+
+// Rule: identity.schema_type_speakable
+// Speakable is satisfied by @type SpeakableSpecification or Speakable, OR by a
+// "speakable" property whose value is an object (or array containing an object).
+// The property form covers inline declarations where the site author embeds
+// SpeakableSpecification as a nested node rather than a top-level @type.
+fn rule_schema_type_speakable(types: &JsonLdTypes) -> AuditFinding {
+    finding(
+        "identity.schema_type_speakable",
+        AuditCategory::Identity,
+        Severity::Medium,
+        types.speakable,
+        "found JSON-LD @type SpeakableSpecification or speakable property",
+        "Add SpeakableSpecification JSON-LD (speakable) so voice assistants can identify the passages to read aloud.",
+        structural_kind(),
+        evidence_if(
+            types.speakable,
+            "found JSON-LD @type SpeakableSpecification or speakable property",
+        ),
     )
 }
 
@@ -720,6 +780,210 @@ fn rule_source_context(doc: &DocumentFacts) -> AuditFinding {
         citation_kind(),
         evidence_if(pass, "found source-context label near page links"),
     )
+}
+
+// --- JSON-LD extraction and @type collection ---
+
+/// Extract the value of `attr` from an already-lowercased opening tag string.
+/// Returns a slice of the same lowercased string (suitable for case-insensitive
+/// value comparisons).
+fn tag_attr_value<'a>(open_tag_lower: &'a str, attr: &str) -> Option<&'a str> {
+    // Match `attr` only as a whole attribute name (preceded by whitespace), so
+    // look-alike attributes such as `data-type` or `itemtype` never match, and
+    // tolerate whitespace around `=` (e.g. `type = "application/ld+json"`).
+    let bytes = open_tag_lower.as_bytes();
+    let mut search_from = 0;
+    let start = loop {
+        let rel = open_tag_lower[search_from..].find(attr)?;
+        let name_start = search_from + rel;
+        let name_end = name_start + attr.len();
+        search_from = name_start + 1;
+        let preceded_by_ws = name_start > 0 && bytes[name_start - 1].is_ascii_whitespace();
+        if !preceded_by_ws {
+            continue;
+        }
+        let mut eq = name_end;
+        while eq < bytes.len() && bytes[eq].is_ascii_whitespace() {
+            eq += 1;
+        }
+        if eq < bytes.len() && bytes[eq] == b'=' {
+            break eq + 1;
+        }
+    };
+    let mut start = start;
+    while start < bytes.len() && bytes[start].is_ascii_whitespace() {
+        start += 1;
+    }
+    if start >= bytes.len() {
+        return None;
+    }
+    let quote = bytes[start];
+    if quote == b'\'' || quote == b'"' {
+        let value_start = start + 1;
+        let end_rel = open_tag_lower[value_start..].find(quote as char)?;
+        Some(&open_tag_lower[value_start..value_start + end_rel])
+    } else {
+        let value_start = start;
+        let value_end = open_tag_lower[value_start..]
+            .find(|c: char| c.is_ascii_whitespace() || c == '>')
+            .map(|r| value_start + r)
+            .unwrap_or(open_tag_lower.len());
+        Some(&open_tag_lower[value_start..value_end])
+    }
+}
+
+/// Strip an optional HTML-comment or CDATA wrapper that some CMS platforms
+/// inject around inline JSON-LD to prevent older HTML parsers from tripping on
+/// angle brackets inside the script.
+fn unwrap_json_ld_block(content: &str) -> &str {
+    let trimmed = content.trim();
+    if let Some(rest) = trimmed.strip_prefix("<!--") {
+        if let Some(inner) = rest.strip_suffix("-->") {
+            return inner.trim();
+        }
+    }
+    if let Some(rest) = trimmed.strip_prefix("<![CDATA[") {
+        if let Some(inner) = rest.strip_suffix("]]>") {
+            return inner.trim();
+        }
+    }
+    trimmed
+}
+
+/// Return the raw inner text of every `<script type="application/ld+json">`
+/// block in `html`. Matching is case-insensitive for both the tag name and the
+/// type attribute value. Unclosed tags are silently skipped.
+fn json_ld_blocks(html: &str) -> Vec<&str> {
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut cursor = 0;
+
+    while let Some(rel) = lower[cursor..].find("<script") {
+        let tag_start = cursor + rel;
+        let after_kw = tag_start + "<script".len();
+
+        // Guard: the char after "<script" must be whitespace or '>' so we don't
+        // match "<scripting>" or other longer tag names.
+        match lower.as_bytes().get(after_kw) {
+            Some(&b) if b.is_ascii_whitespace() || b == b'>' => {}
+            _ => {
+                cursor = after_kw.max(cursor + 1);
+                continue;
+            }
+        }
+
+        let Some(gt_rel) = lower[after_kw..].find('>') else {
+            break;
+        };
+        let gt_pos = after_kw + gt_rel;
+        let open_tag_lower = &lower[tag_start..=gt_pos];
+
+        // Value is already lowercased, so a plain equality check suffices.
+        let is_json_ld = tag_attr_value(open_tag_lower, "type")
+            .map(|v| v.trim() == "application/ld+json")
+            .unwrap_or(false);
+
+        cursor = gt_pos + 1;
+
+        if !is_json_ld {
+            continue;
+        }
+
+        let Some(close_rel) = lower[cursor..].find("</script>") else {
+            continue; // unclosed tag: skip per spec
+        };
+        let content_end = cursor + close_rel;
+        out.push(&html[cursor..content_end]);
+        cursor = content_end + "</script>".len();
+    }
+    out
+}
+
+fn normalise_schema_type(raw: &str) -> &str {
+    if let Some(rest) = raw.strip_prefix("https://schema.org/") {
+        return rest;
+    }
+    if let Some(rest) = raw.strip_prefix("http://schema.org/") {
+        return rest;
+    }
+    if let Some(rest) = raw.strip_prefix("schema:") {
+        return rest;
+    }
+    raw
+}
+
+fn check_schema_type(raw: &str, types: &mut JsonLdTypes) {
+    match normalise_schema_type(raw) {
+        "FAQPage" => types.faq_page = true,
+        "HowTo" => types.howto = true,
+        "SpeakableSpecification" | "Speakable" => types.speakable = true,
+        _ => {}
+    }
+}
+
+fn value_contains_object(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(_) => true,
+        serde_json::Value::Array(arr) => arr
+            .iter()
+            .any(|v| matches!(v, serde_json::Value::Object(_))),
+        _ => false,
+    }
+}
+
+/// Recursively walk a parsed JSON-LD value, collecting AEO-relevant @type values.
+/// Depth-guarded at 64 to prevent stack overflow on pathological nesting.
+fn walk_json_ld(value: &serde_json::Value, types: &mut JsonLdTypes, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    use serde_json::Value;
+    match value {
+        Value::Array(arr) => {
+            for item in arr {
+                walk_json_ld(item, types, depth + 1);
+            }
+        }
+        Value::Object(map) => {
+            if let Some(type_val) = map.get("@type") {
+                match type_val {
+                    Value::String(s) => check_schema_type(s, types),
+                    Value::Array(arr) => {
+                        for item in arr {
+                            if let Value::String(s) = item {
+                                check_schema_type(s, types);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // A "speakable" property whose value is an object (or an array
+            // containing an object) satisfies the speakable rule even when the
+            // enclosing node has no @type SpeakableSpecification.
+            if let Some(speakable_val) = map.get("speakable") {
+                if value_contains_object(speakable_val) {
+                    types.speakable = true;
+                }
+            }
+            for v in map.values() {
+                walk_json_ld(v, types, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_json_ld_types(html: &str) -> JsonLdTypes {
+    let mut types = JsonLdTypes::default();
+    for block in json_ld_blocks(html) {
+        let content = unwrap_json_ld_block(block);
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(content) else {
+            continue;
+        };
+        walk_json_ld(&value, &mut types, 0);
+    }
+    types
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1048,8 +1312,10 @@ mod tests {
             serde_json::to_value(&a).unwrap(),
             serde_json::to_value(&b).unwrap()
         );
-        // strong_page passes 9 of 10 rules (identity.llms_txt is warn by default).
-        assert_eq!(a.overall_score, 90);
+        // strong_page passes 9 of 13 rules; the three schema-type rules and
+        // identity.llms_txt warn because strong_page has no @type in its JSON-LD
+        // and no llms.txt.  round_score(900, 13) = (900 + 6) / 13 = 69.
+        assert_eq!(a.overall_score, 69);
         assert_eq!(a.pages[0].url, "https://example.com/a");
     }
 
@@ -1219,7 +1485,7 @@ mod tests {
     }
 
     #[test]
-    fn audit_pages_produces_ten_findings_per_page() {
+    fn audit_pages_produces_thirteen_findings_per_page() {
         let report = audit_pages(
             "https://example.com",
             vec![strong_page("https://example.com")],
@@ -1227,8 +1493,8 @@ mod tests {
         );
         assert_eq!(
             report.pages[0].findings.len(),
-            10,
-            "audit_page must call all 10 rules"
+            13,
+            "audit_page must call all 13 rules"
         );
         assert!(
             report.pages[0]
@@ -1237,7 +1503,457 @@ mod tests {
                 .any(|f| f.rule_id == "identity.llms_txt"),
             "identity.llms_txt must appear in findings"
         );
+        assert!(
+            report.pages[0]
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "identity.schema_type_faq_page"),
+            "identity.schema_type_faq_page must appear in findings"
+        );
+        assert!(
+            report.pages[0]
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "identity.schema_type_howto"),
+            "identity.schema_type_howto must appear in findings"
+        );
+        assert!(
+            report.pages[0]
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "identity.schema_type_speakable"),
+            "identity.schema_type_speakable must appear in findings"
+        );
+        // AC1: the three new rules appear immediately after identity.schema_org_json_ld.
+        let ids: Vec<&str> = report.pages[0]
+            .findings
+            .iter()
+            .map(|f| f.rule_id.as_str())
+            .collect();
+        let pos = ids
+            .iter()
+            .position(|&id| id == "identity.schema_org_json_ld")
+            .unwrap();
+        assert_eq!(ids[pos + 1], "identity.schema_type_faq_page");
+        assert_eq!(ids[pos + 2], "identity.schema_type_howto");
+        assert_eq!(ids[pos + 3], "identity.schema_type_speakable");
+        // All three new rules use structural_kind().
+        for rule_id in &[
+            "identity.schema_type_faq_page",
+            "identity.schema_type_howto",
+            "identity.schema_type_speakable",
+        ] {
+            let f = report.pages[0]
+                .findings
+                .iter()
+                .find(|f| f.rule_id == *rule_id)
+                .unwrap();
+            assert_eq!(f.recommendation_kind, structural_kind().as_str());
+        }
     }
+
+    // === Test Matrix: Story 50.2 (23 rows) ===
+
+    // Row 1: No JSON-LD at all → warn / warn / warn
+    #[test]
+    fn schema_type_row01_no_json_ld() {
+        let types = collect_json_ld_types("<html><body>no json-ld</body></html>");
+        assert!(!types.faq_page);
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 2: JSON-LD with @context only, no @type (existing strong_page fixture) → warn / warn / warn
+    #[test]
+    fn schema_type_row02_context_only_no_type() {
+        let types = collect_json_ld_types(
+            r#"<script type="application/ld+json">{"@context":"https://schema.org"}</script>"#,
+        );
+        assert!(!types.faq_page);
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 3: "@type": "FAQPage" only → pass / warn / warn
+    #[test]
+    fn schema_type_row03_faq_page_only() {
+        let types = collect_json_ld_types(
+            r#"<script type="application/ld+json">{"@type":"FAQPage"}</script>"#,
+        );
+        assert!(types.faq_page);
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 4: "@type": "HowTo" only → warn / pass / warn
+    #[test]
+    fn schema_type_row04_howto_only() {
+        let types = collect_json_ld_types(
+            r#"<script type="application/ld+json">{"@type":"HowTo"}</script>"#,
+        );
+        assert!(!types.faq_page);
+        assert!(types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 5: "@type": "SpeakableSpecification" → warn / warn / pass
+    #[test]
+    fn schema_type_row05_speakable_specification() {
+        let types = collect_json_ld_types(
+            r#"<script type="application/ld+json">{"@type":"SpeakableSpecification"}</script>"#,
+        );
+        assert!(!types.faq_page);
+        assert!(!types.howto);
+        assert!(types.speakable);
+    }
+
+    // Row 6: "@type": "Speakable" → warn / warn / pass
+    #[test]
+    fn schema_type_row06_speakable_type_name() {
+        let types = collect_json_ld_types(
+            r#"<script type="application/ld+json">{"@type":"Speakable"}</script>"#,
+        );
+        assert!(!types.faq_page);
+        assert!(!types.howto);
+        assert!(types.speakable);
+    }
+
+    // Row 7: "speakable" property with object (with and without @type) → warn / warn / pass
+    #[test]
+    fn schema_type_row07_speakable_property_object() {
+        // sub-case a: speakable property contains object with @type
+        let html_a = r##"<script type="application/ld+json">
+            {"@type":"WebPage","speakable":{"@type":"SpeakableSpecification","cssSelector":["#intro"]}}
+        </script>"##;
+        let types_a = collect_json_ld_types(html_a);
+        assert!(!types_a.faq_page);
+        assert!(!types_a.howto);
+        assert!(types_a.speakable);
+
+        // sub-case b: speakable property contains object WITHOUT @type (object alone is enough)
+        let html_b = r##"<script type="application/ld+json">
+            {"@type":"WebPage","speakable":{"cssSelector":["#intro"]}}
+        </script>"##;
+        let types_b = collect_json_ld_types(html_b);
+        assert!(
+            types_b.speakable,
+            "speakable object without @type must still satisfy rule"
+        );
+    }
+
+    // Row 8: All three present across three separate <script> blocks → pass / pass / pass
+    #[test]
+    fn schema_type_row08_all_three_separate_blocks() {
+        let html = r#"
+            <script type="application/ld+json">{"@type":"FAQPage"}</script>
+            <script type="application/ld+json">{"@type":"HowTo"}</script>
+            <script type="application/ld+json">{"@type":"SpeakableSpecification"}</script>
+        "#;
+        let types = collect_json_ld_types(html);
+        assert!(types.faq_page);
+        assert!(types.howto);
+        assert!(types.speakable);
+    }
+
+    // Row 9: @graph containing FAQPage and HowTo nodes → pass / pass / warn
+    #[test]
+    fn schema_type_row09_graph_faq_and_howto() {
+        let html = r#"<script type="application/ld+json">
+            {"@context":"https://schema.org","@graph":[{"@type":"FAQPage"},{"@type":"HowTo"}]}
+        </script>"#;
+        let types = collect_json_ld_types(html);
+        assert!(types.faq_page);
+        assert!(types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 10: Top-level array [{"@type":"HowTo"},{"@type":"FAQPage"}] → pass / pass / warn
+    #[test]
+    fn schema_type_row10_top_level_array() {
+        let html = r#"<script type="application/ld+json">
+            [{"@type":"HowTo"},{"@type":"FAQPage"}]
+        </script>"#;
+        let types = collect_json_ld_types(html);
+        assert!(types.faq_page);
+        assert!(types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 11: "@type": ["Article", "FAQPage"] → pass / warn / warn
+    #[test]
+    fn schema_type_row11_type_array() {
+        let html = r#"<script type="application/ld+json">{"@type":["Article","FAQPage"]}</script>"#;
+        let types = collect_json_ld_types(html);
+        assert!(types.faq_page);
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 12: Nested mainEntity → pass / warn / warn
+    #[test]
+    fn schema_type_row12_nested_main_entity() {
+        let html = r#"<script type="application/ld+json">
+            {"@type":"WebPage","mainEntity":{"@type":"FAQPage"}}
+        </script>"#;
+        let types = collect_json_ld_types(html);
+        assert!(types.faq_page);
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 13: Full URL and schema: prefix forms → pass / pass / warn
+    #[test]
+    fn schema_type_row13_full_url_and_schema_prefix() {
+        let html = r#"
+            <script type="application/ld+json">{"@type":"https://schema.org/HowTo"}</script>
+            <script type="application/ld+json">{"@type":"http://schema.org/FAQPage"}</script>
+            <script type="application/ld+json">{"@type":"schema:SpeakableSpecification"}</script>
+        "#;
+        let types = collect_json_ld_types(html);
+        assert!(types.faq_page);
+        assert!(types.howto);
+        assert!(types.speakable);
+    }
+
+    // Row 14: Lowercase type names do not match (case-sensitive) → warn / warn / warn
+    #[test]
+    fn schema_type_row14_lowercase_rejected() {
+        let html = r#"
+            <script type="application/ld+json">{"@type":"faqpage"}</script>
+            <script type="application/ld+json">{"@type":"howto"}</script>
+        "#;
+        let types = collect_json_ld_types(html);
+        assert!(!types.faq_page, "faqpage must not match FAQPage");
+        assert!(!types.howto, "howto must not match HowTo");
+        assert!(!types.speakable);
+    }
+
+    // Row 15: Subtypes and near-misses do not satisfy parent types → warn / warn / warn
+    #[test]
+    fn schema_type_row15_subtypes_do_not_match() {
+        let html = r#"
+            <script type="application/ld+json">{"@type":"HowToStep"}</script>
+            <script type="application/ld+json">{"@type":"QAPage"}</script>
+            <script type="application/ld+json">{"@type":"HowToSection"}</script>
+        "#;
+        let types = collect_json_ld_types(html);
+        assert!(!types.faq_page, "QAPage must not satisfy FAQPage");
+        assert!(!types.howto, "HowToStep must not satisfy HowTo");
+        assert!(!types.speakable);
+    }
+
+    // Row 16: Malformed JSON-LD only → warn / warn / warn, no panic
+    #[test]
+    fn schema_type_row16_malformed_json_no_panic() {
+        let html = r#"<script type="application/ld+json">{"@type": "FAQPage",</script>"#;
+        let types = collect_json_ld_types(html); // must not panic
+        assert!(!types.faq_page);
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 17: Malformed block + valid block → pass / warn / warn
+    #[test]
+    fn schema_type_row17_malformed_then_valid_block() {
+        let html = r#"
+            <script type="application/ld+json">{"@type":"FAQPage",</script>
+            <script type="application/ld+json">{"@type":"FAQPage"}</script>
+        "#;
+        let types = collect_json_ld_types(html);
+        assert!(
+            types.faq_page,
+            "valid block must be parsed despite preceding malformed block"
+        );
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 18: Unclosed <script> tag → warn / warn / warn, no panic
+    #[test]
+    fn schema_type_row18_unclosed_script_tag() {
+        let html = r#"<script type="application/ld+json">{"@type":"FAQPage"}"#;
+        let types = collect_json_ld_types(html); // must not panic
+        assert!(!types.faq_page, "unclosed tag must not contribute types");
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Row 19: Single quotes and mixed-case type attribute → detects types normally
+    #[test]
+    fn schema_type_row19_single_quotes_mixed_case_type_attr() {
+        let html = r#"<script type='Application/LD+JSON'>{"@type":"FAQPage"}</script>"#;
+        let types = collect_json_ld_types(html);
+        assert!(
+            types.faq_page,
+            "type='Application/LD+JSON' must be accepted"
+        );
+    }
+
+    // Row 20: Wrong script type (application/json) is not extracted → warn / warn / warn
+    #[test]
+    fn schema_type_row20_wrong_script_type_ignored() {
+        let html = r#"<script type="application/json">{"@type":"FAQPage"}</script>"#;
+        let types = collect_json_ld_types(html);
+        assert!(!types.faq_page, "application/json block must be ignored");
+        assert!(!types.howto);
+        assert!(!types.speakable);
+    }
+
+    // Extra (AC2): look-alike attributes (data-type) must not be treated as type,
+    // and whitespace around '=' is tolerated.
+    #[test]
+    fn schema_type_attr_name_must_match_exactly() {
+        let lookalike = r#"<script data-type="application/ld+json">{"@type":"FAQPage"}</script>"#;
+        let types = collect_json_ld_types(lookalike);
+        assert!(!types.faq_page, "data-type must not be treated as type");
+
+        let spaced = r#"<script type = 'application/ld+json'>{"@type":"FAQPage"}</script>"#;
+        let types = collect_json_ld_types(spaced);
+        assert!(types.faq_page, "whitespace around '=' must be tolerated");
+
+        let unquoted = r#"<script type=application/ld+json>{"@type":"HowTo"}</script>"#;
+        let types = collect_json_ld_types(unquoted);
+        assert!(types.howto, "unquoted type attribute must be accepted");
+    }
+
+    // Extra (AC2): "speakable" as an array containing an object satisfies Speakable;
+    // a string-valued "speakable" does not.
+    #[test]
+    fn schema_type_speakable_array_of_objects() {
+        let arr = r#"<script type="application/ld+json">{"@type":"WebPage","speakable":[{"cssSelector":".a"}]}</script>"#;
+        assert!(collect_json_ld_types(arr).speakable);
+        let text =
+            r##"<script type="application/ld+json">{"@type":"WebPage","speakable":"#a"}</script>"##;
+        assert!(!collect_json_ld_types(text).speakable);
+    }
+
+    // Extra (AC4): empty blocks, scalar-only JSON-LD, comment/CDATA wrappers, and
+    // pathological nesting never panic and behave as specified.
+    #[test]
+    fn schema_type_empty_scalar_wrapped_and_deep_blocks() {
+        for html in [
+            r#"<script type="application/ld+json"></script>"#,
+            r#"<script type="application/ld+json">42</script>"#,
+            r#"<script type="application/ld+json">"FAQPage"</script>"#,
+        ] {
+            let types = collect_json_ld_types(html);
+            assert!(!types.faq_page && !types.howto && !types.speakable);
+        }
+        let commented =
+            r#"<script type="application/ld+json"><!-- {"@type":"FAQPage"} --></script>"#;
+        assert!(collect_json_ld_types(commented).faq_page);
+        let cdata = r#"<script type="application/ld+json"><![CDATA[{"@type":"HowTo"}]]></script>"#;
+        assert!(collect_json_ld_types(cdata).howto);
+
+        let deep = format!(
+            "<script type=\"application/ld+json\">{}{{\"@type\":\"FAQPage\"}}{}</script>",
+            "[".repeat(5000),
+            "]".repeat(5000)
+        );
+        let types = collect_json_ld_types(&deep);
+        assert!(
+            !types.faq_page,
+            "nodes beyond the depth guard are not collected"
+        );
+    }
+
+    // Extra (AC1): finding-level pass/warn for present and absent types, including
+    // messages naming the missing type.
+    #[test]
+    fn schema_type_findings_pass_and_warn_messages() {
+        let present = audit_page(
+            PageInput {
+                url: "https://example.com".into(),
+                html: r#"<script type="application/ld+json">[{"@type":"FAQPage"},{"@type":"HowTo"},{"@type":"SpeakableSpecification"}]</script>"#.into(),
+            },
+            false,
+        );
+        for id in [
+            "identity.schema_type_faq_page",
+            "identity.schema_type_howto",
+            "identity.schema_type_speakable",
+        ] {
+            let f = present.findings.iter().find(|f| f.rule_id == id).unwrap();
+            assert_eq!(f.status, FindingStatus::Pass, "{id}");
+            assert_eq!(f.score, 100, "{id}");
+            assert!(!f.evidence.is_empty(), "{id} pass evidence");
+        }
+        let absent = audit_page(
+            PageInput {
+                url: "https://example.com".into(),
+                html: "<html><body>plain</body></html>".into(),
+            },
+            false,
+        );
+        for (id, name) in [
+            ("identity.schema_type_faq_page", "FAQPage"),
+            ("identity.schema_type_howto", "HowTo"),
+            ("identity.schema_type_speakable", "Speakable"),
+        ] {
+            let f = absent.findings.iter().find(|f| f.rule_id == id).unwrap();
+            assert_eq!(f.status, FindingStatus::Warn, "{id}");
+            assert_eq!(f.score, 0, "{id}");
+            assert!(f.message.contains(name), "{id} message names {name}");
+        }
+    }
+
+    // Row 21: Absent type → severity Medium, category Identity, status Warn
+    #[test]
+    fn schema_type_row21_absent_findings_severity_category_status() {
+        let html = "<html><body>no json-ld</body></html>";
+        let types = collect_json_ld_types(html);
+
+        let f_faq = rule_schema_type_faq_page(&types);
+        assert_eq!(f_faq.severity, Severity::Medium);
+        assert_eq!(f_faq.category, AuditCategory::Identity);
+        assert_eq!(f_faq.status, FindingStatus::Warn);
+        assert_eq!(f_faq.score, 0);
+
+        let f_howto = rule_schema_type_howto(&types);
+        assert_eq!(f_howto.severity, Severity::Medium);
+        assert_eq!(f_howto.category, AuditCategory::Identity);
+        assert_eq!(f_howto.status, FindingStatus::Warn);
+
+        let f_sp = rule_schema_type_speakable(&types);
+        assert_eq!(f_sp.severity, Severity::Medium);
+        assert_eq!(f_sp.category, AuditCategory::Identity);
+        assert_eq!(f_sp.status, FindingStatus::Warn);
+        assert_eq!(f_sp.recommendation_kind, structural_kind().as_str());
+    }
+
+    // Row 22: rule_schema_org is byte-for-byte unchanged across no-JSON-LD, context-only,
+    // and malformed fixtures.
+    #[test]
+    fn schema_type_row22_rule_schema_org_unchanged() {
+        // No JSON-LD: rule_schema_org must fail (High → Fail).
+        let doc1 =
+            DocumentFacts::from_html("https://example.com", "<html><body>plain</body></html>");
+        let f1 = rule_schema_org(&doc1);
+        assert_eq!(f1.rule_id, "identity.schema_org_json_ld");
+        assert_eq!(f1.severity, Severity::High);
+        assert_eq!(f1.status, FindingStatus::Fail);
+
+        // Context-only: lower_html has "application/ld+json" → rule_schema_org passes.
+        let doc2 = DocumentFacts::from_html(
+            "https://example.com",
+            r#"<script type="application/ld+json">{"@context":"https://schema.org"}</script>"#,
+        );
+        let f2 = rule_schema_org(&doc2);
+        assert_eq!(f2.status, FindingStatus::Pass);
+
+        // Malformed JSON-LD: lower_html still has "application/ld+json" → rule_schema_org passes.
+        let doc3 = DocumentFacts::from_html(
+            "https://example.com",
+            r#"<script type="application/ld+json">{"@type": "FAQPage",</script>"#,
+        );
+        let f3 = rule_schema_org(&doc3);
+        assert_eq!(f3.status, FindingStatus::Pass);
+        assert_eq!(f3.severity, Severity::High);
+    }
+
+    // Row 23: audit_pages yields 13 findings per page and three new rule_ids present
+    // (this is the renamed + updated former audit_pages_produces_ten_findings_per_page).
+    // See audit_pages_produces_thirteen_findings_per_page above.
 
     #[test]
     fn owned_link_extraction_stays_on_origin_and_is_ordered() {
