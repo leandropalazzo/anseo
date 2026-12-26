@@ -534,7 +534,9 @@ pub fn router_with(
     let v1_public_surface = routes::badge::v1_router()
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
-        .merge(routes::site_events::v1_router());
+        .merge(routes::site_events::v1_router())
+        // Story 37.11 — first-run session-mint (no API key required).
+        .merge(routes::setup::public_router());
     let v1_public_surface = merge_family(
         v1_public_surface,
         legacy,

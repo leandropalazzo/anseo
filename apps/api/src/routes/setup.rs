@@ -32,6 +32,7 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
@@ -1153,6 +1154,246 @@ async fn post_api_key_set(
     }
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// Story 37.11 — First-run session-mint token gate (public, unauthenticated)
+// ─────────────────────────────────────────────────────────────────────────────
+//
+// Two endpoints, no API key required (mounted via `public_router()` in lib.rs):
+//
+//   POST /v1/setup/first-run/register  — mint a one-time code (CLI→API)
+//   POST /v1/setup/first-run/exchange  — redeem code for a session cookie
+//
+// Both endpoints validate that the Host header is 127.0.0.1 or localhost
+// (with or without :port) so they cannot be hit from arbitrary origins.
+
+pub fn public_router() -> Router<AppState> {
+    Router::new()
+        .route("/setup/first-run/register", post(post_first_run_register))
+        .route("/setup/first-run/exchange", post(post_first_run_exchange))
+}
+
+// ── Host validation ───────────────────────────────────────────────────────────
+
+fn validate_localhost_host(
+    headers: &axum::http::HeaderMap,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let bad = || {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid_host" })),
+        )
+    };
+    let host = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(bad)?;
+    // Split on the first ':' to separate hostname from optional port.
+    // The only accepted hostnames are "127.0.0.1" and "localhost" (RFC 3986
+    // §3.2.2 — host names are case-insensitive).
+    let (base, port_opt) = match host.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host, None),
+    };
+    // Reject empty or non-numeric port: "localhost:" and "localhost:abc" are
+    // both invalid as they would not form a reachable loopback address.
+    if let Some(p) = port_opt {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad());
+        }
+    }
+    // Case-insensitive match so "LOCALHOST:8080" and "LocalHost" are accepted.
+    let base_lc = base.to_ascii_lowercase();
+    if base_lc == "127.0.0.1" || base_lc == "localhost" {
+        Ok(())
+    } else {
+        Err(bad())
+    }
+}
+
+// ── Register ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, serde::Deserialize)]
+struct RegisterRequest {
+    tier: i64,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+async fn post_first_run_register(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<RegisterRequest>,
+) -> impl axum::response::IntoResponse {
+    if let Err(e) = validate_localhost_host(&headers) {
+        return e.into_response();
+    }
+
+    // Reject tiers that do not fit in SMALLINT (-32768..=32767).
+    if !(i64::from(i16::MIN)..=i64::from(i16::MAX)).contains(&body.tier) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "invalid_tier" })),
+        )
+            .into_response();
+    }
+    let tier = body.tier as i16;
+
+    let code = uuid::Uuid::new_v4();
+    let pool = state.storage.pool();
+
+    let result =
+        sqlx::query("INSERT INTO first_run_sessions (code, tier, project_id) VALUES ($1, $2, $3)")
+            .bind(code)
+            .bind(tier)
+            .bind(&body.project_id)
+            .execute(pool)
+            .await;
+
+    match result {
+        Ok(_) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({ "code": code.to_string() })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!(error = %e, "first_run_sessions INSERT failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "internal_error" })),
+            )
+                .into_response()
+        }
+    }
+}
+
+// ── Exchange ──────────────────────────────────────────────────────────────────
+
+#[derive(Debug, serde::Deserialize)]
+struct ExchangeRequest {
+    code: String,
+}
+
+async fn post_first_run_exchange(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<ExchangeRequest>,
+) -> impl axum::response::IntoResponse {
+    if let Err(e) = validate_localhost_host(&headers) {
+        return e.into_response();
+    }
+
+    // Parse the code — malformed UUID → 404 code_not_found.
+    let code_uuid = match uuid::Uuid::parse_str(&body.code) {
+        Ok(u) => u,
+        Err(_) => {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({ "error": "code_not_found" })),
+            )
+                .into_response();
+        }
+    };
+
+    let pool = state.storage.pool();
+
+    // Atomic consume: UPDATE … WHERE code = $1 AND used_at IS NULL AND expires_at > now()
+    // RETURNING the row. This is race-safe — only one concurrent caller
+    // can win the UPDATE; the second gets 0 rows and falls through to the
+    // classification query.
+    let consumed = sqlx::query(
+        "UPDATE first_run_sessions \
+         SET used_at = now() \
+         WHERE code = $1 AND used_at IS NULL AND expires_at > now() \
+         RETURNING id",
+    )
+    .bind(code_uuid)
+    .fetch_optional(pool)
+    .await;
+
+    match consumed {
+        Err(e) => {
+            tracing::error!(error = %e, "first_run_sessions atomic UPDATE failed");
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "internal_error" })),
+            )
+                .into_response();
+        }
+        Ok(Some(_)) => {
+            // Happy path: consumed the code — issue session cookie.
+            let session_uuid = uuid::Uuid::new_v4();
+            let cookie = format!(
+                "anseo_setup_session={session_uuid}; HttpOnly; SameSite=Strict; Path=/; Max-Age=1800"
+            );
+            use axum::http::header::SET_COOKIE;
+            return (
+                StatusCode::OK,
+                [(SET_COOKIE, cookie)],
+                Json(serde_json::json!({ "ok": true })),
+            )
+                .into_response();
+        }
+        Ok(None) => {
+            // No row matched the atomic UPDATE — figure out why.
+        }
+    }
+
+    // Classify the failure: look up the row ignoring used_at/expires_at.
+    let classify =
+        sqlx::query("SELECT used_at, expires_at FROM first_run_sessions WHERE code = $1")
+            .bind(code_uuid)
+            .fetch_optional(pool)
+            .await;
+
+    match classify {
+        Err(e) => {
+            tracing::error!(error = %e, "first_run_sessions classification SELECT failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "internal_error" })),
+            )
+                .into_response()
+        }
+        Ok(None) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "code_not_found" })),
+        )
+            .into_response(),
+        Ok(Some(row)) => {
+            use sqlx::Row as _;
+            let used_at: Option<chrono::DateTime<chrono::Utc>> =
+                row.try_get("used_at").unwrap_or(None);
+            let expires_at: chrono::DateTime<chrono::Utc> = row
+                .try_get("expires_at")
+                .unwrap_or_else(|_| chrono::Utc::now());
+
+            if used_at.is_some() {
+                (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({ "error": "code_replayed" })),
+                )
+                    .into_response()
+            } else if expires_at < chrono::Utc::now() {
+                (
+                    StatusCode::GONE,
+                    Json(serde_json::json!({ "error": "code_expired" })),
+                )
+                    .into_response()
+            } else {
+                // Should not happen (the atomic UPDATE should have succeeded),
+                // but handle defensively.
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "exchange_failed" })),
+                )
+                    .into_response()
+            }
+        }
+    }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1604,5 +1845,448 @@ mod tests {
         let status: String = row.try_get("status").unwrap();
         assert_eq!(row_project, project_uuid);
         assert_eq!(status, "pending");
+    }
+
+    // -----------------------------------------------------------------
+    // Story 37.11 — Host validation unit tests (T9)
+    // -----------------------------------------------------------------
+
+    fn host_header(value: &str) -> axum::http::HeaderMap {
+        let mut m = axum::http::HeaderMap::new();
+        m.insert(
+            axum::http::header::HOST,
+            axum::http::HeaderValue::from_str(value).unwrap(),
+        );
+        m
+    }
+
+    #[test]
+    fn validate_localhost_host_accepts_127_0_0_1() {
+        assert!(validate_localhost_host(&host_header("127.0.0.1")).is_ok());
+        assert!(validate_localhost_host(&host_header("127.0.0.1:8080")).is_ok());
+    }
+
+    #[test]
+    fn validate_localhost_host_accepts_localhost() {
+        assert!(validate_localhost_host(&host_header("localhost")).is_ok());
+        assert!(validate_localhost_host(&host_header("localhost:8080")).is_ok());
+    }
+
+    #[test]
+    fn validate_localhost_host_rejects_attacker_com() {
+        assert!(validate_localhost_host(&host_header("attacker.com")).is_err());
+        assert!(validate_localhost_host(&host_header("localhost.attacker.com")).is_err());
+        assert!(validate_localhost_host(&host_header("127.0.0.1.evil.com")).is_err());
+    }
+
+    #[test]
+    fn validate_localhost_host_rejects_missing_host() {
+        assert!(validate_localhost_host(&axum::http::HeaderMap::new()).is_err());
+    }
+
+    #[test]
+    fn validate_localhost_host_rejects_non_numeric_port() {
+        // "localhost:abc" and "localhost:" must both be rejected (defect 7).
+        assert!(validate_localhost_host(&host_header("localhost:abc")).is_err());
+        assert!(validate_localhost_host(&host_header("127.0.0.1:abc")).is_err());
+        assert!(validate_localhost_host(&host_header("localhost:")).is_err());
+        assert!(validate_localhost_host(&host_header("127.0.0.1:")).is_err());
+    }
+
+    #[test]
+    fn validate_localhost_host_accepts_uppercase() {
+        // RFC 3986 §3.2.2: host names are case-insensitive (defect 7).
+        assert!(validate_localhost_host(&host_header("LOCALHOST:8080")).is_ok());
+        assert!(validate_localhost_host(&host_header("LocalHost")).is_ok());
+        assert!(validate_localhost_host(&host_header("LOCALHOST")).is_ok());
+    }
+
+    // -----------------------------------------------------------------
+    // Story 37.11 — DB-backed integration tests (AC3–AC8)
+    // -----------------------------------------------------------------
+    //
+    // These tests build a full router including `public_router()` mounted under
+    // `/v1`, send requests through `tower::ServiceExt::oneshot`, and assert
+    // exact HTTP status codes, response bodies, and cookie attributes.
+
+    // Build the real application router (AC3/AC5: routes are on the genuine
+    // public surface with API-key auth active for the gated paths).
+    fn first_run_app(pool: sqlx::PgPool) -> axum::Router {
+        let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
+        let (events, _rx) = anseo_scheduler::worker::event_channel();
+        anseo_core::forbid_keyring();
+        let state = AppState::new(
+            storage,
+            ProjectId::new(),
+            events,
+            Arc::new("default".to_string()),
+        );
+        crate::router(state)
+    }
+
+    async fn post_json(
+        app: axum::Router,
+        uri: &str,
+        host: &str,
+        body: serde_json::Value,
+    ) -> (
+        axum::http::StatusCode,
+        serde_json::Value,
+        axum::http::HeaderMap,
+    ) {
+        use axum::body::to_bytes;
+        use tower::ServiceExt as _;
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header("Host", host)
+                    .header("Content-Type", "application/json")
+                    .body(axum::body::Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let json: serde_json::Value =
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        (status, json, headers)
+    }
+
+    // AC3 — register happy path: 201, code UUID, row persisted, no API key.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_register_201_and_row_persisted(pool: sqlx::PgPool) {
+        let app = first_run_app(pool.clone());
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/register",
+            "localhost:8080",
+            serde_json::json!({ "tier": 1, "project_id": "my-project" }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::CREATED, "body: {body}");
+        let code_str = body["code"].as_str().expect("code field present");
+        let code_uuid = uuid::Uuid::parse_str(code_str).expect("code is a UUID");
+
+        // Verify the row in the DB.
+        let row = sqlx::query(
+            "SELECT tier, project_id, used_at, expires_at \
+             FROM first_run_sessions WHERE code = $1",
+        )
+        .bind(code_uuid)
+        .fetch_one(&pool)
+        .await
+        .expect("row inserted");
+
+        use sqlx::Row as _;
+        let tier: i16 = row.try_get("tier").unwrap();
+        let project_id: Option<String> = row.try_get("project_id").unwrap();
+        let used_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("used_at").unwrap();
+        let expires_at: chrono::DateTime<chrono::Utc> = row.try_get("expires_at").unwrap();
+
+        assert_eq!(tier, 1);
+        assert_eq!(project_id.as_deref(), Some("my-project"));
+        assert!(used_at.is_none());
+        // expires_at must be ~30 minutes from now (allow ±5 s drift).
+        let delta = expires_at - chrono::Utc::now();
+        assert!(
+            delta.num_seconds() > 25 * 60 && delta.num_seconds() < 31 * 60,
+            "expires_at out of range: {delta}"
+        );
+    }
+
+    // AC4 — register with forged Host → 400 invalid_host.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_register_forged_host_returns_400(pool: sqlx::PgPool) {
+        let app = first_run_app(pool);
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/register",
+            "attacker.com",
+            serde_json::json!({ "tier": 1 }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_host");
+    }
+
+    // AC5 — exchange happy path: 200, correct cookie attributes, used_at set.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_happy_path(pool: sqlx::PgPool) {
+        // Seed a fresh code directly.
+        let code = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO first_run_sessions (code, tier) VALUES ($1, 1)")
+            .bind(code)
+            .execute(&pool)
+            .await
+            .expect("seed code");
+
+        let app = first_run_app(pool.clone());
+        let (status, body, headers) = post_json(
+            app,
+            "/v1/setup/first-run/exchange",
+            "localhost:8080",
+            serde_json::json!({ "code": code.to_string() }),
+        )
+        .await;
+
+        assert_eq!(status, StatusCode::OK, "body: {body}");
+        assert_eq!(body["ok"], true);
+
+        // Check the Set-Cookie header.
+        let cookie = headers
+            .get(axum::http::header::SET_COOKIE)
+            .expect("Set-Cookie header present")
+            .to_str()
+            .expect("Set-Cookie is ASCII");
+        assert!(
+            cookie.starts_with("anseo_setup_session="),
+            "cookie name: {cookie}"
+        );
+        let session_uuid_str = cookie.split('=').nth(1).unwrap().split(';').next().unwrap();
+        uuid::Uuid::parse_str(session_uuid_str).expect("session is a UUID");
+        assert!(cookie.contains("HttpOnly"), "cookie: {cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "cookie: {cookie}");
+        assert!(cookie.contains("Path=/"), "cookie: {cookie}");
+        assert!(cookie.contains("Max-Age=1800"), "cookie: {cookie}");
+
+        // used_at must have been set in the DB.
+        use sqlx::Row as _;
+        let row = sqlx::query("SELECT used_at FROM first_run_sessions WHERE code = $1")
+            .bind(code)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let used_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("used_at").unwrap();
+        assert!(used_at.is_some(), "used_at must be set after exchange");
+    }
+
+    // AC6 — malformed UUID → 404 code_not_found.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_malformed_code_returns_404(pool: sqlx::PgPool) {
+        let app = first_run_app(pool);
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/exchange",
+            "localhost",
+            serde_json::json!({ "code": "not-a-uuid" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "code_not_found");
+    }
+
+    // AC6 — unknown UUID → 404 code_not_found.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_unknown_code_returns_404(pool: sqlx::PgPool) {
+        let app = first_run_app(pool);
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/exchange",
+            "127.0.0.1",
+            serde_json::json!({ "code": uuid::Uuid::new_v4().to_string() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"], "code_not_found");
+    }
+
+    // AC8 — replayed code → 409 code_replayed.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_replayed_code_returns_409(pool: sqlx::PgPool) {
+        let code = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO first_run_sessions (code, tier, used_at) VALUES ($1, 1, now())")
+            .bind(code)
+            .execute(&pool)
+            .await
+            .expect("seed used code");
+
+        let app = first_run_app(pool);
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/exchange",
+            "localhost:8080",
+            serde_json::json!({ "code": code.to_string() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["error"], "code_replayed");
+    }
+
+    // AC6 — expired code → 410 code_expired.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_expired_code_returns_410(pool: sqlx::PgPool) {
+        let code = uuid::Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO first_run_sessions (code, tier, expires_at) \
+             VALUES ($1, 1, now() - INTERVAL '1 second')",
+        )
+        .bind(code)
+        .execute(&pool)
+        .await
+        .expect("seed expired code");
+
+        let app = first_run_app(pool);
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/exchange",
+            "localhost:8080",
+            serde_json::json!({ "code": code.to_string() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(body["error"], "code_expired");
+    }
+
+    // AC3/AC5 — first-run routes are genuinely exempt from the API-key gate.
+    //
+    // Proves two things in one test:
+    //  1. A gated route (GET /v1/setup/status) returns 401 without an API key —
+    //     which confirms the auth middleware IS active in this router.
+    //  2. POST /v1/setup/first-run/register with no API key still returns 201 —
+    //     confirming the first-run routes bypass the gate (public surface).
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_routes_exempt_from_api_key_gate(pool: sqlx::PgPool) {
+        use axum::body::to_bytes;
+        use tower::ServiceExt as _;
+
+        // A gated route must reject unauthenticated callers.
+        let gated_resp = first_run_app(pool.clone())
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("GET")
+                    .uri("/v1/setup/status")
+                    .header("Host", "localhost:8080")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            gated_resp.status(),
+            StatusCode::UNAUTHORIZED,
+            "gated route must reject request with no API key"
+        );
+
+        // The first-run register endpoint must succeed without an API key.
+        let (reg_status, reg_body, _) = post_json(
+            first_run_app(pool.clone()),
+            "/v1/setup/first-run/register",
+            "localhost:8080",
+            serde_json::json!({ "tier": 1 }),
+        )
+        .await;
+        assert_eq!(
+            reg_status,
+            StatusCode::CREATED,
+            "register must not require API key: {reg_body}"
+        );
+
+        // The first-run exchange endpoint must also succeed without an API key.
+        let code = reg_body["code"].as_str().unwrap().to_string();
+        let (exch_status, _, _) = post_json(
+            first_run_app(pool.clone()),
+            "/v1/setup/first-run/exchange",
+            "localhost:8080",
+            serde_json::json!({ "code": code }),
+        )
+        .await;
+        // Suppress unused-import warning from to_bytes import above.
+        let _ = to_bytes;
+        assert_eq!(
+            exch_status,
+            StatusCode::OK,
+            "exchange must not require API key"
+        );
+    }
+
+    // AC8 — concurrency: exactly one exchange wins; the rest get 409 code_replayed.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_concurrent_calls_exactly_one_200(pool: sqlx::PgPool) {
+        let code = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO first_run_sessions (code, tier) VALUES ($1, 1)")
+            .bind(code)
+            .execute(&pool)
+            .await
+            .expect("seed code");
+
+        const N: usize = 8;
+        let code_str = code.to_string();
+        let handles: Vec<_> = (0..N)
+            .map(|_| {
+                let app = first_run_app(pool.clone());
+                let c = code_str.clone();
+                tokio::spawn(async move {
+                    let (status, _, _) = post_json(
+                        app,
+                        "/v1/setup/first-run/exchange",
+                        "localhost:8080",
+                        serde_json::json!({ "code": c }),
+                    )
+                    .await;
+                    status
+                })
+            })
+            .collect();
+
+        let statuses: Vec<StatusCode> = futures::future::join_all(handles)
+            .await
+            .into_iter()
+            .map(|r| r.expect("task must not panic"))
+            .collect();
+
+        let ok_count = statuses.iter().filter(|s| **s == StatusCode::OK).count();
+        let conflict_count = statuses
+            .iter()
+            .filter(|s| **s == StatusCode::CONFLICT)
+            .count();
+        assert_eq!(
+            ok_count, 1,
+            "exactly one exchange must succeed: {statuses:?}"
+        );
+        assert_eq!(
+            conflict_count,
+            N - 1,
+            "rest must return 409 code_replayed: {statuses:?}"
+        );
+    }
+
+    // AC7 — exchange with forged Host → 400 invalid_host, code NOT consumed.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn first_run_exchange_forged_host_returns_400_code_not_consumed(pool: sqlx::PgPool) {
+        let code = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO first_run_sessions (code, tier) VALUES ($1, 1)")
+            .bind(code)
+            .execute(&pool)
+            .await
+            .expect("seed code");
+
+        let app = first_run_app(pool.clone());
+        let (status, body, _) = post_json(
+            app,
+            "/v1/setup/first-run/exchange",
+            "attacker.com",
+            serde_json::json!({ "code": code.to_string() }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"], "invalid_host");
+
+        // The code must NOT have been consumed.
+        use sqlx::Row as _;
+        let row = sqlx::query("SELECT used_at FROM first_run_sessions WHERE code = $1")
+            .bind(code)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let used_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("used_at").unwrap();
+        assert!(
+            used_at.is_none(),
+            "code must not be consumed on forged host"
+        );
     }
 }

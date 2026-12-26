@@ -387,9 +387,10 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
 
     // ── Handoff (T1/T2) or completion message (T0) ──────────────────────────
     if tier >= 1 {
-        let setup_url = format!("http://127.0.0.1:{SERVE_PORT}/setup");
-        let code = crate::handoff::generate_first_run_code();
+        // Health-wait must precede the register call (the API must be up).
         crate::handoff::wait_for_health(SERVE_PORT, Duration::from_secs(args.timeout_secs))?;
+        let code = crate::handoff::generate_first_run_code(SERVE_PORT, tier);
+        let setup_url = format!("http://127.0.0.1:{SERVE_PORT}/setup?code={code}");
         if !args.no_open {
             crate::handoff::open_browser(&setup_url);
         }
