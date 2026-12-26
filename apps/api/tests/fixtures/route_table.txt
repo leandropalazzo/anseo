@@ -172,6 +172,8 @@ POST /v1/setup/brand/suggest-competitors
 POST /v1/setup/clickhouse/connect
 POST /v1/setup/clickhouse/install
 POST /v1/setup/clickhouse/resume
+POST /v1/setup/first-run/exchange
+POST /v1/setup/first-run/register
 POST /v1/setup/webhook/test
 POST /v1/site-events
 POST /v1/verification/check
