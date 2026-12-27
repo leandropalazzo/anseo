@@ -58,8 +58,13 @@ pub struct CheckoutSessionData {
     pub mode: String,
     pub amount_total: Option<i64>,
     pub currency: Option<String>,
-    /// `metadata["org_id"]` or `client_reference_id`.
+    /// `metadata["org_id"]` or `client_reference_id` (whichever is present).
+    /// When BOTH are present and they disagree, `org_id_conflict` is `true` and
+    /// the webhook handler MUST reject the event with 400.
     pub org_id_from_metadata: Option<String>,
+    /// D8: `true` when both `metadata["org_id"]` and `client_reference_id` are
+    /// present AND their values differ.  Callers must reject such events.
+    pub org_id_conflict: bool,
     /// `metadata["pack_sku"]`
     pub pack_sku_from_metadata: Option<String>,
     /// `metadata["purchase_type"]`
@@ -341,12 +346,19 @@ fn parse_checkout_session(
     let amount_total = obj.get("amount_total").and_then(Value::as_i64);
     let currency = extract_str(obj, "currency").map(str::to_string);
 
-    // org_id: metadata["org_id"] takes priority, then client_reference_id.
-    let org_id_from_metadata = metadata_str(obj, "org_id").or_else(|| {
-        extract_str(obj, "client_reference_id")
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-    });
+    // D8: Detect conflict when both metadata["org_id"] and client_reference_id
+    // are present but their values differ.  The caller must reject such events.
+    let meta_org_id = metadata_str(obj, "org_id");
+    let cri_org_id = extract_str(obj, "client_reference_id")
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let org_id_conflict = match (&meta_org_id, &cri_org_id) {
+        (Some(m), Some(c)) => m != c,
+        _ => false,
+    };
+    // metadata["org_id"] takes priority; fall back to client_reference_id.
+    let org_id_from_metadata = meta_org_id.or(cri_org_id);
 
     let pack_sku_from_metadata = metadata_str(obj, "pack_sku");
     let purchase_type = metadata_str(obj, "purchase_type");
@@ -383,6 +395,7 @@ fn parse_checkout_session(
         amount_total,
         currency,
         org_id_from_metadata,
+        org_id_conflict,
         pack_sku_from_metadata,
         purchase_type,
         plan_from_metadata,

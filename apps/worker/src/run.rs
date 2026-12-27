@@ -384,7 +384,7 @@ async fn run_tick(
 ///
 /// Errors are logged and do not wedge the loop — the sweep retries next due tick.
 /// Gated to at most once per [`BILLING_MAINT_INTERVAL`] to avoid hammering the DB.
-async fn maybe_run_topup_expiry(storage: &Storage, last_run: &mut Option<Instant>) {
+pub async fn maybe_run_topup_expiry(storage: &Storage, last_run: &mut Option<Instant>) {
     let due = match last_run {
         Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
         None => true,
@@ -463,7 +463,7 @@ async fn maybe_run_topup_expiry(storage: &Storage, last_run: &mut Option<Instant
 /// `monthly_reset_at <= now()` inside the per-org transaction (D10).
 ///
 /// Errors are logged and do not wedge the loop.
-async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Instant>) {
+pub async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Instant>) {
     let due = match last_run {
         Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
         None => true,
@@ -545,7 +545,7 @@ async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Inst
 /// The per-org transaction re-checks the condition with a row lock before mutating.
 ///
 /// Errors are logged and do not wedge the loop.
-async fn maybe_run_scheduled_cancellation_downgrade(
+pub async fn maybe_run_scheduled_cancellation_downgrade(
     storage: &Storage,
     last_run: &mut Option<Instant>,
 ) {

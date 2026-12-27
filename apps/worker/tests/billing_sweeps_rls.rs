@@ -190,7 +190,7 @@ async fn d9_billing_sweeps_work_under_nosuperuser_nobypassrls(pool: PgPool) {
     let storage = Storage::from_pool(restricted_pool);
 
     // -----------------------------------------------------------------------
-    // Sweep 1: Topup expiry
+    // Verify the restricted pool's org visibility before invoking sweeps.
     // -----------------------------------------------------------------------
 
     // D9: `SELECT id FROM organizations` must return all orgs — no RLS on
@@ -213,71 +213,56 @@ async fn d9_billing_sweeps_work_under_nosuperuser_nobypassrls(pool: PgPool) {
         "D9: org3 must be visible from organizations under restricted role"
     );
 
-    for &org_id in &org_ids {
-        storage.billing().expire_due_topups(org_id).await.ok();
-    }
-    let last_topup_expiry = Some(Instant::now());
-
     // -----------------------------------------------------------------------
-    // Sweep 2: Monthly credit renewal
+    // Invoke the REAL production sweep functions (D9 fix).
+    // Passing `None` as the timer triggers an immediate run on first call.
     // -----------------------------------------------------------------------
 
-    for &org_id in &org_ids {
-        let result: Result<bool, Box<dyn std::error::Error + Send + Sync>> = async {
-            let mut tx = storage.begin_in_org(org_id).await?;
-            let renewed = storage
-                .billing()
-                .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
-                .await?;
-            if renewed {
-                tx.commit().await?;
-            } else {
-                tx.rollback().await.ok();
-            }
-            Ok(renewed)
-        }
-        .await;
-        result.ok();
-    }
-    let last_monthly_renewal = Some(Instant::now());
+    let mut last_topup_expiry: Option<Instant> = None;
+    let mut last_monthly_renewal: Option<Instant> = None;
+    let mut last_cancellation_downgrade: Option<Instant> = None;
 
-    // -----------------------------------------------------------------------
-    // Sweep 3: Scheduled cancellation downgrade
-    // -----------------------------------------------------------------------
+    // Sweep 1: Topup expiry — calls `expire_due_topups` per org under restricted role.
+    anseo_worker::run::maybe_run_topup_expiry(&storage, &mut last_topup_expiry).await;
 
-    for &org_id in &org_ids {
-        let result: Result<bool, Box<dyn std::error::Error + Send + Sync>> = async {
-            let mut tx = storage.begin_in_org(org_id).await?;
-            let applied = storage
-                .billing()
-                .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
-                .await?;
-            if applied {
-                tx.commit().await?;
-            } else {
-                tx.rollback().await.ok();
-            }
-            Ok(applied)
-        }
-        .await;
-        result.ok();
-    }
-    let last_cancellation_downgrade = Some(Instant::now());
+    // Sweep 2: Monthly credit renewal — calls `lazy_apply_monthly_renewal_in_tx` per org.
+    anseo_worker::run::maybe_run_monthly_renewal(&storage, &mut last_monthly_renewal).await;
+
+    // Sweep 3: Scheduled cancellation downgrade — applies Free downgrade for
+    // orgs with cancel_at_period_end=true and current_period_end <= now().
+    anseo_worker::run::maybe_run_scheduled_cancellation_downgrade(
+        &storage,
+        &mut last_cancellation_downgrade,
+    )
+    .await;
 
     // -----------------------------------------------------------------------
     // Assertions: all three timers must have fired (sweeps completed)
     // -----------------------------------------------------------------------
     assert!(
         last_topup_expiry.is_some(),
-        "D9: topup expiry sweep must have run (timer set)"
+        "D9: topup expiry sweep must have run and set its timer"
     );
     assert!(
         last_monthly_renewal.is_some(),
-        "D9: monthly renewal sweep must have run (timer set)"
+        "D9: monthly renewal sweep must have run and set its timer"
     );
     assert!(
         last_cancellation_downgrade.is_some(),
-        "D9: cancellation downgrade sweep must have run (timer set)"
+        "D9: cancellation downgrade sweep must have run and set its timer"
+    );
+
+    // Verify second call with a fresh timer = None also runs (independent timers, D9).
+    let mut second_topup: Option<Instant> = None;
+    let mut second_renewal: Option<Instant> = None;
+    let mut second_cancel: Option<Instant> = None;
+    anseo_worker::run::maybe_run_topup_expiry(&storage, &mut second_topup).await;
+    anseo_worker::run::maybe_run_monthly_renewal(&storage, &mut second_renewal).await;
+    anseo_worker::run::maybe_run_scheduled_cancellation_downgrade(&storage, &mut second_cancel)
+        .await;
+    assert!(
+        second_topup.is_some() && second_renewal.is_some() && second_cancel.is_some(),
+        "D9: each sweep timer is independent — None always triggers a run"
     );
 
     // Org 1: expired topup must be zeroed.

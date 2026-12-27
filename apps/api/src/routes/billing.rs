@@ -280,6 +280,28 @@ async fn stripe_webhook(
         )
     })?;
 
+    // D7: Silently discard unhandled event types before touching stripe_events.
+    if matches!(&parsed.data, EventData::Ignored) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+
+    // D8: Reject checkout events where client_reference_id and metadata.org_id
+    // are both present but disagree — prevents cross-tenant credit grants.
+    if let EventData::CheckoutSessionCompleted(ref s)
+    | EventData::AsyncPaymentSucceeded(ref s)
+    | EventData::AsyncPaymentFailed(ref s) = &parsed.data
+    {
+        if s.org_id_conflict {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "org_id_conflict",
+                    "message": "client_reference_id and metadata.org_id both present but do not match",
+                })),
+            ));
+        }
+    }
+
     // Resolve org from customer binding and verify path org_id matches.
     let event_customer_id = get_customer_id_from_event(&parsed.data);
     if let Some(cid) = &event_customer_id {
@@ -325,10 +347,26 @@ async fn stripe_webhook(
     // D7: Dispatch through the same unified pipeline as stripe_webhook_global.
     match &parsed.data {
         EventData::CheckoutSessionCompleted(session) => {
-            handle_checkout_completed(&state, &mut tx, org_id, session).await?;
+            handle_checkout_completed(
+                &state,
+                &mut tx,
+                org_id,
+                session,
+                parsed.created_at,
+                &parsed.event_id,
+            )
+            .await?;
         }
         EventData::InvoicePaid(invoice) => {
-            handle_invoice_paid(&state, &mut tx, org_id, invoice).await?;
+            handle_invoice_paid(
+                &state,
+                &mut tx,
+                org_id,
+                invoice,
+                parsed.created_at,
+                &parsed.event_id,
+            )
+            .await?;
         }
         EventData::SubscriptionUpdated(sub) => {
             handle_subscription_updated(
@@ -358,10 +396,30 @@ async fn stripe_webhook(
         EventData::PaymentIntentFailed(pi) => {
             handle_payment_intent_failed(&state, &mut tx, org_id, pi).await?;
         }
-        EventData::InvoicePaymentFailed(_)
-        | EventData::AsyncPaymentSucceeded(_)
-        | EventData::AsyncPaymentFailed(_)
-        | EventData::Ignored => {}
+        // D7: Route these events through the same handlers as stripe_webhook_global.
+        EventData::InvoicePaymentFailed(_invoice) => {
+            handle_invoice_payment_failed(&state, &mut tx, org_id).await?;
+        }
+        EventData::AsyncPaymentSucceeded(session) => {
+            handle_checkout_completed(
+                &state,
+                &mut tx,
+                org_id,
+                session,
+                parsed.created_at,
+                &parsed.event_id,
+            )
+            .await?;
+        }
+        EventData::AsyncPaymentFailed(_session) => {
+            tracing::info!(
+                event = "webhook.async_payment_failed",
+                org_id = %org_id,
+            );
+        }
+        // D7: Ignored events must NOT be recorded in stripe_events — the early
+        // return below the parse handles this; this arm is unreachable.
+        EventData::Ignored => {}
     }
 
     if let Some(customer_id) = get_customer_id_from_event(&parsed.data) {
@@ -430,6 +488,28 @@ async fn stripe_webhook_global(
             })),
         )
     })?;
+
+    // D7: Silently discard unhandled event types before touching stripe_events.
+    if matches!(&parsed.data, EventData::Ignored) {
+        return Ok(StatusCode::OK);
+    }
+
+    // D8: Reject checkout events where client_reference_id and metadata.org_id
+    // are both present but disagree — prevents cross-tenant credit grants.
+    if let EventData::CheckoutSessionCompleted(ref s)
+    | EventData::AsyncPaymentSucceeded(ref s)
+    | EventData::AsyncPaymentFailed(ref s) = &parsed.data
+    {
+        if s.org_id_conflict {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "org_id_conflict",
+                    "message": "client_reference_id and metadata.org_id both present but do not match",
+                })),
+            ));
+        }
+    }
 
     // Resolve org_id from metadata or customer binding (D-08).
     let event_customer_id = get_customer_id_from_event(&parsed.data);
@@ -523,10 +603,26 @@ async fn stripe_webhook_global(
     // STEP 2: apply mutations based on event type.
     match &parsed.data {
         EventData::CheckoutSessionCompleted(session) => {
-            handle_checkout_completed(&state, &mut tx, org_id, session).await?;
+            handle_checkout_completed(
+                &state,
+                &mut tx,
+                org_id,
+                session,
+                parsed.created_at,
+                &parsed.event_id,
+            )
+            .await?;
         }
         EventData::InvoicePaid(invoice) => {
-            handle_invoice_paid(&state, &mut tx, org_id, invoice).await?;
+            handle_invoice_paid(
+                &state,
+                &mut tx,
+                org_id,
+                invoice,
+                parsed.created_at,
+                &parsed.event_id,
+            )
+            .await?;
         }
         EventData::SubscriptionUpdated(sub) => {
             handle_subscription_updated(
@@ -554,7 +650,15 @@ async fn stripe_webhook_global(
             handle_invoice_payment_failed(&state, &mut tx, org_id).await?;
         }
         EventData::AsyncPaymentSucceeded(session) => {
-            handle_checkout_completed(&state, &mut tx, org_id, session).await?;
+            handle_checkout_completed(
+                &state,
+                &mut tx,
+                org_id,
+                session,
+                parsed.created_at,
+                &parsed.event_id,
+            )
+            .await?;
         }
         EventData::AsyncPaymentFailed(_session) => {
             tracing::info!(
@@ -569,9 +673,8 @@ async fn stripe_webhook_global(
         EventData::PaymentIntentFailed(pi) => {
             handle_payment_intent_failed(&state, &mut tx, org_id, pi).await?;
         }
-        EventData::Ignored => {
-            // Verified but unsupported event type — still recorded for idempotency.
-        }
+        // D7: Ignored is handled with an early return above; this arm is unreachable.
+        EventData::Ignored => {}
     }
 
     // Also bind the customer if we extracted one (D-07: within the same tx for atomicity).
@@ -703,7 +806,21 @@ async fn handle_checkout_completed(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org_id: Uuid,
     session: &anseo_billing::webhook_parser::CheckoutSessionData,
+    event_created_at: i64,
+    event_id: &str,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    // D8: Defense-in-depth — reject sessions where both metadata.org_id and
+    // client_reference_id are present but disagree.
+    if session.org_id_conflict {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "org_id_conflict",
+                "message": "client_reference_id and metadata.org_id both present but do not match",
+            })),
+        ));
+    }
+
     let purchase_type = session.purchase_type.as_deref().unwrap_or("unknown");
 
     match purchase_type {
@@ -893,41 +1010,65 @@ async fn handle_checkout_completed(
                 return Ok(());
             }
 
-            // D6: Derive plan from line_items price_id ONLY — no metadata fallback.
-            let new_plan: Plan = {
+            // D10: Stale event guard — if the org already has a different active
+            // subscription, skip to prevent cross-subscription credit grants.
+            if let Some(ref incoming_sub_id) = session.subscription_id {
+                let stored: Option<Option<String>> = sqlx::query_scalar(
+                    "SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1",
+                )
+                .bind(org_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+                if let Some(Some(ref stored_id)) = stored {
+                    if stored_id != incoming_sub_id {
+                        tracing::info!(
+                            event = "webhook.checkout_sub_id_mismatch_skipped",
+                            org_id = %org_id,
+                            stripe_event_id = %event_id,
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+
+            // D6: Derive plan AND billing_interval from line_items price_id ONLY
+            // — no metadata fallback.
+            let (new_plan, interval_str): (Plan, Option<&'static str>) = {
                 let price_id_opt = session
                     .line_items
                     .first()
                     .and_then(|li| li.price_id.as_deref());
 
                 match price_id_opt {
-                    Some(pid) => state
-                        .billing_client
-                        .as_ref()
-                        .and_then(|c| c.config().plan_for_price_id(pid))
-                        .map(|(plan, _)| plan)
-                        .ok_or_else(|| {
-                            internal(format!(
-                                "unknown_price_id: cannot resolve plan from subscription price {}",
-                                pid
-                            ))
-                        })?,
+                    Some(pid) => {
+                        let (plan, interval) = state
+                            .billing_client
+                            .as_ref()
+                            .and_then(|c| c.config().plan_for_price_id(pid))
+                            .ok_or_else(|| {
+                                internal(format!(
+                                    "unknown_price_id: cannot resolve plan from subscription price {}",
+                                    pid
+                                ))
+                            })?;
+                        (plan, Some(interval.as_str()))
+                    }
                     None => {
                         // No price_id in webhook line_items — fall back to fetching from subscription.
                         if let (Some(ref bc), Some(ref sub_id)) =
                             (&state.billing_client, &session.subscription_id)
                         {
                             match bc.retrieve_subscription_price_id(sub_id).await {
-                                Ok(Some(pid)) => bc
-                                    .config()
-                                    .plan_for_price_id(&pid)
-                                    .map(|(p, _)| p)
-                                    .ok_or_else(|| {
-                                        internal(format!(
+                                Ok(Some(pid)) => match bc.config().plan_for_price_id(&pid) {
+                                    Some((p, i)) => (p, Some(i.as_str())),
+                                    None => {
+                                        return Err(internal(format!(
                                             "unknown_price_id: cannot resolve plan from subscription price {}",
                                             pid
-                                        ))
-                                    })?,
+                                        )));
+                                    }
+                                },
                                 Ok(None) | Err(_) => {
                                     return Err(internal(
                                         "unknown_price_id: cannot resolve plan from subscription (no price_id)".to_string(),
@@ -944,10 +1085,14 @@ async fn handle_checkout_completed(
             };
 
             let allowance_qcr = plan_limits(new_plan).monthly_credits_qcr.unwrap_or(0) as i32;
+            let event_ts =
+                chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
 
             // D4: Call upsert_subscription BEFORE the credit-grant dedup check.
             // If invoice.paid arrived first and claimed the dedup key, this ensures
             // the plan is still activated here (upsert is idempotent).
+            // D5: Pass period_granted_allowance_qcr=allowance_qcr to initialise the
+            // high-water mark so plan upgrades only grant delta, not full allowance.
             state
                 .storage
                 .billing()
@@ -958,12 +1103,13 @@ async fn handle_checkout_completed(
                     1,
                     session.customer_id.as_deref(),
                     session.subscription_id.as_deref(),
-                    None,
-                    None,
-                    None,
-                    false,
+                    None,           // current_period_end (from subscription.updated)
+                    None,           // trial_end
+                    Some(event_ts), // event_created_at
+                    None,           // cancel_at_period_end (preserve existing)
                     Some(allowance_qcr),
-                    None, // billing_interval resolved later via subscription.updated
+                    interval_str,        // billing_interval from price_id
+                    Some(allowance_qcr), // period_granted_allowance_qcr — D5 high-water init
                 )
                 .await
                 .map_err(|e| internal(e.to_string()))?;
@@ -1016,6 +1162,7 @@ async fn handle_checkout_completed(
                 org_id = %org_id,
                 plan = %new_plan.as_str(),
                 session_id = %session.session_id,
+                stripe_event_id = %event_id,
             );
         }
         _ => {
@@ -1035,6 +1182,8 @@ async fn handle_invoice_paid(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org_id: Uuid,
     invoice: &anseo_billing::webhook_parser::InvoiceData,
+    event_created_at: i64,
+    event_id: &str,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     // Ignore non-subscription invoices.
     if invoice.subscription_id.is_none() {
@@ -1046,27 +1195,47 @@ async fn handle_invoice_paid(
         return Ok(());
     }
 
-    // D4+D6: Resolve plan from invoice price_id BEFORE the dedup check so
-    // upsert_subscription can fire even when the credit-grant dedup key was
-    // already claimed by checkout.session.completed.
+    // D10: Stale event guard — if the org already has a different active
+    // subscription, skip to prevent cross-subscription credit grants.
+    if let Some(ref incoming_sub_id) = invoice.subscription_id {
+        let stored: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+        if let Some(Some(ref stored_id)) = stored {
+            if stored_id != incoming_sub_id {
+                tracing::info!(
+                    event = "webhook.invoice_paid_sub_id_mismatch_skipped",
+                    org_id = %org_id,
+                    stripe_event_id = %event_id,
+                );
+                return Ok(());
+            }
+        }
+    }
+
+    // D4+D6: Resolve plan AND billing_interval from invoice price_id BEFORE the
+    // dedup check so upsert_subscription can fire even when the credit-grant dedup
+    // key was already claimed by checkout.session.completed.
     // D6: Return 5xx on unknown price_id or Stripe fetch failure — never fall
     // back to Plan::Free.
-    let plan_opt: Option<Plan> = invoice.price_id.as_deref().and_then(|pid| {
-        state
-            .billing_client
-            .as_ref()
-            .and_then(|c| c.config().plan_for_price_id(pid))
-            .map(|(plan, _)| plan)
-    });
-
-    let plan = if let Some(p) = plan_opt {
-        p
+    let (plan, interval_str): (Plan, Option<&'static str>) = if let Some((p, i)) =
+        invoice.price_id.as_deref().and_then(|pid| {
+            state
+                .billing_client
+                .as_ref()
+                .and_then(|c| c.config().plan_for_price_id(pid))
+        }) {
+        (p, Some(i.as_str()))
     } else if let (Some(ref billing_client), Some(ref sub_id)) =
         (&state.billing_client, &invoice.subscription_id)
     {
         match billing_client.retrieve_subscription_price_id(sub_id).await {
             Ok(Some(pid)) => match billing_client.config().plan_for_price_id(&pid) {
-                Some((p, _)) => p,
+                Some((p, i)) => (p, Some(i.as_str())),
                 None => {
                     return Err(internal(format!(
                     "unknown_price_id: cannot resolve plan from invoice subscription price {pid}"
@@ -1098,10 +1267,14 @@ async fn handle_invoice_paid(
 
     let allowance_qcr = plan_limits(plan).monthly_credits_qcr.unwrap_or(0) as i32;
     let plan_str = plan.as_str();
+    let event_ts = chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
 
     // D4: Call upsert_subscription BEFORE the credit-grant dedup check so the
     // plan is activated regardless of whether checkout.session.completed wins
     // the dedup race.  upsert_subscription is idempotent (ON CONFLICT DO UPDATE).
+    // D5: Pass period_granted_allowance_qcr=allowance_qcr to initialise the
+    // high-water mark; for subscription_cycle this also resets the HWM for the
+    // new billing period.
     state
         .storage
         .billing()
@@ -1112,12 +1285,13 @@ async fn handle_invoice_paid(
             1,
             invoice.customer_id.as_deref(),
             invoice.subscription_id.as_deref(),
-            None, // current_period_end comes from subscription.updated
-            None, // trial_end
-            None, // event_created_at
-            false,
+            None,           // current_period_end (from subscription.updated)
+            None,           // trial_end
+            Some(event_ts), // event_created_at
+            None,           // cancel_at_period_end (preserve existing)
             Some(allowance_qcr),
-            None, // billing_interval comes from subscription.updated
+            interval_str,        // billing_interval from price_id
+            Some(allowance_qcr), // period_granted_allowance_qcr — D5 high-water init
         )
         .await
         .map_err(|e| internal(e.to_string()))?;
@@ -1165,6 +1339,7 @@ async fn handle_invoice_paid(
         org_id = %org_id,
         plan = %plan_str,
         allowance_qcr,
+        stripe_event_id = %event_id,
     );
     Ok(())
 }
@@ -1190,9 +1365,12 @@ async fn handle_subscription_updated(
     event_created_at: i64,
     event_id: &str,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    // D5: Reject stale events using both timestamp AND event_id for same-second tie-breaking.
+    let event_ts = chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
+
+    // D5: Fetch stale-event data AND stored sub_id in one round-trip.
     let last_event_row = sqlx::query(
-        "SELECT stripe_subscription_last_event_at, stripe_subscription_last_event_id \
+        "SELECT stripe_subscription_last_event_at, stripe_subscription_last_event_id, \
+         stripe_subscription_id \
          FROM org_entitlements WHERE org_id = $1",
     )
     .bind(org_id)
@@ -1202,9 +1380,23 @@ async fn handle_subscription_updated(
 
     if let Some(row) = &last_event_row {
         use sqlx::Row;
+
+        // D5: Sub-ID mismatch guard — this event belongs to a different subscription
+        // than the one currently stored; skip to prevent cross-subscription mutation.
+        let stored_sub_id: Option<String> = row.try_get(2).unwrap_or(None);
+        if let Some(ref stored) = stored_sub_id {
+            if stored.as_str() != sub.subscription_id.as_str() {
+                tracing::info!(
+                    event = "webhook.subscription_updated_sub_id_mismatch_skipped",
+                    org_id = %org_id,
+                    stripe_event_id = %event_id,
+                );
+                return Ok(());
+            }
+        }
+
+        // D5: Stale event check using timestamp + event_id tie-breaking.
         if let Ok(Some(last_at)) = row.try_get::<Option<chrono::DateTime<Utc>>, _>(0) {
-            let event_ts =
-                chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
             let last_event_id: Option<String> = row.try_get(1).unwrap_or(None);
             let is_stale = if event_ts < last_at {
                 true
@@ -1226,6 +1418,33 @@ async fn handle_subscription_updated(
                 return Ok(());
             }
         }
+    }
+
+    // D5: Status guard — only mutate plan and credits for active/trialing subscriptions.
+    // For other statuses (past_due, incomplete, canceled, etc.) advance the event
+    // timestamp/id only so future stale-event detection works correctly.
+    if sub.status != "active" && sub.status != "trialing" {
+        sqlx::query(
+            "UPDATE org_entitlements \
+             SET stripe_subscription_last_event_at = GREATEST( \
+                     COALESCE(stripe_subscription_last_event_at, $1), $1), \
+                 stripe_subscription_last_event_id = $2 \
+             WHERE org_id = $3",
+        )
+        .bind(event_ts)
+        .bind(event_id)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+
+        tracing::info!(
+            event = "webhook.subscription_updated_non_active_skipped",
+            org_id = %org_id,
+            status = %sub.status,
+            stripe_event_id = %event_id,
+        );
+        return Ok(());
     }
 
     // Get current plan BEFORE update (for delta computation).
@@ -1277,7 +1496,6 @@ async fn handle_subscription_updated(
     let trial_end = sub
         .trial_end
         .map(|ts| chrono::DateTime::from_timestamp(ts, 0).unwrap_or_else(Utc::now));
-    let event_ts = chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
 
     let monthly_allowance_qcr = plan_limits(new_plan).monthly_credits_qcr.unwrap_or(0) as i32;
 
@@ -1294,9 +1512,10 @@ async fn handle_subscription_updated(
             current_period_end,
             trial_end,
             Some(event_ts),
-            sub.cancel_at_period_end,
+            Some(sub.cancel_at_period_end), // D5: Option<bool> so COALESCE applies correctly
             Some(monthly_allowance_qcr),
             sub.interval.as_deref(), // D10: persist billing_interval from subscription
+            None,                    // period_granted_allowance_qcr: preserve (D5 delta handles)
         )
         .await
         .map_err(|e| internal(e.to_string()))?;

@@ -351,9 +351,10 @@ async fn price_id_reverse_mapping_drives_plan_upsert(pool: sqlx::PgPool) {
             None,
             None,
             None,
-            false,
+            None, // cancel_at_period_end
             None,
             None,
+            None, // period_granted_allowance_qcr
         )
         .await
         .expect("upsert_subscription");
@@ -422,9 +423,10 @@ async fn checkout_invoice_id_dedup_prevents_double_credit_grant(pool: sqlx::PgPo
             None,
             None,
             None,
-            false,
+            None, // cancel_at_period_end
             Some(allowance_qcr),
             None,
+            None, // period_granted_allowance_qcr
         )
         .await
         .expect("upsert subscription");
@@ -1755,5 +1757,525 @@ async fn d8_webhook_customer_org_mismatch_is_rejected_by_global_handler(pool: sq
     assert!(
         body.contains("mismatch") || body.contains("customer"),
         "D8: error body must mention mismatch or customer: {body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D8 (checkout) — client_reference_id vs metadata.org_id conflict → 400
+// ---------------------------------------------------------------------------
+
+/// Build a checkout.session.completed event where both `client_reference_id`
+/// and `metadata.org_id` are present but contain DIFFERENT UUIDs.
+/// This triggers the D8 conflict check in the webhook parser.
+fn checkout_completed_with_conflicting_org_ids(
+    event_id: &str,
+    metadata_org_id: uuid::Uuid,
+    client_reference_id: uuid::Uuid,
+) -> Vec<u8> {
+    serde_json::json!({
+        "id": event_id,
+        "object": "event",
+        "type": "checkout.session.completed",
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {
+            "object": {
+                "id": "cs_d8_conflict",
+                "object": "checkout.session",
+                "created": 1_700_000_000u64,
+                "expires_at": 1_700_003_600u64,
+                "livemode": false,
+                "mode": "subscription",
+                "payment_status": "paid",
+                "payment_method_types": [],
+                "shipping_options": [],
+                "automatic_tax": {"enabled": false},
+                "custom_fields": [],
+                "custom_text": {},
+                "customer": "cus_d8_cri_test",
+                "subscription": "sub_d8_cri_test",
+                "invoice": "in_d8_cri_test",
+                "amount_total": 2_900,
+                "currency": "usd",
+                "client_reference_id": client_reference_id.to_string(),
+                "metadata": {
+                    "org_id": metadata_org_id.to_string(),
+                    "purchase_type": "subscription",
+                    "plan": "pro"
+                }
+            }
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// D8: When `client_reference_id` and `metadata.org_id` are both present but
+/// contain different UUIDs the global webhook endpoint must return 400.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d8_checkout_client_reference_id_vs_metadata_org_id_conflict_returns_400(
+    pool: sqlx::PgPool,
+) {
+    let secret = "whsec_d8_cri_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let other_id = uuid::Uuid::new_v4();
+    let event_id = format!("evt_d8cri_{}", uuid::Uuid::new_v4().simple());
+    // metadata.org_id = default org, client_reference_id = random other UUID
+    let payload = checkout_completed_with_conflicting_org_ids(&event_id, org_id, other_id);
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "D8: client_reference_id vs metadata.org_id conflict must return 400: {body}"
+    );
+    assert!(
+        body.contains("org_id_conflict"),
+        "D8: error body must contain 'org_id_conflict': {body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D7 — Ignored events not committed to stripe_events
+// ---------------------------------------------------------------------------
+
+/// D7: Sending an unsupported event type (e.g. "customer.updated") to the
+/// global webhook endpoint must return 200/204 without writing any row to
+/// `stripe_events`.  Committing Ignored events would poison the dedup table
+/// and block a future legitimate event with the same ID.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d7_ignored_event_not_committed_to_stripe_events(pool: sqlx::PgPool) {
+    let secret = "whsec_d7_ignored_secret";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let event_id = format!("evt_d7_ignored_{}", uuid::Uuid::new_v4().simple());
+    // Use "payment_intent.canceled" — a real Stripe type whose data.object is a
+    // PaymentIntent (parseable by the stripe-webhook crate), but NOT in the
+    // billing code's match arms → routes to EventData::Ignored.
+    let payload =
+        payment_intent_event_payload_full(&event_id, Uuid::nil(), "pi_d7_test", 2500, "usd");
+    // Rewrite the "type" field to a known-but-unhandled PI event type.
+    let mut json: serde_json::Value = serde_json::from_slice(&payload).expect("valid JSON");
+    json["type"] = serde_json::json!("payment_intent.canceled");
+    let payload = serde_json::to_vec(&json).expect("serialize");
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, _body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert!(
+        status == StatusCode::OK || status == StatusCode::NO_CONTENT,
+        "D7: Ignored event must return 200 or 204, got {status}"
+    );
+
+    // No stripe_events row must have been written for this event_id.
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM stripe_events WHERE event_id = $1")
+        .bind(&event_id)
+        .fetch_one(&pool)
+        .await
+        .expect("count stripe_events");
+    assert_eq!(
+        count, 0,
+        "D7: Ignored event must NOT be committed to stripe_events"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D4 — COALESCE preserves billing_interval and current_period_end on upsert
+// ---------------------------------------------------------------------------
+
+/// D4: When `upsert_subscription` is called with `billing_interval = None` on
+/// a row that already has `billing_interval = "year"`, the COALESCE in the SQL
+/// must preserve the existing "year" value and NOT clobber it to NULL.
+///
+/// This guards against the activation-metadata-clobbering bug where
+/// `handle_invoice_paid` (without a price_id-derived interval) overwrites the
+/// interval set by an earlier `handle_checkout_completed`.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d4_billing_interval_preserved_via_coalesce_on_null_update(pool: sqlx::PgPool) {
+    use anseo_storage::Storage;
+
+    let storage = Storage::from_pool(pool.clone());
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // First upsert: annual subscription checkout sets billing_interval = "year".
+    let mut tx = storage.begin_in_org(org_id).await.expect("tx 1");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx,
+            org_id,
+            "pro",
+            1,
+            Some("cus_d4_test"),
+            Some("sub_d4_test"),
+            None,
+            None,
+            None,
+            None,
+            Some(16_800),
+            Some("year"), // billing_interval explicitly set
+            Some(16_800), // period_granted_allowance_qcr
+        )
+        .await
+        .expect("upsert_subscription (annual activation)");
+    tx.commit().await.expect("commit 1");
+
+    // Second upsert: a late invoice.paid event provides billing_interval = None.
+    // COALESCE must preserve the existing "year" value.
+    let mut tx2 = storage.begin_in_org(org_id).await.expect("tx 2");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx2,
+            org_id,
+            "pro",
+            1,
+            Some("cus_d4_test"),
+            Some("sub_d4_test"),
+            None,
+            None,
+            None,
+            None,
+            Some(16_800),
+            None, // billing_interval = None → must NOT clobber "year"
+            None, // period_granted_allowance_qcr preserved
+        )
+        .await
+        .expect("upsert_subscription (late invoice.paid)");
+    tx2.commit().await.expect("commit 2");
+
+    let interval: Option<String> =
+        sqlx::query_scalar("SELECT billing_interval FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("billing_interval query")
+            .flatten();
+    assert_eq!(
+        interval.as_deref(),
+        Some("year"),
+        "D4: billing_interval must remain 'year' after a null-interval upsert (COALESCE)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D5 — High-water mark (period_granted_allowance_qcr) prevents double-grant
+// ---------------------------------------------------------------------------
+
+/// Build a `customer.subscription.updated` event that includes a price_id in
+/// `items.data[0]`, enabling `handle_subscription_updated` to resolve the plan.
+///
+/// Starts from the existing `subscription_event_payload` base (which the
+/// async-stripe-webhook crate accepts) and injects the price_id as an
+/// `Expandable<Price>` string — the crate accepts both string IDs and full
+/// objects for expandable fields.
+fn subscription_updated_with_price_payload(
+    event_id: &str,
+    org_id: uuid::Uuid,
+    customer_id: &str,
+    subscription_id: &str,
+    price_id: &str,
+    _created: u64,
+) -> Vec<u8> {
+    let mut payload: serde_json::Value = serde_json::from_slice(&subscription_event_payload(
+        event_id,
+        "customer.subscription.updated",
+        org_id,
+        customer_id,
+        subscription_id,
+        "active",
+    ))
+    .expect("valid base subscription payload");
+    // Inject a fully hydrated SubscriptionItem so that async-stripe-webhook's
+    // miniserde deserializer can parse the event.  Required non-optional fields
+    // (confirmed from SubscriptionItemBuilder::deser_default):
+    //   created, current_period_end, current_period_start, discounts, id,
+    //   metadata, plan (full Plan object), price (full Price object), subscription.
+    // The billing code's parse_subscription then reads price.id as a string.
+    payload["data"]["object"]["items"]["data"] = serde_json::json!([{
+        "id": "si_d5_test",
+        "created": 1_700_000_000u64,
+        "current_period_end": 1_702_678_400u64,
+        "current_period_start": 1_700_000_000u64,
+        "discounts": [],
+        "metadata": {},
+        "subscription": subscription_id,
+        "plan": {
+            "id": price_id,
+            "active": true,
+            "billing_scheme": "per_unit",
+            "created": 1_700_000_000u64,
+            "currency": "usd",
+            "interval": "month",
+            "interval_count": 1u64,
+            "livemode": false,
+            "usage_type": "licensed"
+        },
+        "price": {
+            "id": price_id,
+            "active": true,
+            "billing_scheme": "per_unit",
+            "created": 1_700_000_000u64,
+            "currency": "usd",
+            "livemode": false,
+            "metadata": {},
+            "product": "prod_test",
+            "type": "recurring"
+        }
+    }]);
+    serde_json::to_vec(&payload).expect("serialize with price_id")
+}
+
+/// D5(a): When an org upgrades from Starter (allowance=4000, period_granted=4000)
+/// to Pro (allowance=16800), `handle_subscription_updated` must grant only the
+/// delta (12800) rather than the full Pro allowance.
+///
+/// Without the high-water mark fix, `period_granted_allowance_qcr` defaults to
+/// 0, so delta = 16800 - 0 = 16800 (full allowance granted on every upgrade).
+/// With the fix, delta = 16800 - 4000 = 12800.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5a_subscription_upgrade_grants_only_delta_not_full_allowance(pool: sqlx::PgPool) {
+    // "price_pro_m_n05c" is the Pro monthly price_id configured in live_app_state.
+    let secret = "whsec_d5a_test_secret_000";
+    let (app, storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed Starter plan: monthly_allowance=4000, period_granted=4000.
+    // event_created_at=None → stripe_subscription_last_event_at stays NULL,
+    // so the stale-event guard never fires on our test event.
+    let mut tx = storage.begin_in_org(org_id).await.expect("seed tx");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx,
+            org_id,
+            "starter",
+            1,
+            Some("cus_d5a_test"),
+            Some("sub_d5a_active"),
+            None,
+            None,
+            None, // event_created_at = None → no stale-event baseline
+            None,
+            Some(4_000), // monthly_allowance_qcr = Starter allowance
+            Some("month"),
+            Some(4_000), // period_granted_allowance_qcr = Starter allowance
+        )
+        .await
+        .expect("seed upsert_subscription");
+    tx.commit().await.expect("seed commit");
+
+    // Seed a partial credit balance (simulate 3000 credits already consumed).
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 1000, 0, now() + INTERVAL '20 days', now())",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed credit balance");
+
+    // Send subscription.updated with Pro price_id.
+    let event_id = format!("evt_d5a_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_updated_with_price_payload(
+        &event_id,
+        org_id,
+        "cus_d5a_test",
+        "sub_d5a_active",
+        "price_pro_m_n05c", // Pro monthly — configured in live_app_state
+        1_700_000_100u64,   // any timestamp > 0 (stale check passes, last_at is NULL)
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "D5(a): subscription upgrade must return 200 OK: {body}"
+    );
+
+    // Delta = Pro_allowance(16800) - period_granted(4000) = 12800.
+    // Expected monthly_remaining = 1000 (before) + 12800 (delta) = 13800.
+    let monthly_remaining: i32 = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("monthly_remaining after upgrade");
+    assert_eq!(
+        monthly_remaining, 13_800,
+        "D5(a): upgrade must grant delta(12800) only, not full Pro allowance(16800)"
+    );
+
+    // period_granted_allowance_qcr must be updated to Pro allowance.
+    let period_granted: i32 = sqlx::query_scalar(
+        "SELECT period_granted_allowance_qcr FROM org_entitlements WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("period_granted after upgrade");
+    assert_eq!(
+        period_granted, 16_800,
+        "D5(a): period_granted_allowance_qcr must be set to Pro allowance after upgrade"
+    );
+}
+
+/// D5(c): When `stripe_subscription_id` in `org_entitlements` doesn't match
+/// the incoming event's subscription ID, `handle_subscription_updated` must
+/// skip the event and leave the plan unchanged.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5c_subscription_updated_with_mismatched_sub_id_leaves_plan_unchanged(pool: sqlx::PgPool) {
+    let secret = "whsec_d5c_mismatch_secret";
+    let (app, storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed org with plan="starter", sub_id="sub_d5c_active".
+    let mut tx = storage.begin_in_org(org_id).await.expect("seed tx");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx,
+            org_id,
+            "starter",
+            1,
+            Some("cus_d5c_test"),
+            Some("sub_d5c_active"),
+            None,
+            None,
+            None,
+            None,
+            Some(4_000),
+            Some("month"),
+            Some(4_000),
+        )
+        .await
+        .expect("seed upsert");
+    tx.commit().await.expect("seed commit");
+
+    // Send subscription.updated with a DIFFERENT sub_id.
+    // Event type maps to Ignored only for unknown types; "customer.subscription.updated"
+    // goes to handle_subscription_updated. The sub_id mismatch guard fires first.
+    let event_id = format!("evt_d5c_mm_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_updated_with_price_payload(
+        &event_id,
+        org_id,
+        "cus_d5c_test",
+        "sub_d5c_other",    // ← mismatched sub_id
+        "price_pro_m_n05c", // doesn't matter; guard fires before plan resolution
+        1_700_000_100u64,
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "D5(c): sub_id mismatch must return 200 OK (silently skipped): {body}"
+    );
+
+    // Plan must remain "starter".
+    let plan: String = sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(&pool)
+        .await
+        .expect("plan after mismatch event");
+    assert_eq!(
+        plan, "starter",
+        "D5(c): sub_id mismatch must leave plan unchanged"
+    );
+}
+
+/// D5(c): When `subscription.status` is not "active" or "trialing",
+/// `handle_subscription_updated` must advance the event timestamp but NOT
+/// mutate the plan or grant credits.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5c_subscription_updated_non_active_status_leaves_plan_unchanged(pool: sqlx::PgPool) {
+    let secret = "whsec_d5c_status_secret";
+    let (app, storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed org with plan="starter", sub_id="sub_d5s_active".
+    let mut tx = storage.begin_in_org(org_id).await.expect("seed tx");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx,
+            org_id,
+            "starter",
+            1,
+            Some("cus_d5s_test"),
+            Some("sub_d5s_active"),
+            None,
+            None,
+            None,
+            None,
+            Some(4_000),
+            Some("month"),
+            Some(4_000),
+        )
+        .await
+        .expect("seed upsert");
+    tx.commit().await.expect("seed commit");
+
+    // Send a subscription.updated with status="past_due" and correct sub_id.
+    // The event type routes to handle_subscription_updated; the status guard
+    // fires before the plan resolution (no price_id needed).
+    let event_id = format!("evt_d5s_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_event_payload(
+        &event_id,
+        "customer.subscription.updated",
+        org_id,
+        "cus_d5s_test",
+        "sub_d5s_active",
+        "past_due",
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "D5(c): non-active status must return 200 OK: {body}"
+    );
+
+    // Plan must remain "starter" — status guard prevents plan mutation.
+    let plan: String = sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+        .bind(org_id)
+        .fetch_one(&pool)
+        .await
+        .expect("plan after past_due event");
+    assert_eq!(
+        plan, "starter",
+        "D5(c): past_due status must leave plan unchanged"
     );
 }

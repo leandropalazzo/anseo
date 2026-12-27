@@ -431,6 +431,11 @@ impl<'a> BillingRepo<'a> {
     /// Upsert subscription data into `org_entitlements`.
     ///
     /// Sets `app.org` GUC internally within the provided transaction.
+    ///
+    /// All `Option` parameters use COALESCE in the conflict-update path so that
+    /// a `None` value PRESERVES the existing column value rather than clobbering
+    /// it with NULL.  Callers that want to explicitly clear a field must pass
+    /// `Some(value)`.
     #[allow(clippy::too_many_arguments)]
     pub async fn upsert_subscription(
         &self,
@@ -443,9 +448,10 @@ impl<'a> BillingRepo<'a> {
         current_period_end: Option<DateTime<Utc>>,
         trial_end: Option<DateTime<Utc>>,
         event_created_at: Option<DateTime<Utc>>,
-        cancel_at_period_end: bool,
+        cancel_at_period_end: Option<bool>,
         monthly_allowance_qcr: Option<i32>,
         billing_interval: Option<&str>,
+        period_granted_allowance_qcr: Option<i32>,
     ) -> Result<(), sqlx::Error> {
         // Ensure the GUC is set within this transaction.
         sqlx::query("SELECT set_config('app.org', $1, true)")
@@ -453,42 +459,68 @@ impl<'a> BillingRepo<'a> {
             .execute(&mut **tx)
             .await?;
 
+        // Parameters:
+        //  $1  org_id
+        //  $2  plan
+        //  $3  seat_count
+        //  $4  stripe_customer_id
+        //  $5  stripe_subscription_id
+        //  $6  current_period_end          (Option<DateTime> — None preserves existing)
+        //  $7  trial_end                   (Option<DateTime> — None preserves existing)
+        //  $8  event_created_at            (Option<DateTime> — None preserves existing)
+        //  $9  cancel_at_period_end        (Option<bool>    — None preserves existing)
+        //  $10 monthly_allowance_qcr       (Option<i32>)
+        //  $11 billing_interval            (Option<&str>    — None preserves existing)
+        //  $12 period_granted_allowance_qcr (Option<i32>   — None preserves existing)
+        //
+        // For INSERT on a fresh row, COALESCE provides safe defaults for NOT NULL
+        // columns.  For ON CONFLICT DO UPDATE, we reference the original $N
+        // parameters directly (not via EXCLUDED) so a NULL input preserves the
+        // existing column value instead of clobbering it.
         sqlx::query(
             "INSERT INTO org_entitlements \
              (org_id, plan, seat_count, stripe_customer_id, stripe_subscription_id, \
               current_period_end, trial_end, stripe_subscription_last_event_at, \
-              cancel_at_period_end, monthly_allowance_qcr, billing_interval, synced_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now()) \
+              cancel_at_period_end, monthly_allowance_qcr, billing_interval, \
+              period_granted_allowance_qcr, synced_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, \
+                     COALESCE($9::boolean, false), $10, $11, \
+                     COALESCE($12, 0), now()) \
              ON CONFLICT (org_id) DO UPDATE \
-             SET plan                   = EXCLUDED.plan, \
-                 seat_count             = EXCLUDED.seat_count, \
-                 stripe_customer_id     = COALESCE(EXCLUDED.stripe_customer_id, \
-                                                   org_entitlements.stripe_customer_id), \
-                 stripe_subscription_id = COALESCE(EXCLUDED.stripe_subscription_id, \
-                                                   org_entitlements.stripe_subscription_id), \
-                 current_period_end     = EXCLUDED.current_period_end, \
-                 trial_end              = EXCLUDED.trial_end, \
+             SET plan                        = EXCLUDED.plan, \
+                 seat_count                  = EXCLUDED.seat_count, \
+                 stripe_customer_id          = COALESCE(EXCLUDED.stripe_customer_id, \
+                                                        org_entitlements.stripe_customer_id), \
+                 stripe_subscription_id      = COALESCE(EXCLUDED.stripe_subscription_id, \
+                                                        org_entitlements.stripe_subscription_id), \
+                 current_period_end          = COALESCE($6, \
+                                                        org_entitlements.current_period_end), \
+                 trial_end                   = COALESCE($7, \
+                                                        org_entitlements.trial_end), \
                  stripe_subscription_last_event_at = GREATEST( \
-                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $12), \
-                     $12), \
-                 cancel_at_period_end   = EXCLUDED.cancel_at_period_end, \
-                 monthly_allowance_qcr  = EXCLUDED.monthly_allowance_qcr, \
-                 billing_interval       = COALESCE(EXCLUDED.billing_interval, \
-                                                   org_entitlements.billing_interval), \
-                 synced_at              = now()",
+                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $8), \
+                     $8), \
+                 cancel_at_period_end        = COALESCE($9::boolean, \
+                                                        org_entitlements.cancel_at_period_end), \
+                 monthly_allowance_qcr       = EXCLUDED.monthly_allowance_qcr, \
+                 billing_interval            = COALESCE(EXCLUDED.billing_interval, \
+                                                        org_entitlements.billing_interval), \
+                 period_granted_allowance_qcr = COALESCE($12, \
+                                                          org_entitlements.period_granted_allowance_qcr), \
+                 synced_at                   = now()",
         )
         .bind(org_id)
         .bind(plan)
         .bind(i32::try_from(seat_count).unwrap_or(i32::MAX))
         .bind(stripe_customer_id)
         .bind(stripe_subscription_id)
-        .bind(current_period_end)
-        .bind(trial_end)
-        .bind(event_created_at)
-        .bind(cancel_at_period_end)
-        .bind(monthly_allowance_qcr)
-        .bind(billing_interval)
-        .bind(event_created_at)
+        .bind(current_period_end)            // $6
+        .bind(trial_end)                     // $7
+        .bind(event_created_at)              // $8
+        .bind(cancel_at_period_end)          // $9
+        .bind(monthly_allowance_qcr)         // $10
+        .bind(billing_interval)              // $11
+        .bind(period_granted_allowance_qcr)  // $12
         .execute(&mut **tx)
         .await?;
 
@@ -660,6 +692,18 @@ impl<'a> BillingRepo<'a> {
                 CreditError::Database(db_err) => db_err,
                 other => sqlx::Error::Protocol(other.to_string()),
             })?;
+
+        // D5: Reset high-water mark so the next plan upgrade computes delta
+        // correctly from the fresh billing period's starting allowance.
+        sqlx::query(
+            "UPDATE org_entitlements \
+             SET period_granted_allowance_qcr = $1 \
+             WHERE org_id = $2",
+        )
+        .bind(allowance_qcr)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await?;
 
         Ok(true)
     }

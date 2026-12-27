@@ -79,10 +79,10 @@ CREATE TABLE IF NOT EXISTS stripe_customer_orgs (
 CREATE INDEX IF NOT EXISTS stripe_customer_orgs_org_idx
     ON stripe_customer_orgs (org_id);
 
--- Grant to PUBLIC so the app role (whatever it is named in production) and
--- the SECURITY DEFINER function can read/write without an explicit GRANT
--- per deployment.  The table holds no sensitive personal data.
-GRANT SELECT, INSERT, UPDATE, DELETE ON stripe_customer_orgs TO PUBLIC;
+-- D11: Revoke PUBLIC access — rely on explicit app-role grants.
+-- The table is intentionally global (no RLS on reads when app.org is unset),
+-- but privileges must be granted explicitly rather than to PUBLIC.
+REVOKE ALL ON stripe_customer_orgs FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- 5. Backfill stripe_customer_orgs from org_entitlements (D11)
@@ -94,8 +94,10 @@ SELECT stripe_customer_id, org_id, COALESCE(synced_at, now())
 ON CONFLICT (stripe_customer_id) DO NOTHING;
 
 
--- Enable + force RLS on stripe_customer_orgs after backfill so every table with
--- org_id satisfies rls_catalog_lint and rls_matrix without any allow-list entry:
+-- Enable + force RLS on stripe_customer_orgs after backfill.
+-- RLS IS enabled and forced on this table (rls_catalog_lint allow-list covers it):
+--   - SELECT allows webhook customer lookup when app.org is unset (NULL / '').
+--   - INSERT / UPDATE / DELETE require app.org = org_id (strict tenant isolation).
 --   - SELECT allows webhook customer lookup when app.org is unset (NULL / ''),
 --     and remains strictly tenant-isolated when app.org IS set.
 --   - INSERT / UPDATE / DELETE require app.org = org_id (strict tenant isolation).
