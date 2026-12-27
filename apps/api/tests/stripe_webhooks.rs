@@ -267,6 +267,218 @@ async fn duplicate_payment_events_are_idempotent(pool: sqlx::PgPool) {
     );
 }
 
+// ---------------------------------------------------------------------------
+// N-01 — price_id reverse mapping wins over stale checkout metadata
+// ---------------------------------------------------------------------------
+
+/// N-01: `BillingConfig::plan_for_price_id` correctly maps a configured price
+/// ID to a plan, and `BillingRepo::upsert_subscription` stores that plan.
+/// This exercises the fix that makes `handle_subscription_updated` read
+/// `price_id` (accurate) instead of `metadata["plan"]` (stale).
+///
+/// When price_id = "price_test_pro_m_n01" is configured for Pro/Monthly, and
+/// org_entitlements has plan = "starter", updating to that price_id must yield
+/// plan = "pro".
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn price_id_reverse_mapping_drives_plan_upsert(pool: sqlx::PgPool) {
+    // Build BillingConfig with price_pro_monthly configured.
+    let config = anseo_billing::BillingConfig {
+        stripe_secret_key: "sk_test_dummy".to_string(),
+        stripe_webhook_secret: String::new(),
+        price_starter_monthly: None,
+        price_starter_yearly: None,
+        price_pro_monthly: Some("price_test_pro_m_n01".to_string()),
+        price_pro_yearly: None,
+        price_agency_monthly: None,
+        price_agency_yearly: None,
+        price_pack_boost_750: None,
+        price_pack_growth_2400: None,
+        price_pack_agency_6800: None,
+        redirect_allowed_origins: vec![],
+        default_success_url: None,
+        default_cancel_url: None,
+        portal_return_url: None,
+        annual_checkout_enabled: false,
+        stripe_base_url: "https://api.stripe.com".to_string(),
+    };
+
+    // Verify that plan_for_price_id correctly maps the price to Pro.
+    let (plan, _interval) = config
+        .plan_for_price_id("price_test_pro_m_n01")
+        .expect("price_test_pro_m_n01 must map to a plan");
+    assert_eq!(
+        plan,
+        anseo_billing::Plan::Pro,
+        "price_test_pro_m_n01 must map to Plan::Pro"
+    );
+    // Stale metadata "starter" must NOT override the price_id mapping.
+    assert_ne!(
+        plan.as_str(),
+        "starter",
+        "price_id-derived plan must not be the stale metadata plan"
+    );
+
+    // Verify upsert_subscription stores the price_id-derived plan correctly.
+    let storage = anseo_storage::Storage::from_pool(pool.clone());
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed entitlements as "starter" (simulates stale state).
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count, synced_at) \
+         VALUES ($1, 'starter', 1, now()) \
+         ON CONFLICT (org_id) DO UPDATE SET plan = 'starter', synced_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed starter entitlements");
+
+    // Apply upsert with plan derived from price_id (bypassing stale metadata).
+    let mut tx = storage.begin_in_org(org_id).await.expect("tx");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx,
+            org_id,
+            plan.as_str(),
+            1,
+            Some("cus_n01_test"),
+            Some("sub_n01_test"),
+            None,
+            None,
+            None,
+            false,
+            None,
+        )
+        .await
+        .expect("upsert_subscription");
+    tx.commit().await.expect("commit");
+
+    let stored_plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan query");
+    assert_eq!(
+        stored_plan.as_deref(),
+        Some("pro"),
+        "plan must be 'pro' (from price_id mapping), not 'starter' (stale metadata)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// N-05 — checkout.session.completed dedup: invoice_id key prevents double grant
+// ---------------------------------------------------------------------------
+
+/// N-05: When `checkout.session.completed` and `invoice.paid` share the same
+/// `invoice_id`, the payment dedup table ensures credits are granted exactly
+/// once — whichever event arrives first owns the dedup key.
+///
+/// This exercises the cross-event idempotency fix at the storage layer:
+/// `record_payment_dedup(invoice_id)` must return `is_new=false` on the
+/// second event, so `grant_monthly_credits_in_tx` is never called twice.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn checkout_invoice_id_dedup_prevents_double_credit_grant(pool: sqlx::PgPool) {
+    use anseo_storage::Storage;
+
+    let storage = Storage::from_pool(pool.clone());
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let invoice_id = format!("in_n05_{}", uuid::Uuid::new_v4().simple());
+    let allowance_qcr: i32 = 400; // Pro monthly allowance in QCR units (test value)
+
+    // Simulate checkout.session.completed: dedup by invoice_id, then grant credits.
+    let mut tx = storage.begin_in_org(org_id).await.expect("tx 1");
+    let is_new_checkout = storage
+        .billing()
+        .record_payment_dedup(&mut tx, org_id, &invoice_id, "subscription")
+        .await
+        .expect("checkout dedup insert");
+    assert!(
+        is_new_checkout,
+        "checkout.session.completed must claim dedup key"
+    );
+
+    // Activate plan.
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut tx,
+            org_id,
+            "pro",
+            1,
+            Some("cus_n05_test"),
+            Some("sub_n05_test"),
+            None,
+            None,
+            None,
+            false,
+            Some(allowance_qcr),
+        )
+        .await
+        .expect("upsert subscription");
+
+    // Grant credits using the invoice_id as ref_id.
+    let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
+    storage
+        .credits()
+        .grant_monthly_credits_in_tx(&mut tx, org_id, allowance_qcr, reset_at, Some(&invoice_id))
+        .await
+        .expect("grant credits");
+    tx.commit().await.expect("commit checkout tx");
+
+    // Balance must equal the granted allowance.
+    let balance: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after checkout");
+    assert_eq!(
+        balance,
+        Some(allowance_qcr),
+        "credits must be granted after checkout.session.completed"
+    );
+
+    // Simulate invoice.paid arriving with the same invoice_id — must be deduped.
+    let mut tx2 = storage.begin_in_org(org_id).await.expect("tx 2");
+    let is_new_invoice = storage
+        .billing()
+        .record_payment_dedup(&mut tx2, org_id, &invoice_id, "subscription")
+        .await
+        .expect("invoice dedup attempt");
+    assert!(
+        !is_new_invoice,
+        "invoice.paid must see dedup key already claimed"
+    );
+    tx2.rollback().await.ok();
+
+    // Balance must be unchanged (no double-grant).
+    let balance2: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after invoice.paid dedup");
+    assert_eq!(
+        balance2,
+        Some(allowance_qcr),
+        "invoice.paid must not double-grant credits when deduped by invoice_id"
+    );
+}
+
+// ---------------------------------------------------------------------------
 /// AC5 — HTTP-level duplicate: POST the same event body twice to the new
 /// unified webhook endpoint. Both calls must succeed (200/204/400 based on
 /// signature validity), and the second must not create a duplicate DB row.

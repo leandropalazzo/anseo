@@ -48,6 +48,10 @@ pub struct CheckoutSessionData {
     pub customer_id: Option<String>,
     /// Stripe subscription ID — extracted from either a plain string or an expanded object.
     pub subscription_id: Option<String>,
+    /// Stripe invoice ID associated with this session (`session.invoice`).
+    /// Set for subscription checkouts; used as the cross-event dedup key with
+    /// `invoice.paid` so whichever event arrives first grants credits exactly once.
+    pub invoice_id: Option<String>,
     /// `"paid"`, `"unpaid"`, or `"no_payment_required"`.
     pub payment_status: String,
     /// `"subscription"`, `"payment"`, or `"setup"`.
@@ -60,6 +64,8 @@ pub struct CheckoutSessionData {
     pub pack_sku_from_metadata: Option<String>,
     /// `metadata["purchase_type"]`
     pub purchase_type: Option<String>,
+    /// `metadata["plan"]` — plan string set at checkout session creation time.
+    pub plan_from_metadata: Option<String>,
     /// `metadata["auto_topup"] == "true"`
     pub auto_topup: Option<bool>,
     pub line_items: Vec<LineItem>,
@@ -290,6 +296,7 @@ fn parse_checkout_session(
 
     let customer_id = extract_stripe_ref(obj, "customer");
     let subscription_id = extract_stripe_ref(obj, "subscription");
+    let invoice_id = extract_stripe_ref(obj, "invoice");
     let amount_total = obj.get("amount_total").and_then(Value::as_i64);
     let currency = extract_str(obj, "currency").map(str::to_string);
 
@@ -302,6 +309,7 @@ fn parse_checkout_session(
 
     let pack_sku_from_metadata = metadata_str(obj, "pack_sku");
     let purchase_type = metadata_str(obj, "purchase_type");
+    let plan_from_metadata = metadata_str(obj, "plan");
     let auto_topup = metadata_str(obj, "auto_topup").map(|v| v == "true");
 
     // Extract line_items if present (Stripe includes them when expand[]=line_items).
@@ -328,6 +336,7 @@ fn parse_checkout_session(
         session_id,
         customer_id,
         subscription_id,
+        invoice_id,
         payment_status,
         mode,
         amount_total,
@@ -335,6 +344,7 @@ fn parse_checkout_session(
         org_id_from_metadata,
         pack_sku_from_metadata,
         purchase_type,
+        plan_from_metadata,
         auto_topup,
         line_items,
     })
@@ -489,12 +499,14 @@ mod tests {
             "payment_status": payment_status,
             "customer": "cus_123",
             "subscription": "sub_456",
+            "invoice": "in_test_789",
             "amount_total": 2500,
             "currency": "usd",
             "metadata": {
                 "org_id": "org_test_1",
                 "pack_sku": "boost_750",
                 "purchase_type": "topup",
+                "plan": "pro",
                 "auto_topup": "true"
             },
             "line_items": {
@@ -516,6 +528,7 @@ mod tests {
         assert_eq!(result.session_id, "cs_test_abc");
         assert_eq!(result.customer_id.as_deref(), Some("cus_123"));
         assert_eq!(result.subscription_id.as_deref(), Some("sub_456"));
+        assert_eq!(result.invoice_id.as_deref(), Some("in_test_789"));
         assert_eq!(result.payment_status, "paid");
         assert_eq!(result.mode, "payment");
         assert_eq!(result.amount_total, Some(2500));
@@ -523,6 +536,7 @@ mod tests {
         assert_eq!(result.org_id_from_metadata.as_deref(), Some("org_test_1"));
         assert_eq!(result.pack_sku_from_metadata.as_deref(), Some("boost_750"));
         assert_eq!(result.purchase_type.as_deref(), Some("topup"));
+        assert_eq!(result.plan_from_metadata.as_deref(), Some("pro"));
         assert_eq!(result.auto_topup, Some(true));
         assert_eq!(result.line_items.len(), 1);
         assert_eq!(

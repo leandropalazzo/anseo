@@ -41,6 +41,8 @@ pub struct EntitlementExtendedRow {
     pub grace_started_at: Option<DateTime<Utc>>,
     pub synced_at: DateTime<Utc>,
     pub stripe_subscription_last_event_at: Option<DateTime<Utc>>,
+    pub cancel_at_period_end: bool,
+    pub monthly_allowance_qcr: Option<i32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -374,7 +376,9 @@ impl<'a> BillingRepo<'a> {
                  dunning_state::text, \
                  grace_started_at, \
                  synced_at, \
-                 stripe_subscription_last_event_at \
+                 stripe_subscription_last_event_at, \
+                 COALESCE(cancel_at_period_end, false), \
+                 monthly_allowance_qcr \
              FROM org_entitlements \
              WHERE org_id = $1",
         )
@@ -399,6 +403,8 @@ impl<'a> BillingRepo<'a> {
                     grace_started_at: r.try_get(9)?,
                     synced_at: r.try_get(10)?,
                     stripe_subscription_last_event_at: r.try_get(11)?,
+                    cancel_at_period_end: r.try_get(12)?,
+                    monthly_allowance_qcr: r.try_get(13)?,
                 })
             })
             .transpose()?;
@@ -425,6 +431,8 @@ impl<'a> BillingRepo<'a> {
         current_period_end: Option<DateTime<Utc>>,
         trial_end: Option<DateTime<Utc>>,
         event_created_at: Option<DateTime<Utc>>,
+        cancel_at_period_end: bool,
+        monthly_allowance_qcr: Option<i32>,
     ) -> Result<(), sqlx::Error> {
         // Ensure the GUC is set within this transaction.
         sqlx::query("SELECT set_config('app.org', $1, true)")
@@ -435,8 +443,9 @@ impl<'a> BillingRepo<'a> {
         sqlx::query(
             "INSERT INTO org_entitlements \
              (org_id, plan, seat_count, stripe_customer_id, stripe_subscription_id, \
-              current_period_end, trial_end, stripe_subscription_last_event_at, synced_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now()) \
+              current_period_end, trial_end, stripe_subscription_last_event_at, \
+              cancel_at_period_end, monthly_allowance_qcr, synced_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now()) \
              ON CONFLICT (org_id) DO UPDATE \
              SET plan                   = EXCLUDED.plan, \
                  seat_count             = EXCLUDED.seat_count, \
@@ -447,8 +456,10 @@ impl<'a> BillingRepo<'a> {
                  current_period_end     = EXCLUDED.current_period_end, \
                  trial_end              = EXCLUDED.trial_end, \
                  stripe_subscription_last_event_at = GREATEST( \
-                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $9), \
-                     $9), \
+                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $11), \
+                     $11), \
+                 cancel_at_period_end   = EXCLUDED.cancel_at_period_end, \
+                 monthly_allowance_qcr  = EXCLUDED.monthly_allowance_qcr, \
                  synced_at              = now()",
         )
         .bind(org_id)
@@ -459,11 +470,113 @@ impl<'a> BillingRepo<'a> {
         .bind(current_period_end)
         .bind(trial_end)
         .bind(event_created_at)
+        .bind(cancel_at_period_end)
+        .bind(monthly_allowance_qcr)
         .bind(event_created_at)
         .execute(&mut **tx)
         .await?;
 
         Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // Lazy monthly renewal (N-04)
+    // -----------------------------------------------------------------------
+
+    /// Apply the monthly allowance renewal for annual subscriptions if due.
+    ///
+    /// Annual subscribers renew their monthly QCR budget on the first of each
+    /// calendar month.  This is called lazily from `GET /v1/billing/credits` so
+    /// the balance is always current without a cron job.
+    ///
+    /// Uses `stripe_payment_dedup` with key `monthly_renewal:{sub_id}:{YYYY-MM}`
+    /// for idempotency so concurrent requests cannot double-grant.
+    ///
+    /// Returns `true` if credits were granted this call, `false` if the renewal
+    /// had already been applied or is not yet due.
+    pub async fn lazy_apply_monthly_renewal_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        use crate::repositories::credits::{grant_monthly_credits_core, CreditError};
+
+        // Read entitlement: need sub_id, monthly_allowance_qcr, cancel_at_period_end.
+        let ent_row = sqlx::query(
+            "SELECT stripe_subscription_id, monthly_allowance_qcr, cancel_at_period_end \
+             FROM org_entitlements \
+             WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        let ent = match ent_row {
+            None => return Ok(false),
+            Some(r) => r,
+        };
+
+        let sub_id: Option<String> = ent.try_get(0)?;
+        let allowance: Option<i32> = ent.try_get(1)?;
+        let cancel_at_period_end: bool = ent.try_get(2)?;
+
+        // Only annual subscriptions need lazy monthly renewal; if no allowance
+        // is stored (monthly plans or free tier) there is nothing to do.
+        let (sub_id, allowance_qcr) = match (sub_id, allowance) {
+            (Some(s), Some(a)) if !cancel_at_period_end => (s, a),
+            _ => return Ok(false),
+        };
+
+        // Read the current monthly_reset_at from the balance row to determine
+        // which calendar month was last renewed.
+        let bal_row =
+            sqlx::query("SELECT monthly_reset_at FROM org_credit_balances WHERE org_id = $1")
+                .bind(org_id)
+                .fetch_optional(&mut **tx)
+                .await?;
+
+        let last_reset: DateTime<Utc> = match bal_row {
+            None => return Ok(false),
+            Some(r) => r.try_get(0)?,
+        };
+
+        // Compute the current renewal month key (YYYY-MM in UTC).
+        let now_utc = Utc::now();
+        let current_month = now_utc.format("%Y-%m").to_string();
+        let last_reset_month = last_reset.format("%Y-%m").to_string();
+
+        if current_month == last_reset_month {
+            // Already renewed this month.
+            return Ok(false);
+        }
+
+        // Dedup key prevents double-grant under concurrent requests.
+        let dedup_key = format!("monthly_renewal:{sub_id}:{current_month}");
+        let inserted = sqlx::query(
+            "INSERT INTO stripe_payment_dedup (org_id, payment_key, purchase_type) \
+             VALUES ($1, $2, 'subscription') \
+             ON CONFLICT (payment_key) DO NOTHING",
+        )
+        .bind(org_id)
+        .bind(&dedup_key)
+        .execute(&mut **tx)
+        .await?;
+
+        if inserted.rows_affected() == 0 {
+            // Another concurrent request already claimed this renewal.
+            return Ok(false);
+        }
+
+        // Apply the renewal — resets monthly balance to the plan allowance.
+        let next_reset = now_utc;
+        grant_monthly_credits_core(tx, org_id, allowance_qcr, next_reset, Some(&dedup_key))
+            .await
+            .map_err(|e| match e {
+                CreditError::Database(db_err) => db_err,
+                other => sqlx::Error::Protocol(other.to_string()),
+            })?;
+
+        Ok(true)
     }
 
     // -----------------------------------------------------------------------

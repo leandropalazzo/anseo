@@ -237,6 +237,44 @@ impl BillingConfig {
             CreditPackSku::Agency6800 => self.price_pack_agency_6800.as_deref(),
         }
     }
+
+    /// Reverse-lookup: given a Stripe price ID, return the `(Plan, CheckoutInterval)`
+    /// it is configured for across all 6 subscription price slots.
+    ///
+    /// Returns `None` when the price ID is not among the configured subscription
+    /// prices (e.g. it belongs to a credit-pack or is simply unknown).
+    pub fn plan_for_price_id(&self, price_id: &str) -> Option<(Plan, CheckoutInterval)> {
+        let slots: &[(&Option<String>, Plan, CheckoutInterval)] = &[
+            (
+                &self.price_starter_monthly,
+                Plan::Starter,
+                CheckoutInterval::Month,
+            ),
+            (
+                &self.price_starter_yearly,
+                Plan::Starter,
+                CheckoutInterval::Year,
+            ),
+            (&self.price_pro_monthly, Plan::Pro, CheckoutInterval::Month),
+            (&self.price_pro_yearly, Plan::Pro, CheckoutInterval::Year),
+            (
+                &self.price_agency_monthly,
+                Plan::Agency,
+                CheckoutInterval::Month,
+            ),
+            (
+                &self.price_agency_yearly,
+                Plan::Agency,
+                CheckoutInterval::Year,
+            ),
+        ];
+        for (configured_id, plan, interval) in slots {
+            if configured_id.as_deref() == Some(price_id) {
+                return Some((*plan, *interval));
+            }
+        }
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1026,6 +1064,80 @@ mod tests {
             config.price_id_for_plan(Plan::Starter, CheckoutInterval::Year),
             None
         );
+    }
+
+    #[test]
+    fn plan_for_price_id_reverse_maps_all_6_slots() {
+        let config = BillingConfig {
+            stripe_secret_key: "sk_test_x".to_string(),
+            stripe_webhook_secret: "whsec_x".to_string(),
+            price_starter_monthly: Some("price_sm".to_string()),
+            price_starter_yearly: Some("price_sy".to_string()),
+            price_pro_monthly: Some("price_pm".to_string()),
+            price_pro_yearly: Some("price_py".to_string()),
+            price_agency_monthly: Some("price_am".to_string()),
+            price_agency_yearly: Some("price_ay".to_string()),
+            price_pack_boost_750: None,
+            price_pack_growth_2400: None,
+            price_pack_agency_6800: None,
+            redirect_allowed_origins: vec![],
+            default_success_url: None,
+            default_cancel_url: None,
+            portal_return_url: None,
+            annual_checkout_enabled: false,
+            stripe_base_url: "https://api.stripe.com".to_string(),
+        };
+
+        assert_eq!(
+            config.plan_for_price_id("price_sm"),
+            Some((Plan::Starter, CheckoutInterval::Month))
+        );
+        assert_eq!(
+            config.plan_for_price_id("price_sy"),
+            Some((Plan::Starter, CheckoutInterval::Year))
+        );
+        assert_eq!(
+            config.plan_for_price_id("price_pm"),
+            Some((Plan::Pro, CheckoutInterval::Month))
+        );
+        assert_eq!(
+            config.plan_for_price_id("price_py"),
+            Some((Plan::Pro, CheckoutInterval::Year))
+        );
+        assert_eq!(
+            config.plan_for_price_id("price_am"),
+            Some((Plan::Agency, CheckoutInterval::Month))
+        );
+        assert_eq!(
+            config.plan_for_price_id("price_ay"),
+            Some((Plan::Agency, CheckoutInterval::Year))
+        );
+        assert_eq!(config.plan_for_price_id("price_unknown"), None);
+        assert_eq!(config.plan_for_price_id(""), None);
+    }
+
+    #[test]
+    fn plan_for_price_id_returns_none_when_no_prices_configured() {
+        let config = BillingConfig {
+            stripe_secret_key: "sk_test_x".to_string(),
+            stripe_webhook_secret: "whsec_x".to_string(),
+            price_starter_monthly: None,
+            price_starter_yearly: None,
+            price_pro_monthly: None,
+            price_pro_yearly: None,
+            price_agency_monthly: None,
+            price_agency_yearly: None,
+            price_pack_boost_750: None,
+            price_pack_growth_2400: None,
+            price_pack_agency_6800: None,
+            redirect_allowed_origins: vec![],
+            default_success_url: None,
+            default_cancel_url: None,
+            portal_return_url: None,
+            annual_checkout_enabled: false,
+            stripe_base_url: "https://api.stripe.com".to_string(),
+        };
+        assert_eq!(config.plan_for_price_id("price_anything"), None);
     }
 
     #[test]

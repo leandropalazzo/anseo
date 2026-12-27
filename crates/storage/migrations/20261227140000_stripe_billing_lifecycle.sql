@@ -11,11 +11,13 @@
 --                            checkout.session.id).  RLS-protected.
 --   org_trial_grants       — persistent uniqueness guard: each org may receive
 --                            the free-trial credit grant exactly once.  RLS-protected.
---   stripe_customer_orgs   — global lookup table mapping Stripe customer_id to
---                            organization_id.  Intentionally NOT under RLS because
---                            it must be queried before the org context is known
---                            (webhook routing).  Uses organization_id (not org_id)
---                            so the RLS catalog lint does not flag it.
+--
+-- New SECURITY DEFINER function:
+--   resolve_org_by_stripe_customer(TEXT) — resolves org_id from a Stripe customer_id
+--                            by querying org_entitlements.stripe_customer_id directly.
+--                            Runs with elevated privileges (SECURITY DEFINER) so it
+--                            can bypass RLS in the webhook handler before app.org is
+--                            known.  search_path is pinned to prevent injection.
 --
 -- Schema changes:
 --   credit_ledger          — adds topup_allocation_id FK so ledger rows that

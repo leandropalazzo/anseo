@@ -526,3 +526,106 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
         "response must contain credit balance fields: {body}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// N-04 — Lazy annual-subscription monthly renewal on GET /v1/billing/credits
+// ---------------------------------------------------------------------------
+
+/// Annual-subscription orgs must receive their monthly QCR allowance lazily on
+/// the first credits read of each calendar month.  The renewal must be
+/// idempotent: a second read in the same month must not re-grant.
+///
+/// This test exercises `BillingRepo::lazy_apply_monthly_renewal_in_tx` at the
+/// storage layer directly.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn annual_subscription_monthly_renewal_is_applied_lazily(pool: sqlx::PgPool) {
+    use anseo_storage::Storage;
+
+    let storage = Storage::from_pool(pool.clone());
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org after migrations");
+
+    // Seed org_entitlements: annual subscription, non-zero monthly allowance.
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, \
+          monthly_allowance_qcr, cancel_at_period_end, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_annual_n04', 1200, false, now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_annual_n04', \
+             monthly_allowance_qcr = 1200, cancel_at_period_end = false, synced_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed entitlements");
+
+    // Seed credit balance with monthly_reset_at 2 months ago so a renewal is due.
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 0, 0, now() - INTERVAL '2 months', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 0, \
+             monthly_reset_at = now() - INTERVAL '2 months', \
+             updated_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed credit balance");
+
+    let billing = storage.billing();
+
+    // First renewal: should grant credits.
+    let mut tx = storage.begin_in_org(org_id).await.expect("begin_in_org");
+    let renewed = billing
+        .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+        .await
+        .expect("lazy renewal first call");
+    tx.commit().await.expect("commit");
+    assert!(renewed, "first renewal call must return true");
+
+    // Balance must equal the monthly allowance.
+    let balance: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after renewal");
+    assert_eq!(
+        balance,
+        Some(1200),
+        "monthly balance must equal allowance after renewal"
+    );
+
+    // Second renewal in same month: must be idempotent (returns false, balance unchanged).
+    let mut tx2 = storage.begin_in_org(org_id).await.expect("begin_in_org 2");
+    let renewed2 = billing
+        .lazy_apply_monthly_renewal_in_tx(&mut tx2, org_id)
+        .await
+        .expect("lazy renewal second call");
+    tx2.commit().await.expect("commit 2");
+    assert!(
+        !renewed2,
+        "second renewal call in same month must return false"
+    );
+
+    let balance2: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after second renewal attempt");
+    assert_eq!(
+        balance2,
+        Some(1200),
+        "monthly balance must be unchanged after second renewal attempt"
+    );
+}

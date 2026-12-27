@@ -351,6 +351,8 @@ async fn stripe_webhook(
             None,
             None,
             None,
+            false,
+            None,
         )
         .await
         .map_err(|e| internal(e.to_string()))?;
@@ -677,10 +679,18 @@ async fn handle_checkout_completed(
             );
         }
         "subscription" => {
+            // N-05: Dedup by invoice_id so this event and invoice.paid are
+            // cross-event idempotent — whichever arrives first grants credits.
+            let dedup_key = session
+                .invoice_id
+                .as_deref()
+                .unwrap_or(&session.session_id)
+                .to_string();
+
             let is_new = state
                 .storage
                 .billing()
-                .record_payment_dedup(tx, org_id, &session.session_id, "subscription")
+                .record_payment_dedup(tx, org_id, &dedup_key, "subscription")
                 .await
                 .map_err(|e| internal(e.to_string()))?;
 
@@ -688,9 +698,67 @@ async fn handle_checkout_completed(
                 return Ok(());
             }
 
+            // Derive plan from line_items price_id; fall back to checkout metadata.
+            let new_plan: Plan = session
+                .line_items
+                .first()
+                .and_then(|li| li.price_id.as_deref())
+                .and_then(|pid| {
+                    state
+                        .billing_client
+                        .as_ref()
+                        .and_then(|c| c.config().plan_for_price_id(pid))
+                        .map(|(plan, _)| plan)
+                })
+                .or_else(|| {
+                    session
+                        .plan_from_metadata
+                        .as_deref()
+                        .and_then(|s| s.parse().ok())
+                })
+                .unwrap_or(Plan::Free);
+
+            let allowance_qcr = plan_limits(new_plan).monthly_credits_qcr.unwrap_or(0) as i32;
+
+            state
+                .storage
+                .billing()
+                .upsert_subscription(
+                    tx,
+                    org_id,
+                    new_plan.as_str(),
+                    1,
+                    session.customer_id.as_deref(),
+                    session.subscription_id.as_deref(),
+                    None,
+                    None,
+                    None,
+                    false,
+                    Some(allowance_qcr),
+                )
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+
+            if !matches!(new_plan, Plan::Free | Plan::Enterprise) && allowance_qcr > 0 {
+                let new_reset_at = Utc::now() + chrono::Duration::days(30);
+                state
+                    .storage
+                    .credits()
+                    .grant_monthly_credits_in_tx(
+                        tx,
+                        org_id,
+                        allowance_qcr,
+                        new_reset_at,
+                        Some(&dedup_key),
+                    )
+                    .await
+                    .map_err(|e| internal(e.to_string()))?;
+            }
+
             tracing::info!(
                 event = "webhook.subscription_checkout_completed",
                 org_id = %org_id,
+                plan = %new_plan.as_str(),
                 session_id = %session.session_id,
             );
         }
@@ -849,8 +917,24 @@ async fn handle_subscription_updated(
         .unwrap_or_else(|| "free".to_string());
     let old_plan: Plan = old_plan_str.parse().unwrap_or(Plan::Free);
 
-    let new_plan_str = sub.plan_from_metadata.as_deref().unwrap_or("free");
-    let new_plan: Plan = new_plan_str.parse().unwrap_or(Plan::Free);
+    // N-01: price_id reverse mapping wins over stale checkout metadata.
+    let new_plan: Plan = sub
+        .price_id
+        .as_deref()
+        .and_then(|pid| {
+            state
+                .billing_client
+                .as_ref()
+                .and_then(|c| c.config().plan_for_price_id(pid))
+                .map(|(plan, _)| plan)
+        })
+        .or_else(|| {
+            sub.plan_from_metadata
+                .as_deref()
+                .and_then(|s| s.parse().ok())
+        })
+        .unwrap_or(Plan::Free);
+    let new_plan_str = new_plan.as_str();
 
     let current_period_end = sub
         .current_period_end
@@ -859,6 +943,8 @@ async fn handle_subscription_updated(
         .trial_end
         .map(|ts| chrono::DateTime::from_timestamp(ts, 0).unwrap_or_else(Utc::now));
     let event_ts = chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
+
+    let monthly_allowance_qcr = plan_limits(new_plan).monthly_credits_qcr.unwrap_or(0) as i32;
 
     state
         .storage
@@ -873,6 +959,8 @@ async fn handle_subscription_updated(
             current_period_end,
             trial_end,
             Some(event_ts),
+            sub.cancel_at_period_end,
+            Some(monthly_allowance_qcr),
         )
         .await
         .map_err(|e| internal(e.to_string()))?;
@@ -905,7 +993,7 @@ async fn handle_subscription_updated(
                 .await
                 .map_err(|e| internal(e.to_string()))?;
         }
-    } else if new_allowance < old_allowance {
+    } else if new_allowance < old_allowance && !sub.cancel_at_period_end {
         state
             .storage
             .billing()
@@ -1288,6 +1376,12 @@ async fn get_credits(
             .storage
             .billing()
             .expire_due_topups_in_tx(&mut tx, org_id)
+            .await;
+        // N-04: lazily apply annual subscription monthly renewal before reading balance.
+        let _ = state
+            .storage
+            .billing()
+            .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
             .await;
         let _ = tx.commit().await;
     }

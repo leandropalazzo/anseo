@@ -978,7 +978,7 @@ impl<'a> CreditsRepo<'a> {
 // Private implementation helpers
 // ---------------------------------------------------------------------------
 
-async fn grant_monthly_credits_core(
+pub(crate) async fn grant_monthly_credits_core(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     amount_qcr: i32,

@@ -25,3 +25,20 @@ ALTER TABLE stripe_payment_dedup
 -- ---------------------------------------------------------------------------
 ALTER TABLE org_entitlements
     ADD COLUMN IF NOT EXISTS stripe_subscription_last_event_at TIMESTAMPTZ NULL;
+
+-- ---------------------------------------------------------------------------
+-- 3. Add cancel_at_period_end flag to org_entitlements (N-02)
+-- ---------------------------------------------------------------------------
+-- Persists whether the subscription is scheduled to cancel at period end so
+-- portal UI can surface pending cancellation, and so upgrade-delta / downgrade-
+-- cap logic can guard on this flag.
+ALTER TABLE org_entitlements
+    ADD COLUMN IF NOT EXISTS cancel_at_period_end BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- ---------------------------------------------------------------------------
+-- 4. Add monthly_allowance_qcr to org_entitlements (N-04)
+-- ---------------------------------------------------------------------------
+-- Stores the plan's monthly QCR allowance so the storage layer can lazily apply
+-- annual subscription monthly renewals without depending on anseo-billing.
+ALTER TABLE org_entitlements
+    ADD COLUMN IF NOT EXISTS monthly_allowance_qcr INT NULL;
