@@ -658,6 +658,27 @@ impl BillingClient {
     }
 
     // -----------------------------------------------------------------------
+    // Invoice retrieval
+    // -----------------------------------------------------------------------
+
+    /// Retrieve a Stripe Invoice by ID.
+    ///
+    /// Used to verify that an invoice associated with a `checkout.session.completed`
+    /// event is in `"paid"` status before granting credits.  Called BEFORE opening
+    /// any Postgres transaction so the connection is never held open during a
+    /// network call.
+    pub async fn retrieve_invoice(&self, invoice_id: &str) -> Result<StripeInvoice, BillingError> {
+        let url = format!("{}/v1/invoices/{}", self.config.stripe_base_url, invoice_id);
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .send()
+            .await?;
+        self.handle_stripe_response::<StripeInvoice>(response).await
+    }
+
+    // -----------------------------------------------------------------------
     // Internal helpers
     // -----------------------------------------------------------------------
 
@@ -891,6 +912,17 @@ fn url_origin(raw: &str) -> Result<String, ()> {
 // ---------------------------------------------------------------------------
 // Stripe response shapes (private)
 // ---------------------------------------------------------------------------
+
+/// Minimal invoice shape returned by `GET /v1/invoices/{id}`.
+#[derive(Debug, Deserialize)]
+pub struct StripeInvoice {
+    pub id: String,
+    /// Invoice lifecycle status: `"draft"`, `"open"`, `"paid"`, `"uncollectible"`, `"void"`.
+    pub status: Option<String>,
+    /// Stripe subscription ID associated with this invoice (if any).
+    #[serde(default)]
+    pub subscription: Option<serde_json::Value>,
+}
 
 #[derive(Debug, Deserialize)]
 struct CheckoutSession {

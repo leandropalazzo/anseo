@@ -8,7 +8,7 @@ pub mod webhook_parser;
 
 pub use checkout::{
     validate_redirect_url, BillingClient, BillingConfig, BillingError, CheckoutInterval,
-    ConfigError,
+    ConfigError, StripeInvoice,
 };
 
 use std::collections::HashMap;

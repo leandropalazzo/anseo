@@ -371,6 +371,15 @@ impl<'a> CreditsRepo<'a> {
         // Lazy expiry: run AFTER acquiring balance lock.
         expire_due_topups_locked(org_id, &mut tx).await?;
 
+        // Lazy monthly renewal (and scheduled-cancellation downgrade): run after expiry
+        // so the balance reflects the latest state before the debit check.
+        {
+            let billing = crate::repositories::billing::BillingRepo::new(self.pool);
+            billing
+                .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+                .await?;
+        }
+
         // If a ref_id was supplied, reject duplicates (after lock).
         if ref_id.is_some() {
             let count: i64 = sqlx::query_scalar(

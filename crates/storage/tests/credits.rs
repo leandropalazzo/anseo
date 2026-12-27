@@ -3147,3 +3147,76 @@ async fn new_billing_tables_enforce_rls_for_restricted_role(pool: PgPool) {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// N-04(a) — debit_credits_atomic lazily applies due annual monthly renewal
+// ---------------------------------------------------------------------------
+
+/// N-04(a): An annual subscriber with `monthly_reset_at` 2 months ago and
+/// `monthly_remaining_qcr = 0` must have their monthly allowance renewed
+/// lazily by `debit_credits_atomic` BEFORE the debit is computed, so the
+/// debit succeeds instead of returning `InsufficientCredits`.
+#[sqlx::test(migrations = "./migrations")]
+async fn debit_credits_atomic_lazily_applies_annual_renewal_before_debit(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+    let allowance_qcr: i32 = 1_200;
+    let cost_qcr: i32 = 400;
+
+    // Seed an active annual subscription with a stored monthly allowance.
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, monthly_allowance_qcr, \
+          cancel_at_period_end, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_annual_debit_n04', $2, false, now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_annual_debit_n04', \
+             monthly_allowance_qcr = $2, cancel_at_period_end = false, synced_at = now()",
+    )
+    .bind(org_id)
+    .bind(allowance_qcr)
+    .execute(&pool)
+    .await
+    .expect("seed org_entitlements for annual sub");
+
+    // Seed balance row with monthly_reset_at 2 months ago and 0 monthly credits
+    // — simulates the period between the renewal due time and the next worker tick.
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 0, 0, now() - INTERVAL '2 months', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 0, \
+             monthly_reset_at = now() - INTERVAL '2 months', \
+             updated_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed stale balance row");
+
+    // Debit must succeed: lazy renewal fires first granting the monthly allowance,
+    // then the cost is deducted from the monthly bucket.
+    let receipt = storage
+        .credits()
+        .debit_credits_atomic(org_id, cost_qcr, None, None)
+        .await
+        .expect("debit must succeed after lazy renewal — not InsufficientCredits");
+
+    assert_eq!(receipt.cost_qcr, cost_qcr, "receipt cost must match");
+    assert_eq!(
+        receipt.monthly_qcr, cost_qcr,
+        "debit must be taken from monthly bucket (renewed)"
+    );
+    assert_eq!(receipt.topup_qcr, 0, "topup bucket must be untouched");
+
+    let (monthly_rem, topup_rem) = balance_row(&pool, org_id)
+        .await
+        .expect("balance row must exist");
+    assert_eq!(
+        monthly_rem,
+        allowance_qcr - cost_qcr,
+        "monthly balance must equal allowance minus debit cost after lazy renewal"
+    );
+    assert_eq!(topup_rem, 0, "topup balance must be untouched");
+}

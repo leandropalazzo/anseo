@@ -112,6 +112,7 @@ pub async fn run_poll_loop(
                 maybe_run_site_event_maintenance(storage, &mut last_site_maint).await;
                 maybe_run_topup_expiry(storage, &mut last_billing_maint).await;
                 maybe_run_monthly_renewal(storage, &mut last_billing_maint).await;
+                maybe_run_scheduled_cancellation_downgrade(storage, &mut last_billing_maint).await;
             }
         }
     }
@@ -554,6 +555,150 @@ async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Inst
             orgs_renewed = renewed,
             "monthly credit renewal: {} orgs renewed",
             renewed
+        );
+    }
+}
+
+/// Story 60.2 — Hourly scheduled-cancellation downgrade sweep.
+///
+/// Finds orgs where `cancel_at_period_end = true AND current_period_end <= now()
+/// AND stripe_subscription_id IS NOT NULL` and applies the Free-plan downgrade
+/// atomically: zeroes monthly credits with a compensating `subscription_canceled`
+/// ledger row, then clears the subscription fields.
+///
+/// Shares the `last_run` instant with [`maybe_run_topup_expiry`] and
+/// [`maybe_run_monthly_renewal`] — all three jobs run on the same hourly cadence.
+/// Errors are logged and do not wedge the loop.
+async fn maybe_run_scheduled_cancellation_downgrade(
+    storage: &Storage,
+    last_run: &mut Option<Instant>,
+) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+
+    let pool = storage.pool();
+
+    let overdue: Vec<uuid::Uuid> = match sqlx::query_scalar(
+        "SELECT org_id FROM org_entitlements \
+         WHERE cancel_at_period_end = true \
+           AND current_period_end <= now() \
+           AND stripe_subscription_id IS NOT NULL",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.cancellation_downgrade_failed",
+                error = %err,
+                "cancellation downgrade sweep: failed to query; will retry"
+            );
+            return;
+        }
+    };
+
+    if overdue.is_empty() {
+        return;
+    }
+
+    let mut downgraded = 0usize;
+    for org_id in &overdue {
+        let result: Result<bool, Box<dyn std::error::Error + Send + Sync>> = async {
+            let mut tx = storage.begin_in_org(*org_id).await?;
+
+            // Re-check condition inside transaction with a row lock to handle races.
+            let still_pending: bool = sqlx::query_scalar(
+                "SELECT cancel_at_period_end FROM org_entitlements \
+                 WHERE org_id = $1 \
+                   AND stripe_subscription_id IS NOT NULL \
+                   AND current_period_end <= now() \
+                 FOR UPDATE",
+            )
+            .bind(*org_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false);
+
+            if !still_pending {
+                tx.rollback().await.ok();
+                return Ok(false);
+            }
+
+            // Write compensating ledger row BEFORE zeroing the balance.
+            sqlx::query(
+                "INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason) \
+                 SELECT $1, -monthly_remaining_qcr, 'monthly', 'subscription_canceled' \
+                 FROM org_credit_balances \
+                 WHERE org_id = $1 AND monthly_remaining_qcr > 0",
+            )
+            .bind(*org_id)
+            .execute(&mut *tx)
+            .await?;
+
+            // Zero the monthly balance.
+            sqlx::query(
+                "UPDATE org_credit_balances \
+                 SET monthly_remaining_qcr = 0, updated_at = now() \
+                 WHERE org_id = $1",
+            )
+            .bind(*org_id)
+            .execute(&mut *tx)
+            .await?;
+
+            // Downgrade to free and clear all subscription fields.
+            sqlx::query(
+                "UPDATE org_entitlements \
+                 SET plan = 'free', seat_count = 0, \
+                     stripe_subscription_id = NULL, \
+                     auto_topup_sku = NULL, \
+                     cancel_at_period_end = false, \
+                     current_period_end = NULL, \
+                     synced_at = now() \
+                 WHERE org_id = $1 \
+                   AND cancel_at_period_end = true \
+                   AND current_period_end <= now()",
+            )
+            .bind(*org_id)
+            .execute(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(true)
+        }
+        .await;
+
+        match result {
+            Ok(true) => {
+                downgraded += 1;
+                tracing::info!(
+                    event = "billing.cancellation_downgrade_applied",
+                    %org_id,
+                    "applied scheduled cancellation Free downgrade"
+                );
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    event = "billing.cancellation_downgrade_error",
+                    %org_id,
+                    error = %err,
+                    "cancellation downgrade failed for org; skipping"
+                );
+            }
+        }
+    }
+
+    if downgraded > 0 {
+        tracing::info!(
+            event = "billing.cancellation_downgrade_complete",
+            orgs_downgraded = downgraded,
+            "scheduled cancellation downgrade sweep complete"
         );
     }
 }

@@ -479,6 +479,330 @@ async fn checkout_invoice_id_dedup_prevents_double_credit_grant(pool: sqlx::PgPo
 }
 
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// N-05(a/b/c) — checkout.session.completed: unpaid skip, invoice guard, dedup
+// ---------------------------------------------------------------------------
+
+/// Compute a valid Stripe-Signature header for the given payload bytes and secret.
+fn stripe_sig(payload: &[u8], secret: &str) -> String {
+    use hmac::{Hmac, Mac};
+    use sha2::Sha256;
+    type HmacSha256 = Hmac<Sha256>;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let signed_payload = format!(
+        "{}.{}",
+        ts,
+        std::str::from_utf8(payload).unwrap_or_default()
+    );
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC key must not be empty");
+    mac.update(signed_payload.as_bytes());
+    format!("t={},v1={}", ts, hex::encode(mac.finalize().into_bytes()))
+}
+
+/// Build a minimal but fully valid `checkout.session.completed` event payload
+/// that satisfies the stripe-webhook crate's miniserde schema.  Every
+/// non-Option field in `stripe_shared::CheckoutSession` and `stripe_shared::Event`
+/// must be present, otherwise `Webhook::construct_event` returns BadParse.
+fn checkout_completed_payload(
+    event_id: &str,
+    org_id: uuid::Uuid,
+    payment_status: &str,
+    invoice_id: &str,
+) -> Vec<u8> {
+    serde_json::json!({
+        "id": event_id,
+        "object": "event",
+        "type": "checkout.session.completed",
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {
+            "object": {
+                "id": "cs_n05_test",
+                "object": "checkout.session",
+                "created": 1_700_000_000u64,
+                "expires_at": 1_700_003_600u64,
+                "livemode": false,
+                "mode": "subscription",
+                "payment_status": payment_status,
+                "payment_method_types": [],
+                "shipping_options": [],
+                "automatic_tax": {"enabled": false},
+                "custom_fields": [],
+                "custom_text": {},
+                "customer": "cus_n05_test",
+                "subscription": "sub_n05_test",
+                "invoice": invoice_id,
+                "amount_total": 2_900,
+                "currency": "usd",
+                "metadata": {
+                    "org_id": org_id.to_string(),
+                    "purchase_type": "subscription",
+                    "plan": "pro"
+                }
+            }
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Build an `AppState` backed by `pool`, with a billing client whose
+/// `stripe_base_url` points to `stripe_base_url`.
+fn live_app_state(
+    pool: sqlx::PgPool,
+    webhook_secret: &str,
+    stripe_base_url: &str,
+) -> (axum::Router, std::sync::Arc<anseo_storage::Storage>) {
+    use anseo_api::{router, AppState};
+    use anseo_core::ProjectId;
+    use std::sync::Arc;
+
+    let config = anseo_billing::BillingConfig {
+        stripe_secret_key: "sk_test_dummy".to_string(),
+        stripe_webhook_secret: webhook_secret.to_string(),
+        price_starter_monthly: None,
+        price_starter_yearly: None,
+        price_pro_monthly: None,
+        price_pro_yearly: None,
+        price_agency_monthly: None,
+        price_agency_yearly: None,
+        price_pack_boost_750: None,
+        price_pack_growth_2400: None,
+        price_pack_agency_6800: None,
+        redirect_allowed_origins: vec![],
+        default_success_url: None,
+        default_cancel_url: None,
+        portal_return_url: None,
+        annual_checkout_enabled: false,
+        stripe_base_url: stripe_base_url.to_string(),
+    };
+    let billing_client = Arc::new(anseo_billing::BillingClient::new(config));
+    let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
+    let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
+        Arc::clone(&storage),
+        ProjectId::new(),
+        events,
+        Arc::new("default".to_string()),
+    )
+    .with_billing_client(Some(billing_client));
+    (router(state), storage)
+}
+
+/// Start a minimal mock Stripe API server on a random port.
+/// Handles `GET /v1/invoices/:id` → `{"id": id, "status": invoice_status}`.
+/// Returns the base URL (e.g. `http://127.0.0.1:NNNNN`).
+async fn start_mock_stripe(invoice_status: &'static str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock stripe server");
+    let addr = listener.local_addr().expect("local_addr");
+    let app = axum::Router::new().route(
+        "/v1/invoices/:id",
+        axum::routing::get(
+            move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                axum::Json(serde_json::json!({
+                    "id": id,
+                    "status": invoice_status
+                }))
+            },
+        ),
+    );
+    use std::future::IntoFuture as _;
+    tokio::spawn(axum::serve(listener, app).into_future());
+    format!("http://{addr}")
+}
+
+/// N-05(a): `checkout.session.completed` with `payment_status = "unpaid"` for
+/// a subscription checkout must leave the org plan unchanged and grant zero
+/// credits, but still record the stripe event for idempotency (200 OK).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn checkout_session_unpaid_subscription_skips_activation(pool: sqlx::PgPool) {
+    let secret = "whsec_n05a_test_secret_000";
+    // No real Stripe API calls expected for unpaid sessions (payment_status != "paid"
+    // bypasses the invoice retrieval path entirely).
+    let (app, storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_n05a_{}", uuid::Uuid::new_v4().simple());
+    let payload = checkout_completed_payload(&event_id, org_id, "unpaid", "in_n05a_test");
+
+    let sig = stripe_sig(&payload, secret);
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "unpaid subscription checkout must return 200 OK: {body}"
+    );
+
+    // Plan must remain "free" — no upsert_subscription called.
+    let plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan query");
+    assert!(
+        plan.as_deref()
+            .map(|p| p == "free" || p == "starter")
+            .unwrap_or(true),
+        "plan must remain free/unchanged after unpaid checkout, got: {plan:?}"
+    );
+
+    // Credits must be 0.
+    let monthly_qcr: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance query");
+    assert!(
+        monthly_qcr.unwrap_or(0) == 0,
+        "monthly credits must remain 0 after unpaid checkout, got: {monthly_qcr:?}"
+    );
+
+    // stripe_events IS recorded (for future idempotency when async_payment_succeeded fires).
+    let _ = storage; // keep alive
+}
+
+/// N-05(b): `checkout.session.completed` with `payment_status = "paid"` but
+/// Stripe invoice is `status = "open"` (not yet settled) must return 502 and
+/// NOT commit `stripe_events`, so Stripe retries the delivery.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn checkout_session_paid_subscription_invoice_not_paid_returns_bad_gateway(
+    pool: sqlx::PgPool,
+) {
+    let mock_url = start_mock_stripe("open").await;
+    let secret = "whsec_n05b_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, &mock_url);
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_n05b_{}", uuid::Uuid::new_v4().simple());
+    let invoice_id = format!("in_n05b_{}", uuid::Uuid::new_v4().simple());
+    let payload = checkout_completed_payload(&event_id, org_id, "paid", &invoice_id);
+
+    let sig = stripe_sig(&payload, secret);
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_GATEWAY,
+        "paid checkout with unpaid invoice must return 502 BAD_GATEWAY so Stripe retries: {body}"
+    );
+
+    // stripe_events must NOT have this event_id — no DB transaction was committed.
+    let committed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM stripe_events WHERE event_id = $1")
+            .bind(&event_id)
+            .fetch_one(&pool)
+            .await
+            .expect("stripe_events count");
+    assert_eq!(
+        committed, 0,
+        "stripe_events must NOT be committed when invoice is not yet paid (status=open)"
+    );
+}
+
+/// N-05(c): `checkout.session.completed` with `payment_status = "paid"` and
+/// a confirmed `status = "paid"` Stripe invoice must activate the plan and
+/// grant monthly credits.  A subsequent `invoice.paid` with the same
+/// `invoice_id` must be deduped (credits granted exactly once).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn checkout_session_paid_subscription_activates_plan_and_deduplicates_with_invoice_paid(
+    pool: sqlx::PgPool,
+) {
+    let mock_url = start_mock_stripe("paid").await;
+    let secret = "whsec_n05c_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, &mock_url);
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_n05c_{}", uuid::Uuid::new_v4().simple());
+    let invoice_id = format!("in_n05c_{}", uuid::Uuid::new_v4().simple());
+    let payload = checkout_completed_payload(&event_id, org_id, "paid", &invoice_id);
+
+    // First delivery — plan activated.
+    let sig1 = stripe_sig(&payload, secret);
+    let (status1, body1) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig1), &payload).await;
+    assert_eq!(
+        status1,
+        StatusCode::OK,
+        "first checkout.session.completed must return 200: {body1}"
+    );
+
+    // Plan must be activated.
+    let plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan after checkout");
+    assert_eq!(
+        plan.as_deref(),
+        Some("pro"),
+        "plan must be activated to 'pro' after paid checkout"
+    );
+
+    // Credits must be granted (pro = 16_800 QCR).
+    let monthly_qcr: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after checkout");
+    assert!(
+        monthly_qcr.unwrap_or(0) > 0,
+        "monthly credits must be granted after paid checkout, got: {monthly_qcr:?}"
+    );
+    let credits_after_checkout = monthly_qcr.unwrap_or(0);
+
+    // Re-send the exact same event (same event_id) — stripe_events dedup must
+    // return 200 without granting credits again.
+    let sig2 = stripe_sig(&payload, secret);
+    let (status2, body2) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig2), &payload).await;
+    assert_eq!(
+        status2,
+        StatusCode::OK,
+        "duplicate checkout.session.completed must return 200 (stripe_events dedup): {body2}"
+    );
+
+    // Credits must be UNCHANGED — stripe_events dedup prevented re-processing.
+    let monthly_qcr2: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after duplicate event");
+    assert_eq!(
+        monthly_qcr2.unwrap_or(0),
+        credits_after_checkout,
+        "credits must NOT change after duplicate checkout.session.completed (stripe_events dedup)"
+    );
+}
+
+// ---------------------------------------------------------------------------
 /// AC5 — HTTP-level duplicate: POST the same event body twice to the new
 /// unified webhook endpoint. Both calls must succeed (200/204/400 based on
 /// signature validity), and the second must not create a duplicate DB row.

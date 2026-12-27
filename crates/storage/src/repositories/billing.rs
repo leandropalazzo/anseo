@@ -100,12 +100,12 @@ impl<'a> BillingRepo<'a> {
         &self,
         customer_id: &str,
     ) -> Result<Option<Uuid>, sqlx::Error> {
-        let row = sqlx::query("SELECT resolve_org_by_stripe_customer($1)")
+        // The PG function always returns exactly one row (possibly with NULL
+        // when no binding exists), so fetch_one + Option<Uuid> is correct.
+        sqlx::query_scalar::<_, Option<Uuid>>("SELECT resolve_org_by_stripe_customer($1)")
             .bind(customer_id)
-            .fetch_optional(self.pool)
-            .await?;
-
-        row.map(|r| r.try_get::<Uuid, _>(0)).transpose()
+            .fetch_one(self.pool)
+            .await
     }
 
     // -----------------------------------------------------------------------
@@ -501,9 +501,10 @@ impl<'a> BillingRepo<'a> {
     ) -> Result<bool, sqlx::Error> {
         use crate::repositories::credits::{grant_monthly_credits_core, CreditError};
 
-        // Read entitlement: need sub_id, monthly_allowance_qcr, cancel_at_period_end.
+        // Read entitlement: sub_id, monthly_allowance_qcr, cancel_at_period_end, current_period_end.
         let ent_row = sqlx::query(
-            "SELECT stripe_subscription_id, monthly_allowance_qcr, cancel_at_period_end \
+            "SELECT stripe_subscription_id, monthly_allowance_qcr, \
+                    cancel_at_period_end, current_period_end \
              FROM org_entitlements \
              WHERE org_id = $1",
         )
@@ -519,11 +520,62 @@ impl<'a> BillingRepo<'a> {
         let sub_id: Option<String> = ent.try_get(0)?;
         let allowance: Option<i32> = ent.try_get(1)?;
         let cancel_at_period_end: bool = ent.try_get(2)?;
+        let current_period_end: Option<DateTime<Utc>> = ent.try_get(3)?;
+
+        if cancel_at_period_end {
+            // If the subscription period has ended: apply the Free downgrade lazily.
+            let period_ended = current_period_end
+                .map(|pe| pe <= Utc::now())
+                .unwrap_or(false);
+            if period_ended && sub_id.is_some() {
+                // Ensure RLS GUC is set for tables that need it.
+                sqlx::query("SELECT set_config('app.org', $1, true)")
+                    .bind(org_id.to_string())
+                    .execute(&mut **tx)
+                    .await?;
+                // Write compensating ledger row BEFORE zeroing the balance.
+                sqlx::query(
+                    "INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason) \
+                     SELECT $1, -monthly_remaining_qcr, 'monthly', 'subscription_canceled' \
+                     FROM org_credit_balances \
+                     WHERE org_id = $1 AND monthly_remaining_qcr > 0",
+                )
+                .bind(org_id)
+                .execute(&mut **tx)
+                .await?;
+                // Zero the monthly balance.
+                sqlx::query(
+                    "UPDATE org_credit_balances \
+                     SET monthly_remaining_qcr = 0, updated_at = now() \
+                     WHERE org_id = $1",
+                )
+                .bind(org_id)
+                .execute(&mut **tx)
+                .await?;
+                // Downgrade to free: clear subscription fields including cancel flag.
+                sqlx::query(
+                    "UPDATE org_entitlements \
+                     SET plan = 'free', seat_count = 0, \
+                         stripe_subscription_id = NULL, \
+                         auto_topup_sku = NULL, \
+                         cancel_at_period_end = false, \
+                         current_period_end = NULL, \
+                         synced_at = now() \
+                     WHERE org_id = $1",
+                )
+                .bind(org_id)
+                .execute(&mut **tx)
+                .await?;
+                return Ok(true);
+            }
+            // Cancel scheduled but period not yet ended — skip renewal.
+            return Ok(false);
+        }
 
         // Only annual subscriptions need lazy monthly renewal; if no allowance
         // is stored (monthly plans or free tier) there is nothing to do.
         let (sub_id, allowance_qcr) = match (sub_id, allowance) {
-            (Some(s), Some(a)) if !cancel_at_period_end => (s, a),
+            (Some(s), Some(a)) => (s, a),
             _ => return Ok(false),
         };
 

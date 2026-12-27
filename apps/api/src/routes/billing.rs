@@ -442,6 +442,53 @@ async fn stripe_webhook_global(
         Err(e) => return Err(e),
     };
 
+    // N-05b: For paid subscription checkouts, retrieve and verify the Stripe invoice
+    // BEFORE opening any Postgres transaction (never hold a DB connection open during
+    // a network call).  If the invoice is not yet paid, return a retryable error so
+    // stripe_events is NOT committed and Stripe retries the delivery.
+    if let EventData::CheckoutSessionCompleted(session) = &parsed.data {
+        if session.purchase_type.as_deref() == Some("subscription")
+            && session.payment_status == "paid"
+        {
+            if let Some(ref billing_client) = state.billing_client {
+                let invoice_id = session.invoice_id.as_deref().ok_or_else(|| {
+                    (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(serde_json::json!({
+                            "error": "invoice_unavailable",
+                            "message": "subscription checkout has no invoice_id; Stripe will retry",
+                        })),
+                    )
+                })?;
+                let invoice = billing_client
+                    .retrieve_invoice(invoice_id)
+                    .await
+                    .map_err(|e| {
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            Json(serde_json::json!({
+                                "error": "invoice_retrieval_failed",
+                                "message": e.to_string(),
+                            })),
+                        )
+                    })?;
+                if invoice.status.as_deref() != Some("paid") {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        Json(serde_json::json!({
+                            "error": "invoice_not_paid",
+                            "message": format!(
+                                "invoice {} status is {:?}; Stripe will retry once paid",
+                                invoice_id,
+                                invoice.status,
+                            ),
+                        })),
+                    ));
+                }
+            }
+        }
+    }
+
     // Open transaction. app.org GUC is set by begin_in_org.
     let mut tx = state
         .storage
@@ -679,6 +726,19 @@ async fn handle_checkout_completed(
             );
         }
         "subscription" => {
+            // N-05a: Only process paid sessions.  Subscription checkouts using
+            // payment_behavior=default_incomplete (bank transfer, BACS, etc.)
+            // fire checkout.session.completed with payment_status="unpaid" before
+            // payment clears.  Record the event for idempotency but activate nothing.
+            if session.payment_status != "paid" {
+                tracing::info!(
+                    event = "webhook.subscription_checkout_unpaid_skipped",
+                    org_id = %org_id,
+                    payment_status = %session.payment_status,
+                );
+                return Ok(());
+            }
+
             // N-05: Dedup by invoice_id so this event and invoice.paid are
             // cross-event idempotent — whichever arrives first grants credits.
             let dedup_key = session

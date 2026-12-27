@@ -26,8 +26,10 @@
 -- Backfills:
 --   topup_allocations      — seeded from existing credit_ledger rows where
 --                            bucket = 'topup' AND reason = 'topup_purchase'.
---   stripe_customer_orgs   — seeded from org_entitlements rows that already
---                            carry a stripe_customer_id.
+--   (Note: the original design used a stripe_customer_orgs table for the
+--    customer-to-org binding; that was superseded by the SECURITY DEFINER
+--    function resolve_org_by_stripe_customer which queries
+--    org_entitlements.stripe_customer_id directly.)
 
 -- ---------------------------------------------------------------------------
 -- 1. topup_allocations
