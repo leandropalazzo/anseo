@@ -86,6 +86,11 @@ impl Storage {
         repositories::org_entitlements::OrgEntitlementsRepo::new(&self.pool)
     }
 
+    /// Story 60.1 — atomic run-credit ledger (balances, debits, refunds, Stripe idempotency).
+    pub fn credits(&self) -> repositories::credits::CreditsRepo<'_> {
+        repositories::credits::CreditsRepo::new(&self.pool)
+    }
+
     /// Story 26.1 — actor-attributed append-only org management audit trail.
     pub fn org_audit(&self) -> repositories::org_audit::OrgAuditRepo<'_> {
         repositories::org_audit::OrgAuditRepo::new(&self.pool)
