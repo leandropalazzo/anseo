@@ -591,8 +591,9 @@ impl<'a> BillingRepo<'a> {
                 .await?;
                 return Ok(true);
             }
-            // Cancel scheduled but period not yet ended — skip renewal.
-            return Ok(false);
+            // D10: cancel scheduled but period NOT yet ended — fall through to the
+            // annual monthly renewal logic so the customer continues receiving their
+            // prepaid monthly credits until current_period_end.
         }
 
         // D10: Only annual subscriptions need lazy monthly renewal.

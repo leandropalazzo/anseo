@@ -924,11 +924,11 @@ impl BillingClient {
 /// listed in `allowed_origins`.
 ///
 /// Rules:
-/// * Must parse as a URL.
+/// * Must parse as a URL via `url::Url::parse`.
 /// * Scheme must be `https`.
-/// * Userinfo (user:password@) must be absent.
-/// * The origin (scheme + "://" + host + optional ":port") must exactly match
-///   one entry in `allowed_origins`.
+/// * No backslashes, protocol-relative `//...`, userinfo, or non-https scheme.
+/// * The canonical origin (scheme + "://" + host + optional ":port") must
+///   exactly match one entry in `allowed_origins`.
 /// * If `allowed_origins` is empty the call always fails.
 pub fn validate_redirect_url(url: &str, allowed_origins: &[String]) -> Result<(), BillingError> {
     if allowed_origins.is_empty() {
@@ -938,8 +938,6 @@ pub fn validate_redirect_url(url: &str, allowed_origins: &[String]) -> Result<()
         ));
     }
 
-    // Manual parsing to avoid adding a heavy URL-parsing dependency beyond
-    // what we already need.  We rely on a small inline parser.
     let origin = extract_https_origin(url)
         .map_err(|reason| BillingError::InvalidRedirectUrl(format!("{url}: {reason}")))?;
 
@@ -956,34 +954,49 @@ pub fn validate_redirect_url(url: &str, allowed_origins: &[String]) -> Result<()
 // Private URL helpers
 // ---------------------------------------------------------------------------
 
-/// Extract the HTTPS origin from a raw URL string, e.g.
-/// `"https://app.anseo.io/success?session_id=x"` → `"https://app.anseo.io"`.
+/// Extract the HTTPS origin from a raw URL string using `url::Url::parse`,
+/// e.g. `"https://app.anseo.io/success?session_id=x"` → `"https://app.anseo.io"`.
+///
+/// Rejects: backslashes, protocol-relative URLs (`//`), non-`https` schemes,
+/// userinfo (`user:password@`), and URLs without a host. The url crate applies
+/// IDNA and percent-decoding normalization, preventing bypasses such as
+/// `https://evil%2ecom` or unicode lookalike hostnames.
 ///
 /// Returns an error string (not [`BillingError`]) so callers can compose the
 /// message freely.
 fn extract_https_origin(raw: &str) -> Result<String, &'static str> {
+    // Reject backslashes before url::Url::parse (which accepts some forms).
     if raw.contains('\\') {
         return Err("URL must not contain backslashes");
     }
-    // Require https scheme.
-    let rest = raw
-        .strip_prefix("https://")
-        .ok_or("URL must use the https scheme")?;
-
-    // Reject userinfo (user:password@host).
-    let authority_and_path = rest.split('/').next().unwrap_or(rest);
-    if authority_and_path.contains('@') {
-        return Err("URL must not contain userinfo (user:password@host)");
+    // Reject protocol-relative URLs.
+    if raw.starts_with("//") {
+        return Err("URL must not be protocol-relative");
     }
 
-    // The authority is everything up to the first '/', '?', or '#'.
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let parsed = url::Url::parse(raw).map_err(|_| "URL failed to parse")?;
 
-    if authority.is_empty() {
+    if parsed.scheme() != "https" {
+        return Err("URL must use the https scheme");
+    }
+
+    let host = parsed.host_str().ok_or("URL is missing a host")?;
+    if host.is_empty() {
         return Err("URL is missing a host");
     }
 
-    Ok(format!("https://{authority}"))
+    // Reject userinfo (user:password@host).
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URL must not contain userinfo (user:password@host)");
+    }
+
+    // Build canonical origin; omit port when it is the https default (443).
+    let port_str = match parsed.port() {
+        Some(p) if p != 443 => format!(":{p}"),
+        _ => String::new(),
+    };
+
+    Ok(format!("https://{}{}", host, port_str))
 }
 
 /// Extract the origin string (scheme + "://" + host + optional port) from a
@@ -1377,6 +1390,111 @@ mod tests {
     #[test]
     fn extract_https_origin_rejects_userinfo() {
         assert!(extract_https_origin("https://user:pass@host.com/path").is_err());
+    }
+
+    // D13 regression tests: url::Url::parse-based parser catches bypasses.
+
+    #[test]
+    fn d13_rejects_backslash_in_url() {
+        assert!(
+            extract_https_origin("https://app.anseo.io\\evil.com/path").is_err(),
+            "backslash must be rejected"
+        );
+        assert!(
+            validate_redirect_url(
+                "https://app.anseo.io\\evil.com/path",
+                &["https://app.anseo.io".to_string()]
+            )
+            .is_err(),
+            "validate_redirect_url must reject backslash"
+        );
+    }
+
+    #[test]
+    fn d13_rejects_protocol_relative_url() {
+        assert!(
+            extract_https_origin("//app.anseo.io/path").is_err(),
+            "protocol-relative URL must be rejected"
+        );
+    }
+
+    #[test]
+    fn d13_rejects_percent_encoded_host_bypass() {
+        // https://evil%2ecom normalizes to https://evil.com via url crate.
+        // If evil.com is NOT in the allowlist, it must be rejected.
+        let allowed = vec!["https://app.anseo.io".to_string()];
+        assert!(
+            validate_redirect_url("https://evil%2ecom/path", &allowed).is_err(),
+            "percent-encoded host not in allowlist must be rejected"
+        );
+    }
+
+    #[test]
+    fn d13_rejects_lookalike_host() {
+        // allowed.com.evil.com does NOT match allowed.com.
+        let allowed = vec!["https://allowed.com".to_string()];
+        assert!(
+            validate_redirect_url("https://allowed.com.evil.com/path", &allowed).is_err(),
+            "look-alike host must be rejected"
+        );
+    }
+
+    #[test]
+    fn d13_rejects_userinfo_in_url() {
+        let allowed = vec!["https://app.anseo.io".to_string()];
+        assert!(
+            validate_redirect_url("https://user@app.anseo.io/path", &allowed).is_err(),
+            "userinfo must be rejected"
+        );
+        assert!(
+            validate_redirect_url("https://user:pass@app.anseo.io/path", &allowed).is_err(),
+            "userinfo with password must be rejected"
+        );
+    }
+
+    #[test]
+    fn d13_rejects_non_https_scheme() {
+        let allowed = vec!["https://app.anseo.io".to_string()];
+        assert!(
+            validate_redirect_url("http://app.anseo.io/path", &allowed).is_err(),
+            "http scheme must be rejected"
+        );
+        assert!(
+            validate_redirect_url("ftp://app.anseo.io/path", &allowed).is_err(),
+            "ftp scheme must be rejected"
+        );
+    }
+
+    #[test]
+    fn d13_rejects_empty_allowlist() {
+        assert!(
+            validate_redirect_url("https://app.anseo.io/path", &[]).is_err(),
+            "empty allowlist must reject all URLs"
+        );
+    }
+
+    #[test]
+    fn d13_accepts_valid_https_with_allowed_origin() {
+        let allowed = vec!["https://app.anseo.io".to_string()];
+        assert!(
+            validate_redirect_url("https://app.anseo.io/success?session=abc", &allowed).is_ok(),
+            "valid https URL with allowed origin must be accepted"
+        );
+    }
+
+    #[test]
+    fn d13_port_443_normalized_as_default() {
+        // https://host:443 and https://host are the same origin.
+        assert_eq!(
+            extract_https_origin("https://app.anseo.io:443/path").unwrap(),
+            "https://app.anseo.io",
+            "explicit port 443 must be normalized to default (omitted)"
+        );
+        let allowed = vec!["https://app.anseo.io".to_string()];
+        assert!(
+            validate_redirect_url("https://app.anseo.io:443/path", &allowed).is_ok(),
+            "https://host:443 must match https://host in allowlist"
+        );
     }
 
     #[test]

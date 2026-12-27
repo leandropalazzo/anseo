@@ -998,6 +998,17 @@ fn subscription_event_payload(
 /// satisfies the stripe-webhook crate's miniserde schema.
 /// Used by D3 regression tests.
 fn payment_intent_event_payload(event_id: &str, org_id: uuid::Uuid, pi_id: &str) -> Vec<u8> {
+    payment_intent_event_payload_full(event_id, org_id, pi_id, 2500, "usd")
+}
+
+/// Parameterized variant: control `amount_received` and `currency` for D3 rejection tests.
+fn payment_intent_event_payload_full(
+    event_id: &str,
+    org_id: uuid::Uuid,
+    pi_id: &str,
+    amount_received: i64,
+    currency: &str,
+) -> Vec<u8> {
     serde_json::json!({
         "id": event_id,
         "object": "event",
@@ -1008,13 +1019,13 @@ fn payment_intent_event_payload(event_id: &str, org_id: uuid::Uuid, pi_id: &str)
         "data": {
             "object": {
                 "id": pi_id,
-                "amount": 4_900,
+                "amount": amount_received,
                 "amount_capturable": 0,
-                "amount_received": 4_900,
+                "amount_received": amount_received,
                 "capture_method": "automatic",
                 "confirmation_method": "automatic",
                 "created": 1_700_000_000u64,
-                "currency": "usd",
+                "currency": currency,
                 "livemode": false,
                 "metadata": {
                     "org_id": org_id.to_string(),
@@ -1141,17 +1152,185 @@ async fn d3_payment_intent_succeeded_for_autotopup_grants_credits(pool: sqlx::Pg
 }
 
 // ---------------------------------------------------------------------------
-// D4 — invoice.paid before checkout no double grant (storage-level)
+// D3 — wrong amount / wrong currency rejection tests
 // ---------------------------------------------------------------------------
 
-/// D4: When `invoice.paid` arrives BEFORE `checkout.session.completed`, the
-/// dedup table (`stripe_payment_dedup`) must prevent the checkout handler
-/// from double-granting credits when it arrives later.
+/// D3: `payment_intent.succeeded` with `amount_received = 1` (wrong amount for
+/// boost_750 SKU which costs 2500 cents) must return 5xx and grant ZERO credits.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d3_payment_intent_succeeded_wrong_amount_rejected(pool: sqlx::PgPool) {
+    let secret = "whsec_d3_wrong_amt_secret";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_d3_bad_amt_{}", uuid::Uuid::new_v4().simple());
+    let pi_id = format!("pi_d3_bad_amt_{}", uuid::Uuid::new_v4().simple());
+    // amount_received = 1 (wrong; boost_750 costs 2500 cents)
+    let payload = payment_intent_event_payload_full(&event_id, org_id, &pi_id, 1, "usd");
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert!(
+        status.is_server_error(),
+        "D3: wrong amount_received must return 5xx, got {status}: {body}"
+    );
+
+    // Zero credits must have been granted.
+    let topup: Option<i32> =
+        sqlx::query_scalar("SELECT topup_remaining_qcr FROM org_credit_balances WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("topup balance");
+    assert_eq!(
+        topup.unwrap_or(0),
+        0,
+        "D3: wrong amount must grant 0 credits"
+    );
+}
+
+/// D3: `payment_intent.succeeded` with `currency = "eur"` (wrong currency)
+/// must return 5xx and grant ZERO credits.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d3_payment_intent_succeeded_wrong_currency_rejected(pool: sqlx::PgPool) {
+    let secret = "whsec_d3_wrong_cur_secret";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_d3_bad_cur_{}", uuid::Uuid::new_v4().simple());
+    let pi_id = format!("pi_d3_bad_cur_{}", uuid::Uuid::new_v4().simple());
+    // amount_received = 2500 (correct) but currency = "eur" (wrong)
+    let payload = payment_intent_event_payload_full(&event_id, org_id, &pi_id, 2500, "eur");
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert!(
+        status.is_server_error(),
+        "D3: wrong currency must return 5xx, got {status}: {body}"
+    );
+
+    // Zero credits must have been granted.
+    let topup: Option<i32> =
+        sqlx::query_scalar("SELECT topup_remaining_qcr FROM org_credit_balances WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("topup balance");
+    assert_eq!(
+        topup.unwrap_or(0),
+        0,
+        "D3: wrong currency must grant 0 credits"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D4 — invoice.paid before checkout: plan activated, no double grant (HTTP-level)
+// ---------------------------------------------------------------------------
+
+/// Build a minimal valid `invoice.paid` event payload that satisfies both the
+/// `async-stripe-webhook` crate's miniserde schema (all non-optional `Invoice`
+/// and `InvoiceLineItem` fields are present) AND our custom `parse_invoice`
+/// parser (which reads `lines.data[0].price.id` for plan resolution).
+///
+/// The `price` field inside each line item is an extra field that miniserde
+/// ignores (via the `_ => ignore()` branch) but our custom parser reads.
+fn invoice_paid_payload(
+    event_id: &str,
+    invoice_id: &str,
+    org_id: uuid::Uuid,
+    subscription_id: &str,
+    customer_id: &str,
+    price_id: &str,
+) -> Vec<u8> {
+    // Built in stages to avoid serde_json::json! macro recursion-limit errors.
+    // The `price` field inside each line item is an extra field that miniserde
+    // ignores (via the `_ => ignore()` branch) but our custom parser reads.
+    let line_item = serde_json::json!({
+        "id": "il_d4_test",
+        "amount": 14_900i64,
+        "currency": "usd",
+        "discountable": true,
+        "discounts": [],
+        "livemode": false,
+        "metadata": {},
+        "period": {"end": 1_702_678_400u64, "start": 1_700_000_000u64},
+        "subtotal": 14_900i64,
+        "price": {"id": price_id}
+    });
+    let lines = serde_json::json!({
+        "data": [line_item],
+        "has_more": false,
+        "url": "/v1/invoices/in_test/lines"
+    });
+    let invoice_obj = serde_json::json!({
+        "id": invoice_id,
+        "object": "invoice",
+        "amount_due": 14_900i64,
+        "amount_overpaid": 0i64,
+        "amount_paid": 14_900i64,
+        "amount_remaining": 0i64,
+        "amount_shipping": 0i64,
+        "attempt_count": 1u64,
+        "attempted": true,
+        "automatic_tax": {"enabled": false},
+        "billing_reason": "subscription_create",
+        "collection_method": "charge_automatically",
+        "created": 1_700_000_000u64,
+        "currency": "usd",
+        "customer": customer_id,
+        "default_tax_rates": [],
+        "discounts": [],
+        "issuer": {"type": "self"},
+        "lines": lines,
+        "livemode": false,
+        "metadata": {"org_id": org_id.to_string()},
+        "payment_settings": {},
+        "period_end": 1_702_678_400u64,
+        "period_start": 1_700_000_000u64,
+        "post_payment_credit_notes_amount": 0i64,
+        "pre_payment_credit_notes_amount": 0i64,
+        "starting_balance": 0i64,
+        "status": "paid",
+        "status_transitions": {},
+        "subscription": subscription_id,
+        "subtotal": 14_900i64,
+        "total": 14_900i64
+    });
+    serde_json::json!({
+        "id": event_id,
+        "object": "event",
+        "type": "invoice.paid",
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {"object": invoice_obj}
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// D4: When `invoice.paid` arrives BEFORE `checkout.session.completed` on a Free
+/// org, the plan MUST be upgraded and stripe_subscription_id MUST be set.  When
+/// `checkout.session.completed` arrives with the same `invoice_id` afterward,
+/// the plan must remain upgraded and credits must NOT be doubled.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn d4_invoice_paid_before_checkout_no_double_grant(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
+    // Use mock Stripe so the checkout.session.completed handler can retrieve
+    // the invoice status without a real Stripe connection.
+    let mock_url = start_mock_stripe("paid").await;
+    let secret = "whsec_d4_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, &mock_url);
 
-    let storage = Storage::from_pool(pool.clone());
     let org_id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
             .fetch_one(&pool)
@@ -1159,67 +1338,171 @@ async fn d4_invoice_paid_before_checkout_no_double_grant(pool: sqlx::PgPool) {
             .expect("default org");
 
     let invoice_id = format!("in_d4_{}", uuid::Uuid::new_v4().simple());
-    let allowance_qcr: i32 = 400;
+    // "price_pro_m_n05c" is the price_id configured in live_app_state for Pro/Monthly.
+    let price_id = "price_pro_m_n05c";
 
-    // Simulate invoice.paid arriving first: claim the dedup key and grant credits.
-    let mut tx1 = storage.begin_in_org(org_id).await.expect("tx1");
-    let is_new_invoice = storage
-        .billing()
-        .record_payment_dedup(&mut tx1, org_id, &invoice_id, "subscription")
-        .await
-        .expect("invoice dedup insert");
-    assert!(
-        is_new_invoice,
-        "D4: invoice.paid must claim dedup key (is_new=true)"
+    // --- Part 1: invoice.paid arrives first ---
+    let evt1 = format!("evt_d4_inv_{}", uuid::Uuid::new_v4().simple());
+    let payload1 = invoice_paid_payload(
+        &evt1,
+        &invoice_id,
+        org_id,
+        "sub_d4_test",
+        "cus_d4_test",
+        price_id,
+    );
+    let sig1 = stripe_sig(&payload1, secret);
+    let (status1, body1) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig1), &payload1).await;
+    assert_eq!(
+        status1,
+        StatusCode::OK,
+        "D4: invoice.paid must return 200 OK: {body1}"
     );
 
-    let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
-    storage
-        .credits()
-        .grant_monthly_credits_in_tx(&mut tx1, org_id, allowance_qcr, reset_at, Some(&invoice_id))
-        .await
-        .expect("grant credits from invoice.paid");
-    tx1.commit().await.expect("commit invoice tx");
+    // Plan must be upgraded to 'pro'.
+    let plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan after invoice.paid");
+    assert_eq!(
+        plan.as_deref(),
+        Some("pro"),
+        "D4: plan must be upgraded to 'pro' by invoice.paid"
+    );
 
-    // Verify credits were granted.
-    let balance: Option<i32> = sqlx::query_scalar(
+    // stripe_subscription_id must be set.
+    let sub_id_stored: Option<String> =
+        sqlx::query_scalar("SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("sub_id after invoice.paid")
+            .flatten();
+    assert_eq!(
+        sub_id_stored.as_deref(),
+        Some("sub_d4_test"),
+        "D4: stripe_subscription_id must be set after invoice.paid"
+    );
+
+    // Monthly credits must be granted.
+    let monthly_qcr: Option<i32> = sqlx::query_scalar(
         "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
     )
     .bind(org_id)
     .fetch_optional(&pool)
     .await
-    .expect("balance after invoice.paid");
-    assert_eq!(
-        balance,
-        Some(allowance_qcr),
-        "D4: credits must be granted by invoice.paid"
-    );
-
-    // Simulate checkout.session.completed arriving later with the same invoice_id.
-    let mut tx2 = storage.begin_in_org(org_id).await.expect("tx2");
-    let is_new_checkout = storage
-        .billing()
-        .record_payment_dedup(&mut tx2, org_id, &invoice_id, "subscription")
-        .await
-        .expect("checkout dedup attempt");
+    .expect("credits after invoice.paid");
     assert!(
-        !is_new_checkout,
-        "D4: checkout.session.completed must see dedup key already claimed (is_new=false)"
+        monthly_qcr.unwrap_or(0) > 0,
+        "D4: monthly credits must be granted after invoice.paid"
     );
-    tx2.rollback().await.ok();
+    let credits_after_invoice = monthly_qcr.unwrap_or(0);
 
-    // Balance must be unchanged — no double grant.
-    let balance2: Option<i32> = sqlx::query_scalar(
+    // --- Part 2: checkout.session.completed arrives with the same invoice_id ---
+    // The dedup key (invoice_id) is already claimed; upsert_subscription runs
+    // (idempotent) but credits must NOT be doubled.
+    let evt2 = format!("evt_d4_checkout_{}", uuid::Uuid::new_v4().simple());
+    let payload2 = checkout_completed_payload(&evt2, org_id, "paid", &invoice_id);
+    let sig2 = stripe_sig(&payload2, secret);
+    let (status2, body2) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig2), &payload2).await;
+    assert_eq!(
+        status2,
+        StatusCode::OK,
+        "D4: checkout.session.completed must return 200 OK after invoice.paid: {body2}"
+    );
+
+    // Plan must STILL be 'pro' (upsert is idempotent).
+    let plan2: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan after checkout");
+    assert_eq!(
+        plan2.as_deref(),
+        Some("pro"),
+        "D4: plan must remain 'pro' after checkout.session.completed"
+    );
+
+    // Credits must NOT be doubled.
+    let monthly_qcr2: Option<i32> = sqlx::query_scalar(
         "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
     )
     .bind(org_id)
     .fetch_optional(&pool)
     .await
-    .expect("balance after checkout dedup");
+    .expect("credits after checkout");
     assert_eq!(
-        balance2,
-        Some(allowance_qcr),
-        "D4: checkout.session.completed must NOT double-grant credits when deduped by invoice_id"
+        monthly_qcr2.unwrap_or(0),
+        credits_after_invoice,
+        "D4: credits must NOT be doubled after checkout.session.completed"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D6 — invoice.paid with unknown price_id returns 5xx and grants zero credits
+// ---------------------------------------------------------------------------
+
+/// D6: `invoice.paid` with an unknown `price_id` (not in BillingConfig) must
+/// return 5xx so Stripe retries, must NOT commit `stripe_events`, and must
+/// grant ZERO credits.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d6_invoice_paid_unknown_price_id_returns_5xx_and_grants_zero(pool: sqlx::PgPool) {
+    let secret = "whsec_d6_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let invoice_id = format!("in_d6_{}", uuid::Uuid::new_v4().simple());
+    let event_id = format!("evt_d6_ukn_{}", uuid::Uuid::new_v4().simple());
+
+    // Build invoice.paid with a price_id that is NOT in BillingConfig.
+    let payload = invoice_paid_payload(
+        &event_id,
+        &invoice_id,
+        org_id,
+        "sub_d6_test",
+        "cus_d6_test",
+        "price_unknown_xyz",
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert!(
+        status.is_server_error(),
+        "D6: unknown price_id must return 5xx so Stripe retries, got {status}: {body}"
+    );
+
+    // stripe_events must NOT be committed (transaction rolled back on error).
+    let evt_count: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM stripe_events WHERE event_id = $1")
+            .bind(&event_id)
+            .fetch_one(&pool)
+            .await
+            .expect("stripe_events count");
+    assert_eq!(
+        evt_count, 0,
+        "D6: stripe_events must NOT be committed when unknown price_id causes 5xx"
+    );
+
+    // Zero monthly credits must be granted.
+    let monthly_qcr: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("credits after D6 failure");
+    assert_eq!(
+        monthly_qcr.unwrap_or(0),
+        0,
+        "D6: unknown price_id must grant 0 credits"
     );
 }
 

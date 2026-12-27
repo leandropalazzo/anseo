@@ -893,25 +893,6 @@ async fn handle_checkout_completed(
                 return Ok(());
             }
 
-            // N-05: Dedup by invoice_id so this event and invoice.paid are
-            // cross-event idempotent — whichever arrives first grants credits.
-            let dedup_key = session
-                .invoice_id
-                .as_deref()
-                .unwrap_or(&session.session_id)
-                .to_string();
-
-            let is_new = state
-                .storage
-                .billing()
-                .record_payment_dedup(tx, org_id, &dedup_key, "subscription")
-                .await
-                .map_err(|e| internal(e.to_string()))?;
-
-            if !is_new {
-                return Ok(());
-            }
-
             // D6: Derive plan from line_items price_id ONLY — no metadata fallback.
             let new_plan: Plan = {
                 let price_id_opt = session
@@ -964,6 +945,9 @@ async fn handle_checkout_completed(
 
             let allowance_qcr = plan_limits(new_plan).monthly_credits_qcr.unwrap_or(0) as i32;
 
+            // D4: Call upsert_subscription BEFORE the credit-grant dedup check.
+            // If invoice.paid arrived first and claimed the dedup key, this ensures
+            // the plan is still activated here (upsert is idempotent).
             state
                 .storage
                 .billing()
@@ -983,6 +967,33 @@ async fn handle_checkout_completed(
                 )
                 .await
                 .map_err(|e| internal(e.to_string()))?;
+
+            // N-05: Dedup by invoice_id so this event and invoice.paid are
+            // cross-event idempotent for the credit grant — whichever arrives
+            // first grants credits; the other sees is_new=false and skips.
+            let dedup_key = session
+                .invoice_id
+                .as_deref()
+                .unwrap_or(&session.session_id)
+                .to_string();
+
+            let is_new = state
+                .storage
+                .billing()
+                .record_payment_dedup(tx, org_id, &dedup_key, "subscription")
+                .await
+                .map_err(|e| internal(e.to_string()))?;
+
+            if !is_new {
+                // Plan already activated above; credits already granted by invoice.paid.
+                tracing::info!(
+                    event = "webhook.subscription_checkout_completed_deduped",
+                    org_id = %org_id,
+                    plan = %new_plan.as_str(),
+                    session_id = %session.session_id,
+                );
+                return Ok(());
+            }
 
             if !matches!(new_plan, Plan::Free | Plan::Enterprise) && allowance_qcr > 0 {
                 let new_reset_at = Utc::now() + chrono::Duration::days(30);
@@ -1025,7 +1036,7 @@ async fn handle_invoice_paid(
     org_id: Uuid,
     invoice: &anseo_billing::webhook_parser::InvoiceData,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    // D-10: Ignore non-subscription invoices.
+    // Ignore non-subscription invoices.
     if invoice.subscription_id.is_none() {
         return Ok(());
     }
@@ -1035,26 +1046,11 @@ async fn handle_invoice_paid(
         return Ok(());
     }
 
-    // D-22: Dedup by invoice_id to prevent double grants.
-    let is_new = state
-        .storage
-        .billing()
-        .record_payment_dedup(tx, org_id, &invoice.invoice_id, "subscription")
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-
-    if !is_new {
-        return Ok(());
-    }
-
-    state
-        .storage
-        .billing()
-        .expire_due_topups_in_tx(tx, org_id)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-
-    // D4: Resolve plan from invoice price_id, not org's stored plan.
+    // D4+D6: Resolve plan from invoice price_id BEFORE the dedup check so
+    // upsert_subscription can fire even when the credit-grant dedup key was
+    // already claimed by checkout.session.completed.
+    // D6: Return 5xx on unknown price_id or Stripe fetch failure — never fall
+    // back to Plan::Free.
     let plan_opt: Option<Plan> = invoice.price_id.as_deref().and_then(|pid| {
         state
             .billing_client
@@ -1063,22 +1059,36 @@ async fn handle_invoice_paid(
             .map(|(plan, _)| plan)
     });
 
-    // If price_id not in webhook, fetch from Stripe subscription.
     let plan = if let Some(p) = plan_opt {
         p
     } else if let (Some(ref billing_client), Some(ref sub_id)) =
         (&state.billing_client, &invoice.subscription_id)
     {
         match billing_client.retrieve_subscription_price_id(sub_id).await {
-            Ok(Some(pid)) => billing_client
-                .config()
-                .plan_for_price_id(&pid)
-                .map(|(p, _)| p)
-                .unwrap_or(Plan::Free),
-            Ok(None) | Err(_) => Plan::Free,
+            Ok(Some(pid)) => match billing_client.config().plan_for_price_id(&pid) {
+                Some((p, _)) => p,
+                None => {
+                    return Err(internal(format!(
+                    "unknown_price_id: cannot resolve plan from invoice subscription price {pid}"
+                )))
+                }
+            },
+            Ok(None) => {
+                return Err(internal(
+                    "unknown_price_id: invoice subscription has no price_id".to_string(),
+                ))
+            }
+            Err(e) => {
+                return Err(bad_gateway(format!(
+                    "stripe_fetch_failed: could not retrieve subscription from Stripe: {e}"
+                )))
+            }
         }
     } else {
-        Plan::Free
+        return Err(internal(
+            "unknown_price_id: no billing client or subscription_id to resolve invoice plan"
+                .to_string(),
+        ));
     };
 
     if matches!(plan, Plan::Free | Plan::Enterprise) {
@@ -1088,6 +1098,51 @@ async fn handle_invoice_paid(
 
     let allowance_qcr = plan_limits(plan).monthly_credits_qcr.unwrap_or(0) as i32;
     let plan_str = plan.as_str();
+
+    // D4: Call upsert_subscription BEFORE the credit-grant dedup check so the
+    // plan is activated regardless of whether checkout.session.completed wins
+    // the dedup race.  upsert_subscription is idempotent (ON CONFLICT DO UPDATE).
+    state
+        .storage
+        .billing()
+        .upsert_subscription(
+            tx,
+            org_id,
+            plan_str,
+            1,
+            invoice.customer_id.as_deref(),
+            invoice.subscription_id.as_deref(),
+            None, // current_period_end comes from subscription.updated
+            None, // trial_end
+            None, // event_created_at
+            false,
+            Some(allowance_qcr),
+            None, // billing_interval comes from subscription.updated
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+
+    // Credit-grant dedup: invoice_id is the shared key between invoice.paid and
+    // checkout.session.completed — whichever arrives first grants the credits.
+    let is_new = state
+        .storage
+        .billing()
+        .record_payment_dedup(tx, org_id, &invoice.invoice_id, "subscription")
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+
+    if !is_new {
+        // Plan already activated above; credits already granted by the other event.
+        restore_dunning(state, tx, org_id).await?;
+        return Ok(());
+    }
+
+    state
+        .storage
+        .billing()
+        .expire_due_topups_in_tx(tx, org_id)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
 
     let new_reset_at = Utc::now() + chrono::Duration::days(30);
     state
@@ -1495,6 +1550,28 @@ async fn handle_payment_intent_succeeded(
         ))
     })?;
 
+    // D3: Verify currency is USD.
+    if pi
+        .currency
+        .as_deref()
+        .map(|c| c.eq_ignore_ascii_case("usd"))
+        != Some(true)
+    {
+        return Err(internal(format!(
+            "payment_intent currency mismatch: expected usd, got {:?}",
+            pi.currency
+        )));
+    }
+
+    // D3: Verify amount_received matches the SKU price exactly.
+    let expected_cents = sku.price_cents() as i64;
+    if pi.amount_received != Some(expected_cents) {
+        return Err(internal(format!(
+            "payment_intent amount_received mismatch: expected {expected_cents}, got {:?}",
+            pi.amount_received
+        )));
+    }
+
     // Dedup by payment_intent_id.
     let is_new = state
         .storage
@@ -1556,6 +1633,16 @@ async fn handle_payment_intent_failed(
     );
 
     Ok(())
+}
+
+fn bad_gateway(msg: String) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::BAD_GATEWAY,
+        Json(serde_json::json!({
+            "error": "bad_gateway",
+            "message": msg,
+        })),
+    )
 }
 
 fn internal(msg: String) -> (StatusCode, Json<serde_json::Value>) {

@@ -3456,6 +3456,83 @@ async fn d11_resolve_org_by_stripe_customer_accessible_without_rls_context(pool:
 }
 
 // ---------------------------------------------------------------------------
+// D10 (c) — cancel_at_period_end=true but period still active still renews
+// ---------------------------------------------------------------------------
+
+/// D10 (c): When `cancel_at_period_end = true` but `current_period_end` is in
+/// the future (i.e., the period has NOT yet ended), `lazy_apply_monthly_renewal_in_tx`
+/// must still grant monthly credits to the customer.  Regression for the bug
+/// where the function returned `Ok(false)` unconditionally in this branch,
+/// skipping the annual renewal logic entirely.
+#[sqlx::test(migrations = "./migrations")]
+async fn d10_annual_cancel_at_period_end_still_renews_while_period_active(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+    let allowance_qcr: i32 = 800;
+
+    // Annual subscription with cancellation scheduled but period NOT yet over.
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, monthly_allowance_qcr, \
+          cancel_at_period_end, current_period_end, billing_interval, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_d10_cancel_sched', $2, true, \
+                 now() + INTERVAL '6 months', 'year', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_d10_cancel_sched', \
+             monthly_allowance_qcr = $2, cancel_at_period_end = true, \
+             current_period_end = now() + INTERVAL '6 months', \
+             billing_interval = 'year', synced_at = now()",
+    )
+    .bind(org_id)
+    .bind(allowance_qcr)
+    .execute(&pool)
+    .await
+    .expect("seed annual cancel-scheduled entitlements");
+
+    // Stale credit balance — renewal is due (last reset was 2 months ago).
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 0, 0, now() - INTERVAL '2 months', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 0, \
+             monthly_reset_at = now() - INTERVAL '2 months', \
+             updated_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed stale balance for cancel-scheduled org");
+
+    let mut tx = storage.begin_in_org(org_id).await.expect("begin_in_org");
+    let renewed = storage
+        .billing()
+        .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+        .await
+        .expect("D10(c): renewal must not error");
+    tx.commit().await.expect("commit");
+
+    assert!(
+        renewed,
+        "D10(c): annual subscription with cancel_at_period_end=true but active period \
+         must still grant monthly credits"
+    );
+
+    let balance: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance query");
+    assert_eq!(
+        balance,
+        Some(allowance_qcr),
+        "D10(c): monthly credits must be granted even when cancellation is scheduled"
+    );
+}
+
+// ---------------------------------------------------------------------------
 // D12 — verify_project_org fails closed
 // ---------------------------------------------------------------------------
 
