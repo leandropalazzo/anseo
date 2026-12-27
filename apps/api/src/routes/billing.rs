@@ -1195,24 +1195,46 @@ async fn handle_invoice_paid(
         return Ok(());
     }
 
-    // D10: Stale event guard — if the org already has a different active
-    // subscription, skip to prevent cross-subscription credit grants.
+    // D10: Stale event guard — if the org has a different active subscription (sub_id mismatch),
+    // or this invoice event predates the last subscription lifecycle event (e.g., post-deletion),
+    // skip to prevent cross-subscription credit grants or reactivation after cancellation.
     if let Some(ref incoming_sub_id) = invoice.subscription_id {
-        let stored: Option<Option<String>> = sqlx::query_scalar(
-            "SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1",
+        let guard_row = sqlx::query(
+            "SELECT stripe_subscription_id, stripe_subscription_last_event_at \
+             FROM org_entitlements WHERE org_id = $1",
         )
         .bind(org_id)
         .fetch_optional(&mut **tx)
         .await
         .map_err(|e| internal(e.to_string()))?;
-        if let Some(Some(ref stored_id)) = stored {
-            if stored_id != incoming_sub_id {
-                tracing::info!(
-                    event = "webhook.invoice_paid_sub_id_mismatch_skipped",
-                    org_id = %org_id,
-                    stripe_event_id = %event_id,
-                );
-                return Ok(());
+        if let Some(ref row) = guard_row {
+            use sqlx::Row;
+            let stored_sub_id: Option<String> = row.try_get(0).unwrap_or(None);
+            let last_event_at: Option<chrono::DateTime<Utc>> = row.try_get(1).unwrap_or(None);
+            // Sub-ID mismatch guard: skip events for a different subscription.
+            if let Some(ref stored) = stored_sub_id {
+                if stored.as_str() != incoming_sub_id.as_str() {
+                    tracing::info!(
+                        event = "webhook.invoice_paid_sub_id_mismatch_skipped",
+                        org_id = %org_id,
+                        stripe_event_id = %event_id,
+                    );
+                    return Ok(());
+                }
+            }
+            // Timestamp stale check: skip if this invoice event predates the last
+            // subscription lifecycle event (prevents reactivation after deletion).
+            if let Some(last_at) = last_event_at {
+                let ev_ts =
+                    chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
+                if ev_ts < last_at {
+                    tracing::info!(
+                        event = "webhook.invoice_paid_stale_skipped",
+                        org_id = %org_id,
+                        stripe_event_id = %event_id,
+                    );
+                    return Ok(());
+                }
             }
         }
     }
@@ -1285,7 +1307,9 @@ async fn handle_invoice_paid(
             1,
             invoice.customer_id.as_deref(),
             invoice.subscription_id.as_deref(),
-            None,           // current_period_end (from subscription.updated)
+            invoice
+                .period_end
+                .and_then(|ts| chrono::DateTime::from_timestamp(ts, 0)), // current_period_end
             None,           // trial_end
             Some(event_ts), // event_created_at
             None,           // cancel_at_period_end (preserve existing)
