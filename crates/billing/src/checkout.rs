@@ -115,8 +115,7 @@ pub struct BillingConfig {
     pub default_success_url: Option<String>,
     pub default_cancel_url: Option<String>,
     /// Return URL for Stripe Billing Portal sessions.  Loaded from
-    /// `BILLING_PORTAL_RETURN_URL`.  Optional: Stripe accepts sessions with no
-    /// return URL.
+    /// `BILLING_DEFAULT_CANCEL_URL` per the Story 60.2 spec.
     pub portal_return_url: Option<String>,
 
     /// When `false`, annual checkout sessions are rejected with
@@ -210,7 +209,7 @@ impl BillingConfig {
             redirect_allowed_origins,
             default_success_url: env_non_empty("BILLING_DEFAULT_SUCCESS_URL"),
             default_cancel_url: env_non_empty("BILLING_DEFAULT_CANCEL_URL"),
-            portal_return_url: env_non_empty("BILLING_PORTAL_RETURN_URL"),
+            portal_return_url: env_non_empty("BILLING_DEFAULT_CANCEL_URL"),
             annual_checkout_enabled,
             stripe_base_url,
         })
@@ -319,14 +318,26 @@ impl BillingClient {
         validate_redirect_url(success_url, &self.config.redirect_allowed_origins)?;
         validate_redirect_url(cancel_url, &self.config.redirect_allowed_origins)?;
 
-        // Resolve the Stripe price ID.
+        // Reject Free/Enterprise plans with 422 (PlanNotSupported).
+        if matches!(plan, Plan::Free | Plan::Enterprise) {
+            return Err(BillingError::PlanNotSupported(plan.as_str().to_string()));
+        }
+
+        // For purchasable plans (Starter/Pro/Agency), a missing price ID means 503.
         let price_id = self
             .config
             .price_id_for_plan(plan, interval)
-            .ok_or_else(|| BillingError::PlanNotSupported(plan.as_str().to_string()))?;
+            .ok_or_else(|| {
+                BillingError::NotConfigured(format!(
+                    "no price ID configured for plan {} {:?}",
+                    plan.as_str(),
+                    interval
+                ))
+            })?;
 
         // Verify the price is active, USD, recurring with the correct interval.
-        self.verify_subscription_price(price_id, interval).await?;
+        self.verify_subscription_price(price_id, plan, interval)
+            .await?;
 
         // Resolve or create the Stripe customer.
         let customer_id = match existing_customer_id {
@@ -544,6 +555,71 @@ impl BillingClient {
     }
 
     // -----------------------------------------------------------------------
+    // Auto-topup
+    // -----------------------------------------------------------------------
+
+    /// Initiate an off-session auto-topup charge for an org.
+    pub async fn initiate_auto_topup(
+        &self,
+        org_id: Uuid,
+        sku: CreditPackSku,
+        customer_id: &str,
+        trigger_key: &str,
+    ) -> Result<(), BillingError> {
+        let url = format!(
+            "{}/v1/payment_methods?customer={}&type=card&limit=1",
+            self.config.stripe_base_url, customer_id
+        );
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .send()
+            .await?;
+        let list = self
+            .handle_stripe_response::<PaymentMethodList>(response)
+            .await?;
+        let pm_id = list
+            .data
+            .into_iter()
+            .next()
+            .map(|pm| pm.id)
+            .ok_or_else(|| {
+                BillingError::NotConfigured("no saved payment method for customer".to_string())
+            })?;
+
+        let amount_cents = sku.price_cents() as i64;
+        let org_id_str = org_id.to_string();
+
+        let params: Vec<(&str, String)> = vec![
+            ("amount", amount_cents.to_string()),
+            ("currency", "usd".to_string()),
+            ("customer", customer_id.to_string()),
+            ("payment_method", pm_id),
+            ("off_session", "true".to_string()),
+            ("confirm", "true".to_string()),
+            ("metadata[org_id]", org_id_str),
+            ("metadata[purchase_type]", "credit_pack".to_string()),
+            ("metadata[pack_sku]", sku.as_str().to_string()),
+            ("metadata[auto_topup]", "true".to_string()),
+        ];
+
+        let url = format!("{}/v1/payment_intents", self.config.stripe_base_url);
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .header("Idempotency-Key", trigger_key)
+            .form(&params)
+            .send()
+            .await?;
+
+        self.handle_stripe_response::<PaymentIntentResult>(response)
+            .await?;
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
     // Internal helpers
     // -----------------------------------------------------------------------
 
@@ -575,6 +651,7 @@ impl BillingClient {
     async fn verify_subscription_price(
         &self,
         price_id: &str,
+        plan: Plan,
         expected_interval: CheckoutInterval,
     ) -> Result<(), BillingError> {
         let url = format!("{}/v1/prices/{}", self.config.stripe_base_url, price_id);
@@ -612,6 +689,33 @@ impl BillingClient {
                 expected: format!("interval={interval_str} for {price_id}"),
                 got: format!("interval={}", recurring.interval),
             });
+        }
+
+        // Verify unit_amount for monthly plans.
+        if expected_interval == CheckoutInterval::Month {
+            let expected_cents: Option<i64> = match plan {
+                Plan::Starter => Some(4900),
+                Plan::Pro => Some(14900),
+                Plan::Agency => Some(39900),
+                _ => None,
+            };
+            if let Some(expected) = expected_cents {
+                match price.unit_amount {
+                    Some(actual) if actual == expected => {}
+                    Some(actual) => {
+                        return Err(BillingError::PriceMismatch {
+                            expected: format!("unit_amount={expected} for {price_id}"),
+                            got: format!("unit_amount={actual}"),
+                        });
+                    }
+                    None => {
+                        return Err(BillingError::PriceMismatch {
+                            expected: format!("unit_amount={expected} for {price_id}"),
+                            got: "unit_amount=null".to_string(),
+                        });
+                    }
+                }
+            }
         }
 
         Ok(())
@@ -685,9 +789,10 @@ impl BillingClient {
 /// * If `allowed_origins` is empty the call always fails.
 pub fn validate_redirect_url(url: &str, allowed_origins: &[String]) -> Result<(), BillingError> {
     if allowed_origins.is_empty() {
-        return Err(BillingError::InvalidRedirectUrl(format!(
-            "no allowed origins configured; rejecting {url}"
-        )));
+        return Err(BillingError::NotConfigured(
+            "BILLING_REDIRECT_ALLOWED_ORIGINS is not configured; rejecting all redirects"
+                .to_string(),
+        ));
     }
 
     // Manual parsing to avoid adding a heavy URL-parsing dependency beyond
@@ -714,6 +819,9 @@ pub fn validate_redirect_url(url: &str, allowed_origins: &[String]) -> Result<()
 /// Returns an error string (not [`BillingError`]) so callers can compose the
 /// message freely.
 fn extract_https_origin(raw: &str) -> Result<String, &'static str> {
+    if raw.contains('\\') {
+        return Err("URL must not contain backslashes");
+    }
     // Require https scheme.
     let rest = raw
         .strip_prefix("https://")
@@ -784,6 +892,26 @@ struct StripeErrorEnvelope {
 #[derive(Debug, Deserialize)]
 struct StripeErrorBody {
     message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Private payment method / intent response shapes
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct PaymentMethodList {
+    data: Vec<PaymentMethod>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PaymentMethod {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PaymentIntentResult {
+    #[allow(dead_code)]
+    id: String,
 }
 
 // ---------------------------------------------------------------------------

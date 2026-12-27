@@ -40,6 +40,7 @@ pub struct EntitlementExtendedRow {
     pub dunning_state: String,
     pub grace_started_at: Option<DateTime<Utc>>,
     pub synced_at: DateTime<Utc>,
+    pub stripe_subscription_last_event_at: Option<DateTime<Utc>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -372,7 +373,8 @@ impl<'a> BillingRepo<'a> {
                  auto_topup_sku, \
                  dunning_state::text, \
                  grace_started_at, \
-                 synced_at \
+                 synced_at, \
+                 stripe_subscription_last_event_at \
              FROM org_entitlements \
              WHERE org_id = $1",
         )
@@ -396,6 +398,7 @@ impl<'a> BillingRepo<'a> {
                     dunning_state: r.try_get(8)?,
                     grace_started_at: r.try_get(9)?,
                     synced_at: r.try_get(10)?,
+                    stripe_subscription_last_event_at: r.try_get(11)?,
                 })
             })
             .transpose()?;
@@ -421,6 +424,7 @@ impl<'a> BillingRepo<'a> {
         stripe_subscription_id: Option<&str>,
         current_period_end: Option<DateTime<Utc>>,
         trial_end: Option<DateTime<Utc>>,
+        event_created_at: Option<DateTime<Utc>>,
     ) -> Result<(), sqlx::Error> {
         // Ensure the GUC is set within this transaction.
         sqlx::query("SELECT set_config('app.org', $1, true)")
@@ -431,8 +435,8 @@ impl<'a> BillingRepo<'a> {
         sqlx::query(
             "INSERT INTO org_entitlements \
              (org_id, plan, seat_count, stripe_customer_id, stripe_subscription_id, \
-              current_period_end, trial_end, synced_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) \
+              current_period_end, trial_end, stripe_subscription_last_event_at, synced_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now()) \
              ON CONFLICT (org_id) DO UPDATE \
              SET plan                   = EXCLUDED.plan, \
                  seat_count             = EXCLUDED.seat_count, \
@@ -442,6 +446,9 @@ impl<'a> BillingRepo<'a> {
                                                    org_entitlements.stripe_subscription_id), \
                  current_period_end     = EXCLUDED.current_period_end, \
                  trial_end              = EXCLUDED.trial_end, \
+                 stripe_subscription_last_event_at = GREATEST( \
+                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $9), \
+                     $9), \
                  synced_at              = now()",
         )
         .bind(org_id)
@@ -451,6 +458,8 @@ impl<'a> BillingRepo<'a> {
         .bind(stripe_subscription_id)
         .bind(current_period_end)
         .bind(trial_end)
+        .bind(event_created_at)
+        .bind(event_created_at)
         .execute(&mut **tx)
         .await?;
 
@@ -536,6 +545,159 @@ impl<'a> BillingRepo<'a> {
         .await?;
 
         Ok(())
+    }
+
+    /// Update stripe_customer_id within an already-open transaction.
+    pub async fn insert_customer_binding_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        customer_id: &str,
+        organization_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE org_entitlements \
+             SET stripe_customer_id = $1, synced_at = now() \
+             WHERE org_id = $2 AND stripe_customer_id IS NULL",
+        )
+        .bind(customer_id)
+        .bind(organization_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Set or clear auto_topup_sku within an already-open transaction.
+    pub async fn set_auto_topup_sku_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: Uuid,
+        auto_topup_sku: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            "UPDATE org_entitlements \
+             SET auto_topup_sku = $1, synced_at = now() \
+             WHERE org_id = $2",
+        )
+        .bind(auto_topup_sku)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Set plan to free and explicitly NULL stripe_subscription_id and auto_topup_sku.
+    pub async fn clear_subscription_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: Uuid,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query("SELECT set_config('app.org', $1, true)")
+            .bind(org_id.to_string())
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query(
+            "UPDATE org_entitlements \
+             SET plan = 'free', \
+                 seat_count = 0, \
+                 stripe_subscription_id = NULL, \
+                 auto_topup_sku = NULL, \
+                 current_period_end = NULL, \
+                 synced_at = now() \
+             WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+
+    /// Cap monthly_remaining_qcr at cap_qcr if it currently exceeds it.
+    pub async fn cap_monthly_credits_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: Uuid,
+        cap_qcr: i32,
+    ) -> Result<(), sqlx::Error> {
+        let row = sqlx::query(
+            "SELECT monthly_remaining_qcr FROM org_credit_balances \
+             WHERE org_id = $1 FOR UPDATE",
+        )
+        .bind(org_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+
+        let current = match row {
+            None => return Ok(()),
+            Some(r) => r.try_get::<i32, _>(0)?,
+        };
+
+        if current <= cap_qcr {
+            return Ok(());
+        }
+
+        let excess = current - cap_qcr;
+
+        sqlx::query(
+            "INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason) \
+             VALUES ($1, $2, 'monthly', 'plan_downgrade_cap')",
+        )
+        .bind(org_id)
+        .bind(-excess)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE org_credit_balances \
+             SET monthly_remaining_qcr = $1, updated_at = now() \
+             WHERE org_id = $2",
+        )
+        .bind(cap_qcr)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await?;
+
+        Ok(())
+    }
+
+    /// Record an auto-topup trigger key for idempotency.
+    pub async fn record_auto_topup_trigger_in_tx(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org_id: Uuid,
+        trigger_key: &str,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            "INSERT INTO stripe_payment_dedup (org_id, payment_key, purchase_type, processed_at) \
+             VALUES ($1, $2, 'auto_topup_trigger', now()) \
+             ON CONFLICT (payment_key) DO NOTHING",
+        )
+        .bind(org_id)
+        .bind(trigger_key)
+        .execute(&mut **tx)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Check whether a project belongs to the given org.
+    pub async fn verify_project_org(
+        &self,
+        project_id: uuid::Uuid,
+        expected_org_id: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        let mut tx = begin_in_org(self.pool, expected_org_id).await?;
+        let row = sqlx::query("SELECT organization_id FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+        tx.rollback().await.ok();
+        // Allow legacy projects (organization_id IS NULL) — they predate org scoping.
+        // Only 403 when organization_id IS NOT NULL and doesn't match.
+        Ok(
+            row.is_none_or(|r| match r.try_get::<Option<Uuid>, _>(0).ok().flatten() {
+                None => true,
+                Some(org) => org == expected_org_id,
+            }),
+        )
     }
 }
 

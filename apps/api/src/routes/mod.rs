@@ -5,7 +5,6 @@ pub mod anomalies;
 pub mod audit;
 pub mod badge;
 pub mod billing;
-pub mod billing_self_serve;
 pub mod brand;
 pub mod brands;
 pub mod bundle_import;

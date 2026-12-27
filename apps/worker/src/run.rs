@@ -12,6 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anseo_billing::plan_limits;
 use anseo_scheduler::events::{LifecycleEvent, SchedulePayload};
 use anseo_scheduler::transport::publish;
 use anseo_scheduler::webhooks::fanout::enqueue_lifecycle_event;
@@ -457,21 +458,14 @@ async fn maybe_run_topup_expiry(storage: &Storage, last_run: &mut Option<Instant
 
 /// Story 60.2 — Hourly monthly-credit renewal sweep.
 ///
-/// Finds orgs whose `monthly_reset_at` has passed (i.e., the monthly credit
-/// period has rolled over) and grants the monthly credit allocation according
-/// to their plan. This is a placeholder stub: the full renewal logic requires
-/// reading the plan from `org_entitlements` and writing the new balance, which
-/// will be completed when the monthly-renewal handler is wired into the billing
-/// crate. For now it logs the orgs that are due and returns without writing.
+/// Finds orgs whose `monthly_reset_at` has passed and whose subscription is
+/// still active, then grants the monthly credit allocation according to their
+/// plan. Idempotent via `stripe_payment_dedup`.
 ///
 /// Errors are logged and do not wedge the loop.
 /// Shares the `last_run` instant with [`maybe_run_topup_expiry`] — both jobs
 /// run on the same hourly cadence.
 async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Instant>) {
-    // The timer is already set by `maybe_run_topup_expiry` when both run in the
-    // same tick.  Check without updating — if topup_expiry already ran this
-    // tick, `last_run` is `Some(now)` and `elapsed()` will be ~0, so `due`
-    // is false and this sweep is correctly skipped.
     let due = match last_run {
         Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
         None => true,
@@ -482,19 +476,23 @@ async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Inst
 
     let pool = storage.pool();
 
-    // Find orgs whose monthly reset is overdue.
-    let overdue: Vec<uuid::Uuid> = match sqlx::query_scalar(
-        "SELECT org_id FROM org_credit_balances WHERE monthly_reset_at <= now()",
+    let overdue: Vec<(uuid::Uuid, String, chrono::DateTime<chrono::Utc>)> = match sqlx::query_as(
+        "SELECT ocb.org_id, oe.plan, ocb.monthly_reset_at \
+         FROM org_credit_balances ocb \
+         JOIN org_entitlements oe ON oe.org_id = ocb.org_id \
+         WHERE ocb.monthly_reset_at <= now() \
+           AND oe.current_period_end > now() \
+           AND oe.stripe_subscription_id IS NOT NULL",
     )
     .fetch_all(pool)
     .await
     {
-        Ok(ids) => ids,
+        Ok(rows) => rows,
         Err(err) => {
             tracing::warn!(
                 event = "billing.monthly_renewal_failed",
                 error = %err,
-                "monthly renewal sweep: failed to query org_credit_balances; will retry"
+                "monthly renewal sweep: failed to query"
             );
             return;
         }
@@ -504,15 +502,60 @@ async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Inst
         return;
     }
 
-    // Stub: log the orgs due for renewal. Full renewal logic (plan lookup +
-    // balance reset + ledger write) will be added in a follow-up story once
-    // the monthly-grant API is stabilised.
-    tracing::info!(
-        event = "billing.monthly_renewal_due",
-        orgs_due = overdue.len(),
-        "monthly credit renewal: {} orgs are due for renewal (stub — no-op until implemented)",
-        overdue.len()
-    );
+    let mut renewed = 0usize;
+    for (org_id, plan_str, current_reset) in &overdue {
+        let plan: anseo_billing::Plan = match plan_str.parse() {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        let allowance_qcr = plan_limits(plan).monthly_credits_qcr.unwrap_or(0) as i32;
+        if allowance_qcr == 0 {
+            continue;
+        }
+
+        let new_reset = *current_reset + chrono::Duration::days(30);
+        let dedup_key = format!("monthly_renewal_{}_{}", org_id, current_reset.timestamp());
+
+        let result: Result<bool, Box<dyn std::error::Error + Send + Sync>> = async {
+            let mut tx = storage.begin_in_org(*org_id).await?;
+            let is_new = storage
+                .billing()
+                .record_payment_dedup(&mut tx, *org_id, &dedup_key, "subscription")
+                .await?;
+            if !is_new {
+                tx.rollback().await.ok();
+                return Ok(false);
+            }
+            storage
+                .credits()
+                .grant_monthly_credits_in_tx(&mut tx, *org_id, allowance_qcr, new_reset, None)
+                .await?;
+            tx.commit().await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(true)
+        }
+        .await;
+
+        match result {
+            Ok(true) => renewed += 1,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    event = "billing.monthly_renewal_error",
+                    org_id = %org_id,
+                    error = %err,
+                );
+            }
+        }
+    }
+
+    if renewed > 0 {
+        tracing::info!(
+            event = "billing.monthly_renewal_complete",
+            orgs_renewed = renewed,
+            "monthly credit renewal: {} orgs renewed",
+            renewed
+        );
+    }
 }
 
 /// Build the [`DispatchContext`] from the deployment's `anseo.yaml`, the live
