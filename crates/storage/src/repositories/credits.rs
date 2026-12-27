@@ -352,7 +352,6 @@ impl<'a> CreditsRepo<'a> {
             return Err(CreditError::EmptyRefId);
         }
 
-        // Generate a ref_id if the caller did not supply one.
         let effective_ref = ref_id
             .map(|s| s.to_string())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -360,8 +359,7 @@ impl<'a> CreditsRepo<'a> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
 
         // Lock the balance row FIRST to establish a consistent lock order before
-        // any duplicate-ref check; otherwise two concurrent debits with the same
-        // ref_id can both pass the duplicate check before either acquires the lock.
+        // any allocation locks (expiry + debit both touch allocations after this).
         let row = sqlx::query(
             "SELECT monthly_remaining_qcr, topup_remaining_qcr \
              FROM org_credit_balances WHERE org_id = $1 FOR UPDATE",
@@ -370,7 +368,10 @@ impl<'a> CreditsRepo<'a> {
         .fetch_optional(&mut *tx)
         .await?;
 
-        // If a ref_id was supplied by the caller, reject duplicates (after lock).
+        // Lazy expiry: run AFTER acquiring balance lock.
+        expire_due_topups_locked(org_id, &mut tx).await?;
+
+        // If a ref_id was supplied, reject duplicates (after lock).
         if ref_id.is_some() {
             let count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM credit_ledger \
@@ -381,22 +382,35 @@ impl<'a> CreditsRepo<'a> {
             .fetch_one(&mut *tx)
             .await?;
             if count > 0 {
-                tx.rollback().await?;
+                // Commit expiry changes even though the debit is a duplicate.
+                tx.commit().await?;
                 return Err(CreditError::DuplicateDebitRefId(effective_ref));
             }
         }
 
-        let (monthly_rem, topup_rem) = match &row {
-            Some(r) => (r.try_get::<i32, _>(0)?, r.try_get::<i32, _>(1)?),
-            None => (0_i32, 0_i32),
+        // Re-read balance after expiry (the FOR UPDATE is still held on the row).
+        let (monthly_rem, topup_rem) = {
+            let reread = sqlx::query(
+                "SELECT monthly_remaining_qcr, topup_remaining_qcr \
+                 FROM org_credit_balances WHERE org_id = $1",
+            )
+            .bind(org_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            match reread {
+                Some(r) => (r.try_get::<i32, _>(0)?, r.try_get::<i32, _>(1)?),
+                None => match &row {
+                    Some(r) => (r.try_get::<i32, _>(0)?, r.try_get::<i32, _>(1)?),
+                    None => (0_i32, 0_i32),
+                },
+            }
         };
 
-        // Use i64 for the intermediate sum so that two individually-valid i32
-        // buckets cannot trigger a spurious overflow error.
         let available: i64 = i64::from(monthly_rem) + i64::from(topup_rem);
-
         if available < i64::from(cost_qcr) {
-            tx.rollback().await?;
+            // Commit expiry changes even though the debit fails: expired credits are
+            // gone regardless, and we must not roll them back.
+            tx.commit().await?;
             return Err(CreditError::InsufficientCredits {
                 required_qcr: cost_qcr,
                 available_qcr: i32::try_from(available).unwrap_or(i32::MAX),
@@ -408,7 +422,7 @@ impl<'a> CreditsRepo<'a> {
             .checked_sub(monthly_used)
             .ok_or(CreditError::Overflow)?;
 
-        // Update balance (row must exist since available >= cost_qcr > 0).
+        // Update balance.
         sqlx::query(
             "UPDATE org_credit_balances \
              SET monthly_remaining_qcr = monthly_remaining_qcr - $1, \
@@ -440,18 +454,67 @@ impl<'a> CreditsRepo<'a> {
         }
 
         if topup_used > 0 {
-            let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO credit_ledger \
-                 (org_id, delta_qcr, bucket, reason, ref_id, engine_tier) \
-                 VALUES ($1, $2, 'topup', 'debit', $3, $4) RETURNING id",
+            // Consume from FIFO allocations (expires_at ASC, created_at ASC, id ASC).
+            let alloc_rows = sqlx::query(
+                "SELECT id, remaining_qcr FROM topup_allocations \
+                 WHERE org_id = $1 AND expires_at > now() AND remaining_qcr > 0 \
+                 ORDER BY expires_at ASC, created_at ASC, id ASC \
+                 FOR UPDATE",
             )
             .bind(org_id)
-            .bind(-topup_used)
-            .bind(&effective_ref)
-            .bind(engine_tier)
-            .fetch_one(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
-            ledger_ids.push(id);
+
+            let mut topup_remaining = topup_used;
+
+            for alloc_row in &alloc_rows {
+                if topup_remaining == 0 {
+                    break;
+                }
+                let alloc_id: Uuid = alloc_row.try_get(0)?;
+                let alloc_remaining: i32 = alloc_row.try_get(1)?;
+                let take = alloc_remaining.min(topup_remaining);
+
+                sqlx::query(
+                    "UPDATE topup_allocations \
+                     SET remaining_qcr = remaining_qcr - $1 WHERE id = $2",
+                )
+                .bind(take)
+                .bind(alloc_id)
+                .execute(&mut *tx)
+                .await?;
+
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO credit_ledger \
+                     (org_id, delta_qcr, bucket, reason, ref_id, engine_tier, topup_allocation_id) \
+                     VALUES ($1, $2, 'topup', 'debit', $3, $4, $5) RETURNING id",
+                )
+                .bind(org_id)
+                .bind(-take)
+                .bind(&effective_ref)
+                .bind(engine_tier)
+                .bind(alloc_id)
+                .fetch_one(&mut *tx)
+                .await?;
+                ledger_ids.push(id);
+                topup_remaining -= take;
+            }
+
+            // Fallback for any remaining not covered by allocations (legacy/seeded data).
+            if topup_remaining > 0 {
+                let id: Uuid = sqlx::query_scalar(
+                    "INSERT INTO credit_ledger \
+                     (org_id, delta_qcr, bucket, reason, ref_id, engine_tier) \
+                     VALUES ($1, $2, 'topup', 'debit', $3, $4) RETURNING id",
+                )
+                .bind(org_id)
+                .bind(-topup_remaining)
+                .bind(&effective_ref)
+                .bind(engine_tier)
+                .fetch_one(&mut *tx)
+                .await?;
+                ledger_ids.push(id);
+            }
         }
 
         tx.commit().await?;
@@ -574,8 +637,22 @@ impl<'a> CreditsRepo<'a> {
             return Err(CreditError::UnknownDebit(ref_id));
         }
 
-        let curr_monthly: i32 = bal_row.as_ref().unwrap().try_get(0)?;
-        let curr_topup: i32 = bal_row.as_ref().unwrap().try_get(1)?;
+        // Lazy expiry: zero out any expired allocations (and reduce balance) before
+        // computing the refund. This ensures the balance reflects reality for the
+        // new_topup computation below.
+        expire_due_topups_locked(org_id, &mut tx).await?;
+
+        // Re-read balance after expiry.
+        let bal_row_after = sqlx::query(
+            "SELECT monthly_remaining_qcr, topup_remaining_qcr \
+             FROM org_credit_balances WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        let curr_monthly: i32 = bal_row_after.try_get(0)?;
+        let curr_topup: i32 = bal_row_after.try_get(1)?;
 
         // Guard against double-refund (FOR UPDATE above serializes concurrent attempts).
         let refund_count: i64 = sqlx::query_scalar(
@@ -592,9 +669,9 @@ impl<'a> CreditsRepo<'a> {
             return Err(CreditError::RefundConflict(ref_id));
         }
 
-        // Fetch original debit rows (id + bucket + delta + engine_tier for verification).
+        // Fetch original debit rows (id + bucket + delta + engine_tier + topup_allocation_id).
         let debit_rows = sqlx::query(
-            "SELECT id, bucket, delta_qcr, engine_tier FROM credit_ledger \
+            "SELECT id, bucket, delta_qcr, engine_tier, topup_allocation_id FROM credit_ledger \
              WHERE org_id = $1 AND ref_id = $2 AND reason = 'debit' \
              ORDER BY bucket",
         )
@@ -662,12 +739,120 @@ impl<'a> CreditsRepo<'a> {
             return Err(CreditError::MismatchedSplit);
         }
 
+        // For topup debit rows: handle allocation-aware refunds.
+        // `spendable_topup` accumulates only credits that can be restored to the balance
+        // (i.e., the allocation is not expired).
+        let mut spendable_topup: i32 = 0;
+
+        for row in &debit_rows {
+            let bucket: String = row.try_get(1)?;
+            if bucket != "topup" {
+                continue;
+            }
+            let delta: i32 = row.try_get(2)?;
+            let tier: Option<String> = row.try_get(3)?;
+            let alloc_id_opt: Option<Uuid> = row.try_get(4)?;
+            let amount = delta.checked_neg().ok_or(CreditError::Overflow)?; // positive amount
+
+            match alloc_id_opt {
+                Some(alloc_id) => {
+                    // Fetch the allocation and lock it.
+                    let alloc_row = sqlx::query(
+                        "SELECT id, remaining_qcr, expires_at FROM topup_allocations \
+                         WHERE id = $1 FOR UPDATE",
+                    )
+                    .bind(alloc_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+
+                    if let Some(alloc) = alloc_row {
+                        let expires_at: DateTime<Utc> = alloc.try_get(2)?;
+                        if expires_at > Utc::now() {
+                            // Allocation still live: restore remaining_qcr.
+                            sqlx::query(
+                                "UPDATE topup_allocations \
+                                 SET remaining_qcr = remaining_qcr + $1 WHERE id = $2",
+                            )
+                            .bind(amount)
+                            .bind(alloc_id)
+                            .execute(&mut *tx)
+                            .await?;
+
+                            spendable_topup = spendable_topup
+                                .checked_add(amount)
+                                .ok_or(CreditError::Overflow)?;
+
+                            // Emit refund ledger row.
+                            sqlx::query(
+                                "INSERT INTO credit_ledger \
+                                 (org_id, delta_qcr, bucket, reason, ref_id, engine_tier, topup_allocation_id) \
+                                 VALUES ($1, $2, 'topup', 'provider_error_refund', $3, $4, $5)",
+                            )
+                            .bind(org_id)
+                            .bind(amount)
+                            .bind(&ref_id)
+                            .bind(tier.as_deref())
+                            .bind(alloc_id)
+                            .execute(&mut *tx)
+                            .await?;
+                        } else {
+                            // Allocation expired: emit topup_expiry compensating entry.
+                            sqlx::query(
+                                "INSERT INTO credit_ledger \
+                                 (org_id, delta_qcr, bucket, reason, topup_allocation_id) \
+                                 VALUES ($1, $2, 'topup', 'topup_expiry', $3)",
+                            )
+                            .bind(org_id)
+                            .bind(-amount)
+                            .bind(alloc_id)
+                            .execute(&mut *tx)
+                            .await?;
+                            // spendable_topup NOT incremented — expired credits are lost.
+                        }
+                    } else {
+                        // Allocation row not found (unexpected): treat as legacy.
+                        spendable_topup = spendable_topup
+                            .checked_add(amount)
+                            .ok_or(CreditError::Overflow)?;
+                        sqlx::query(
+                            "INSERT INTO credit_ledger \
+                             (org_id, delta_qcr, bucket, reason, ref_id, engine_tier) \
+                             VALUES ($1, $2, 'topup', 'provider_error_refund', $3, $4)",
+                        )
+                        .bind(org_id)
+                        .bind(amount)
+                        .bind(&ref_id)
+                        .bind(tier.as_deref())
+                        .execute(&mut *tx)
+                        .await?;
+                    }
+                }
+                None => {
+                    // Legacy topup debit (no allocation tracking): always spendable.
+                    spendable_topup = spendable_topup
+                        .checked_add(amount)
+                        .ok_or(CreditError::Overflow)?;
+                    sqlx::query(
+                        "INSERT INTO credit_ledger \
+                         (org_id, delta_qcr, bucket, reason, ref_id, engine_tier) \
+                         VALUES ($1, $2, 'topup', 'provider_error_refund', $3, $4)",
+                    )
+                    .bind(org_id)
+                    .bind(amount)
+                    .bind(&ref_id)
+                    .bind(tier.as_deref())
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+        }
+
         // Checked add: a refund that would overflow returns Overflow.
         let new_monthly = curr_monthly
             .checked_add(monthly_qcr)
             .ok_or(CreditError::Overflow)?;
         let new_topup = curr_topup
-            .checked_add(topup_qcr)
+            .checked_add(spendable_topup)
             .ok_or(CreditError::Overflow)?;
 
         sqlx::query(
@@ -683,7 +868,7 @@ impl<'a> CreditsRepo<'a> {
         .execute(&mut *tx)
         .await?;
 
-        // Append compensating ledger rows with engine_tier copied from original debit rows.
+        // Append monthly refund ledger row.
         if monthly_qcr > 0 {
             sqlx::query(
                 "INSERT INTO credit_ledger \
@@ -692,20 +877,6 @@ impl<'a> CreditsRepo<'a> {
             )
             .bind(org_id)
             .bind(monthly_qcr)
-            .bind(&ref_id)
-            .bind(db_engine_tier.as_deref())
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        if topup_qcr > 0 {
-            sqlx::query(
-                "INSERT INTO credit_ledger \
-                 (org_id, delta_qcr, bucket, reason, ref_id, engine_tier) \
-                 VALUES ($1, $2, 'topup', 'provider_error_refund', $3, $4)",
-            )
-            .bind(org_id)
-            .bind(topup_qcr)
             .bind(&ref_id)
             .bind(db_engine_tier.as_deref())
             .execute(&mut *tx)
@@ -723,6 +894,20 @@ impl<'a> CreditsRepo<'a> {
     /// Return the current balance, or `None` if no balance row exists.
     pub async fn get_balance(&self, org_id: Uuid) -> Result<Option<CreditBalance>, CreditError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
+
+        // Lock the balance row first (consistent lock order: balance before allocations).
+        let balance_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM org_credit_balances WHERE org_id = $1 FOR UPDATE)",
+        )
+        .bind(org_id)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        if balance_exists {
+            // Lazy expiry: zero out expired allocations and reduce balance.
+            expire_due_topups_locked(org_id, &mut tx).await?;
+        }
+
         let row = sqlx::query(
             "SELECT monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at \
              FROM org_credit_balances WHERE org_id = $1",
@@ -858,6 +1043,24 @@ async fn grant_topup_credits_core(
     ref_id: Option<&str>,
 ) -> Result<(), CreditError> {
     let credits = pack.credits_qcr();
+    let sku = pack.as_str();
+
+    // Insert allocation row; get id + expires_at.
+    let alloc_row = sqlx::query(
+        "INSERT INTO topup_allocations \
+         (org_id, sku, credits_qcr, remaining_qcr, expires_at, stripe_session_id) \
+         VALUES ($1, $2, $3, $3, now() + INTERVAL '90 days', $4) \
+         RETURNING id, expires_at",
+    )
+    .bind(org_id)
+    .bind(sku)
+    .bind(credits)
+    .bind(ref_id)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let allocation_id: Uuid = alloc_row.try_get(0)?;
+    let expires_at: DateTime<Utc> = alloc_row.try_get(1)?;
 
     // Ensure a balance row exists (preserving any existing monthly balance).
     sqlx::query(
@@ -894,17 +1097,70 @@ async fn grant_topup_credits_core(
     .execute(&mut **tx)
     .await?;
 
-    // Append ledger row with database-computed expiry.
+    // Append ledger row with topup_allocation_id.
     sqlx::query(
         "INSERT INTO credit_ledger \
-         (org_id, delta_qcr, bucket, reason, ref_id, expires_at) \
-         VALUES ($1, $2, 'topup', 'topup_purchase', $3, now() + INTERVAL '90 days')",
+         (org_id, delta_qcr, bucket, reason, ref_id, expires_at, topup_allocation_id) \
+         VALUES ($1, $2, 'topup', 'topup_purchase', $3, $4, $5)",
     )
     .bind(org_id)
     .bind(credits)
     .bind(ref_id)
+    .bind(expires_at)
+    .bind(allocation_id)
     .execute(&mut **tx)
     .await?;
+
+    Ok(())
+}
+
+/// Expire due top-up allocations. The caller MUST have already locked the
+/// `org_credit_balances` row (FOR UPDATE) to enforce the consistent lock order:
+///   balance row → allocation rows.
+async fn expire_due_topups_locked(
+    org_id: Uuid,
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    let expired_rows = sqlx::query(
+        "SELECT id, remaining_qcr FROM topup_allocations \
+         WHERE org_id = $1 AND expires_at <= now() AND remaining_qcr > 0 \
+         FOR UPDATE",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for row in &expired_rows {
+        let alloc_id: Uuid = row.try_get(0)?;
+        let remaining: i32 = row.try_get(1)?;
+
+        sqlx::query("UPDATE topup_allocations SET remaining_qcr = 0 WHERE id = $1")
+            .bind(alloc_id)
+            .execute(&mut **tx)
+            .await?;
+
+        sqlx::query(
+            "INSERT INTO credit_ledger \
+             (org_id, delta_qcr, bucket, reason, topup_allocation_id) \
+             VALUES ($1, $2, 'topup', 'topup_expiry', $3)",
+        )
+        .bind(org_id)
+        .bind(-remaining)
+        .bind(alloc_id)
+        .execute(&mut **tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE org_credit_balances \
+             SET topup_remaining_qcr = GREATEST(0, topup_remaining_qcr - $1), \
+                 updated_at = now() \
+             WHERE org_id = $2",
+        )
+        .bind(remaining)
+        .bind(org_id)
+        .execute(&mut **tx)
+        .await?;
+    }
 
     Ok(())
 }

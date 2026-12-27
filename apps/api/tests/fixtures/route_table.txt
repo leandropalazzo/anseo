@@ -47,6 +47,7 @@ GET /v1/benchmark/brands/leaderboard
 GET /v1/benchmark/density-check
 GET /v1/benchmark/leaderboard
 GET /v1/benchmark/profile/:domain
+GET /v1/billing/credits
 GET /v1/brands
 GET /v1/brands/:brand_id/accuracy
 GET /v1/citations/summary
@@ -135,6 +136,9 @@ POST /v1/audit
 POST /v1/auth/signup
 POST /v1/auth/verify-email
 POST /v1/benchmark/contributions
+POST /v1/billing/checkout
+POST /v1/billing/credit-packs/checkout
+POST /v1/billing/portal
 POST /v1/brands/:brand_id/accuracy/evaluate
 POST /v1/crawlers/ingest
 POST /v1/disputes
@@ -176,6 +180,7 @@ POST /v1/setup/webhook/test
 POST /v1/site-events
 POST /v1/verification/check
 POST /v1/verification/start
+POST /v1/webhooks/stripe
 POST /v1/verify/:token
 PUT /v1/operator/config/benchmark-gate
 PUT /v1/orgs/:org_id/branding

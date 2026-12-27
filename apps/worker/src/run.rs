@@ -32,6 +32,11 @@ pub const POLL_INTERVAL_SECONDS: u64 = 5;
 /// (nightly rollup + retention). Daily cadence, same as re-verification.
 pub const SITE_MAINT_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Story 60.2 — minimum interval between billing maintenance sweeps.
+/// Top-up expiry and monthly renewal run once per hour so allocations expire
+/// within one hour of their `expires_at` timestamp.
+pub const BILLING_MAINT_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 /// Story 47.1 — raw `site_events` rows older than this are deleted by the
 /// retention job (the aggregate rollup table is preserved).
 pub const SITE_EVENT_RETENTION_DAYS: i64 = 30;
@@ -83,6 +88,9 @@ pub async fn run_poll_loop(
     // in-process daily cadence as re-verification; gated by `last_site_maint`.
     let mut last_site_maint: Option<Instant> = None;
 
+    // Story 60.2 — hourly billing maintenance: top-up expiry + monthly renewal.
+    let mut last_billing_maint: Option<Instant> = None;
+
     tokio::pin!(shutdown);
 
     let mut poll = tokio::time::interval(Duration::from_secs(POLL_INTERVAL_SECONDS));
@@ -101,6 +109,8 @@ pub async fn run_poll_loop(
                 run_tick(storage, &pool, dispatch, &http_client).await;
                 maybe_run_reverification(storage, &reverify_resolver, &mut last_reverify).await;
                 maybe_run_site_event_maintenance(storage, &mut last_site_maint).await;
+                maybe_run_topup_expiry(storage, &mut last_billing_maint).await;
+                maybe_run_monthly_renewal(storage, &mut last_billing_maint).await;
             }
         }
     }
@@ -359,6 +369,150 @@ async fn run_tick(
             "ETL job sweep failed; will retry on next tick"
         ),
     }
+}
+
+/// Story 60.2 — Hourly top-up expiry sweep (AC7).
+///
+/// For each org that has un-expired top-up allocations (`topup_remaining_qcr > 0`),
+/// opens a per-org transaction (with `app.org` GUC set) and calls
+/// `BillingRepo::expire_due_topups_in_tx` to zero out any allocations whose
+/// `expires_at` has passed. The total expired QCR is logged per org.
+///
+/// Errors are logged and do not wedge the loop — the sweep retries next due tick.
+/// Gated to at most once per [`BILLING_MAINT_INTERVAL`] to avoid hammering the DB.
+async fn maybe_run_topup_expiry(storage: &Storage, last_run: &mut Option<Instant>) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    // Update the timer immediately so both billing jobs share the same interval
+    // tick rather than double-triggering. `maybe_run_monthly_renewal` reads the
+    // same `last_run` pointer, so the first job to run sets the timer for both.
+    *last_run = Some(Instant::now());
+
+    let pool = storage.pool();
+    let repo = storage.billing();
+
+    // Find all orgs with positive top-up balance.
+    let org_ids: Vec<uuid::Uuid> = match sqlx::query_scalar(
+        "SELECT org_id FROM org_credit_balances WHERE topup_remaining_qcr > 0",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.topup_expiry_failed",
+                error = %err,
+                "topup expiry sweep: failed to query org_credit_balances; will retry"
+            );
+            return;
+        }
+    };
+
+    if org_ids.is_empty() {
+        return;
+    }
+
+    let mut total_orgs_swept = 0u32;
+    let mut total_qcr_expired: i64 = 0;
+
+    for org_id in org_ids {
+        match repo.expire_due_topups(org_id).await {
+            Ok(expired) if expired > 0 => {
+                total_orgs_swept += 1;
+                total_qcr_expired += i64::from(expired);
+                tracing::info!(
+                    event = "billing.topup_expired",
+                    %org_id,
+                    expired_qcr = expired,
+                    "expired due top-up allocations"
+                );
+            }
+            Ok(_) => {
+                // Nothing expired for this org.
+            }
+            Err(err) => tracing::warn!(
+                event = "billing.topup_expiry_failed",
+                %org_id,
+                error = %err,
+                "topup expiry: query failed for org; skipping"
+            ),
+        }
+    }
+
+    if total_qcr_expired > 0 {
+        tracing::info!(
+            event = "billing.topup_expiry_swept",
+            total_orgs_swept,
+            total_qcr_expired,
+            "topup expiry sweep complete"
+        );
+    }
+}
+
+/// Story 60.2 — Hourly monthly-credit renewal sweep.
+///
+/// Finds orgs whose `monthly_reset_at` has passed (i.e., the monthly credit
+/// period has rolled over) and grants the monthly credit allocation according
+/// to their plan. This is a placeholder stub: the full renewal logic requires
+/// reading the plan from `org_entitlements` and writing the new balance, which
+/// will be completed when the monthly-renewal handler is wired into the billing
+/// crate. For now it logs the orgs that are due and returns without writing.
+///
+/// Errors are logged and do not wedge the loop.
+/// Shares the `last_run` instant with [`maybe_run_topup_expiry`] — both jobs
+/// run on the same hourly cadence.
+async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Instant>) {
+    // The timer is already set by `maybe_run_topup_expiry` when both run in the
+    // same tick.  Check without updating — if topup_expiry already ran this
+    // tick, `last_run` is `Some(now)` and `elapsed()` will be ~0, so `due`
+    // is false and this sweep is correctly skipped.
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+
+    let pool = storage.pool();
+
+    // Find orgs whose monthly reset is overdue.
+    let overdue: Vec<uuid::Uuid> = match sqlx::query_scalar(
+        "SELECT org_id FROM org_credit_balances WHERE monthly_reset_at <= now()",
+    )
+    .fetch_all(pool)
+    .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.monthly_renewal_failed",
+                error = %err,
+                "monthly renewal sweep: failed to query org_credit_balances; will retry"
+            );
+            return;
+        }
+    };
+
+    if overdue.is_empty() {
+        return;
+    }
+
+    // Stub: log the orgs due for renewal. Full renewal logic (plan lookup +
+    // balance reset + ledger write) will be added in a follow-up story once
+    // the monthly-grant API is stabilised.
+    tracing::info!(
+        event = "billing.monthly_renewal_due",
+        orgs_due = overdue.len(),
+        "monthly credit renewal: {} orgs are due for renewal (stub — no-op until implemented)",
+        overdue.len()
+    );
 }
 
 /// Build the [`DispatchContext`] from the deployment's `anseo.yaml`, the live

@@ -19,11 +19,18 @@ pub const PROJECT_BRAND: &str = "org-admin-surface-brand";
 
 /// Routes under the org-administration prefixes that are deliberately NOT
 /// behind the operator credential, with the reason.
-pub const PUBLIC_EXCEPTIONS: &[(&str, &str, &str)] = &[(
-    "POST",
-    "/v1/orgs/:org_id/billing/stripe-webhook",
-    "called by the payment provider; authenticated by its signature header",
-)];
+pub const PUBLIC_EXCEPTIONS: &[(&str, &str, &str)] = &[
+    (
+        "POST",
+        "/v1/orgs/:org_id/billing/stripe-webhook",
+        "called by the payment provider; authenticated by its signature header",
+    ),
+    (
+        "POST",
+        "/v1/webhooks/stripe",
+        "called by Stripe; authenticated by webhook signature (HMAC-SHA256)",
+    ),
+];
 
 pub fn configure_operator_key() {
     std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY);

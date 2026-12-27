@@ -2260,6 +2260,204 @@
         }
       }
     },
+    "/v1/billing/credits": {
+      "get": {
+        "operationId": "getBillingCredits",
+        "summary": "Story 60.2 — Returns the current credit balance and plan limits for the authenticated org. Lazily expires due top-up allocations before returning.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["monthly_remaining_qcr", "topup_remaining_qcr", "total_remaining_qcr", "monthly_remaining_credits", "topup_remaining_credits", "total_remaining_credits", "plan", "byok_enabled"],
+                  "properties": {
+                    "monthly_remaining_qcr": { "type": "integer" },
+                    "topup_remaining_qcr": { "type": "integer" },
+                    "total_remaining_qcr": { "type": "integer" },
+                    "monthly_remaining_credits": { "type": "number" },
+                    "topup_remaining_credits": { "type": "number" },
+                    "total_remaining_credits": { "type": "number" },
+                    "monthly_reset_at": { "type": "string", "format": "date-time", "nullable": true },
+                    "plan": { "type": "string" },
+                    "byok_enabled": { "type": "boolean" },
+                    "byo_multiplier": { "type": "integer", "nullable": true },
+                    "auto_topup_sku": { "type": "string", "nullable": true }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Forbidden — org context required." }
+        }
+      }
+    },
+    "/v1/billing/checkout": {
+      "post": {
+        "operationId": "createBillingCheckout",
+        "summary": "Story 60.2 — Creates a Stripe Checkout Session for a subscription upgrade. Returns 503 when billing is not configured.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["plan", "interval", "success_url", "cancel_url"],
+                "additionalProperties": false,
+                "properties": {
+                  "plan": { "type": "string", "description": "Target plan slug (e.g. 'starter', 'pro', 'agency')." },
+                  "interval": { "type": "string", "enum": ["month", "year"] },
+                  "success_url": { "type": "string", "format": "uri" },
+                  "cancel_url": { "type": "string", "format": "uri" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["checkout_url"],
+                  "properties": {
+                    "checkout_url": { "type": "string", "format": "uri" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Forbidden — org context required." },
+          "422": { "description": "Unprocessable — unknown plan or interval." },
+          "503": { "description": "Service Unavailable — billing not configured." }
+        }
+      }
+    },
+    "/v1/billing/credit-packs/checkout": {
+      "post": {
+        "operationId": "createCreditPackCheckout",
+        "summary": "Story 60.2 — Creates a Stripe Checkout Session for a one-time credit pack purchase. SKU validation runs before billing-client checks.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["pack_sku"],
+                "additionalProperties": false,
+                "properties": {
+                  "pack_sku": { "type": "string", "enum": ["boost_750", "growth_2400", "agency_6800"] },
+                  "auto_topup": { "type": "boolean", "nullable": true }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["checkout_url"],
+                  "properties": {
+                    "checkout_url": { "type": "string", "format": "uri" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Forbidden — org context required." },
+          "422": { "description": "Unprocessable — unknown SKU." },
+          "503": { "description": "Service Unavailable — billing not configured." }
+        }
+      }
+    },
+    "/v1/billing/portal": {
+      "post": {
+        "operationId": "createBillingPortal",
+        "summary": "Story 60.2 — Creates a Stripe Billing Portal session for the authenticated org. The return URL is taken from BILLING_PORTAL_RETURN_URL config.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["portal_url"],
+                  "properties": {
+                    "portal_url": { "type": "string", "format": "uri" }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "description": "Forbidden — org context required." },
+          "409": { "description": "Conflict — no Stripe customer associated with this org." },
+          "503": { "description": "Service Unavailable — billing not configured." }
+        }
+      }
+    },
+    "/v1/webhooks/stripe": {
+      "post": {
+        "operationId": "stripeWebhookGlobal",
+        "summary": "Story 60.2 — Global Stripe webhook endpoint. Authenticated by Stripe-Signature HMAC-SHA256 header; no API key required. Idempotent: duplicate events are silently acknowledged.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "type": "object" }
+            }
+          }
+        },
+        "responses": {
+          "200": { "description": "OK — event processed or already seen." },
+          "400": { "description": "Bad Request — missing or invalid Stripe-Signature." },
+          "503": { "description": "Service Unavailable — STRIPE_WEBHOOK_SECRET not configured." }
+        }
+      }
+    },
     "/v1/brands/{brand_id}/accuracy": {
       "get": {
         "operationId": "listAccuracyVerdicts",

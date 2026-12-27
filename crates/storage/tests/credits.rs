@@ -2917,3 +2917,233 @@ async fn savepoint_isolates_failed_grant_in_caller_tx(pool: PgPool) {
     // The balance row must not exist since the grant failed.
     assert!(balance_row(&pool, org_id).await.is_none());
 }
+
+// ---------------------------------------------------------------------------
+// New Story 60.2 tests: topup_allocations lifecycle
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn topup_expiry_prevents_spending_and_writes_ledger_row(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+
+    // Grant a topup pack.
+    storage
+        .credits()
+        .grant_topup_credits(org_id, TopupPack::Boost750, Some("expiry-test-ref"))
+        .await
+        .expect("grant topup");
+
+    // Artificially expire the allocation by setting expires_at to the past.
+    sqlx::query(
+        "UPDATE topup_allocations SET expires_at = now() - INTERVAL '1 second' WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("expire allocation");
+
+    // Attempting to debit should trigger lazy expiry and then fail with insufficient credits.
+    let result = storage
+        .credits()
+        .debit_credits_atomic(org_id, 100, Some("debit-after-expiry"), None)
+        .await;
+    assert!(
+        matches!(result, Err(CreditError::InsufficientCredits { .. })),
+        "debit after expiry must fail: {result:?}"
+    );
+
+    // The balance topup bucket should be zero.
+    let bal = balance_row(&pool, org_id).await;
+    assert_eq!(bal, Some((0, 0)), "topup balance must be zero after expiry");
+
+    // A topup_expiry ledger row must exist.
+    let expiry_rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'topup_expiry'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count expiry rows");
+    assert_eq!(
+        expiry_rows, 1,
+        "one topup_expiry ledger row must be written"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn topup_debit_consumes_earliest_expiring_pack_first(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+
+    // Grant two separate top-up packs.
+    storage
+        .credits()
+        .grant_topup_credits(org_id, TopupPack::Boost750, Some("pack-early"))
+        .await
+        .expect("grant pack early");
+    storage
+        .credits()
+        .grant_topup_credits(org_id, TopupPack::Boost750, Some("pack-late"))
+        .await
+        .expect("grant pack late");
+
+    // Adjust expiry: pack-early expires in 10 days, pack-late in 60 days.
+    sqlx::query(
+        "UPDATE topup_allocations SET expires_at = now() + INTERVAL '10 days' \
+         WHERE org_id = $1 AND stripe_session_id = 'pack-early'",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("shorten pack-early expiry");
+
+    sqlx::query(
+        "UPDATE topup_allocations SET expires_at = now() + INTERVAL '60 days' \
+         WHERE org_id = $1 AND stripe_session_id = 'pack-late'",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("lengthen pack-late expiry");
+
+    // Debit 1000 qcr — less than one pack's 3000 qcr.
+    let receipt = storage
+        .credits()
+        .debit_credits_atomic(org_id, 1000, Some("fifo-debit"), None)
+        .await
+        .expect("debit must succeed");
+    assert_eq!(receipt.topup_qcr, 1000);
+
+    // pack-early (earlier expiry) must be partially consumed.
+    let early_remaining: i32 = sqlx::query_scalar(
+        "SELECT remaining_qcr FROM topup_allocations \
+         WHERE org_id = $1 AND stripe_session_id = 'pack-early'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read pack-early remaining");
+    assert_eq!(
+        early_remaining, 2000,
+        "FIFO: pack-early must be consumed first (3000 - 1000 = 2000)"
+    );
+
+    // pack-late must be untouched.
+    let late_remaining: i32 = sqlx::query_scalar(
+        "SELECT remaining_qcr FROM topup_allocations \
+         WHERE org_id = $1 AND stripe_session_id = 'pack-late'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("read pack-late remaining");
+    assert_eq!(late_remaining, 3000, "pack-late must not be consumed");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn refund_of_expired_topup_pack_does_not_revive_credits(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+
+    // Grant a topup pack and also some monthly credits.
+    storage
+        .credits()
+        .grant_monthly_credits(org_id, 1000, chrono::Utc::now(), None)
+        .await
+        .expect("grant monthly");
+    storage
+        .credits()
+        .grant_topup_credits(org_id, TopupPack::Boost750, Some("refund-expiry-ref"))
+        .await
+        .expect("grant topup");
+
+    // Debit more than monthly to touch topup.
+    let receipt = storage
+        .credits()
+        .debit_credits_atomic(org_id, 1100, Some("debit-ref"), None)
+        .await
+        .expect("debit must succeed");
+    assert_eq!(receipt.monthly_qcr, 1000);
+    assert_eq!(receipt.topup_qcr, 100);
+
+    // Now expire the allocation.
+    sqlx::query(
+        "UPDATE topup_allocations SET expires_at = now() - INTERVAL '1 second' WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("expire allocation");
+
+    // Refund the debit.
+    storage
+        .credits()
+        .refund_credits_atomic(org_id, &receipt)
+        .await
+        .expect("refund must succeed");
+
+    // Monthly balance must be restored.
+    let bal = balance_row(&pool, org_id).await;
+    let (monthly, topup) = bal.expect("balance must exist");
+    assert_eq!(monthly, 1000, "monthly must be fully restored");
+    // Topup must NOT be restored (the allocation expired before the refund).
+    assert_eq!(
+        topup, 0,
+        "expired topup credits must NOT be revived by refund"
+    );
+
+    // A topup_expiry ledger row must exist (compensating entry for the expired refund).
+    let expiry_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'topup_expiry'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count expiry rows");
+    assert!(
+        expiry_count >= 1,
+        "topup_expiry ledger row must be written for expired-pack refund"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn new_billing_tables_enforce_rls_for_restricted_role(pool: PgPool) {
+    // Verify that the new billing tables have RLS enabled and forced.
+    for table in [
+        "topup_allocations",
+        "stripe_payment_dedup",
+        "org_trial_grants",
+    ] {
+        let (enabled, forced): (bool, bool) = sqlx::query_as(
+            "SELECT relrowsecurity, relforcerowsecurity FROM pg_class \
+             WHERE relname = $1 AND relnamespace = 'public'::regnamespace",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("failed to read pg_class for {table}: {e}"));
+        assert!(enabled, "{table}: ENABLE ROW LEVEL SECURITY must be set");
+        assert!(forced, "{table}: FORCE ROW LEVEL SECURITY must be set");
+    }
+
+    // Verify each table has an RLS policy.
+    for table in [
+        "topup_allocations",
+        "stripe_payment_dedup",
+        "org_trial_grants",
+    ] {
+        let policy_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_policies \
+             WHERE schemaname = 'public' AND tablename = $1",
+        )
+        .bind(table)
+        .fetch_one(&pool)
+        .await
+        .unwrap_or_else(|e| panic!("failed to query policies for {table}: {e}"));
+        assert!(
+            policy_count > 0,
+            "{table}: must have at least one RLS policy"
+        );
+    }
+}

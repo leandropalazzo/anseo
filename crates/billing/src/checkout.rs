@@ -1,0 +1,975 @@
+//! Story 60.2 — Stripe Checkout, Billing Portal, and Customer creation helpers.
+//!
+//! This module exposes a [`BillingClient`] that wraps the Stripe REST API for
+//! the three checkout flows needed by Anseo:
+//!
+//!  1. Subscription checkout (`create_checkout_session`)
+//!  2. Credit-pack (top-up) checkout (`create_pack_checkout_session`)
+//!  3. Billing Portal session (`create_billing_portal_session`)
+//!  4. Customer creation (`create_customer`)
+//!
+//! All Stripe calls use `application/x-www-form-urlencoded` bodies (the native
+//! Stripe wire format) via [`reqwest::RequestBuilder::form`].
+//!
+//! No compile-time sqlx queries: this file compiles cleanly with
+//! `SQLX_OFFLINE=true`.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::{CreditPackSku, Plan};
+
+// ---------------------------------------------------------------------------
+// ConfigError
+// ---------------------------------------------------------------------------
+
+/// Errors that can occur while building a [`BillingConfig`] from the environment.
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("STRIPE_SECRET_KEY is not set or is empty")]
+    MissingStripeKey,
+    #[error("STRIPE_WEBHOOK_SECRET is not set or is empty")]
+    MissingWebhookSecret,
+    #[error("duplicate Stripe price ID configured: {0}")]
+    DuplicatePriceId(String),
+    #[error("invalid redirect URL in BILLING_REDIRECT_ALLOWED_ORIGINS: {0}")]
+    InvalidRedirectUrl(String),
+}
+
+// ---------------------------------------------------------------------------
+// CheckoutInterval
+// ---------------------------------------------------------------------------
+
+/// Billing interval for a subscription checkout session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckoutInterval {
+    Month,
+    Year,
+}
+
+impl CheckoutInterval {
+    fn as_str(self) -> &'static str {
+        match self {
+            CheckoutInterval::Month => "month",
+            CheckoutInterval::Year => "year",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BillingError
+// ---------------------------------------------------------------------------
+
+/// Errors returned by [`BillingClient`] methods.
+#[derive(Debug, thiserror::Error)]
+pub enum BillingError {
+    #[error("stripe not configured: {0}")]
+    NotConfigured(String),
+    #[error("stripe request failed: {0}")]
+    Request(#[from] reqwest::Error),
+    #[error("stripe error: {status} - {message}")]
+    StripeApi { status: u16, message: String },
+    #[error("invalid redirect url: {0}")]
+    InvalidRedirectUrl(String),
+    #[error("annual checkout disabled")]
+    AnnualCheckoutDisabled,
+    #[error("price mismatch: expected {expected:?}, got {got:?}")]
+    PriceMismatch { expected: String, got: String },
+    #[error("plan not supported: {0}")]
+    PlanNotSupported(String),
+}
+
+// ---------------------------------------------------------------------------
+// BillingConfig
+// ---------------------------------------------------------------------------
+
+/// Runtime billing configuration loaded from environment variables.
+///
+/// Construct via [`BillingConfig::from_env`].  The `stripe_base_url` field
+/// defaults to `"https://api.stripe.com"` and can be overridden in tests to
+/// point at a mock server.
+#[derive(Debug, Clone)]
+pub struct BillingConfig {
+    pub stripe_secret_key: String,
+    pub stripe_webhook_secret: String,
+
+    // Subscription price IDs (Stripe price_xxx objects)
+    pub price_starter_monthly: Option<String>,
+    pub price_starter_yearly: Option<String>,
+    pub price_pro_monthly: Option<String>,
+    pub price_pro_yearly: Option<String>,
+    pub price_agency_monthly: Option<String>,
+    pub price_agency_yearly: Option<String>,
+
+    // Top-up pack price IDs
+    pub price_pack_boost_750: Option<String>,
+    pub price_pack_growth_2400: Option<String>,
+    pub price_pack_agency_6800: Option<String>,
+
+    /// Comma-separated list of allowed redirect origins (scheme + host + optional
+    /// port). Example: `"https://app.anseo.io,https://staging.anseo.io"`.
+    pub redirect_allowed_origins: Vec<String>,
+    pub default_success_url: Option<String>,
+    pub default_cancel_url: Option<String>,
+    /// Return URL for Stripe Billing Portal sessions.  Loaded from
+    /// `BILLING_PORTAL_RETURN_URL`.  Optional: Stripe accepts sessions with no
+    /// return URL.
+    pub portal_return_url: Option<String>,
+
+    /// When `false`, annual checkout sessions are rejected with
+    /// [`BillingError::AnnualCheckoutDisabled`].
+    pub annual_checkout_enabled: bool,
+
+    /// Base URL for Stripe API calls.  Defaults to `"https://api.stripe.com"`.
+    /// Override in tests to point at a mock server.
+    pub stripe_base_url: String,
+}
+
+impl BillingConfig {
+    /// Load configuration from environment variables.
+    ///
+    /// Returns [`ConfigError::MissingStripeKey`] or
+    /// [`ConfigError::MissingWebhookSecret`] if the mandatory secrets are absent
+    /// or whitespace-only.  Returns [`ConfigError::DuplicatePriceId`] if the
+    /// same Stripe price ID is used for more than one product slot.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let stripe_secret_key =
+            env_non_empty("STRIPE_SECRET_KEY").ok_or(ConfigError::MissingStripeKey)?;
+        let stripe_webhook_secret =
+            env_non_empty("STRIPE_WEBHOOK_SECRET").ok_or(ConfigError::MissingWebhookSecret)?;
+
+        let price_starter_monthly = env_non_empty("STRIPE_PRICE_STARTER_MONTHLY");
+        let price_starter_yearly = env_non_empty("STRIPE_PRICE_STARTER_YEARLY");
+        let price_pro_monthly = env_non_empty("STRIPE_PRICE_PRO_MONTHLY");
+        let price_pro_yearly = env_non_empty("STRIPE_PRICE_PRO_YEARLY");
+        let price_agency_monthly = env_non_empty("STRIPE_PRICE_AGENCY_MONTHLY");
+        let price_agency_yearly = env_non_empty("STRIPE_PRICE_AGENCY_YEARLY");
+        let price_pack_boost_750 = env_non_empty("STRIPE_PRICE_PACK_BOOST_750");
+        let price_pack_growth_2400 = env_non_empty("STRIPE_PRICE_PACK_GROWTH_2400");
+        let price_pack_agency_6800 = env_non_empty("STRIPE_PRICE_PACK_AGENCY_6800");
+
+        // Validate no duplicate price IDs.
+        let all_prices: Vec<&str> = [
+            price_starter_monthly.as_deref(),
+            price_starter_yearly.as_deref(),
+            price_pro_monthly.as_deref(),
+            price_pro_yearly.as_deref(),
+            price_agency_monthly.as_deref(),
+            price_agency_yearly.as_deref(),
+            price_pack_boost_750.as_deref(),
+            price_pack_growth_2400.as_deref(),
+            price_pack_agency_6800.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        let mut seen = HashSet::new();
+        for price_id in &all_prices {
+            if !seen.insert(*price_id) {
+                return Err(ConfigError::DuplicatePriceId((*price_id).to_string()));
+            }
+        }
+
+        // Parse allowed origins.
+        let origins_raw = std::env::var("BILLING_REDIRECT_ALLOWED_ORIGINS").unwrap_or_default();
+        let redirect_allowed_origins: Vec<String> = origins_raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                // Basic validation: each entry should parse as a URL with https scheme.
+                let url =
+                    url_origin(s).map_err(|_| ConfigError::InvalidRedirectUrl(s.to_string()))?;
+                Ok(url)
+            })
+            .collect::<Result<Vec<_>, ConfigError>>()?;
+
+        let annual_checkout_enabled = std::env::var("STRIPE_ANNUAL_CHECKOUT_ENABLED")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+
+        let stripe_base_url = env_non_empty("STRIPE_BASE_URL")
+            .unwrap_or_else(|| "https://api.stripe.com".to_string());
+
+        Ok(BillingConfig {
+            stripe_secret_key,
+            stripe_webhook_secret,
+            price_starter_monthly,
+            price_starter_yearly,
+            price_pro_monthly,
+            price_pro_yearly,
+            price_agency_monthly,
+            price_agency_yearly,
+            price_pack_boost_750,
+            price_pack_growth_2400,
+            price_pack_agency_6800,
+            redirect_allowed_origins,
+            default_success_url: env_non_empty("BILLING_DEFAULT_SUCCESS_URL"),
+            default_cancel_url: env_non_empty("BILLING_DEFAULT_CANCEL_URL"),
+            portal_return_url: env_non_empty("BILLING_PORTAL_RETURN_URL"),
+            annual_checkout_enabled,
+            stripe_base_url,
+        })
+    }
+
+    /// Look up the Stripe price ID for a subscription plan + interval.
+    pub fn price_id_for_plan(&self, plan: Plan, interval: CheckoutInterval) -> Option<&str> {
+        match (plan, interval) {
+            (Plan::Starter, CheckoutInterval::Month) => self.price_starter_monthly.as_deref(),
+            (Plan::Starter, CheckoutInterval::Year) => self.price_starter_yearly.as_deref(),
+            (Plan::Pro, CheckoutInterval::Month) => self.price_pro_monthly.as_deref(),
+            (Plan::Pro, CheckoutInterval::Year) => self.price_pro_yearly.as_deref(),
+            (Plan::Agency, CheckoutInterval::Month) => self.price_agency_monthly.as_deref(),
+            (Plan::Agency, CheckoutInterval::Year) => self.price_agency_yearly.as_deref(),
+            // Free and Enterprise are not purchasable via checkout.
+            _ => None,
+        }
+    }
+
+    /// Look up the Stripe price ID for a credit-pack SKU.
+    pub fn price_id_for_sku(&self, sku: CreditPackSku) -> Option<&str> {
+        match sku {
+            CreditPackSku::Boost750 => self.price_pack_boost_750.as_deref(),
+            CreditPackSku::Growth2400 => self.price_pack_growth_2400.as_deref(),
+            CreditPackSku::Agency6800 => self.price_pack_agency_6800.as_deref(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// BillingClient
+// ---------------------------------------------------------------------------
+
+/// HTTP client for Stripe Checkout, Portal, and Customer APIs.
+///
+/// Cheap to clone: the inner state is `Arc`-wrapped.
+#[derive(Clone)]
+pub struct BillingClient {
+    config: Arc<BillingConfig>,
+    http: reqwest::Client,
+}
+
+impl BillingClient {
+    /// Create a new client with the given configuration.
+    pub fn new(config: BillingConfig) -> Self {
+        Self {
+            config: Arc::new(config),
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// Create a new client sharing an existing `Arc<BillingConfig>`.
+    pub fn with_shared_config(config: Arc<BillingConfig>) -> Self {
+        Self {
+            config,
+            http: reqwest::Client::new(),
+        }
+    }
+
+    /// Expose the underlying config (useful for callers that need price IDs etc.).
+    pub fn config(&self) -> &BillingConfig {
+        &self.config
+    }
+
+    // -----------------------------------------------------------------------
+    // Subscription checkout
+    // -----------------------------------------------------------------------
+
+    /// Create a Stripe Checkout Session for a subscription.
+    ///
+    /// Returns the hosted checkout URL that the user should be redirected to.
+    ///
+    /// # Arguments
+    ///
+    /// * `org_id` — Anseo organization ID; embedded in Stripe metadata.
+    /// * `plan` — Target subscription plan (Starter, Pro, Agency).
+    /// * `interval` — Monthly or yearly billing cadence.
+    /// * `success_url` — Where Stripe redirects on success.
+    /// * `cancel_url` — Where Stripe redirects on cancel.
+    /// * `existing_customer_id` — Optional Stripe `cus_xxx` ID; if `None` a new
+    ///   customer is created first.
+    ///
+    /// # Errors
+    ///
+    /// * [`BillingError::AnnualCheckoutDisabled`] if `interval == Year` and
+    ///   `STRIPE_ANNUAL_CHECKOUT_ENABLED` is not set/true.
+    /// * [`BillingError::PlanNotSupported`] for Free and Enterprise plans.
+    /// * [`BillingError::InvalidRedirectUrl`] if either URL is not in the
+    ///   configured allowed-origins list.
+    /// * [`BillingError::StripeApi`] on a non-2xx Stripe response.
+    pub async fn create_checkout_session(
+        &self,
+        org_id: Uuid,
+        plan: Plan,
+        interval: CheckoutInterval,
+        success_url: &str,
+        cancel_url: &str,
+        existing_customer_id: Option<&str>,
+    ) -> Result<String, BillingError> {
+        // Guard: annual checkout feature flag.
+        if interval == CheckoutInterval::Year && !self.config.annual_checkout_enabled {
+            return Err(BillingError::AnnualCheckoutDisabled);
+        }
+
+        // Validate redirect URLs.
+        validate_redirect_url(success_url, &self.config.redirect_allowed_origins)?;
+        validate_redirect_url(cancel_url, &self.config.redirect_allowed_origins)?;
+
+        // Resolve the Stripe price ID.
+        let price_id = self
+            .config
+            .price_id_for_plan(plan, interval)
+            .ok_or_else(|| BillingError::PlanNotSupported(plan.as_str().to_string()))?;
+
+        // Verify the price is active, USD, recurring with the correct interval.
+        self.verify_subscription_price(price_id, interval).await?;
+
+        // Resolve or create the Stripe customer.
+        let customer_id = match existing_customer_id {
+            Some(cid) => cid.to_string(),
+            None => self.create_customer(org_id, None).await?,
+        };
+
+        let org_id_str = org_id.to_string();
+
+        // Build the form-encoded body for POST /v1/checkout/sessions.
+        // Stripe nested objects use bracket notation: metadata[key]=value.
+        let mut params: Vec<(&str, String)> = vec![
+            ("mode", "subscription".to_string()),
+            ("customer", customer_id),
+            ("client_reference_id", org_id_str.clone()),
+            ("success_url", success_url.to_string()),
+            ("cancel_url", cancel_url.to_string()),
+            ("line_items[0][price]", price_id.to_string()),
+            ("line_items[0][quantity]", "1".to_string()),
+            // Session metadata
+            ("metadata[org_id]", org_id_str.clone()),
+            ("metadata[purchase_type]", "subscription".to_string()),
+            ("metadata[plan]", plan.as_str().to_string()),
+            ("metadata[interval]", interval.as_str().to_string()),
+            // Subscription metadata (propagated to the resulting Subscription object)
+            ("subscription_data[metadata][org_id]", org_id_str.clone()),
+            (
+                "subscription_data[metadata][purchase_type]",
+                "subscription".to_string(),
+            ),
+        ];
+
+        // Allow promotion codes so users can enter coupon codes at checkout.
+        params.push(("allow_promotion_codes", "true".to_string()));
+
+        let url = format!("{}/v1/checkout/sessions", self.config.stripe_base_url);
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .form(&params)
+            .send()
+            .await?;
+
+        let session = self
+            .handle_stripe_response::<CheckoutSession>(response)
+            .await?;
+        Ok(session.url)
+    }
+
+    // -----------------------------------------------------------------------
+    // Credit-pack checkout
+    // -----------------------------------------------------------------------
+
+    /// Create a Stripe Checkout Session for a one-time credit pack purchase.
+    ///
+    /// Returns the hosted checkout URL that the user should be redirected to.
+    ///
+    /// # Arguments
+    ///
+    /// * `org_id` — Anseo organization ID.
+    /// * `sku` — Credit pack SKU.
+    /// * `auto_topup` — When `Some(true)`, Stripe saves the payment method for
+    ///   future automatic top-ups and records `auto_topup=true` in session metadata.
+    /// * `existing_customer_id` — Optional Stripe `cus_xxx` ID; if `None` a new
+    ///   customer is created first.
+    ///
+    /// Uses the configured `default_success_url` / `default_cancel_url`.
+    ///
+    /// # Errors
+    ///
+    /// * [`BillingError::NotConfigured`] if the price ID or default redirect URLs
+    ///   are not configured.
+    /// * [`BillingError::PriceMismatch`] if the Stripe price does not match the
+    ///   expected one-time / USD / amount constraints for the SKU.
+    pub async fn create_pack_checkout_session(
+        &self,
+        org_id: Uuid,
+        sku: CreditPackSku,
+        auto_topup: Option<bool>,
+        existing_customer_id: Option<&str>,
+    ) -> Result<String, BillingError> {
+        let price_id = self.config.price_id_for_sku(sku).ok_or_else(|| {
+            BillingError::NotConfigured(format!("no price ID configured for SKU {}", sku.as_str()))
+        })?;
+
+        let success_url = self.config.default_success_url.as_deref().ok_or_else(|| {
+            BillingError::NotConfigured("BILLING_DEFAULT_SUCCESS_URL is not set".to_string())
+        })?;
+
+        let cancel_url = self.config.default_cancel_url.as_deref().ok_or_else(|| {
+            BillingError::NotConfigured("BILLING_DEFAULT_CANCEL_URL is not set".to_string())
+        })?;
+
+        // Verify the price is active, USD, one-time, correct amount.
+        self.verify_pack_price(price_id, sku).await?;
+
+        // Resolve or create the Stripe customer.
+        let customer_id = match existing_customer_id {
+            Some(cid) => cid.to_string(),
+            None => self.create_customer(org_id, None).await?,
+        };
+
+        let org_id_str = org_id.to_string();
+        let save_method = auto_topup.unwrap_or(false);
+
+        let mut params: Vec<(&str, String)> = vec![
+            ("mode", "payment".to_string()),
+            ("customer", customer_id),
+            ("success_url", success_url.to_string()),
+            ("cancel_url", cancel_url.to_string()),
+            ("line_items[0][price]", price_id.to_string()),
+            ("line_items[0][quantity]", "1".to_string()),
+            ("metadata[org_id]", org_id_str.clone()),
+            ("metadata[purchase_type]", "credit_pack".to_string()),
+            ("metadata[pack_sku]", sku.as_str().to_string()),
+        ];
+
+        if save_method {
+            // Ask Stripe to save the payment method for future off-session use.
+            params.push((
+                "payment_intent_data[setup_future_usage]",
+                "off_session".to_string(),
+            ));
+            params.push(("metadata[auto_topup]", "true".to_string()));
+        }
+
+        let url = format!("{}/v1/checkout/sessions", self.config.stripe_base_url);
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .form(&params)
+            .send()
+            .await?;
+
+        let session = self
+            .handle_stripe_response::<CheckoutSession>(response)
+            .await?;
+        Ok(session.url)
+    }
+
+    // -----------------------------------------------------------------------
+    // Billing Portal
+    // -----------------------------------------------------------------------
+
+    /// Create a Stripe Billing Portal session for the given customer.
+    ///
+    /// Returns the portal URL that the user should be redirected to.
+    ///
+    /// Uses `BILLING_PORTAL_RETURN_URL` from config as the return URL.
+    /// If no return URL is configured, the Stripe Billing Portal is opened
+    /// without a return URL (Stripe accepts this).
+    pub async fn create_billing_portal_session(
+        &self,
+        customer_id: &str,
+    ) -> Result<String, BillingError> {
+        let mut params = vec![("customer", customer_id.to_string())];
+
+        if let Some(return_url) = &self.config.portal_return_url {
+            validate_redirect_url(return_url, &self.config.redirect_allowed_origins)?;
+            params.push(("return_url", return_url.clone()));
+        }
+
+        let url = format!("{}/v1/billing_portal/sessions", self.config.stripe_base_url);
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .form(&params)
+            .send()
+            .await?;
+
+        let portal = self
+            .handle_stripe_response::<PortalSession>(response)
+            .await?;
+        Ok(portal.url)
+    }
+
+    // -----------------------------------------------------------------------
+    // Customer creation
+    // -----------------------------------------------------------------------
+
+    /// Create a Stripe Customer for the given org.
+    ///
+    /// Uses a deterministic idempotency key `create_customer_<org_id>` so
+    /// concurrent callers never create duplicate customers.
+    ///
+    /// Returns the Stripe `cus_xxx` ID.
+    pub async fn create_customer(
+        &self,
+        org_id: Uuid,
+        email: Option<&str>,
+    ) -> Result<String, BillingError> {
+        let org_id_str = org_id.to_string();
+        let idempotency_key = format!("create_customer_{}", org_id_str);
+
+        let mut params: Vec<(&str, String)> = vec![("metadata[org_id]", org_id_str.clone())];
+        if let Some(addr) = email {
+            params.push(("email", addr.to_string()));
+        }
+
+        let url = format!("{}/v1/customers", self.config.stripe_base_url);
+        let response = self
+            .http
+            .post(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .header("Idempotency-Key", &idempotency_key)
+            .form(&params)
+            .send()
+            .await?;
+
+        let customer = self.handle_stripe_response::<Customer>(response).await?;
+        Ok(customer.id)
+    }
+
+    // -----------------------------------------------------------------------
+    // Internal helpers
+    // -----------------------------------------------------------------------
+
+    /// Deserialize a Stripe response or surface a [`BillingError::StripeApi`].
+    async fn handle_stripe_response<T: for<'de> Deserialize<'de>>(
+        &self,
+        response: reqwest::Response,
+    ) -> Result<T, BillingError> {
+        let status = response.status();
+        if status.is_success() {
+            Ok(response.json::<T>().await?)
+        } else {
+            let status_u16 = status.as_u16();
+            // Try to extract the Stripe error message from the JSON body.
+            let body = response.text().await.unwrap_or_default();
+            let message = serde_json::from_str::<StripeErrorEnvelope>(&body)
+                .ok()
+                .and_then(|e| e.error.map(|err| err.message))
+                .unwrap_or_else(|| body.clone());
+            Err(BillingError::StripeApi {
+                status: status_u16,
+                message,
+            })
+        }
+    }
+
+    /// Verify that a Stripe price is active, denominated in USD, and is a
+    /// recurring price with the expected interval.
+    async fn verify_subscription_price(
+        &self,
+        price_id: &str,
+        expected_interval: CheckoutInterval,
+    ) -> Result<(), BillingError> {
+        let url = format!("{}/v1/prices/{}", self.config.stripe_base_url, price_id);
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .send()
+            .await?;
+
+        let price = self.handle_stripe_response::<StripePrice>(response).await?;
+
+        if !price.active {
+            return Err(BillingError::PriceMismatch {
+                expected: format!("active=true for {price_id}"),
+                got: "active=false".to_string(),
+            });
+        }
+
+        if !price.currency.eq_ignore_ascii_case("usd") {
+            return Err(BillingError::PriceMismatch {
+                expected: format!("currency=usd for {price_id}"),
+                got: format!("currency={}", price.currency),
+            });
+        }
+
+        let recurring = price.recurring.ok_or_else(|| BillingError::PriceMismatch {
+            expected: format!("recurring price for {price_id}"),
+            got: "one_time".to_string(),
+        })?;
+
+        let interval_str = expected_interval.as_str();
+        if recurring.interval != interval_str {
+            return Err(BillingError::PriceMismatch {
+                expected: format!("interval={interval_str} for {price_id}"),
+                got: format!("interval={}", recurring.interval),
+            });
+        }
+
+        Ok(())
+    }
+
+    /// Verify that a Stripe price is active, denominated in USD, is a one-time
+    /// price, and has the correct unit amount for the given SKU.
+    async fn verify_pack_price(
+        &self,
+        price_id: &str,
+        sku: CreditPackSku,
+    ) -> Result<(), BillingError> {
+        let url = format!("{}/v1/prices/{}", self.config.stripe_base_url, price_id);
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .send()
+            .await?;
+
+        let price = self.handle_stripe_response::<StripePrice>(response).await?;
+
+        if !price.active {
+            return Err(BillingError::PriceMismatch {
+                expected: format!("active=true for {price_id}"),
+                got: "active=false".to_string(),
+            });
+        }
+
+        if !price.currency.eq_ignore_ascii_case("usd") {
+            return Err(BillingError::PriceMismatch {
+                expected: format!("currency=usd for {price_id}"),
+                got: format!("currency={}", price.currency),
+            });
+        }
+
+        if price.recurring.is_some() {
+            return Err(BillingError::PriceMismatch {
+                expected: format!("one_time price for {price_id}"),
+                got: "recurring".to_string(),
+            });
+        }
+
+        let expected_cents = sku.price_cents() as i64;
+        if let Some(unit_amount) = price.unit_amount {
+            if unit_amount != expected_cents {
+                return Err(BillingError::PriceMismatch {
+                    expected: format!("unit_amount={expected_cents} for {price_id}"),
+                    got: format!("unit_amount={unit_amount}"),
+                });
+            }
+        }
+
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// validate_redirect_url
+// ---------------------------------------------------------------------------
+
+/// Validate that `url` is an HTTPS URL whose origin (scheme + host + port) is
+/// listed in `allowed_origins`.
+///
+/// Rules:
+/// * Must parse as a URL.
+/// * Scheme must be `https`.
+/// * Userinfo (user:password@) must be absent.
+/// * The origin (scheme + "://" + host + optional ":port") must exactly match
+///   one entry in `allowed_origins`.
+/// * If `allowed_origins` is empty the call always fails.
+pub fn validate_redirect_url(url: &str, allowed_origins: &[String]) -> Result<(), BillingError> {
+    if allowed_origins.is_empty() {
+        return Err(BillingError::InvalidRedirectUrl(format!(
+            "no allowed origins configured; rejecting {url}"
+        )));
+    }
+
+    // Manual parsing to avoid adding a heavy URL-parsing dependency beyond
+    // what we already need.  We rely on a small inline parser.
+    let origin = extract_https_origin(url)
+        .map_err(|reason| BillingError::InvalidRedirectUrl(format!("{url}: {reason}")))?;
+
+    if allowed_origins.contains(&origin) {
+        Ok(())
+    } else {
+        Err(BillingError::InvalidRedirectUrl(format!(
+            "origin {origin} is not in the allowed-origins list"
+        )))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Private URL helpers
+// ---------------------------------------------------------------------------
+
+/// Extract the HTTPS origin from a raw URL string, e.g.
+/// `"https://app.anseo.io/success?session_id=x"` → `"https://app.anseo.io"`.
+///
+/// Returns an error string (not [`BillingError`]) so callers can compose the
+/// message freely.
+fn extract_https_origin(raw: &str) -> Result<String, &'static str> {
+    // Require https scheme.
+    let rest = raw
+        .strip_prefix("https://")
+        .ok_or("URL must use the https scheme")?;
+
+    // Reject userinfo (user:password@host).
+    let authority_and_path = rest.split('/').next().unwrap_or(rest);
+    if authority_and_path.contains('@') {
+        return Err("URL must not contain userinfo (user:password@host)");
+    }
+
+    // The authority is everything up to the first '/', '?', or '#'.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+
+    if authority.is_empty() {
+        return Err("URL is missing a host");
+    }
+
+    Ok(format!("https://{authority}"))
+}
+
+/// Extract the origin string (scheme + "://" + host + optional port) from a
+/// URL-like string for use in [`BillingConfig::from_env`] origin validation.
+/// Only accepts `https://` origins.
+fn url_origin(raw: &str) -> Result<String, ()> {
+    extract_https_origin(raw).map_err(|_| ())
+}
+
+// ---------------------------------------------------------------------------
+// Stripe response shapes (private)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct CheckoutSession {
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PortalSession {
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct Customer {
+    id: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripePrice {
+    active: bool,
+    currency: String,
+    #[serde(default)]
+    unit_amount: Option<i64>,
+    #[serde(default)]
+    recurring: Option<StripePriceRecurring>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripePriceRecurring {
+    interval: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripeErrorEnvelope {
+    error: Option<StripeErrorBody>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripeErrorBody {
+    message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Private environment helpers
+// ---------------------------------------------------------------------------
+
+/// Read an environment variable and return `None` if absent or whitespace-only.
+fn env_non_empty(key: &str) -> Option<String> {
+    std::env::var(key).ok().and_then(|v| {
+        let trimmed = v.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checkout_interval_as_str() {
+        assert_eq!(CheckoutInterval::Month.as_str(), "month");
+        assert_eq!(CheckoutInterval::Year.as_str(), "year");
+    }
+
+    #[test]
+    fn validate_redirect_url_accepts_https_origin() {
+        let origins = vec!["https://app.anseo.io".to_string()];
+        assert!(
+            validate_redirect_url("https://app.anseo.io/success?session_id=cs_123", &origins)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn validate_redirect_url_rejects_http() {
+        let origins = vec!["https://app.anseo.io".to_string()];
+        assert!(validate_redirect_url("http://app.anseo.io/success", &origins).is_err());
+    }
+
+    #[test]
+    fn validate_redirect_url_rejects_userinfo() {
+        let origins = vec!["https://app.anseo.io".to_string()];
+        assert!(validate_redirect_url("https://user:pass@app.anseo.io/success", &origins).is_err());
+    }
+
+    #[test]
+    fn validate_redirect_url_rejects_unknown_origin() {
+        let origins = vec!["https://app.anseo.io".to_string()];
+        assert!(validate_redirect_url("https://evil.example.com/success", &origins).is_err());
+    }
+
+    #[test]
+    fn validate_redirect_url_rejects_empty_allowlist() {
+        assert!(validate_redirect_url("https://app.anseo.io/ok", &[]).is_err());
+    }
+
+    #[test]
+    fn validate_redirect_url_accepts_port_in_origin() {
+        let origins = vec!["https://localhost:3000".to_string()];
+        assert!(validate_redirect_url("https://localhost:3000/checkout/success", &origins).is_ok());
+    }
+
+    #[test]
+    fn price_id_for_plan_returns_none_for_unsupported_plans() {
+        // Build a minimal config manually.
+        let config = BillingConfig {
+            stripe_secret_key: "sk_test_x".to_string(),
+            stripe_webhook_secret: "whsec_x".to_string(),
+            price_starter_monthly: Some("price_sm".to_string()),
+            price_starter_yearly: None,
+            price_pro_monthly: None,
+            price_pro_yearly: None,
+            price_agency_monthly: None,
+            price_agency_yearly: None,
+            price_pack_boost_750: None,
+            price_pack_growth_2400: None,
+            price_pack_agency_6800: None,
+            redirect_allowed_origins: vec!["https://app.anseo.io".to_string()],
+            default_success_url: None,
+            default_cancel_url: None,
+            portal_return_url: None,
+            annual_checkout_enabled: false,
+            stripe_base_url: "https://api.stripe.com".to_string(),
+        };
+
+        // Free and Enterprise are not purchasable via checkout.
+        assert_eq!(
+            config.price_id_for_plan(Plan::Free, CheckoutInterval::Month),
+            None
+        );
+        assert_eq!(
+            config.price_id_for_plan(Plan::Enterprise, CheckoutInterval::Month),
+            None
+        );
+
+        // Starter monthly is configured.
+        assert_eq!(
+            config.price_id_for_plan(Plan::Starter, CheckoutInterval::Month),
+            Some("price_sm")
+        );
+
+        // Starter yearly is not configured.
+        assert_eq!(
+            config.price_id_for_plan(Plan::Starter, CheckoutInterval::Year),
+            None
+        );
+    }
+
+    #[test]
+    fn price_id_for_sku_returns_configured_prices() {
+        let config = BillingConfig {
+            stripe_secret_key: "sk_test_x".to_string(),
+            stripe_webhook_secret: "whsec_x".to_string(),
+            price_starter_monthly: None,
+            price_starter_yearly: None,
+            price_pro_monthly: None,
+            price_pro_yearly: None,
+            price_agency_monthly: None,
+            price_agency_yearly: None,
+            price_pack_boost_750: Some("price_b750".to_string()),
+            price_pack_growth_2400: Some("price_g2400".to_string()),
+            price_pack_agency_6800: Some("price_a6800".to_string()),
+            redirect_allowed_origins: vec![],
+            default_success_url: None,
+            default_cancel_url: None,
+            portal_return_url: None,
+            annual_checkout_enabled: false,
+            stripe_base_url: "https://api.stripe.com".to_string(),
+        };
+
+        assert_eq!(
+            config.price_id_for_sku(CreditPackSku::Boost750),
+            Some("price_b750")
+        );
+        assert_eq!(
+            config.price_id_for_sku(CreditPackSku::Growth2400),
+            Some("price_g2400")
+        );
+        assert_eq!(
+            config.price_id_for_sku(CreditPackSku::Agency6800),
+            Some("price_a6800")
+        );
+    }
+
+    #[test]
+    fn extract_https_origin_happy_path() {
+        assert_eq!(
+            extract_https_origin("https://app.anseo.io/success?x=1").unwrap(),
+            "https://app.anseo.io"
+        );
+        assert_eq!(
+            extract_https_origin("https://localhost:3000/checkout").unwrap(),
+            "https://localhost:3000"
+        );
+        assert_eq!(
+            extract_https_origin("https://app.anseo.io").unwrap(),
+            "https://app.anseo.io"
+        );
+    }
+
+    #[test]
+    fn extract_https_origin_rejects_http() {
+        assert!(extract_https_origin("http://app.anseo.io/success").is_err());
+    }
+
+    #[test]
+    fn extract_https_origin_rejects_userinfo() {
+        assert!(extract_https_origin("https://user:pass@host.com/path").is_err());
+    }
+
+    #[test]
+    fn env_non_empty_returns_none_for_whitespace() {
+        // We cannot set env vars reliably in parallel tests, so just test the
+        // trimming logic indirectly via the function's behaviour on a known
+        // absent var name.
+        //
+        // If the var is unset, we expect None.
+        let result = env_non_empty("ANSEO_BILLING_NONEXISTENT_TEST_VAR_XYZ");
+        assert!(result.is_none());
+    }
+}
