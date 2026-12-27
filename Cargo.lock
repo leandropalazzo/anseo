@@ -269,6 +269,7 @@ dependencies = [
 name = "anseo-billing"
 version = "0.6.0"
 dependencies = [
+ "anseo-storage",
  "async-stripe",
  "async-stripe-webhook",
  "chrono",
