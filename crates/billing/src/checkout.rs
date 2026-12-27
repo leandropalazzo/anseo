@@ -740,6 +740,20 @@ impl BillingClient {
         &self,
         subscription_id: &str,
     ) -> Result<Option<String>, BillingError> {
+        let (price_id, _) = self
+            .retrieve_subscription_price_id_and_period_end(subscription_id)
+            .await?;
+        Ok(price_id)
+    }
+
+    /// Retrieve the first Price ID AND `current_period_end` of a Stripe Subscription.
+    ///
+    /// Used by `checkout.session.completed` (subscription fallback path) to populate
+    /// both the plan and the actual service period end in `upsert_subscription`.
+    pub async fn retrieve_subscription_price_id_and_period_end(
+        &self,
+        subscription_id: &str,
+    ) -> Result<(Option<String>, Option<i64>), BillingError> {
         let url = format!(
             "{}/v1/subscriptions/{}?expand[]=items.data.price",
             self.config.stripe_base_url, subscription_id
@@ -753,13 +767,14 @@ impl BillingClient {
         let sub = self
             .handle_stripe_response::<StripeSubscriptionSummary>(response)
             .await?;
-        Ok(sub
+        let price_id = sub
             .items
             .data
             .into_iter()
             .next()
             .and_then(|item| item.price)
-            .map(|p| p.id))
+            .map(|p| p.id);
+        Ok((price_id, sub.current_period_end))
     }
 
     // -----------------------------------------------------------------------
@@ -1105,6 +1120,7 @@ struct SessionLineItemList {
 #[derive(Debug, Deserialize)]
 struct StripeSubscriptionSummary {
     items: StripeSubscriptionItems,
+    current_period_end: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

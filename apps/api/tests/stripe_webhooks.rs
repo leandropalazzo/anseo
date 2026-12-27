@@ -3319,3 +3319,512 @@ async fn d7_legacy_webhook_unhandled_event_does_not_poison_stripe_events(pool: s
         "D7: unhandled event must NOT be written to stripe_events (would poison dedup)"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Fix 1 — Late checkout.session.completed after subscription.deleted must
+//          NOT reactivate the org or grant credits.
+// ---------------------------------------------------------------------------
+
+/// Fix 1: When `customer.subscription.deleted` (timestamp T2) arrives and later
+/// a stale `checkout.session.completed` (timestamp T1 < T2) for the same
+/// subscription comes in, the org must stay on the Free plan with zero new
+/// credits, and `stripe_subscription_id` must remain NULL.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn fix1_late_checkout_after_deletion_does_not_reactivate(pool: sqlx::PgPool) {
+    let mock_url = start_mock_stripe("paid").await;
+    let secret = "whsec_fix1_late_checkout_del";
+    let (app, storage) = live_app_state_full(pool.clone(), secret, &mock_url);
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let cus_id = "cus_fix1_del_test";
+    let sub_id = "sub_fix1_del_test";
+    let invoice_id = format!("in_fix1_{}", uuid::Uuid::new_v4().simple());
+
+    // 1. Seed org with active pro subscription (no last_event_at baseline so the
+    //    deletion event is not blocked as stale).
+    let mut seed_tx = storage.begin_in_org(org_id).await.expect("seed tx");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut seed_tx,
+            org_id,
+            "pro",
+            1,
+            Some(cus_id),
+            Some(sub_id),
+            None,
+            None,
+            None, // event_created_at = None → stripe_subscription_last_event_at stays NULL
+            None,
+            Some(16_800),
+            Some("month"),
+            Some(16_800),
+        )
+        .await
+        .expect("seed upsert_subscription");
+    seed_tx.commit().await.expect("seed commit");
+
+    // Seed a credit balance row so the deletion event's zeroing query has a row.
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 16800, 0, now() + INTERVAL '20 days', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 16800, monthly_reset_at = now() + INTERVAL '20 days'",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed credit balance");
+
+    // 2. Send subscription.deleted at T2 = 1_700_030_000. This sets
+    //    stripe_subscription_last_event_at = T2 and clears stripe_subscription_id.
+    let evt_del = format!("evt_fix1_del_{}", uuid::Uuid::new_v4().simple());
+    let mut del_payload: serde_json::Value = serde_json::from_slice(&subscription_event_payload(
+        &evt_del,
+        "customer.subscription.deleted",
+        org_id,
+        cus_id,
+        sub_id,
+        "canceled",
+    ))
+    .expect("parse del payload");
+    del_payload["created"] = serde_json::json!(1_700_030_000u64);
+    let del_bytes = serde_json::to_vec(&del_payload).expect("serialize del");
+    let sig_del = stripe_sig(&del_bytes, secret);
+    let (sd, bd) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig_del), &del_bytes).await;
+    assert_eq!(
+        sd,
+        StatusCode::OK,
+        "Fix 1: subscription.deleted must return 200: {bd}"
+    );
+
+    // Verify org is now on the Free plan.
+    let plan_after_del: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan after deletion");
+    assert_eq!(
+        plan_after_del.as_deref(),
+        Some("free"),
+        "Fix 1: plan must be 'free' after subscription.deleted"
+    );
+
+    // Verify stripe_subscription_id is NULL after deletion.
+    let sub_id_after_del: Option<String> =
+        sqlx::query_scalar("SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("sub_id after deletion")
+            .flatten();
+    assert_eq!(
+        sub_id_after_del, None,
+        "Fix 1: stripe_subscription_id must be NULL after subscription.deleted"
+    );
+
+    // 3. Send a late checkout.session.completed at T1 = 1_700_000_000 (before the deletion).
+    //    The stale event guard must block reactivation.
+    let evt_late = format!("evt_fix1_late_{}", uuid::Uuid::new_v4().simple());
+    let late_payload = serde_json::json!({
+        "id": evt_late,
+        "object": "event",
+        "type": "checkout.session.completed",
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {
+            "object": {
+                "id": "cs_fix1_late_test",
+                "object": "checkout.session",
+                "created": 1_700_000_000u64,
+                "expires_at": 1_700_003_600u64,
+                "livemode": false,
+                "mode": "subscription",
+                "payment_status": "paid",
+                "payment_method_types": [],
+                "shipping_options": [],
+                "automatic_tax": {"enabled": false},
+                "custom_fields": [],
+                "custom_text": {},
+                "customer": cus_id,
+                "subscription": sub_id,
+                "invoice": invoice_id,
+                "amount_total": 14_900,
+                "currency": "usd",
+                "metadata": {
+                    "org_id": org_id.to_string(),
+                    "purchase_type": "subscription",
+                    "plan": "pro"
+                }
+            }
+        }
+    })
+    .to_string()
+    .into_bytes();
+    let sig_late = stripe_sig(&late_payload, secret);
+    let (sl, bl) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig_late), &late_payload).await;
+    assert_eq!(
+        sl,
+        StatusCode::OK,
+        "Fix 1: late checkout.session.completed must return 200 (silently skipped): {bl}"
+    );
+
+    // Org must still be 'free'.
+    let plan_after_late: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan after late checkout");
+    assert_eq!(
+        plan_after_late.as_deref(),
+        Some("free"),
+        "Fix 1: late checkout.session.completed must NOT reactivate the subscription"
+    );
+
+    // stripe_subscription_id must remain NULL.
+    let sub_id_after_late: Option<String> =
+        sqlx::query_scalar("SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("sub_id after late checkout")
+            .flatten();
+    assert_eq!(
+        sub_id_after_late, None,
+        "Fix 1: stripe_subscription_id must remain NULL after late checkout"
+    );
+
+    // No new credits must have been granted (deletion zeroed them; late checkout must not restore).
+    let credits: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(monthly_remaining_qcr, 0) FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("credits after late checkout");
+    assert_eq!(
+        credits, 0,
+        "Fix 1: late checkout must NOT grant credits after deletion"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Fix 2 — invoice.paid must use lines.data[0].period.end (not top-level
+//          period_end) for current_period_end in org_entitlements.
+// ---------------------------------------------------------------------------
+
+/// Fix 2: When `invoice.paid` has a top-level `period_end` equal to the invoice
+/// creation timestamp (the aggregation cutoff) but `lines.data[0].period.end`
+/// reflects the actual service window end (e.g., 30 days later), the stored
+/// `current_period_end` must equal the line-item value, NOT the top-level value.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn fix2_invoice_paid_uses_line_item_period_end_not_top_level(pool: sqlx::PgPool) {
+    let secret = "whsec_fix2_period_end_test";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // top-level period_end = invoice creation timestamp (aggregation cutoff).
+    // lines.data[0].period.end = 30 days later (actual service period end).
+    let start_ts: u64 = 1_700_000_000;
+    let line_period_end: u64 = start_ts + 30 * 24 * 3600; // +30 days
+
+    let evt = format!("evt_fix2_{}", uuid::Uuid::new_v4().simple());
+    let inv = format!("in_fix2_{}", uuid::Uuid::new_v4().simple());
+
+    let line_item = serde_json::json!({
+        "id": "il_fix2_test",
+        "amount": 14_900i64,
+        "currency": "usd",
+        "discountable": true,
+        "discounts": [],
+        "livemode": false,
+        "metadata": {},
+        // period.end = line_period_end (the real service end) ≠ top-level period_end.
+        "period": {"end": line_period_end, "start": start_ts},
+        "subtotal": 14_900i64,
+        "price": {"id": "price_pro_m_n05c"}
+    });
+    let lines = serde_json::json!({
+        "data": [line_item],
+        "has_more": false,
+        "url": "/v1/invoices/in_test/lines"
+    });
+    let invoice_obj = serde_json::json!({
+        "id": inv,
+        "object": "invoice",
+        "amount_due": 14_900i64,
+        "amount_overpaid": 0i64,
+        "amount_paid": 14_900i64,
+        "amount_remaining": 0i64,
+        "amount_shipping": 0i64,
+        "attempt_count": 1u64,
+        "attempted": true,
+        "automatic_tax": {"enabled": false},
+        "billing_reason": "subscription_create",
+        "collection_method": "charge_automatically",
+        "created": start_ts,
+        "currency": "usd",
+        "customer": "cus_fix2_test",
+        "default_tax_rates": [],
+        "discounts": [],
+        "issuer": {"type": "self"},
+        "lines": lines,
+        "livemode": false,
+        "metadata": {"org_id": org_id.to_string()},
+        "payment_settings": {},
+        // top-level period_end = start_ts (invoice aggregation cutoff, NOT the service end).
+        "period_end": start_ts,
+        "period_start": start_ts,
+        "post_payment_credit_notes_amount": 0i64,
+        "pre_payment_credit_notes_amount": 0i64,
+        "starting_balance": 0i64,
+        "status": "paid",
+        "status_transitions": {},
+        "subscription": "sub_fix2_test",
+        "subtotal": 14_900i64,
+        "total": 14_900i64
+    });
+    let payload = serde_json::json!({
+        "id": evt,
+        "object": "event",
+        "type": "invoice.paid",
+        "created": start_ts,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {"object": invoice_obj}
+    })
+    .to_string()
+    .into_bytes();
+
+    let sig = stripe_sig(&payload, secret);
+    let (sc, bc) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        sc,
+        StatusCode::OK,
+        "Fix 2: invoice.paid must return 200: {bc}"
+    );
+
+    // current_period_end must be line_period_end (from lines.data[0].period.end),
+    // NOT start_ts (the top-level period_end).
+    let stored_cpe: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT current_period_end FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("current_period_end query")
+            .flatten();
+    let expected_cpe =
+        chrono::DateTime::from_timestamp(line_period_end as i64, 0).expect("valid timestamp");
+    assert_eq!(
+        stored_cpe,
+        Some(expected_cpe),
+        "Fix 2: current_period_end must come from lines.data[0].period.end ({line_period_end}), \
+         NOT top-level period_end ({start_ts})"
+    );
+    // Verify it is NOT equal to start_ts (which would indicate the bug is not fixed).
+    let wrong_cpe = chrono::DateTime::from_timestamp(start_ts as i64, 0).expect("valid timestamp");
+    assert_ne!(
+        stored_cpe,
+        Some(wrong_cpe),
+        "Fix 2: current_period_end must NOT be the top-level period_end (invoice cutoff)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Fix 3 — Out-of-order invoice.paid for the same active subscription must
+//          still grant credits while preserving newer plan/cancel_at_period_end.
+// ---------------------------------------------------------------------------
+
+/// Fix 3: When `customer.subscription.updated` (timestamp T2, plan=pro,
+/// cancel_at_period_end=true) arrives and then a stale `invoice.paid`
+/// (timestamp T1 < T2, same subscription_id, plan=starter) arrives:
+/// 1. The paid credits MUST be granted to the org (invoice was paid, money was taken).
+/// 2. The newer plan ('pro') and cancel_at_period_end (true) set by
+///    subscription.updated must be PRESERVED — NOT overwritten by the stale invoice.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn fix3_stale_invoice_paid_grants_credits_but_preserves_newer_plan(pool: sqlx::PgPool) {
+    let secret = "whsec_fix3_stale_invoice_test";
+    // live_app_state_full has both "price_starter_m_d5b" and "price_pro_m_n05c" configured.
+    let (app, storage) = live_app_state_full(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let cus_id = "cus_fix3_test";
+    let sub_id = "sub_fix3_test";
+    let pro_price = "price_pro_m_n05c";
+    let starter_price = "price_starter_m_d5b";
+
+    // 1. Seed org with starter subscription (no last_event_at baseline so the
+    //    subscription.updated event is not blocked as stale).
+    let mut seed_tx = storage.begin_in_org(org_id).await.expect("seed tx");
+    storage
+        .billing()
+        .upsert_subscription(
+            &mut seed_tx,
+            org_id,
+            "starter",
+            1,
+            Some(cus_id),
+            Some(sub_id),
+            None,
+            None,
+            None, // event_created_at = None → no stale baseline
+            None,
+            Some(4_000),
+            Some("month"),
+            Some(4_000),
+        )
+        .await
+        .expect("seed upsert_subscription");
+    seed_tx.commit().await.expect("seed commit");
+
+    // Seed a partial credit balance.
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 1000, 0, now() + INTERVAL '20 days', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 1000, monthly_reset_at = now() + INTERVAL '20 days'",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed credit balance");
+
+    // 2. Send subscription.updated at T2 = 1_700_020_000, upgrading plan to 'pro'
+    //    and setting cancel_at_period_end = true.
+    let evt_upd = format!("evt_fix3_upd_{}", uuid::Uuid::new_v4().simple());
+    let mut upd_payload: serde_json::Value =
+        serde_json::from_slice(&subscription_updated_with_price_and_ts_payload(
+            &evt_upd,
+            org_id,
+            cus_id,
+            sub_id,
+            pro_price,
+            1_700_020_000u64,
+        ))
+        .expect("parse upd payload");
+    upd_payload["data"]["object"]["cancel_at_period_end"] = serde_json::json!(true);
+    let upd_bytes = serde_json::to_vec(&upd_payload).expect("serialize upd");
+    let sig_upd = stripe_sig(&upd_bytes, secret);
+    let (su, bu) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig_upd), &upd_bytes).await;
+    assert_eq!(
+        su,
+        StatusCode::OK,
+        "Fix 3: subscription.updated must return 200: {bu}"
+    );
+
+    // Verify plan = pro and cancel_at_period_end = true after subscription.updated.
+    let plan_after_upd: String =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("plan after sub.updated");
+    assert_eq!(
+        plan_after_upd, "pro",
+        "Fix 3 setup: plan must be 'pro' after subscription.updated"
+    );
+    let cancel_flag: bool = sqlx::query_scalar(
+        "SELECT COALESCE(cancel_at_period_end, false) FROM org_entitlements WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("cancel_at_period_end after sub.updated");
+    assert!(
+        cancel_flag,
+        "Fix 3 setup: cancel_at_period_end must be true after subscription.updated"
+    );
+
+    // Record credits before the stale invoice arrives (may include upgrade delta).
+    let credits_before_invoice: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(monthly_remaining_qcr, 0) FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("credits before invoice");
+
+    // 3. Send a stale invoice.paid at T1 = 1_700_000_000 (before the subscription.updated
+    //    at T2 = 1_700_020_000). Same sub_id, billing_reason=subscription_create,
+    //    plan=starter. The stale guard must NOT block credit grant, but MUST preserve
+    //    the newer plan and cancel_at_period_end from subscription.updated.
+    let evt_inv = format!("evt_fix3_inv_{}", uuid::Uuid::new_v4().simple());
+    let inv_id = format!("in_fix3_{}", uuid::Uuid::new_v4().simple());
+    let stale_payload = invoice_paid_payload_full(
+        &evt_inv,
+        &inv_id,
+        org_id,
+        sub_id,
+        cus_id,
+        starter_price,
+        "subscription_create",
+        1_702_678_400u64, // line item period.end (irrelevant for this test)
+        1_700_000_000u64, // event created = T1 < T2 (stale)
+    );
+    let sig_inv = stripe_sig(&stale_payload, secret);
+    let (si, bi) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig_inv), &stale_payload).await;
+    assert_eq!(
+        si,
+        StatusCode::OK,
+        "Fix 3: stale invoice.paid must return 200: {bi}"
+    );
+
+    // Assert 1: credits ARE granted (invoice was paid; must not lose credits).
+    let credits_after_invoice: i32 = sqlx::query_scalar(
+        "SELECT COALESCE(monthly_remaining_qcr, 0) FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("credits after invoice");
+    assert!(
+        credits_after_invoice > credits_before_invoice,
+        "Fix 3: stale invoice.paid must still grant credits \
+         (got {credits_after_invoice}, before was {credits_before_invoice})"
+    );
+
+    // Assert 2: plan remains 'pro' (NOT overwritten back to 'starter' by stale invoice).
+    let plan_after_inv: String =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("plan after stale invoice");
+    assert_eq!(
+        plan_after_inv, "pro",
+        "Fix 3: plan must remain 'pro' after stale invoice.paid (must NOT be overwritten to 'starter')"
+    );
+
+    // Assert 3: cancel_at_period_end remains true (NOT overwritten by stale invoice's None).
+    let cancel_flag2: bool = sqlx::query_scalar(
+        "SELECT COALESCE(cancel_at_period_end, false) FROM org_entitlements WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("cancel_at_period_end after stale invoice");
+    assert!(
+        cancel_flag2,
+        "Fix 3: cancel_at_period_end must remain true after stale invoice.paid"
+    );
+}

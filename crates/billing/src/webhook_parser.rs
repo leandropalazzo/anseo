@@ -96,6 +96,10 @@ pub struct InvoiceData {
     /// Price ID from the first line item: `invoice.lines.data[0].price.id` (D4).
     /// Used to resolve the plan from the invoice rather than the org's stored plan.
     pub price_id: Option<String>,
+    /// Actual subscription service period end from the subscription line item's
+    /// `.period.end` (Fix 2). Unlike top-level `period_end` (invoice aggregation
+    /// cutoff), this is the real service window boundary used for `current_period_end`.
+    pub subscription_period_end: Option<i64>,
 }
 
 /// Data extracted from a `payment_intent.succeeded` or
@@ -456,6 +460,27 @@ fn parse_invoice(obj: &Value, event_type: &str) -> Result<InvoiceData, WebhookPa
             _ => None,
         });
 
+    // Fix 2: Extract the subscription service period end from the subscription line
+    // item's `.period.end`. Prefer a line item with `type == "subscription"` or that
+    // carries a `subscription`/`subscription_item` field; fall back to `lines.data[0]`.
+    // This is distinct from top-level `period_end` (invoice aggregation cutoff).
+    let subscription_period_end = obj
+        .get("lines")
+        .and_then(|l| l.get("data"))
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|item| {
+                    item.get("type").and_then(Value::as_str) == Some("subscription")
+                        || item.get("subscription").is_some()
+                        || item.get("subscription_item").is_some()
+                })
+                .or_else(|| arr.first())
+        })
+        .and_then(|item| item.get("period"))
+        .and_then(|p| p.get("end"))
+        .and_then(Value::as_i64);
+
     Ok(InvoiceData {
         invoice_id,
         customer_id,
@@ -467,6 +492,7 @@ fn parse_invoice(obj: &Value, event_type: &str) -> Result<InvoiceData, WebhookPa
         period_end,
         org_id_from_metadata,
         price_id,
+        subscription_period_end,
     })
 }
 
