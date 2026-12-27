@@ -280,7 +280,10 @@ async fn stripe_webhook_stays_public() {
             .iter()
             .map(|(m, p, _)| format!("{m} {p}"))
             .collect::<Vec<_>>(),
-        vec!["POST /v1/orgs/:org_id/billing/stripe-webhook".to_string()],
+        vec![
+            "POST /v1/orgs/:org_id/billing/stripe-webhook".to_string(),
+            "POST /v1/webhooks/stripe".to_string(),
+        ],
         "the public exception list is reviewed; extend it deliberately"
     );
     let table = route_table::load_route_table();

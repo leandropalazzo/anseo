@@ -1,8 +1,15 @@
 //! Story 24.1 — Stripe subscription sync and entitlement mapping.
 //!
-//! This crate is runtime-gated by caller configuration: API boot can compile
-//! without Stripe secrets, and live Stripe calls only happen after a caller
-//! constructs [`StripeClient`] with `STRIPE_SECRET_KEY`.
+//! Story 60.2 adds the `webhook_parser` module with an enhanced parser for all
+//! Stripe event types required by the billing pipeline.
+
+pub mod checkout;
+pub mod webhook_parser;
+
+pub use checkout::{
+    validate_redirect_url, BillingClient, BillingConfig, BillingError, CheckoutInterval,
+    ConfigError, StripeInvoice,
+};
 
 use std::collections::HashMap;
 use std::fmt;

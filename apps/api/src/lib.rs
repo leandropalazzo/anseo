@@ -162,6 +162,10 @@ pub struct AppState {
     /// Optional secret-store override for setup API-key handlers. Defaults to
     /// `None`, which uses [`anseo_core::default_chain`] on every call.
     pub secret_store: Option<Arc<dyn anseo_core::SecretStore>>,
+    /// Story 60.2 — Stripe billing client for Checkout, portal, and customer
+    /// management. `None` when STRIPE_SECRET_KEY is not configured (handlers
+    /// return 503 when unset).
+    pub billing_client: Option<Arc<anseo_billing::BillingClient>>,
 }
 
 impl AppState {
@@ -196,6 +200,7 @@ impl AppState {
             caller_resolver: Arc::new(NoCaller),
             entitlements: plan_entitlements,
             secret_store: None,
+            billing_client: None,
         }
     }
 
@@ -269,6 +274,16 @@ impl AppState {
     /// (default `None`, which resolves [`anseo_core::default_chain`]).
     pub fn with_secret_store(mut self, store: Arc<dyn anseo_core::SecretStore>) -> Self {
         self.secret_store = Some(store);
+        self
+    }
+
+    /// Set the Stripe billing client (Story 60.2). `None` leaves billing
+    /// endpoints returning 503; set via `BillingClient::from_env()` at boot.
+    pub fn with_billing_client(
+        mut self,
+        client: Option<Arc<anseo_billing::BillingClient>>,
+    ) -> Self {
+        self.billing_client = client;
         self
     }
 }
@@ -558,12 +573,30 @@ pub fn router_with(
         routes.merge(ext.public_routes())
     });
 
+    // Story 60.2 — customer-facing billing surface. Auth: require_api_key →
+    // populate_caller → check_authz. No project_header_guard (billing is
+    // org-scoped, not project-scoped). Webhook on public_router.
+    let v1_billing_self_serve = routes::billing::self_serve_router()
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::authz::check_authz,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::caller::populate_caller,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key,
+        ));
+
     let mut base = Router::new()
         .merge(phase_1_at_root_gated)
         .nest("/v1", v1_public_surface)
         .nest("/v1", v1_operator_surface)
         .nest("/v1", v1_operator_admin_surface)
         .nest("/v1", v1_org_admin_surface)
+        .nest("/v1", v1_billing_self_serve)
         .nest("/v1", v1_surface)
         // Story 43.7 — public, unauthenticated comms preference center +
         // one-click unsubscribe. No API key: authority is the opaque token in

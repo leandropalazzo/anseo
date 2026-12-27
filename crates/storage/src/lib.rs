@@ -37,7 +37,8 @@ pub mod models;
 pub mod repositories;
 
 use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 pub use error::Error;
 
@@ -74,6 +75,15 @@ impl Storage {
         &self.pool
     }
 
+    /// Begin a transaction scoped to `org_id` (sets `app.org` GUC transaction-locally).
+    /// Used by API handlers that need to run RLS-gated mutations outside the storage crate.
+    pub async fn begin_in_org(
+        &self,
+        org_id: Uuid,
+    ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        repositories::org_scope::begin_in_org(&self.pool, org_id).await
+    }
+
     pub fn projects(&self) -> repositories::projects::ProjectRepo<'_> {
         repositories::projects::ProjectRepo::new(&self.pool)
     }
@@ -89,6 +99,12 @@ impl Storage {
     /// Story 60.1 — atomic run-credit ledger (balances, debits, refunds, Stripe idempotency).
     pub fn credits(&self) -> repositories::credits::CreditsRepo<'_> {
         repositories::credits::CreditsRepo::new(&self.pool)
+    }
+
+    /// Story 60.2 — Stripe billing lifecycle (customer binding, payment dedup,
+    /// trial grants, top-up allocation lifecycle, subscription upsert, dunning).
+    pub fn billing(&self) -> repositories::billing::BillingRepo<'_> {
+        repositories::billing::BillingRepo::new(&self.pool)
     }
 
     /// Story 26.1 — actor-attributed append-only org management audit trail.

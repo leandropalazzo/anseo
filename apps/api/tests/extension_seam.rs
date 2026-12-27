@@ -289,6 +289,19 @@ async fn legacy_exclude_drops_only_listed_families() {
         "excluded families must have at least one route"
     );
 
+    // Self-serve billing routes are always-mounted and NOT part of the legacy Pro surface.
+    for r in &[
+        ("POST".to_string(), "/v1/billing/checkout".to_string()),
+        (
+            "POST".to_string(),
+            "/v1/billing/credit-packs/checkout".to_string(),
+        ),
+        ("POST".to_string(), "/v1/billing/portal".to_string()),
+        ("GET".to_string(), "/v1/billing/credits".to_string()),
+    ] {
+        excluded_routes.remove(r);
+    }
+
     // Build Exclude router and probe.
     let exclude_app = route_table::probe_router(router_with(
         org_admin::offline_state(),

@@ -260,11 +260,33 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     let (events_tx, _rx) = event_channel();
     spawn_notify_bridge(database_url.clone(), events_tx.clone());
 
+    // D1: Wire BillingClient at production boot.  Logs at WARN on misconfiguration
+    // so the API starts successfully even without Stripe credentials (billing
+    // endpoints return 503 when billing_client is None).
+    let billing_client = match anseo_billing::BillingConfig::from_env() {
+        Ok(cfg) => {
+            tracing::info!(
+                event = "billing.client_initialized",
+                "Stripe billing client ready"
+            );
+            Some(Arc::new(anseo_billing::BillingClient::new(cfg)))
+        }
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.client_unavailable",
+                error = %err,
+                "Stripe billing not configured; billing endpoints will return 503"
+            );
+            None
+        }
+    };
+
     let state = AppState::new(storage, project_id, events_tx.clone(), configured_project)
         .with_config(loaded_config)
         .with_provider_registry(provider_registry)
         .with_serve_info(serve_info)
-        .with_loaded_plugins(loaded_plugins);
+        .with_loaded_plugins(loaded_plugins)
+        .with_billing_client(billing_client);
 
     Ok(BootedParts {
         socket,
