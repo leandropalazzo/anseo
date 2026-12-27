@@ -353,6 +353,7 @@ async fn price_id_reverse_mapping_drives_plan_upsert(pool: sqlx::PgPool) {
             None,
             false,
             None,
+            None,
         )
         .await
         .expect("upsert_subscription");
@@ -423,6 +424,7 @@ async fn checkout_invoice_id_dedup_prevents_double_credit_grant(pool: sqlx::PgPo
             None,
             false,
             Some(allowance_qcr),
+            None,
         )
         .await
         .expect("upsert subscription");
@@ -567,7 +569,10 @@ fn live_app_state(
         stripe_webhook_secret: webhook_secret.to_string(),
         price_starter_monthly: None,
         price_starter_yearly: None,
-        price_pro_monthly: None,
+        // "price_pro_m_n05c" is the price_id the mock Stripe server returns
+        // for GET /v1/subscriptions/:id — required for subscription checkout
+        // when the webhook has no embedded line_items price_id.
+        price_pro_monthly: Some("price_pro_m_n05c".to_string()),
         price_pro_yearly: None,
         price_agency_monthly: None,
         price_agency_yearly: None,
@@ -596,24 +601,44 @@ fn live_app_state(
 }
 
 /// Start a minimal mock Stripe API server on a random port.
-/// Handles `GET /v1/invoices/:id` → `{"id": id, "status": invoice_status}`.
+/// Handles:
+///   `GET /v1/invoices/:id`     → `{"id": id, "status": invoice_status}`
+///   `GET /v1/subscriptions/:id` → subscription with price_id "price_pro_m_n05c"
 /// Returns the base URL (e.g. `http://127.0.0.1:NNNNN`).
 async fn start_mock_stripe(invoice_status: &'static str) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind mock stripe server");
     let addr = listener.local_addr().expect("local_addr");
-    let app = axum::Router::new().route(
-        "/v1/invoices/:id",
-        axum::routing::get(
-            move |axum::extract::Path(id): axum::extract::Path<String>| async move {
-                axum::Json(serde_json::json!({
-                    "id": id,
-                    "status": invoice_status
-                }))
-            },
-        ),
-    );
+    let app = axum::Router::new()
+        .route(
+            "/v1/invoices/:id",
+            axum::routing::get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    axum::Json(serde_json::json!({
+                        "id": id,
+                        "status": invoice_status
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/v1/subscriptions/:id",
+            axum::routing::get(
+                |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    axum::Json(serde_json::json!({
+                        "id": id,
+                        "object": "subscription",
+                        "items": {
+                            "data": [{
+                                "id": "si_n05c_test",
+                                "price": { "id": "price_pro_m_n05c" }
+                            }]
+                        }
+                    }))
+                },
+            ),
+        );
     use std::future::IntoFuture as _;
     tokio::spawn(axum::serve(listener, app).into_future());
     format!("http://{addr}")
@@ -873,5 +898,579 @@ async fn http_duplicate_event_does_not_duplicate_db_row(pool: sqlx::PgPool) {
     assert_eq!(
         count, 0,
         "rejected webhook calls must not create dedup rows"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Payload helpers (D2, D3, D5, D6, D7, D8)
+// ---------------------------------------------------------------------------
+
+/// Build a minimal valid `checkout.session.completed` event for a credit-pack
+/// (mode = "payment") checkout.  Used by D2 regression tests.
+fn credit_pack_checkout_payload(
+    event_id: &str,
+    org_id: uuid::Uuid,
+    payment_status: &str,
+) -> Vec<u8> {
+    serde_json::json!({
+        "id": event_id,
+        "object": "event",
+        "type": "checkout.session.completed",
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {
+            "object": {
+                "id": "cs_d2_test",
+                "object": "checkout.session",
+                "created": 1_700_000_000u64,
+                "expires_at": 1_700_003_600u64,
+                "livemode": false,
+                "mode": "payment",
+                "payment_status": payment_status,
+                "payment_method_types": [],
+                "shipping_options": [],
+                "automatic_tax": {"enabled": false},
+                "custom_fields": [],
+                "custom_text": {},
+                "customer": "cus_d2_test",
+                "subscription": "sub_d2_placeholder",
+                "invoice": "in_d2_placeholder",
+                "amount_total": 4_900,
+                "currency": "usd",
+                "metadata": {
+                    "org_id": org_id.to_string(),
+                    "purchase_type": "credit_pack"
+                }
+            }
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Build a minimal valid subscription event payload that satisfies the
+/// stripe-webhook crate's miniserde schema (all required fields present,
+/// empty `items.data` to avoid SubscriptionItem complexity).
+/// Used by D5, D6, D7, D8 regression tests.
+fn subscription_event_payload(
+    event_id: &str,
+    event_type: &str,
+    org_id: uuid::Uuid,
+    customer_id: &str,
+    subscription_id: &str,
+    status: &str,
+) -> Vec<u8> {
+    serde_json::json!({
+        "id": event_id,
+        "object": "event",
+        "type": event_type,
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {
+            "object": {
+                "id": subscription_id,
+                "automatic_tax": {"enabled": false},
+                "billing_cycle_anchor": 1_700_000_000u64,
+                "billing_mode": {"type": "classic"},
+                "cancel_at_period_end": false,
+                "collection_method": "charge_automatically",
+                "created": 1_700_000_000u64,
+                "currency": "usd",
+                "customer": customer_id,
+                "discounts": [],
+                "invoice_settings": {"issuer": {"type": "self"}},
+                "billing_schedules": [],
+                "items": {"data": [], "has_more": false, "url": "/v1/subscription_items"},
+                "livemode": false,
+                "metadata": {"org_id": org_id.to_string()},
+                "start_date": 1_700_000_000u64,
+                "status": status
+            }
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// Build a minimal valid `payment_intent.succeeded` event payload that
+/// satisfies the stripe-webhook crate's miniserde schema.
+/// Used by D3 regression tests.
+fn payment_intent_event_payload(event_id: &str, org_id: uuid::Uuid, pi_id: &str) -> Vec<u8> {
+    serde_json::json!({
+        "id": event_id,
+        "object": "event",
+        "type": "payment_intent.succeeded",
+        "created": 1_700_000_000u64,
+        "livemode": false,
+        "pending_webhooks": 1,
+        "data": {
+            "object": {
+                "id": pi_id,
+                "amount": 4_900,
+                "amount_capturable": 0,
+                "amount_received": 4_900,
+                "capture_method": "automatic",
+                "confirmation_method": "automatic",
+                "created": 1_700_000_000u64,
+                "currency": "usd",
+                "livemode": false,
+                "metadata": {
+                    "org_id": org_id.to_string(),
+                    "auto_topup": "true",
+                    "purchase_type": "credit_pack",
+                    "pack_sku": "boost_750"
+                },
+                "payment_method_types": ["card"],
+                "status": "succeeded"
+            }
+        }
+    })
+    .to_string()
+    .into_bytes()
+}
+
+// ---------------------------------------------------------------------------
+// D2 — credit_pack unpaid checkout must not grant credits
+// ---------------------------------------------------------------------------
+
+/// D2: `checkout.session.completed` for a credit-pack with
+/// `payment_status = "unpaid"` must return 200 OK without granting any
+/// topup credits.  The handler must skip credit grant when payment has not
+/// yet been confirmed.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d2_credit_pack_checkout_unpaid_does_not_grant_credits(pool: sqlx::PgPool) {
+    let secret = "whsec_d2_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_d2_{}", uuid::Uuid::new_v4().simple());
+    let payload = credit_pack_checkout_payload(&event_id, org_id, "unpaid");
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "D2: unpaid credit_pack checkout must return 200 OK: {body}"
+    );
+
+    // Topup credits must NOT have been granted.
+    let topup: Option<i32> =
+        sqlx::query_scalar("SELECT topup_remaining_qcr FROM org_credit_balances WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("topup balance query");
+    assert_eq!(
+        topup.unwrap_or(0),
+        0,
+        "D2: topup credits must not be granted for unpaid credit_pack checkout"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D3 — payment_intent.succeeded auto-topup grants credits idempotently
+// ---------------------------------------------------------------------------
+
+/// D3: `payment_intent.succeeded` with auto-topup metadata must grant topup
+/// credits to the org.  Sending the same event twice must NOT double-grant
+/// (idempotency via `stripe_events` dedup).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d3_payment_intent_succeeded_for_autotopup_grants_credits(pool: sqlx::PgPool) {
+    let secret = "whsec_d3_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let event_id = format!("evt_d3_{}", uuid::Uuid::new_v4().simple());
+    let pi_id = format!("pi_d3_{}", uuid::Uuid::new_v4().simple());
+    let payload = payment_intent_event_payload(&event_id, org_id, &pi_id);
+
+    // First delivery — topup credits must be granted.
+    let sig1 = stripe_sig(&payload, secret);
+    let (status1, body1) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig1), &payload).await;
+    assert_eq!(
+        status1,
+        StatusCode::OK,
+        "D3: payment_intent.succeeded must return 200: {body1}"
+    );
+
+    let topup: Option<i32> =
+        sqlx::query_scalar("SELECT topup_remaining_qcr FROM org_credit_balances WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("topup balance after first grant");
+    assert!(
+        topup.unwrap_or(0) > 0,
+        "D3: topup credits must be granted after payment_intent.succeeded, got: {topup:?}"
+    );
+    let credits_after_first = topup.unwrap_or(0);
+
+    // Second delivery (same event_id) — stripe_events dedup must prevent double-grant.
+    let sig2 = stripe_sig(&payload, secret);
+    let (status2, body2) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig2), &payload).await;
+    assert_eq!(
+        status2,
+        StatusCode::OK,
+        "D3: duplicate payment_intent.succeeded must return 200: {body2}"
+    );
+
+    let topup2: Option<i32> =
+        sqlx::query_scalar("SELECT topup_remaining_qcr FROM org_credit_balances WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("topup balance after duplicate");
+    assert_eq!(
+        topup2.unwrap_or(0),
+        credits_after_first,
+        "D3: topup credits must NOT change after duplicate payment_intent.succeeded (stripe_events dedup)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D4 — invoice.paid before checkout no double grant (storage-level)
+// ---------------------------------------------------------------------------
+
+/// D4: When `invoice.paid` arrives BEFORE `checkout.session.completed`, the
+/// dedup table (`stripe_payment_dedup`) must prevent the checkout handler
+/// from double-granting credits when it arrives later.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d4_invoice_paid_before_checkout_no_double_grant(pool: sqlx::PgPool) {
+    use anseo_storage::Storage;
+
+    let storage = Storage::from_pool(pool.clone());
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    let invoice_id = format!("in_d4_{}", uuid::Uuid::new_v4().simple());
+    let allowance_qcr: i32 = 400;
+
+    // Simulate invoice.paid arriving first: claim the dedup key and grant credits.
+    let mut tx1 = storage.begin_in_org(org_id).await.expect("tx1");
+    let is_new_invoice = storage
+        .billing()
+        .record_payment_dedup(&mut tx1, org_id, &invoice_id, "subscription")
+        .await
+        .expect("invoice dedup insert");
+    assert!(
+        is_new_invoice,
+        "D4: invoice.paid must claim dedup key (is_new=true)"
+    );
+
+    let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
+    storage
+        .credits()
+        .grant_monthly_credits_in_tx(&mut tx1, org_id, allowance_qcr, reset_at, Some(&invoice_id))
+        .await
+        .expect("grant credits from invoice.paid");
+    tx1.commit().await.expect("commit invoice tx");
+
+    // Verify credits were granted.
+    let balance: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after invoice.paid");
+    assert_eq!(
+        balance,
+        Some(allowance_qcr),
+        "D4: credits must be granted by invoice.paid"
+    );
+
+    // Simulate checkout.session.completed arriving later with the same invoice_id.
+    let mut tx2 = storage.begin_in_org(org_id).await.expect("tx2");
+    let is_new_checkout = storage
+        .billing()
+        .record_payment_dedup(&mut tx2, org_id, &invoice_id, "subscription")
+        .await
+        .expect("checkout dedup attempt");
+    assert!(
+        !is_new_checkout,
+        "D4: checkout.session.completed must see dedup key already claimed (is_new=false)"
+    );
+    tx2.rollback().await.ok();
+
+    // Balance must be unchanged — no double grant.
+    let balance2: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance after checkout dedup");
+    assert_eq!(
+        balance2,
+        Some(allowance_qcr),
+        "D4: checkout.session.completed must NOT double-grant credits when deduped by invoice_id"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D5 — stale subscription.deleted does not cancel active subscription
+// ---------------------------------------------------------------------------
+
+/// D5: `customer.subscription.deleted` for a subscription ID that does not
+/// match the stored `stripe_subscription_id` must NOT cancel the active
+/// subscription.  The handler detects the sub_id mismatch and skips.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5_stale_subscription_deleted_does_not_cancel_active_subscription(pool: sqlx::PgPool) {
+    let secret = "whsec_d5_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed org as active pro subscriber with a known subscription ID.
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_active_d5', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_active_d5', synced_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed active subscription");
+
+    // Build a subscription.deleted event for a DIFFERENT (stale) subscription ID.
+    let event_id = format!("evt_d5_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_event_payload(
+        &event_id,
+        "customer.subscription.deleted",
+        org_id,
+        "cus_d5_new", // unbound customer — allowed by resolve_org_from_event
+        "sub_OLD_d5", // stale subscription ID (does not match stored 'sub_active_d5')
+        "canceled",
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "D5: stale subscription.deleted must return 200 OK (skipped): {body}"
+    );
+
+    // Plan must still be 'pro' — stale deletion must have been skipped.
+    let plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan query");
+    assert_eq!(
+        plan.as_deref(),
+        Some("pro"),
+        "D5: stale subscription.deleted must NOT clear the active plan"
+    );
+
+    let sub_id: Option<String> =
+        sqlx::query_scalar("SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("sub_id query");
+    assert_eq!(
+        sub_id.as_deref(),
+        Some("sub_active_d5"),
+        "D5: stale subscription.deleted must NOT clear the active subscription ID"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D6 — subscription.updated with no price_id returns 500
+// ---------------------------------------------------------------------------
+
+/// D6: `customer.subscription.updated` with no price_id (empty items list)
+/// must return 500 Internal Server Error.  The handler must NOT fall back to
+/// stale metadata for plan resolution — price_id is required.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d6_subscription_updated_unknown_price_id_returns_internal_error(pool: sqlx::PgPool) {
+    let secret = "whsec_d6_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Build subscription.updated with empty items.data — price_id will be None.
+    let event_id = format!("evt_d6_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_event_payload(
+        &event_id,
+        "customer.subscription.updated",
+        org_id,
+        "cus_d6_new", // unbound customer — no binding check fires
+        "sub_d6_test",
+        "active",
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "D6: subscription.updated with no price_id must return 500: {body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D7 — legacy webhook subscription.deleted clears plan and subscription
+// ---------------------------------------------------------------------------
+
+/// D7: The legacy per-org Stripe webhook endpoint must correctly dispatch
+/// `customer.subscription.deleted` and clear the subscription when the
+/// sub_id matches.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d7_legacy_webhook_subscription_deleted_clears_plan_and_credits(pool: sqlx::PgPool) {
+    let secret = "whsec_d7_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed org with active pro subscription.
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_d7_test', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_d7_test', synced_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed active subscription");
+
+    // Build subscription.deleted event for the MATCHING subscription ID.
+    let event_id = format!("evt_d7_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_event_payload(
+        &event_id,
+        "customer.subscription.deleted",
+        org_id,
+        "cus_d7_new",  // unbound customer — allowed by legacy handler
+        "sub_d7_test", // matches stored subscription ID → deletion proceeds
+        "canceled",
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    // Post to the LEGACY per-org endpoint.
+    let path = format!("/v1/orgs/{org_id}/billing/stripe-webhook");
+    let (status, body) = post_webhook(&app, &path, Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::NO_CONTENT,
+        "D7: legacy webhook subscription.deleted must return 204 NO_CONTENT: {body}"
+    );
+
+    // Plan must be cleared to 'free'.
+    let plan: Option<String> =
+        sqlx::query_scalar("SELECT plan FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("plan query");
+    assert_eq!(
+        plan.as_deref(),
+        Some("free"),
+        "D7: legacy webhook subscription.deleted must clear plan to 'free'"
+    );
+
+    // Subscription ID must be NULL.
+    let sub_id: Option<String> =
+        sqlx::query_scalar("SELECT stripe_subscription_id FROM org_entitlements WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_optional(&pool)
+            .await
+            .expect("sub_id query")
+            .flatten();
+    assert!(
+        sub_id.is_none(),
+        "D7: legacy webhook subscription.deleted must clear stripe_subscription_id"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D8 — webhook customer-org mismatch is rejected
+// ---------------------------------------------------------------------------
+
+/// D8: The global webhook endpoint must reject events where `customer_id` is
+/// bound to a DIFFERENT org than the one claimed in `metadata.org_id`.
+/// This prevents an attacker from using their own customer to trigger actions
+/// on another org.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d8_webhook_customer_org_mismatch_is_rejected_by_global_handler(pool: sqlx::PgPool) {
+    let secret = "whsec_d8_test_secret_000";
+    let (app, _storage) = live_app_state(pool.clone(), secret, "https://api.stripe.com");
+
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Bind 'cus_d8_original' to the default org via stripe_customer_orgs
+    // (the lookup table used by resolve_org_by_stripe_customer since migration
+    // 20261227160000 — it replaces the direct org_entitlements.stripe_customer_id read).
+    sqlx::query(
+        "INSERT INTO stripe_customer_orgs (stripe_customer_id, org_id) \
+         VALUES ('cus_d8_original', $1) \
+         ON CONFLICT (stripe_customer_id) DO UPDATE SET org_id = $1",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("bind customer to default org in stripe_customer_orgs");
+
+    // Build an event where:
+    //   customer     = 'cus_d8_original' (bound to default_org)
+    //   metadata.org_id = other_org_id  (attacker targeting a different org)
+    let other_org_id = uuid::Uuid::new_v4();
+    let event_id = format!("evt_d8_{}", uuid::Uuid::new_v4().simple());
+    let payload = subscription_event_payload(
+        &event_id,
+        "customer.subscription.deleted",
+        other_org_id,      // metadata.org_id = attacker's claim
+        "cus_d8_original", // customer bound to default_org, not other_org_id
+        "sub_d8_test",
+        "canceled",
+    );
+    let sig = stripe_sig(&payload, secret);
+
+    let (status, body) = post_webhook(&app, "/v1/webhooks/stripe", Some(&sig), &payload).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "D8: customer_org mismatch must return 400 BAD_REQUEST: {body}"
+    );
+    assert!(
+        body.contains("mismatch") || body.contains("customer"),
+        "D8: error body must mention mismatch or customer: {body}"
     );
 }

@@ -43,6 +43,12 @@ pub struct EntitlementExtendedRow {
     pub stripe_subscription_last_event_at: Option<DateTime<Utc>>,
     pub cancel_at_period_end: bool,
     pub monthly_allowance_qcr: Option<i32>,
+    /// High-water-mark anti-farming: credits granted so far in the current billing period (D5).
+    pub period_granted_allowance_qcr: i32,
+    /// `"month"` or `"year"` — distinguishes annual from monthly subscriptions (D10).
+    pub billing_interval: Option<String>,
+    /// Stripe event ID for same-second tie-breaking on stale event checks (D5).
+    pub stripe_subscription_last_event_id: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -378,7 +384,10 @@ impl<'a> BillingRepo<'a> {
                  synced_at, \
                  stripe_subscription_last_event_at, \
                  COALESCE(cancel_at_period_end, false), \
-                 monthly_allowance_qcr \
+                 monthly_allowance_qcr, \
+                 COALESCE(period_granted_allowance_qcr, 0), \
+                 billing_interval, \
+                 stripe_subscription_last_event_id \
              FROM org_entitlements \
              WHERE org_id = $1",
         )
@@ -405,6 +414,9 @@ impl<'a> BillingRepo<'a> {
                     stripe_subscription_last_event_at: r.try_get(11)?,
                     cancel_at_period_end: r.try_get(12)?,
                     monthly_allowance_qcr: r.try_get(13)?,
+                    period_granted_allowance_qcr: r.try_get(14)?,
+                    billing_interval: r.try_get(15)?,
+                    stripe_subscription_last_event_id: r.try_get(16)?,
                 })
             })
             .transpose()?;
@@ -433,6 +445,7 @@ impl<'a> BillingRepo<'a> {
         event_created_at: Option<DateTime<Utc>>,
         cancel_at_period_end: bool,
         monthly_allowance_qcr: Option<i32>,
+        billing_interval: Option<&str>,
     ) -> Result<(), sqlx::Error> {
         // Ensure the GUC is set within this transaction.
         sqlx::query("SELECT set_config('app.org', $1, true)")
@@ -444,8 +457,8 @@ impl<'a> BillingRepo<'a> {
             "INSERT INTO org_entitlements \
              (org_id, plan, seat_count, stripe_customer_id, stripe_subscription_id, \
               current_period_end, trial_end, stripe_subscription_last_event_at, \
-              cancel_at_period_end, monthly_allowance_qcr, synced_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now()) \
+              cancel_at_period_end, monthly_allowance_qcr, billing_interval, synced_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now()) \
              ON CONFLICT (org_id) DO UPDATE \
              SET plan                   = EXCLUDED.plan, \
                  seat_count             = EXCLUDED.seat_count, \
@@ -456,10 +469,12 @@ impl<'a> BillingRepo<'a> {
                  current_period_end     = EXCLUDED.current_period_end, \
                  trial_end              = EXCLUDED.trial_end, \
                  stripe_subscription_last_event_at = GREATEST( \
-                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $11), \
-                     $11), \
+                     COALESCE(org_entitlements.stripe_subscription_last_event_at, $12), \
+                     $12), \
                  cancel_at_period_end   = EXCLUDED.cancel_at_period_end, \
                  monthly_allowance_qcr  = EXCLUDED.monthly_allowance_qcr, \
+                 billing_interval       = COALESCE(EXCLUDED.billing_interval, \
+                                                   org_entitlements.billing_interval), \
                  synced_at              = now()",
         )
         .bind(org_id)
@@ -472,6 +487,7 @@ impl<'a> BillingRepo<'a> {
         .bind(event_created_at)
         .bind(cancel_at_period_end)
         .bind(monthly_allowance_qcr)
+        .bind(billing_interval)
         .bind(event_created_at)
         .execute(&mut **tx)
         .await?;
@@ -485,15 +501,20 @@ impl<'a> BillingRepo<'a> {
 
     /// Apply the monthly allowance renewal for annual subscriptions if due.
     ///
-    /// Annual subscribers renew their monthly QCR budget on the first of each
-    /// calendar month.  This is called lazily from `GET /v1/billing/credits` so
-    /// the balance is always current without a cron job.
+    /// Annual subscribers get a fresh monthly QCR budget each month, anchored to
+    /// the `monthly_reset_at` timestamp in `org_credit_balances`.  This is called
+    /// lazily from `GET /v1/billing/credits` so the balance is always current.
     ///
-    /// Uses `stripe_payment_dedup` with key `monthly_renewal:{sub_id}:{YYYY-MM}`
-    /// for idempotency so concurrent requests cannot double-grant.
+    /// D10 fix: uses anchor-based `monthly_reset_at <= now()` comparison instead
+    /// of calendar month `YYYY-MM` strings, and advances by one-month increments
+    /// until the new anchor is strictly in the future (handles multi-month gaps).
     ///
-    /// Returns `true` if credits were granted this call, `false` if the renewal
-    /// had already been applied or is not yet due.
+    /// Only runs for `billing_interval = 'year'` orgs (D10).
+    ///
+    /// Uses `stripe_payment_dedup` with key `monthly_renewal:{sub_id}:{anchor_ts}`
+    /// for idempotency.
+    ///
+    /// Returns `true` if credits were granted this call, `false` otherwise.
     pub async fn lazy_apply_monthly_renewal_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -501,10 +522,11 @@ impl<'a> BillingRepo<'a> {
     ) -> Result<bool, sqlx::Error> {
         use crate::repositories::credits::{grant_monthly_credits_core, CreditError};
 
-        // Read entitlement: sub_id, monthly_allowance_qcr, cancel_at_period_end, current_period_end.
+        // Read entitlement: sub_id, monthly_allowance_qcr, cancel_at_period_end,
+        // current_period_end, billing_interval.
         let ent_row = sqlx::query(
             "SELECT stripe_subscription_id, monthly_allowance_qcr, \
-                    cancel_at_period_end, current_period_end \
+                    cancel_at_period_end, current_period_end, billing_interval \
              FROM org_entitlements \
              WHERE org_id = $1",
         )
@@ -521,6 +543,7 @@ impl<'a> BillingRepo<'a> {
         let allowance: Option<i32> = ent.try_get(1)?;
         let cancel_at_period_end: bool = ent.try_get(2)?;
         let current_period_end: Option<DateTime<Utc>> = ent.try_get(3)?;
+        let billing_interval: Option<String> = ent.try_get(4)?;
 
         if cancel_at_period_end {
             // If the subscription period has ended: apply the Free downgrade lazily.
@@ -572,15 +595,19 @@ impl<'a> BillingRepo<'a> {
             return Ok(false);
         }
 
-        // Only annual subscriptions need lazy monthly renewal; if no allowance
-        // is stored (monthly plans or free tier) there is nothing to do.
+        // D10: Only annual subscriptions need lazy monthly renewal.
+        // Monthly plans are renewed by Stripe's invoice.paid webhook.
+        if billing_interval.as_deref() != Some("year") {
+            return Ok(false);
+        }
+
+        // Only proceed if we have both sub_id and allowance.
         let (sub_id, allowance_qcr) = match (sub_id, allowance) {
-            (Some(s), Some(a)) => (s, a),
+            (Some(s), Some(a)) if a > 0 => (s, a),
             _ => return Ok(false),
         };
 
-        // Read the current monthly_reset_at from the balance row to determine
-        // which calendar month was last renewed.
+        // D10: Anchor-based advance — read monthly_reset_at and check if it's in the past.
         let bal_row =
             sqlx::query("SELECT monthly_reset_at FROM org_credit_balances WHERE org_id = $1")
                 .bind(org_id)
@@ -592,18 +619,24 @@ impl<'a> BillingRepo<'a> {
             Some(r) => r.try_get(0)?,
         };
 
-        // Compute the current renewal month key (YYYY-MM in UTC).
         let now_utc = Utc::now();
-        let current_month = now_utc.format("%Y-%m").to_string();
-        let last_reset_month = last_reset.format("%Y-%m").to_string();
 
-        if current_month == last_reset_month {
-            // Already renewed this month.
+        // Not yet due.
+        if last_reset > now_utc {
             return Ok(false);
         }
 
-        // Dedup key prevents double-grant under concurrent requests.
-        let dedup_key = format!("monthly_renewal:{sub_id}:{current_month}");
+        // D10: Advance anchor by one-month increments until strictly in the future.
+        // This handles multi-month gaps (e.g. worker was down for 2 months).
+        let mut next_reset = last_reset;
+        while next_reset <= now_utc {
+            next_reset += chrono::Duration::days(30);
+        }
+
+        // Dedup key uses the last_reset anchor timestamp (not calendar month),
+        // matching the worker's dedup key so the two paths cannot double-grant.
+        let anchor_ts = last_reset.timestamp();
+        let dedup_key = format!("monthly_renewal:{sub_id}:{anchor_ts}");
         let inserted = sqlx::query(
             "INSERT INTO stripe_payment_dedup (org_id, payment_key, purchase_type) \
              VALUES ($1, $2, 'subscription') \
@@ -620,7 +653,6 @@ impl<'a> BillingRepo<'a> {
         }
 
         // Apply the renewal — resets monthly balance to the plan allowance.
-        let next_reset = now_utc;
         grant_monthly_credits_core(tx, org_id, allowance_qcr, next_reset, Some(&dedup_key))
             .await
             .map_err(|e| match e {
@@ -713,6 +745,9 @@ impl<'a> BillingRepo<'a> {
     }
 
     /// Update stripe_customer_id within an already-open transaction.
+    ///
+    /// Also syncs to `stripe_customer_orgs` (D11) — the global no-RLS lookup
+    /// table used by webhook handlers before `app.org` is established.
     pub async fn insert_customer_binding_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -728,6 +763,19 @@ impl<'a> BillingRepo<'a> {
         .bind(organization_id)
         .execute(&mut **tx)
         .await?;
+
+        // D11: Keep stripe_customer_orgs in sync so webhook handlers can resolve
+        // org_id from customer_id before app.org is established (no RLS table).
+        sqlx::query(
+            "INSERT INTO stripe_customer_orgs (stripe_customer_id, org_id) \
+             VALUES ($1, $2) \
+             ON CONFLICT (stripe_customer_id) DO NOTHING",
+        )
+        .bind(customer_id)
+        .bind(organization_id)
+        .execute(&mut **tx)
+        .await?;
+
         Ok(())
     }
 
@@ -844,6 +892,10 @@ impl<'a> BillingRepo<'a> {
     }
 
     /// Check whether a project belongs to the given org.
+    ///
+    /// D12: Fails CLOSED — a missing project row returns `false`.
+    /// A NULL `organization_id` on the project row also returns `false`
+    /// (legacy projects without org scoping must not be accessible via org-scoped APIs).
     pub async fn verify_project_org(
         &self,
         project_id: uuid::Uuid,
@@ -855,14 +907,14 @@ impl<'a> BillingRepo<'a> {
             .fetch_optional(&mut *tx)
             .await?;
         tx.rollback().await.ok();
-        // Allow legacy projects (organization_id IS NULL) — they predate org scoping.
-        // Only 403 when organization_id IS NOT NULL and doesn't match.
-        Ok(
-            row.is_none_or(|r| match r.try_get::<Option<Uuid>, _>(0).ok().flatten() {
-                None => true,
+        // D12: fail closed — missing row or NULL org → reject.
+        Ok(match row {
+            None => false,
+            Some(r) => match r.try_get::<Option<Uuid>, _>(0).ok().flatten() {
+                None => false,
                 Some(org) => org == expected_org_id,
-            }),
-        )
+            },
+        })
     }
 }
 

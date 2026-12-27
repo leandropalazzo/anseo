@@ -448,13 +448,21 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
     let project_name = format!("billing-credits-test-{}", uuid::Uuid::new_v4().simple());
     let project_id = anseo_core::project_id_for_name(&project_name);
 
-    // Seed project + API key.
+    // Find default org first so the project can be linked to it.
+    // verify_project_org requires organization_id to match the caller org.
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    // Seed project linked to the org + API key.
     storage
         .projects()
         .insert(&anseo_storage::models::ProjectRow {
             id: project_id,
             name: project_name.clone(),
-            organization_id: None,
+            organization_id: Some(org_id),
             tenant_id: None,
             created_at: chrono::Utc::now(),
         })
@@ -471,13 +479,6 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
         )
         .await
         .expect("seed key");
-
-    // Find default org.
-    let org_id: uuid::Uuid =
-        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
-            .fetch_one(&pool)
-            .await
-            .expect("default org");
 
     // Seed a credit balance row.
     sqlx::query(
@@ -549,15 +550,17 @@ async fn annual_subscription_monthly_renewal_is_applied_lazily(pool: sqlx::PgPoo
             .await
             .expect("default org after migrations");
 
-    // Seed org_entitlements: annual subscription, non-zero monthly allowance.
+    // Seed org_entitlements: annual subscription with billing_interval = 'year',
+    // non-zero monthly allowance.
     sqlx::query(
         "INSERT INTO org_entitlements \
          (org_id, plan, seat_count, stripe_subscription_id, \
-          monthly_allowance_qcr, cancel_at_period_end, synced_at) \
-         VALUES ($1, 'pro', 1, 'sub_annual_n04', 1200, false, now()) \
+          monthly_allowance_qcr, cancel_at_period_end, billing_interval, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_annual_n04', 1200, false, 'year', now()) \
          ON CONFLICT (org_id) DO UPDATE \
          SET plan = 'pro', stripe_subscription_id = 'sub_annual_n04', \
-             monthly_allowance_qcr = 1200, cancel_at_period_end = false, synced_at = now()",
+             monthly_allowance_qcr = 1200, cancel_at_period_end = false, \
+             billing_interval = 'year', synced_at = now()",
     )
     .bind(org_id)
     .execute(&pool)
@@ -628,4 +631,137 @@ async fn annual_subscription_monthly_renewal_is_applied_lazily(pool: sqlx::PgPoo
         Some(1200),
         "monthly balance must be unchanged after second renewal attempt"
     );
+}
+
+// ---------------------------------------------------------------------------
+// D1 — billing_client=None returns 503
+// ---------------------------------------------------------------------------
+
+/// D1: When no Stripe billing client is configured (STRIPE_SECRET_KEY absent),
+/// the checkout endpoint returns 503 Service Unavailable, not 500 or a panic.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d1_billing_client_is_none_when_stripe_config_absent(pool: sqlx::PgPool) {
+    use anseo_storage::Storage;
+    let (project_id, project_name) = seed_project_and_key(&pool).await;
+    let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
+    // No billing client — simulates STRIPE_SECRET_KEY absent.
+    let state = AppState::new(
+        Arc::new(Storage::from_pool(pool)),
+        project_id,
+        events,
+        Arc::new(project_name),
+    );
+    let app = router(state);
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/billing/checkout")
+                .header("x-anseo-api-key", org_admin::PROJECT_KEY)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    serde_json::json!({
+                        "plan": "pro",
+                        "interval": "month",
+                        "success_url": "https://example.com/success",
+                        "cancel_url": "https://example.com/cancel"
+                    })
+                    .to_string(),
+                ))
+                .expect("request"),
+        )
+        .await
+        .expect("infallible");
+    let status = resp.status();
+    let bytes = to_bytes(resp.into_body(), 1 << 20).await.expect("body");
+    let body = String::from_utf8_lossy(&bytes);
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "D1: checkout without billing client must return 503, not 500 or panic: {body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D13 — validate_redirect_url rejects insecure origins
+// ---------------------------------------------------------------------------
+
+/// D13 (a): `validate_redirect_url` must reject HTTP origins (not HTTPS),
+/// reject origins not in the allowed list, and reject all when list is empty.
+#[test]
+fn d13_validate_redirect_url_rejects_insecure_origins() {
+    let allowed = vec!["https://app.example.com".to_string()];
+
+    // HTTP scheme is always rejected.
+    let http_result =
+        anseo_billing::validate_redirect_url("http://app.example.com/success", &allowed);
+    assert!(
+        http_result.is_err(),
+        "D13: http URL must be rejected (only https allowed)"
+    );
+
+    // HTTPS with an allowed origin is accepted.
+    let ok = anseo_billing::validate_redirect_url("https://app.example.com/success", &allowed);
+    assert!(
+        ok.is_ok(),
+        "D13: https URL with allowed origin must be accepted"
+    );
+
+    // HTTPS with a non-allowed origin is rejected.
+    let unknown = anseo_billing::validate_redirect_url("https://evil.com/steal", &allowed);
+    assert!(
+        unknown.is_err(),
+        "D13: https URL with non-allowed origin must be rejected"
+    );
+
+    // Empty allowed_origins rejects everything regardless of scheme.
+    let no_origins = anseo_billing::validate_redirect_url("https://app.example.com/ok", &[]);
+    assert!(
+        no_origins.is_err(),
+        "D13: empty allowed_origins must reject all URLs"
+    );
+}
+
+/// D13 (b): `BillingClient::create_billing_portal_session` returns
+/// `BillingError::NotConfigured` when `portal_return_url` is `None`.
+#[tokio::test]
+async fn d13_portal_without_return_url_in_config_returns_not_configured() {
+    let config = anseo_billing::BillingConfig {
+        stripe_secret_key: "sk_test_dummy".to_string(),
+        stripe_webhook_secret: String::new(),
+        price_starter_monthly: None,
+        price_starter_yearly: None,
+        price_pro_monthly: None,
+        price_pro_yearly: None,
+        price_agency_monthly: None,
+        price_agency_yearly: None,
+        price_pack_boost_750: None,
+        price_pack_growth_2400: None,
+        price_pack_agency_6800: None,
+        redirect_allowed_origins: vec![],
+        default_success_url: None,
+        default_cancel_url: None,
+        portal_return_url: None,
+        annual_checkout_enabled: false,
+        stripe_base_url: "https://api.stripe.com".to_string(),
+    };
+    let client = anseo_billing::BillingClient::new(config);
+    let result = client.create_billing_portal_session("cus_d13_test").await;
+    assert!(
+        result.is_err(),
+        "D13: portal session without portal_return_url must return an error"
+    );
+    // The error must be NotConfigured (checked before any network call).
+    if let Err(anseo_billing::BillingError::NotConfigured(msg)) = &result {
+        assert!(
+            msg.to_lowercase().contains("portal") || msg.to_lowercase().contains("return"),
+            "D13: error message must mention portal or return URL config: {msg}"
+        );
+    } else {
+        panic!(
+            "D13: expected BillingError::NotConfigured, got: {:?}",
+            result
+        );
+    }
 }

@@ -88,6 +88,35 @@ pub struct InvoiceData {
     pub period_end: Option<i64>,
     /// `metadata["org_id"]`
     pub org_id_from_metadata: Option<String>,
+    /// Price ID from the first line item: `invoice.lines.data[0].price.id` (D4).
+    /// Used to resolve the plan from the invoice rather than the org's stored plan.
+    pub price_id: Option<String>,
+}
+
+/// Data extracted from a `payment_intent.succeeded` or
+/// `payment_intent.payment_failed` event (D3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaymentIntentData {
+    /// Stripe PaymentIntent ID (`pi_xxx`).
+    pub payment_intent_id: String,
+    /// PaymentIntent status (`"succeeded"`, `"requires_payment_method"`, …).
+    pub status: String,
+    /// Stripe customer ID associated with this payment.
+    pub customer_id: Option<String>,
+    /// Three-letter ISO 4217 currency code.
+    pub currency: Option<String>,
+    /// Amount received in the smallest currency unit.
+    pub amount_received: Option<i64>,
+    /// Requested amount in the smallest currency unit.
+    pub amount: Option<i64>,
+    /// `metadata["org_id"]`
+    pub org_id_from_metadata: Option<String>,
+    /// `metadata["pack_sku"]`
+    pub pack_sku_from_metadata: Option<String>,
+    /// `metadata["purchase_type"]`
+    pub purchase_type: Option<String>,
+    /// `metadata["auto_topup"] == "true"`
+    pub auto_topup: Option<bool>,
 }
 
 /// Data extracted from a `customer.subscription.*` event.
@@ -121,6 +150,10 @@ pub enum EventData {
     InvoicePaymentFailed(InvoiceData),
     AsyncPaymentSucceeded(CheckoutSessionData),
     AsyncPaymentFailed(CheckoutSessionData),
+    /// `payment_intent.succeeded` — used for off-session auto-topup charges (D3).
+    PaymentIntentSucceeded(PaymentIntentData),
+    /// `payment_intent.payment_failed` — used for off-session auto-topup failure (D3).
+    PaymentIntentFailed(PaymentIntentData),
     /// Verified but unsupported event type — `event_id` is still populated.
     Ignored,
 }
@@ -201,6 +234,14 @@ pub fn parse_webhook_event(
         "customer.subscription.deleted" => {
             let obj = data_object(&value, &event_type)?;
             EventData::SubscriptionDeleted(parse_subscription(obj, &event_type)?)
+        }
+        "payment_intent.succeeded" => {
+            let obj = data_object(&value, &event_type)?;
+            EventData::PaymentIntentSucceeded(parse_payment_intent(obj, &event_type)?)
+        }
+        "payment_intent.payment_failed" => {
+            let obj = data_object(&value, &event_type)?;
+            EventData::PaymentIntentFailed(parse_payment_intent(obj, &event_type)?)
         }
         // All other verified event types are silently accepted.
         _ => EventData::Ignored,
@@ -385,6 +426,23 @@ fn parse_invoice(obj: &Value, event_type: &str) -> Result<InvoiceData, WebhookPa
     let period_end = obj.get("period_end").and_then(Value::as_i64);
     let org_id_from_metadata = metadata_str(obj, "org_id");
 
+    // D4: Extract price_id from invoice.lines.data[0].price.id.
+    let price_id = obj
+        .get("lines")
+        .and_then(|l| l.get("data"))
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|item| item.get("price"))
+        .and_then(|p| match p {
+            Value::String(id) if !id.is_empty() => Some(id.clone()),
+            Value::Object(_) => p
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string),
+            _ => None,
+        });
+
     Ok(InvoiceData {
         invoice_id,
         customer_id,
@@ -395,6 +453,48 @@ fn parse_invoice(obj: &Value, event_type: &str) -> Result<InvoiceData, WebhookPa
         period_start,
         period_end,
         org_id_from_metadata,
+        price_id,
+    })
+}
+
+fn parse_payment_intent(
+    obj: &Value,
+    event_type: &str,
+) -> Result<PaymentIntentData, WebhookParseError> {
+    let payment_intent_id = extract_str(obj, "id").map(str::to_string).ok_or_else(|| {
+        WebhookParseError::MissingField {
+            field: "id".into(),
+            event_type: event_type.to_string(),
+        }
+    })?;
+
+    let status = extract_str(obj, "status")
+        .map(str::to_string)
+        .ok_or_else(|| WebhookParseError::MissingField {
+            field: "status".into(),
+            event_type: event_type.to_string(),
+        })?;
+
+    let customer_id = extract_stripe_ref(obj, "customer");
+    let currency = extract_str(obj, "currency").map(str::to_string);
+    let amount_received = obj.get("amount_received").and_then(Value::as_i64);
+    let amount = obj.get("amount").and_then(Value::as_i64);
+    let org_id_from_metadata = metadata_str(obj, "org_id");
+    let pack_sku_from_metadata = metadata_str(obj, "pack_sku");
+    let purchase_type = metadata_str(obj, "purchase_type");
+    let auto_topup = metadata_str(obj, "auto_topup").map(|v| v == "true");
+
+    Ok(PaymentIntentData {
+        payment_intent_id,
+        status,
+        customer_id,
+        currency,
+        amount_received,
+        amount,
+        org_id_from_metadata,
+        pack_sku_from_metadata,
+        purchase_type,
+        auto_topup,
     })
 }
 
@@ -604,6 +704,55 @@ mod tests {
         assert_eq!(result.period_start, Some(1700000000));
         assert_eq!(result.period_end, Some(1702678400));
         assert_eq!(result.org_id_from_metadata.as_deref(), Some("org_test_2"));
+        // No lines present → price_id should be None.
+        assert_eq!(result.price_id, None);
+    }
+
+    // D4 regression: price_id is extracted from invoice.lines.data[0].price.id.
+    #[test]
+    fn invoice_parser_price_id_from_lines() {
+        let obj = serde_json::json!({
+            "id": "in_lines",
+            "customer": "cus_lines",
+            "lines": {
+                "data": [
+                    {
+                        "price": {
+                            "id": "price_pro_monthly",
+                            "unit_amount": 14900
+                        }
+                    }
+                ]
+            }
+        });
+        let result = parse_invoice(&obj, "invoice.paid").unwrap();
+        assert_eq!(result.price_id.as_deref(), Some("price_pro_monthly"));
+    }
+
+    // D4 regression: price_id as plain string in lines.
+    #[test]
+    fn invoice_parser_price_id_plain_string_in_lines() {
+        let obj = serde_json::json!({
+            "id": "in_lines_str",
+            "lines": {
+                "data": [
+                    { "price": "price_starter_monthly" }
+                ]
+            }
+        });
+        let result = parse_invoice(&obj, "invoice.paid").unwrap();
+        assert_eq!(result.price_id.as_deref(), Some("price_starter_monthly"));
+    }
+
+    // D4 regression: empty lines array → price_id is None.
+    #[test]
+    fn invoice_parser_price_id_none_when_no_lines() {
+        let obj = serde_json::json!({
+            "id": "in_nolines",
+            "lines": { "data": [] }
+        });
+        let result = parse_invoice(&obj, "invoice.paid").unwrap();
+        assert_eq!(result.price_id, None);
     }
 
     #[test]
@@ -770,5 +919,84 @@ mod tests {
         });
         let result = parse_checkout_session(&obj, "checkout.session.completed").unwrap();
         assert_eq!(result.auto_topup, None);
+    }
+
+    // D3 regression: PaymentIntentData is parsed from payment_intent.succeeded.
+    #[test]
+    fn payment_intent_parser_succeeded_full() {
+        let obj = serde_json::json!({
+            "id": "pi_test_123",
+            "status": "succeeded",
+            "customer": "cus_pi_abc",
+            "currency": "usd",
+            "amount": 4900_i64,
+            "amount_received": 4900_i64,
+            "metadata": {
+                "org_id": "org_pi_1",
+                "pack_sku": "boost_750",
+                "purchase_type": "credit_pack",
+                "auto_topup": "true"
+            }
+        });
+        let result = parse_payment_intent(&obj, "payment_intent.succeeded").unwrap();
+        assert_eq!(result.payment_intent_id, "pi_test_123");
+        assert_eq!(result.status, "succeeded");
+        assert_eq!(result.customer_id.as_deref(), Some("cus_pi_abc"));
+        assert_eq!(result.currency.as_deref(), Some("usd"));
+        assert_eq!(result.amount, Some(4900));
+        assert_eq!(result.amount_received, Some(4900));
+        assert_eq!(result.org_id_from_metadata.as_deref(), Some("org_pi_1"));
+        assert_eq!(result.pack_sku_from_metadata.as_deref(), Some("boost_750"));
+        assert_eq!(result.purchase_type.as_deref(), Some("credit_pack"));
+        assert_eq!(result.auto_topup, Some(true));
+    }
+
+    // D3 regression: PaymentIntentData is parsed from payment_intent.payment_failed.
+    #[test]
+    fn payment_intent_parser_failed() {
+        let obj = serde_json::json!({
+            "id": "pi_fail_456",
+            "status": "requires_payment_method",
+            "customer": "cus_fail",
+            "currency": "usd",
+            "amount": 4900_i64,
+            "amount_received": 0_i64,
+            "metadata": {
+                "org_id": "org_pi_2",
+                "auto_topup": "true"
+            }
+        });
+        let result = parse_payment_intent(&obj, "payment_intent.payment_failed").unwrap();
+        assert_eq!(result.payment_intent_id, "pi_fail_456");
+        assert_eq!(result.status, "requires_payment_method");
+        assert_eq!(result.amount_received, Some(0));
+        assert_eq!(result.auto_topup, Some(true));
+    }
+
+    // D3 regression: missing id returns MissingField error.
+    #[test]
+    fn payment_intent_parser_missing_id_returns_error() {
+        let obj = serde_json::json!({ "status": "succeeded" });
+        let err = parse_payment_intent(&obj, "payment_intent.succeeded").unwrap_err();
+        assert!(matches!(err, WebhookParseError::MissingField { ref field, .. } if field == "id"));
+    }
+
+    // D3 regression: EventData::PaymentIntentSucceeded and PaymentIntentFailed variants exist.
+    #[test]
+    fn event_data_payment_intent_variants_exist() {
+        let pi = PaymentIntentData {
+            payment_intent_id: "pi_x".into(),
+            status: "succeeded".into(),
+            customer_id: None,
+            currency: None,
+            amount_received: None,
+            amount: None,
+            org_id_from_metadata: None,
+            pack_sku_from_metadata: None,
+            purchase_type: None,
+            auto_topup: None,
+        };
+        let _ok: EventData = EventData::PaymentIntentSucceeded(pi.clone());
+        let _fail: EventData = EventData::PaymentIntentFailed(pi);
     }
 }

@@ -3167,11 +3167,12 @@ async fn debit_credits_atomic_lazily_applies_annual_renewal_before_debit(pool: P
     sqlx::query(
         "INSERT INTO org_entitlements \
          (org_id, plan, seat_count, stripe_subscription_id, monthly_allowance_qcr, \
-          cancel_at_period_end, synced_at) \
-         VALUES ($1, 'pro', 1, 'sub_annual_debit_n04', $2, false, now()) \
+          cancel_at_period_end, billing_interval, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_annual_debit_n04', $2, false, 'year', now()) \
          ON CONFLICT (org_id) DO UPDATE \
          SET plan = 'pro', stripe_subscription_id = 'sub_annual_debit_n04', \
-             monthly_allowance_qcr = $2, cancel_at_period_end = false, synced_at = now()",
+             monthly_allowance_qcr = $2, cancel_at_period_end = false, \
+             billing_interval = 'year', synced_at = now()",
     )
     .bind(org_id)
     .bind(allowance_qcr)
@@ -3219,4 +3220,261 @@ async fn debit_credits_atomic_lazily_applies_annual_renewal_before_debit(pool: P
         "monthly balance must equal allowance minus debit cost after lazy renewal"
     );
     assert_eq!(topup_rem, 0, "topup balance must be untouched");
+}
+
+// ---------------------------------------------------------------------------
+// D9 — organizations table accessible without app.org GUC
+// ---------------------------------------------------------------------------
+
+/// D9: The `credits_rls_app` role can query the `organizations` table without
+/// the `app.org` GUC being set.  The webhook handler reads this table (via
+/// `resolve_org_by_stripe_customer`) before establishing per-org RLS context.
+#[sqlx::test(migrations = "./migrations")]
+async fn d9_organizations_table_accessible_without_app_org_guc(pool: PgPool) {
+    ensure_credits_roles(&pool).await;
+
+    let opts = (*pool.connect_options()).clone();
+    let restricted_pool = sqlx::pool::PoolOptions::<sqlx::Postgres>::new()
+        .max_connections(2)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {CREDITS_APP_ROLE}").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(opts)
+        .await
+        .expect("build restricted pool");
+
+    // No app.org GUC — query must succeed without raising an RLS error.
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations")
+        .fetch_one(&restricted_pool)
+        .await
+        .expect("D9: organizations table must be readable without app.org GUC");
+
+    assert!(
+        count >= 1,
+        "D9: at least one org must exist after migrations"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D10 — Monthly interval skips renewal; anchor-based dedup prevents double grant
+// ---------------------------------------------------------------------------
+
+/// D10 (a): An org with `billing_interval = 'month'` must NEVER trigger the
+/// lazy annual renewal, even when `monthly_reset_at` is overdue.
+#[sqlx::test(migrations = "./migrations")]
+async fn d10_monthly_billing_interval_skips_annual_renewal(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, monthly_allowance_qcr, \
+          cancel_at_period_end, billing_interval, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_monthly_d10', 1200, false, 'month', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_monthly_d10', \
+             monthly_allowance_qcr = 1200, cancel_at_period_end = false, \
+             billing_interval = 'month', synced_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed monthly entitlements");
+
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 0, 0, now() - INTERVAL '2 months', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 0, \
+             monthly_reset_at = now() - INTERVAL '2 months', \
+             updated_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed stale balance");
+
+    let mut tx = storage.begin_in_org(org_id).await.expect("begin_in_org");
+    let renewed = storage
+        .billing()
+        .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+        .await
+        .expect("lazy_apply must not error for monthly interval");
+    tx.commit().await.expect("commit");
+
+    assert!(
+        !renewed,
+        "D10: monthly billing_interval must NOT trigger lazy renewal"
+    );
+
+    let balance: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance query");
+    assert_eq!(
+        balance,
+        Some(0),
+        "D10: monthly subscription must not have credits renewed"
+    );
+}
+
+/// D10 (b): The anchor-based dedup key (`monthly_renewal:{sub_id}:{anchor_ts}`)
+/// prevents a second grant for the same billing cycle when both attempts share
+/// the same `monthly_reset_at` anchor timestamp.
+#[sqlx::test(migrations = "./migrations")]
+async fn d10_annual_renewal_anchor_based_dedup_prevents_double_grant(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+    let allowance_qcr: i32 = 800;
+
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, monthly_allowance_qcr, \
+          cancel_at_period_end, billing_interval, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_annual_dedup_d10', $2, false, 'year', now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = 'pro', stripe_subscription_id = 'sub_annual_dedup_d10', \
+             monthly_allowance_qcr = $2, cancel_at_period_end = false, \
+             billing_interval = 'year', synced_at = now()",
+    )
+    .bind(org_id)
+    .bind(allowance_qcr)
+    .execute(&pool)
+    .await
+    .expect("seed annual entitlements");
+
+    // Use a fixed past timestamp so both attempts share the same anchor_ts value.
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+         VALUES ($1, 0, 0, '2026-01-01 00:00:00+00'::timestamptz, now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET monthly_remaining_qcr = 0, \
+             monthly_reset_at = '2026-01-01 00:00:00+00'::timestamptz, \
+             updated_at = now()",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed stale balance with fixed anchor");
+
+    // First renewal — must grant credits.
+    let mut tx1 = storage.begin_in_org(org_id).await.expect("begin tx1");
+    let renewed1 = storage
+        .billing()
+        .lazy_apply_monthly_renewal_in_tx(&mut tx1, org_id)
+        .await
+        .expect("first renewal must not error");
+    tx1.commit().await.expect("commit tx1");
+    assert!(renewed1, "D10: first renewal must return true");
+
+    // Reset monthly_reset_at to the SAME fixed anchor to simulate a concurrent
+    // second request that read the same anchor_ts before tx1 committed.
+    sqlx::query(
+        "UPDATE org_credit_balances \
+         SET monthly_reset_at = '2026-01-01 00:00:00+00'::timestamptz \
+         WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("reset anchor to same value");
+
+    // Second renewal with the same anchor timestamp must be blocked by the dedup key.
+    let mut tx2 = storage.begin_in_org(org_id).await.expect("begin tx2");
+    let renewed2 = storage
+        .billing()
+        .lazy_apply_monthly_renewal_in_tx(&mut tx2, org_id)
+        .await
+        .expect("second renewal must not error");
+    tx2.commit().await.expect("commit tx2");
+
+    assert!(
+        !renewed2,
+        "D10: second renewal with same anchor must be blocked by anchor-based dedup key"
+    );
+
+    let balance: Option<i32> = sqlx::query_scalar(
+        "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+    )
+    .bind(org_id)
+    .fetch_optional(&pool)
+    .await
+    .expect("balance query");
+    assert_eq!(
+        balance,
+        Some(allowance_qcr),
+        "D10: balance must equal one allowance after two attempts with same anchor"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D11 — resolve_org_by_stripe_customer accessible without RLS context
+// ---------------------------------------------------------------------------
+
+/// D11: The SECURITY DEFINER function `resolve_org_by_stripe_customer` must
+/// be callable by the `credits_rls_app` role without the `app.org` GUC being
+/// set.  This is required by the webhook handler before any per-org tx opens.
+#[sqlx::test(migrations = "./migrations")]
+async fn d11_resolve_org_by_stripe_customer_accessible_without_rls_context(pool: PgPool) {
+    ensure_credits_roles(&pool).await;
+
+    let opts = (*pool.connect_options()).clone();
+    let restricted_pool = sqlx::pool::PoolOptions::<sqlx::Postgres>::new()
+        .max_connections(2)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {CREDITS_APP_ROLE}").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(opts)
+        .await
+        .expect("build restricted pool");
+
+    // No app.org GUC — SECURITY DEFINER function must bypass RLS and return NULL
+    // for a nonexistent customer without raising an error.
+    let result: Option<Uuid> =
+        sqlx::query_scalar("SELECT resolve_org_by_stripe_customer('cus_nonexistent_d11')")
+            .fetch_one(&restricted_pool)
+            .await
+            .expect("D11: resolve_org_by_stripe_customer must work without app.org GUC");
+
+    assert!(
+        result.is_none(),
+        "D11: unknown customer must return NULL from SECURITY DEFINER function"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D12 — verify_project_org fails closed
+// ---------------------------------------------------------------------------
+
+/// D12: `BillingRepo::verify_project_org` must fail CLOSED — a project that
+/// does not exist in the DB must return `false`, not an error or a panic.
+#[sqlx::test(migrations = "./migrations")]
+async fn d12_verify_project_org_fails_closed(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+
+    let fake_project_id = Uuid::new_v4();
+    let result = storage
+        .billing()
+        .verify_project_org(fake_project_id, org_id)
+        .await
+        .expect("verify_project_org must not error for missing project");
+
+    assert!(
+        !result,
+        "D12: missing project must return false (fail closed)"
+    );
 }

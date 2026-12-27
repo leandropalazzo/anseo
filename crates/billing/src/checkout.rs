@@ -238,6 +238,24 @@ impl BillingConfig {
         }
     }
 
+    /// Reverse-lookup: given a Stripe price ID, return the [`CreditPackSku`] it
+    /// is configured for across all 3 pack price slots.
+    ///
+    /// Returns `None` when the price ID is not among the configured pack prices.
+    pub fn sku_for_price_id(&self, price_id: &str) -> Option<CreditPackSku> {
+        let slots: &[(&Option<String>, CreditPackSku)] = &[
+            (&self.price_pack_boost_750, CreditPackSku::Boost750),
+            (&self.price_pack_growth_2400, CreditPackSku::Growth2400),
+            (&self.price_pack_agency_6800, CreditPackSku::Agency6800),
+        ];
+        for (configured_id, sku) in slots {
+            if configured_id.as_deref() == Some(price_id) {
+                return Some(*sku);
+            }
+        }
+        None
+    }
+
     /// Reverse-lookup: given a Stripe price ID, return the `(Plan, CheckoutInterval)`
     /// it is configured for across all 6 subscription price slots.
     ///
@@ -533,12 +551,23 @@ impl BillingClient {
         &self,
         customer_id: &str,
     ) -> Result<String, BillingError> {
-        let mut params = vec![("customer", customer_id.to_string())];
+        // D13: Fail closed if portal_return_url is missing or empty.
+        let return_url = self
+            .config
+            .portal_return_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BillingError::NotConfigured(
+                    "BILLING_DEFAULT_CANCEL_URL (portal return URL) is not configured".to_string(),
+                )
+            })?;
+        validate_redirect_url(return_url, &self.config.redirect_allowed_origins)?;
 
-        if let Some(return_url) = &self.config.portal_return_url {
-            validate_redirect_url(return_url, &self.config.redirect_allowed_origins)?;
-            params.push(("return_url", return_url.clone()));
-        }
+        let params = vec![
+            ("customer", customer_id.to_string()),
+            ("return_url", return_url.to_string()),
+        ];
 
         let url = format!("{}/v1/billing_portal/sessions", self.config.stripe_base_url);
         let response = self
@@ -676,6 +705,61 @@ impl BillingClient {
             .send()
             .await?;
         self.handle_stripe_response::<StripeInvoice>(response).await
+    }
+
+    /// Retrieve line items for a Stripe Checkout Session.
+    ///
+    /// Stripe omits `line_items` in `checkout.session.completed` webhooks by
+    /// default.  This method fetches them explicitly so the webhook handler
+    /// can verify the purchased Price ID, quantity, currency, and amount.
+    pub async fn retrieve_session_line_items(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<SessionLineItem>, BillingError> {
+        let url = format!(
+            "{}/v1/checkout/sessions/{}/line_items?limit=10",
+            self.config.stripe_base_url, session_id
+        );
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .send()
+            .await?;
+        let list = self
+            .handle_stripe_response::<SessionLineItemList>(response)
+            .await?;
+        Ok(list.data)
+    }
+
+    /// Retrieve the first Price ID of a Stripe Subscription.
+    ///
+    /// Used by `invoice.paid` to resolve the plan from the subscription's
+    /// Price ID rather than the org's currently-stored plan.
+    pub async fn retrieve_subscription_price_id(
+        &self,
+        subscription_id: &str,
+    ) -> Result<Option<String>, BillingError> {
+        let url = format!(
+            "{}/v1/subscriptions/{}?expand[]=items.data.price",
+            self.config.stripe_base_url, subscription_id
+        );
+        let response = self
+            .http
+            .get(&url)
+            .bearer_auth(&self.config.stripe_secret_key)
+            .send()
+            .await?;
+        let sub = self
+            .handle_stripe_response::<StripeSubscriptionSummary>(response)
+            .await?;
+        Ok(sub
+            .items
+            .data
+            .into_iter()
+            .next()
+            .and_then(|item| item.price)
+            .map(|p| p.id))
     }
 
     // -----------------------------------------------------------------------
@@ -962,6 +1046,67 @@ struct StripeErrorEnvelope {
 #[derive(Debug, Deserialize)]
 struct StripeErrorBody {
     message: String,
+}
+
+// ---------------------------------------------------------------------------
+// Private checkout session line-item shapes (D2)
+// ---------------------------------------------------------------------------
+
+/// One line item from `GET /v1/checkout/sessions/{id}/line_items`.
+#[derive(Debug, Deserialize)]
+pub struct SessionLineItem {
+    /// The Stripe Price object that was purchased.
+    pub price: Option<SessionLineItemPrice>,
+    /// How many units were purchased.
+    #[serde(default)]
+    pub quantity: Option<i64>,
+    /// Three-letter ISO 4217 currency code (e.g. `"usd"`).
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// Total amount for this line item in the smallest currency unit.
+    #[serde(default)]
+    pub amount_total: Option<i64>,
+}
+
+/// The price object nested in a [`SessionLineItem`].
+#[derive(Debug, Deserialize)]
+pub struct SessionLineItemPrice {
+    /// The Stripe price ID (`price_xxx`).
+    pub id: String,
+    /// Unit amount in the smallest currency unit.
+    #[serde(default)]
+    pub unit_amount: Option<i64>,
+}
+
+/// Paginated list wrapper for checkout session line items.
+#[derive(Debug, Deserialize)]
+struct SessionLineItemList {
+    data: Vec<SessionLineItem>,
+}
+
+// ---------------------------------------------------------------------------
+// Private subscription summary shapes (D4)
+// ---------------------------------------------------------------------------
+
+/// Minimal subscription response for price-ID resolution.
+#[derive(Debug, Deserialize)]
+struct StripeSubscriptionSummary {
+    items: StripeSubscriptionItems,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripeSubscriptionItems {
+    data: Vec<StripeSubscriptionItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripeSubscriptionItem {
+    price: Option<StripeSubscriptionItemPrice>,
+}
+
+#[derive(Debug, Deserialize)]
+struct StripeSubscriptionItemPrice {
+    id: String,
 }
 
 // ---------------------------------------------------------------------------
