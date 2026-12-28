@@ -58,9 +58,9 @@ jobs:
             os: ubuntu-latest
           # Cross-compiled on Apple Silicon (`macos-13` is retired).
           - target: x86_64-apple-darwin
-            os: macos-14
+            os: macos-latest
           - target: aarch64-apple-darwin
-            os: macos-14
+            os: macos-latest
     env:
       SQLX_OFFLINE: "true"
     steps:
