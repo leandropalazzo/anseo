@@ -214,6 +214,10 @@ impl Orchestrator {
                 };
 
                 let maybe_provider = self.providers.get(&provider_cfg.name).cloned();
+                // D3-D: track whether the managed registry has an entry so
+                // execute_single can bail before pre_flight if neither a
+                // managed provider nor a BYO key is available.
+                let is_managed_registered = maybe_provider.is_some();
                 // Story 60.3 Defect 3(c): when the managed registry has no
                 // entry for a provider, BYO mode may still resolve it at
                 // execute_single time. Use a placeholder so the run proceeds.
@@ -276,6 +280,7 @@ impl Orchestrator {
                             billing_project_id,
                             hook,
                             credential_mode,
+                            is_managed_registered,
                         )
                         .await
                     }));
@@ -318,6 +323,9 @@ async fn execute_single(
     hook: Option<Arc<dyn PreFlightHook>>,
     // Story 60.3 — "auto" | "managed" | "byo_key"; None ≡ "auto".
     credential_mode: Option<String>,
+    // D3-D: true when the managed registry had an entry for this provider.
+    // False when only a ByoPlaceholderProvider was inserted.
+    is_managed_registered: bool,
 ) -> PromptRunRecord {
     let request_id = RequestId::new();
     let started_at = Utc::now();
@@ -391,7 +399,10 @@ async fn execute_single(
         } else {
             (provider, false)
         }
-    } else if credential_mode.as_deref() == Some("auto") {
+    } else if matches!(credential_mode.as_deref(), Some("auto") | None) {
+        // D3-B: `None` (omitted) is identical to `"auto"` — both use a stored
+        // BYO key when present, then fall back to managed. Only `Some("managed")`
+        // explicitly skips BYO resolution.
         if let (Some(hook), Some(oid), Some(pid)) = (&hook, org_id, billing_project_id) {
             use crate::PreFlightError;
             // First check if a BYO key exists (no plan check yet).
@@ -476,6 +487,14 @@ async fn execute_single(
     } else {
         (provider, false)
     };
+
+    // D3-D: BYO resolution returned no key AND there is no managed provider
+    // registered. Return an unregistered record immediately — before
+    // validate_model and pre_flight — so 0 credits are debited and 0 provider
+    // calls are made.
+    if !is_byok && !is_managed_registered {
+        return unregistered_record(project_id, prompt_id, prompt_name, provider_name, model);
+    }
 
     let validated_model = match provider.validate_model(&model) {
         Ok(m) => m,
@@ -1449,5 +1468,228 @@ providers:
             1,
             "try_resolve_byo must be called once after has_byo_key_stored=true"
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // D3-B — Omitted credential_mode (None) behaves identically to "auto"
+    // -----------------------------------------------------------------------
+
+    /// D3-B regression: when `credential_mode` is omitted (`None`), the
+    /// orchestrator must behave identically to `"auto"` — using a stored BYO
+    /// key when present and failing closed on a downgraded plan.
+    ///
+    /// Test 1: Agency/Enterprise org with a stored BYO key → runs on BYOK
+    /// (`is_byok = true`, debits 1 QCR at the ByoKey tier).
+    #[tokio::test]
+    async fn d3b_omitted_credential_mode_uses_byok_when_key_stored() {
+        let byo_provider = Arc::new(
+            MockProvider::new(ProviderName::Openai)
+                .accept_model("mock-model")
+                .queue_response("byo-response-via-auto"),
+        );
+        let pre_flight_calls = Arc::new(AtomicUsize::new(0));
+        let byok_calls = Arc::new(AtomicUsize::new(0));
+
+        let hook = Arc::new(ByokResolvingHook {
+            resolved: byo_provider,
+            pre_flight_calls: pre_flight_calls.clone(),
+            byok_pre_flight_calls: byok_calls.clone(),
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+        // Empty managed registry — provider must be supplied by BYO.
+        let registry: ProviderRegistry = HashMap::new();
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        // No `.with_credential_mode(...)` → credential_mode is None.
+        let orch = Orchestrator::new(cfg, registry).with_billing_hook(org_id, project_id, hook);
+
+        let records = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].status,
+            PromptRunStatus::Ok,
+            "omitted credential_mode + BYO key → must succeed: {:?}",
+            records[0].error_message
+        );
+        assert_eq!(
+            records[0].message_text.as_deref(),
+            Some("byo-response-via-auto"),
+            "must use BYO-resolved provider, not managed"
+        );
+        assert_eq!(
+            pre_flight_calls.load(Ordering::SeqCst),
+            1,
+            "pre_flight must be called once"
+        );
+        assert_eq!(
+            byok_calls.load(Ordering::SeqCst),
+            1,
+            "pre_flight must be called with is_byok=true (1 QCR ByoKey debit)"
+        );
+    }
+
+    /// D3-B regression test 2: downgraded org with a stored BYO key and
+    /// `credential_mode = None` (omitted) must fail closed:
+    /// - 0 provider calls (neither BYO nor managed)
+    /// - 0 credits debited (`pre_flight` NOT called)
+    /// - NO silent fallback to managed
+    #[tokio::test]
+    async fn d3b_omitted_credential_mode_downgraded_org_fails_closed() {
+        let has_key_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let pre_flight_calls = Arc::new(AtomicUsize::new(0));
+
+        let hook = Arc::new(DowngradedOrgHook {
+            has_key_calls: has_key_calls.clone(),
+            resolve_calls: resolve_calls.clone(),
+            pre_flight_calls: pre_flight_calls.clone(),
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+        // Managed provider registered — but omitted mode must NOT silently fall back.
+        let managed = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("managed-fallback-must-not-be-used");
+        let mut registry: ProviderRegistry = HashMap::new();
+        registry.insert(ProviderName::Openai, Arc::new(managed));
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        // No `.with_credential_mode(...)` → credential_mode is None, treated as "auto".
+        let orch = Orchestrator::new(cfg, registry).with_billing_hook(org_id, project_id, hook);
+
+        let records = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].status,
+            PromptRunStatus::Failed,
+            "downgraded org, omitted credential_mode → must fail closed"
+        );
+        assert!(
+            records[0]
+                .error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("auto_byok_requires_agency_or_enterprise"),
+            "error must name the reason: {:?}",
+            records[0].error_message
+        );
+        assert_eq!(
+            pre_flight_calls.load(Ordering::SeqCst),
+            0,
+            "pre_flight (credit debit) must NOT be called when ByokIneligible"
+        );
+        assert!(
+            records[0].message_text.is_none(),
+            "managed provider must NOT have been called (no silent fallback)"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // D3-D — No BYO key + no managed provider → 0 debits, 0 provider calls
+    // -----------------------------------------------------------------------
+
+    /// A hook that tracks `pre_flight` calls and reports no BYO key stored.
+    struct NoBykHook {
+        pre_flight_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::PreFlightHook for NoBykHook {
+        async fn pre_flight(
+            &self,
+            org_id: Uuid,
+            _project_id: Uuid,
+            _ref_id: &str,
+            _provider: &str,
+            _model: &str,
+            _is_byok: bool,
+        ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
+            self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::PreFlightDecision::Proceed(DebitReceipt::zero(
+                org_id,
+            )))
+        }
+
+        async fn on_success(&self, _: Uuid, _: &str) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+
+        async fn on_provider_error(
+            &self,
+            _: Uuid,
+            _: &str,
+            _: &DebitReceipt,
+        ) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+
+        async fn has_byo_key_stored(
+            &self,
+            _org_id: Uuid,
+            _project_id: Uuid,
+            _provider: &str,
+        ) -> Result<bool, crate::PreFlightError> {
+            Ok(false) // No BYO key stored
+        }
+    }
+
+    async fn run_d3d_case(credential_mode: Option<&str>) {
+        let pre_flight_calls = Arc::new(AtomicUsize::new(0));
+        let hook = Arc::new(NoBykHook {
+            pre_flight_calls: pre_flight_calls.clone(),
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+        // Empty managed registry — no BYO key either.
+        let registry: ProviderRegistry = HashMap::new();
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        let base = Orchestrator::new(cfg, registry).with_billing_hook(org_id, project_id, hook);
+        let orch = match credential_mode {
+            Some(m) => base.with_credential_mode(m),
+            None => base,
+        };
+
+        let records = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1, "credential_mode={credential_mode:?}");
+        assert_eq!(
+            records[0].status,
+            PromptRunStatus::Failed,
+            "must fail when no managed provider and no BYO key (credential_mode={credential_mode:?})"
+        );
+        // 0 credits debited: pre_flight must NOT have been called.
+        assert_eq!(
+            pre_flight_calls.load(Ordering::SeqCst),
+            0,
+            "pre_flight (credit debit) must NOT be called when no provider is available \
+             (credential_mode={credential_mode:?})"
+        );
+        // No provider output — neither managed nor BYO was called.
+        assert!(
+            records[0].message_text.is_none(),
+            "no provider must have been called (credential_mode={credential_mode:?})"
+        );
+    }
+
+    /// D3-D regression: `credential_mode = Some("auto")` with no BYO key stored
+    /// and an empty managed registry must produce 0 debits and 0 provider calls.
+    #[tokio::test]
+    async fn d3d_auto_no_byo_no_managed_zero_debits_zero_calls() {
+        run_d3d_case(Some("auto")).await;
+    }
+
+    /// D3-D regression: `credential_mode = None` (omitted) with no BYO key
+    /// stored and an empty managed registry must also produce 0 debits and 0
+    /// provider calls (None is treated identically to "auto" per D3-B fix).
+    #[tokio::test]
+    async fn d3d_none_credential_mode_no_byo_no_managed_zero_debits_zero_calls() {
+        run_d3d_case(None).await;
     }
 }

@@ -268,11 +268,17 @@ async fn create_prompt_run(
     let mut orchestrator =
         anseo_providers::Orchestrator::new((**config).clone(), (**registry).clone());
 
-    // Thread credential_mode so the orchestrator knows whether to invoke
+    // D3-B: Thread credential_mode so the orchestrator knows whether to invoke
     // try_resolve_byo and to price the run at ByoKey (1 qcr) vs managed tier.
-    if let Some(ref mode) = request.credential_mode {
-        orchestrator = orchestrator.with_credential_mode(mode.clone());
-    }
+    // Omitted (None) normalises to "auto" — both behave identically in the
+    // orchestrator, but explicit normalisation ensures the wire value matches
+    // what the OpenAPI spec documents.
+    let cred_mode = request
+        .credential_mode
+        .as_deref()
+        .unwrap_or("auto")
+        .to_string();
+    orchestrator = orchestrator.with_credential_mode(cred_mode);
 
     // Story 60.3 — in hosted mode (OrgContext present), debit credits before
     // the LLM call. If OrgContext is present but no credit gate is wired, fail

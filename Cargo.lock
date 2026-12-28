@@ -520,6 +520,7 @@ dependencies = [
  "anseo-providers",
  "anseo-storage",
  "anyhow",
+ "async-trait",
  "chrono",
  "chrono-tz",
  "hmac 0.12.1",

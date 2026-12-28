@@ -299,12 +299,18 @@ impl<'a> OrgProviderKeysRepo<'a> {
     /// given `provider` without decrypting it or checking plan eligibility.
     /// Used by `"auto"` credential mode to decide whether BYOK resolution should
     /// be attempted.
+    ///
+    /// Runs inside `begin_in_org` so the RLS policy on `org_provider_keys`
+    /// (`FORCE ROW LEVEL SECURITY`) is enforced correctly under the production
+    /// `NOSUPERUSER NOBYPASSRLS` role. Without this, the query always returns
+    /// false in production.
     pub async fn has_key_for_provider(
         &self,
         org_id: Uuid,
         project_id: Uuid,
         provider: &str,
     ) -> Result<bool, OrgProviderKeyError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM org_provider_keys \
              WHERE org_id = $1 AND provider = $2 \
@@ -313,8 +319,9 @@ impl<'a> OrgProviderKeysRepo<'a> {
         .bind(org_id)
         .bind(provider)
         .bind(project_id)
-        .fetch_one(self.pool)
+        .fetch_one(&mut *tx)
         .await?;
+        tx.rollback().await.ok();
         Ok(count > 0)
     }
 

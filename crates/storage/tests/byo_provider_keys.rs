@@ -391,6 +391,162 @@ async fn rls_isolation_org_a_cannot_read_org_b_keys(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
+// D3-C — has_key_for_provider must respect RLS (begin_in_org)
+// ---------------------------------------------------------------------------
+
+/// D3-C regression: `has_key_for_provider` must run inside `begin_in_org`
+/// (`SET LOCAL app.org`) so the `FORCE ROW LEVEL SECURITY` policy on
+/// `org_provider_keys` is enforced under the `NOSUPERUSER NOBYPASSRLS`
+/// production role.
+///
+/// A superuser connection bypasses RLS entirely; running assertions through
+/// a superuser pool would not catch a missing `begin_in_org` call. This test
+/// uses a real `NOSUPERUSER NOBYPASSRLS LOGIN` role so that:
+/// - If `begin_in_org` is absent, assertion 1 returns `false` (RLS blocks all rows).
+/// - If `begin_in_org` is present, assertion 1 returns `true` (RLS passes org A's rows).
+///
+/// This test verifies:
+/// 1. `has_key_for_provider` returns `true` for the owning org (org-wide key).
+/// 2. `has_key_for_provider` returns `true` for the owning org (project-scoped key).
+/// 3. `has_key_for_provider` returns `false` for a different org (RLS isolation).
+/// 4. `has_key_for_provider` returns `false` when no key is stored (sanity check).
+#[sqlx::test(migrations = "./migrations")]
+async fn d3c_has_key_for_provider_respects_rls(pool: PgPool) {
+    set_test_master_key();
+
+    let org_a = seed_org(&pool).await;
+    let org_b = seed_org(&pool).await;
+    let proj_a = seed_project(&pool, org_a).await;
+    let _proj_b = seed_project(&pool, org_b).await;
+
+    // Seed keys using the superuser pool — seeding bypasses RLS intentionally.
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    repo.upsert(
+        org_a,
+        None,
+        "openai",
+        &anseo_core::Secret::new("sk-org-a-wide-openai-123456789".to_string()),
+    )
+    .await
+    .expect("upsert org-wide key for org A");
+
+    repo.upsert(
+        org_a,
+        Some(proj_a),
+        "anthropic",
+        &anseo_core::Secret::new("sk-org-a-proj-anthropic-123456".to_string()),
+    )
+    .await
+    .expect("upsert project-scoped key for org A");
+
+    // Create a unique NOSUPERUSER NOBYPASSRLS LOGIN role for this test run.
+    // A unique tag prevents collisions between parallel test runners on the same host.
+    let tag = Uuid::new_v4().simple().to_string();
+    let role = format!("anseo_rls_byo_{tag}");
+    let password = "rls_byo_test_42";
+
+    sqlx::query(&format!(
+        "CREATE ROLE {role} NOSUPERUSER NOBYPASSRLS LOGIN PASSWORD '{password}'"
+    ))
+    .execute(&pool)
+    .await
+    .expect("create rls test role");
+
+    sqlx::query(&format!("GRANT USAGE ON SCHEMA public TO {role}"))
+        .execute(&pool)
+        .await
+        .expect("grant schema usage to rls role");
+
+    sqlx::query(&format!(
+        "GRANT SELECT, INSERT, UPDATE, DELETE ON org_provider_keys TO {role}"
+    ))
+    .execute(&pool)
+    .await
+    .expect("grant org_provider_keys DML to rls role");
+
+    sqlx::query(&format!(
+        "GRANT SELECT ON organizations, projects TO {role}"
+    ))
+    .execute(&pool)
+    .await
+    .expect("grant lookup tables SELECT to rls role");
+
+    // Verify the role has the required security attributes before proceeding.
+    let (rolsuper, rolbypassrls): (bool, bool) = sqlx::query_as(&format!(
+        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = '{role}'"
+    ))
+    .fetch_one(&pool)
+    .await
+    .expect("pg_roles lookup for rls test role");
+    assert!(
+        !rolsuper,
+        "rls test role must not be superuser (would bypass RLS)"
+    );
+    assert!(
+        !rolbypassrls,
+        "rls test role must not have BYPASSRLS (would bypass RLS)"
+    );
+
+    // Build a restricted connection pool as the NOSUPERUSER NOBYPASSRLS role.
+    // All queries through `restricted_repo` will be subject to RLS policies.
+    let restricted_opts = (*pool.connect_options())
+        .clone()
+        .username(&role)
+        .password(password);
+    let restricted_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(restricted_opts)
+        .await
+        .expect("connect restricted pool as NOSUPERUSER NOBYPASSRLS role");
+    let restricted_repo = OrgProviderKeysRepo::new(&restricted_pool);
+
+    // 1. Owning org sees its org-wide key (proves begin_in_org sets app.org, enabling RLS pass).
+    let has_org_wide = restricted_repo
+        .has_key_for_provider(org_a, proj_a, "openai")
+        .await
+        .expect("has_key_for_provider org-wide under RLS");
+    assert!(
+        has_org_wide,
+        "has_key_for_provider must return true for owning org's org-wide key (RLS enforced)"
+    );
+
+    // 2. Owning org sees its project-scoped key.
+    let has_project = restricted_repo
+        .has_key_for_provider(org_a, proj_a, "anthropic")
+        .await
+        .expect("has_key_for_provider project-scoped under RLS");
+    assert!(
+        has_project,
+        "has_key_for_provider must return true for owning org's project-scoped key (RLS enforced)"
+    );
+
+    // 3. Different org must NOT see org A's keys (RLS isolation enforced by NOBYPASSRLS).
+    let proj_b_new = seed_project(&pool, org_b).await;
+    let has_other_org = restricted_repo
+        .has_key_for_provider(org_b, proj_b_new, "openai")
+        .await
+        .expect("has_key_for_provider different org under RLS");
+    assert!(
+        !has_other_org,
+        "has_key_for_provider must return false for a different org (RLS must isolate)"
+    );
+
+    // 4. Missing provider returns false.
+    let has_missing = restricted_repo
+        .has_key_for_provider(org_a, proj_a, "gemini")
+        .await
+        .expect("has_key_for_provider missing provider under RLS");
+    assert!(
+        !has_missing,
+        "has_key_for_provider must return false when no key is stored for the provider"
+    );
+
+    restricted_pool.close().await;
+}
+
+// ---------------------------------------------------------------------------
 // Rotation: second upsert updates ciphertext and updated_at
 // ---------------------------------------------------------------------------
 
