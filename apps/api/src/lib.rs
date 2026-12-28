@@ -2,6 +2,7 @@
 //! (FR-17..FR-20). Phase 1 keeps the API tightly scoped to what `apps/web`
 //! consumes; the public REST surface (Phase 2) builds on these handlers.
 
+pub mod billing_gate;
 pub mod boot;
 pub mod color_validator;
 pub mod extension;
@@ -166,6 +167,12 @@ pub struct AppState {
     /// management. `None` when STRIPE_SECRET_KEY is not configured (handlers
     /// return 503 when unset).
     pub billing_client: Option<Arc<anseo_billing::BillingClient>>,
+    /// Story 60.3 — pre-flight credit gate for hosted LLM runs. Wired at boot
+    /// when `ANSEO_PROVIDER_KEY_MASTER_KEY` is set; `None` in self-host mode.
+    /// Handlers that call the orchestrator for hosted orgs must gate on this
+    /// field — if `OrgContext` is present but the gate is `None`, the run is
+    /// rejected (fail-closed).
+    pub credit_gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
 }
 
 impl AppState {
@@ -201,6 +208,7 @@ impl AppState {
             entitlements: plan_entitlements,
             secret_store: None,
             billing_client: None,
+            credit_gate: None,
         }
     }
 
@@ -286,6 +294,16 @@ impl AppState {
         self.billing_client = client;
         self
     }
+
+    /// Set the pre-flight credit gate (Story 60.3). `None` in self-host mode;
+    /// wired by `BillingCreditGate::new` when billing is configured.
+    pub fn with_credit_gate(
+        mut self,
+        gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
+    ) -> Self {
+        self.credit_gate = gate;
+        self
+    }
 }
 
 /// Build the public API router: every public route family, no extensions.
@@ -359,6 +377,7 @@ pub fn router_with(
         .merge(routes::setup::v1_router())
         .merge(routes::prompts_similarity::v1_router())
         .merge(routes::providers::v1_router())
+        .merge(routes::providers::byo_key_router())
         .merge(routes::recommendations::v1_router())
         .merge(routes::mcp::v1_router())
         .merge(routes::entities::v1_router())

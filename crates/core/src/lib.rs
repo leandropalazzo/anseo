@@ -23,6 +23,7 @@ pub mod quota;
 pub mod secret;
 pub mod secret_store;
 pub mod telemetry;
+pub mod vault_cipher;
 
 pub mod api_key;
 pub mod hallucination;

@@ -281,12 +281,38 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         }
     };
 
+    // Story 60.3 — always wire the credit gate (AC7: must NEVER be left None
+    // in production). The gate itself short-circuits at zero cost for non-LLM
+    // calls, so wiring it unconditionally is safe for self-host too.
+    // Also try to load the BYO vault cipher; a missing/invalid key leaves
+    // cipher disabled so BYO routes fail closed (503) while the credit gate
+    // remains fully active.
+    let credit_gate: Option<std::sync::Arc<dyn anseo_providers::PreFlightHook>> =
+        Some(std::sync::Arc::new(
+            crate::billing_gate::BillingCreditGate::new(Arc::clone(&storage)),
+        ));
+    // Log whether the vault cipher is available so operators can diagnose a
+    // missing ANSEO_PROVIDER_KEY_MASTER_KEY without decrypting anything.
+    match anseo_core::vault_cipher::master_key_from_env() {
+        Ok(_) => tracing::info!(
+            event = "vault.cipher_ready",
+            "BYO vault cipher loaded from ANSEO_PROVIDER_KEY_MASTER_KEY"
+        ),
+        Err(e) => tracing::warn!(
+            event = "vault.cipher_unavailable",
+            error = %e,
+            "ANSEO_PROVIDER_KEY_MASTER_KEY missing or invalid; \
+             BYO key routes will return 503 until the env var is set"
+        ),
+    }
+
     let state = AppState::new(storage, project_id, events_tx.clone(), configured_project)
         .with_config(loaded_config)
         .with_provider_registry(provider_registry)
         .with_serve_info(serve_info)
         .with_loaded_plugins(loaded_plugins)
-        .with_billing_client(billing_client);
+        .with_billing_client(billing_client)
+        .with_credit_gate(credit_gate);
 
     Ok(BootedParts {
         socket,

@@ -34,6 +34,7 @@ use async_trait::async_trait;
 use std::time::Duration;
 
 use anseo_core::{ProviderErrorKind, ProviderName, RequestId, Secret};
+use uuid::Uuid;
 
 /// What the orchestrator sends to a provider for a single Prompt Run.
 #[derive(Debug, Clone)]
@@ -155,6 +156,60 @@ pub fn map_reqwest_err(err: reqwest::Error) -> ProviderError {
     }
 }
 
+/// Story 60.3 — decision returned by [`PreFlightHook::pre_flight`].
+pub enum PreFlightDecision {
+    /// Credits debited; the provider call may proceed. Carry the receipt to
+    /// [`PreFlightHook::on_success`] / [`PreFlightHook::on_provider_error`].
+    Proceed(anseo_storage::repositories::credits::DebitReceipt),
+    /// Org has insufficient credits; pause the run, do NOT call the provider.
+    PauseInsufficientCredits,
+}
+
+/// Story 60.3 — error from a [`PreFlightHook`] call.
+#[derive(Debug, thiserror::Error)]
+pub enum PreFlightError {
+    #[error("storage error: {0}")]
+    Storage(String),
+    #[error("vault/cipher error: {0}")]
+    Vault(String),
+}
+
+/// Story 60.3 — credit-gate hook wired into [`Orchestrator`] between model
+/// validation and the provider network call.
+///
+/// The concrete implementation (`BillingCreditGate`) lives in `apps/worker`;
+/// this trait keeps the dependency direction clean: providers depends on
+/// storage but NOT on anseo-billing.
+#[async_trait]
+pub trait PreFlightHook: Send + Sync {
+    /// Called BEFORE the provider network call. Atomically debits credits
+    /// (committed transaction) and records a durable pending-refund entry.
+    ///
+    /// Returns `Proceed(receipt)` on success, `PauseInsufficientCredits`
+    /// when the org's balance is exhausted, or `Err` on a hard failure.
+    async fn pre_flight(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        ref_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<PreFlightDecision, PreFlightError>;
+
+    /// Called AFTER a successful provider call. Removes the durable
+    /// pending-refund entry. Failure is non-fatal (logged).
+    async fn on_success(&self, org_id: Uuid, ref_id: &str) -> Result<(), PreFlightError>;
+
+    /// Called AFTER a provider error that warrants a compensating refund.
+    /// Issues the refund and removes the pending-refund entry.
+    async fn on_provider_error(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+        receipt: &anseo_storage::repositories::credits::DebitReceipt,
+    ) -> Result<(), PreFlightError>;
+}
+
 /// Provider abstraction. Each adapter is a thin async wrapper around the
 /// remote API.
 #[async_trait]
@@ -231,6 +286,7 @@ pub use orchestrator::{
     RunSummary,
 };
 pub use plugin::PluginProvider;
+pub use registry::build_byo_provider;
 
 #[cfg(test)]
 mod lib_tests {

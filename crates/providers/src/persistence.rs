@@ -151,6 +151,18 @@ async fn record_provenance(
             )
             .await?;
         }
+        PromptRunStatus::PausedInsufficientCredits => {
+            prov.record(
+                run_id,
+                "provider_call",
+                StepStatus::Error,
+                serde_json::json!({
+                    "provider": record.provider.as_wire_str(),
+                    "error_kind": "paused_insufficient_credits",
+                }),
+            )
+            .await?;
+        }
     }
 
     // response_persisted — the prompt_runs row was inserted just above.

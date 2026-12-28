@@ -18,6 +18,8 @@
 //! `apps/api/src/lib.rs`. The `AuthenticatedProject` extractor enforces
 //! cross-project scoping the same way the SSE route does.
 
+use std::sync::Arc;
+
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -25,6 +27,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::middleware::auth::AuthenticatedProject;
+use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -103,6 +106,7 @@ fn is_supported_provider(s: &str) -> bool {
 async fn create_prompt_run(
     Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
     State(state): State<AppState>,
+    org_context: Option<Extension<OrgContext>>,
     Json(request): Json<CreatePromptRunRequest>,
 ) -> Result<(StatusCode, Json<CreatePromptRunResponse>), (StatusCode, Json<serde_json::Value>)> {
     if let Err(msg) = validate_request(&request) {
@@ -257,7 +261,31 @@ async fn create_prompt_run(
         prompt_names: Some(vec![request.prompt_name.clone()]),
         providers: Some(vec![provider_name]),
     };
-    let orchestrator = anseo_providers::Orchestrator::new((**config).clone(), (**registry).clone());
+    let mut orchestrator =
+        anseo_providers::Orchestrator::new((**config).clone(), (**registry).clone());
+
+    // Story 60.3 — in hosted mode (OrgContext present), debit credits before
+    // the LLM call. If OrgContext is present but no credit gate is wired, fail
+    // closed rather than making un-gated LLM calls.
+    if let Some(Extension(ctx)) = org_context {
+        match state.credit_gate.as_ref() {
+            Some(gate) => {
+                let project_uuid = uuid::Uuid::from_bytes(project_id.0.to_bytes());
+                orchestrator =
+                    orchestrator.with_billing_hook(ctx.org_id, project_uuid, Arc::clone(gate));
+            }
+            None => {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({
+                        "error": "credit_gate_unavailable",
+                        "message": "credit gate is required for hosted LLM runs but is not configured",
+                    })),
+                ));
+            }
+        }
+    }
+
     let records = orchestrator.run_all(filter).await;
 
     // The filter narrows to exactly the (prompt_name, provider) cell;

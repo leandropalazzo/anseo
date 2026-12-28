@@ -193,6 +193,15 @@ impl From<&DebitReceipt> for RefundRequest {
     }
 }
 
+/// A durable pending-refund row (Story 60.3 crash-recovery).
+#[derive(Debug, Clone)]
+pub struct PendingRefundRow {
+    pub org_id: Uuid,
+    pub ref_id: String,
+    pub monthly_qcr: i32,
+    pub topup_qcr: i32,
+}
+
 // ---------------------------------------------------------------------------
 // CreditsRepo
 // ---------------------------------------------------------------------------
@@ -980,6 +989,127 @@ impl<'a> CreditsRepo<'a> {
         .execute(&mut **tx)
         .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    // -----------------------------------------------------------------------
+    // pending_refunds (Story 60.3 — crash-recovery durable refund log)
+    // -----------------------------------------------------------------------
+
+    /// Record a pending refund BEFORE the provider network call.
+    /// On unique-conflict (idempotent re-call) the existing row is left unchanged
+    /// and the method succeeds.
+    pub async fn upsert_pending_refund(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+        monthly_qcr: i32,
+        topup_qcr: i32,
+    ) -> Result<(), CreditError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        sqlx::query(
+            "INSERT INTO pending_refunds (org_id, ref_id, monthly_qcr, topup_qcr) \
+             VALUES ($1,$2,$3,$4) ON CONFLICT (org_id, ref_id) DO NOTHING",
+        )
+        .bind(org_id)
+        .bind(ref_id)
+        .bind(monthly_qcr)
+        .bind(topup_qcr)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Remove a pending refund after a successful provider call or after the
+    /// refund has been issued. No-op if the row is already gone.
+    pub async fn consume_pending_refund(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+    ) -> Result<(), CreditError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        sqlx::query("DELETE FROM pending_refunds WHERE org_id=$1 AND ref_id=$2")
+            .bind(org_id)
+            .bind(ref_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Return all pending refunds for an org (used at worker startup for crash recovery).
+    pub async fn list_pending_refunds(
+        &self,
+        org_id: Uuid,
+    ) -> Result<Vec<PendingRefundRow>, CreditError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let rows = sqlx::query(
+            "SELECT ref_id, monthly_qcr, topup_qcr \
+             FROM pending_refunds WHERE org_id=$1 ORDER BY created_at",
+        )
+        .bind(org_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await.ok();
+        rows.iter()
+            .map(|r| {
+                Ok(PendingRefundRow {
+                    org_id,
+                    ref_id: r.try_get("ref_id")?,
+                    monthly_qcr: r.try_get("monthly_qcr")?,
+                    topup_qcr: r.try_get("topup_qcr")?,
+                })
+            })
+            .collect()
+    }
+
+    // -----------------------------------------------------------------------
+    // credit_threshold_signals (Story 60.3 — deduplicated 80%/100% warnings)
+    // -----------------------------------------------------------------------
+
+    /// Record a threshold-breach signal for the given `credit_period` and
+    /// `threshold_pct` (80 or 100).  Returns `true` if the signal is new (the
+    /// caller should send the notification), `false` if already sent.
+    pub async fn signal_threshold_once(
+        &self,
+        org_id: Uuid,
+        credit_period: &str,
+        threshold_pct: i32,
+    ) -> Result<bool, CreditError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let result = sqlx::query(
+            "INSERT INTO credit_threshold_signals (org_id, credit_period, threshold_pct) \
+             VALUES ($1,$2,$3) ON CONFLICT (org_id, credit_period, threshold_pct) DO NOTHING",
+        )
+        .bind(org_id)
+        .bind(credit_period)
+        .bind(threshold_pct)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Clear a threshold signal (call this when credits are refilled so the
+    /// next depletion can trigger a fresh notification).
+    pub async fn clear_threshold_signal(
+        &self,
+        org_id: Uuid,
+        credit_period: &str,
+        threshold_pct: i32,
+    ) -> Result<(), CreditError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        sqlx::query(
+            "DELETE FROM credit_threshold_signals \
+             WHERE org_id=$1 AND credit_period=$2 AND threshold_pct=$3",
+        )
+        .bind(org_id)
+        .bind(credit_period)
+        .bind(threshold_pct)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
     }
 }
 

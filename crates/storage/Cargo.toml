@@ -34,3 +34,5 @@ anseo-recommendations = { path = "../recommendations" }
 anseo-comms = { path = "../comms" }
 # Story 57.9b catalog lint: parse rls_allowlist.toml in tests.
 toml = "1"
+# Story 60.3 BYO key vault tests: encode test master key.
+base64 = "0.22"

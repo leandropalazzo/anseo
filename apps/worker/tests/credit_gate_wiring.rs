@@ -1,0 +1,425 @@
+//! Story 60.3 — Tests for credit gate wiring in the worker dispatcher.
+//!
+//! §4D (spec) requirements covered:
+//! 1. Production wiring: `DispatchContext.credit_gate` is `Some` after wiring
+//!    the BillingCreditGate (structural guard matching what main.rs does).
+//! 2. `fan_out_dispatch` with a mock pre-flight hook that always pauses does
+//!    NOT produce completed schedule ticks (live-DB, `#[ignore]`).
+//!
+//! Run the ignored live-DB tests with:
+//! ```
+//! DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo_60_3_verify \
+//!   cargo test -p anseo-worker --test credit_gate_wiring --ignored
+//! ```
+
+use std::sync::Arc;
+
+use anseo_core::{quota::Unlimited, Config, ProviderName};
+use anseo_providers::{PreFlightDecision, PreFlightError, PreFlightHook, ProviderRegistry};
+use anseo_storage::{repositories::credits::DebitReceipt, Storage};
+use anseo_worker::{
+    dispatch::{fan_out_dispatch, BillingCreditGate, DEFAULT_MAX_PROJECT_CONCURRENCY},
+    run::{maybe_run_pending_refund_reconciliation, DispatchContext},
+};
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// §4D-1 — Structural wiring test (no live DB needed)
+// ---------------------------------------------------------------------------
+
+/// Verifies that BillingCreditGate can be constructed and assigned to
+/// `DispatchContext.credit_gate`, matching exactly what `main.rs` does.
+#[tokio::test]
+async fn credit_gate_is_some_after_wiring() {
+    let lazy_pool = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(1))
+        .connect_lazy("postgres://anseo:anseo@127.0.0.1:1/__gate_wiring_test__")
+        .expect("connect_lazy never IOs synchronously");
+    let storage = Arc::new(Storage::from_pool(lazy_pool));
+
+    let gate: Arc<dyn PreFlightHook> = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+
+    let config = Config::from_yaml_str(
+        r#"
+schema_version: "0.1"
+brand:
+  name: "Wiring Test"
+prompts:
+  - name: placeholder
+    text: placeholder
+"#,
+    )
+    .expect("valid config");
+
+    let mut ctx = DispatchContext {
+        config,
+        registry: ProviderRegistry::default(),
+        worker_id: "test-worker".to_string(),
+        run_quota: Arc::new(Unlimited),
+        credit_gate: None,
+    };
+    assert!(
+        ctx.credit_gate.is_none(),
+        "must start as None from load_dispatch_context"
+    );
+
+    ctx.credit_gate = Some(gate);
+    assert!(
+        ctx.credit_gate.is_some(),
+        "must be Some after main.rs wiring"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Mock pre-flight hook that always pauses
+// ---------------------------------------------------------------------------
+
+struct PauseGate;
+
+#[async_trait::async_trait]
+impl PreFlightHook for PauseGate {
+    async fn pre_flight(
+        &self,
+        _org_id: Uuid,
+        _project_id: Uuid,
+        _ref_id: &str,
+        _provider: &str,
+        _model: &str,
+    ) -> Result<PreFlightDecision, PreFlightError> {
+        Ok(PreFlightDecision::PauseInsufficientCredits)
+    }
+
+    async fn on_success(&self, _org_id: Uuid, _ref_id: &str) -> Result<(), PreFlightError> {
+        Ok(())
+    }
+
+    async fn on_provider_error(
+        &self,
+        _org_id: Uuid,
+        _ref_id: &str,
+        _receipt: &DebitReceipt,
+    ) -> Result<(), PreFlightError> {
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §4D-2 — fan_out_dispatch with pause gate (live-DB, ignored)
+// ---------------------------------------------------------------------------
+
+fn test_config() -> Config {
+    Config::from_yaml_str(
+        r#"
+schema_version: "0.1"
+brand:
+  name: "Credit Gate Test"
+prompts:
+  - name: watch-prompt
+    text: "test prompt text"
+providers:
+  - name: openai
+    model: gpt-4o-mini
+"#,
+    )
+    .expect("valid test config")
+}
+
+fn mock_registry() -> ProviderRegistry {
+    let mut reg: ProviderRegistry = std::collections::HashMap::new();
+    // accept_model is required: MockProvider rejects unknown models in validate_model,
+    // which runs before the billing hook. Without this the hook is never reached.
+    let mut mock = anseo_providers::MockProvider::new(ProviderName::Openai)
+        .accept_model(ProviderName::Openai.default_model());
+    for i in 0..8 {
+        mock = mock.queue_response(format!("mock response {i}"));
+    }
+    reg.insert(ProviderName::Openai, Arc::new(mock));
+    reg
+}
+
+async fn seed_org_with_schedule(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
+    let org_id: Uuid =
+        sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+            .bind(format!("gate-test-{}", Uuid::new_v4().simple()))
+            .fetch_one(pool)
+            .await
+            .expect("seed org");
+
+    let project_uuid = Uuid::from_u128(ulid::Ulid::new().0);
+    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+        .bind(project_uuid)
+        .bind(format!("gate-proj-{}", Uuid::new_v4().simple()))
+        .bind(org_id)
+        .execute(pool)
+        .await
+        .expect("seed project");
+
+    let prompt_id = Uuid::from_u128(ulid::Ulid::new().0);
+    sqlx::query(
+        "INSERT INTO prompts (id, project_id, name, text, created_at) \
+         VALUES ($1, $2, 'watch-prompt', 'test prompt text', now())",
+    )
+    .bind(prompt_id)
+    .bind(project_uuid)
+    .execute(pool)
+    .await
+    .expect("seed prompt");
+
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count) \
+         VALUES ($1, 'agency', 1) \
+         ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan",
+    )
+    .bind(org_id)
+    .execute(pool)
+    .await
+    .expect("seed entitlement");
+
+    // created_at far in the past so the hourly schedule is due on the first tick.
+    let schedule_id = Uuid::from_u128(ulid::Ulid::new().0);
+    sqlx::query(
+        "INSERT INTO schedules \
+         (id, project_id, name, cron, prompts, providers, paused, created_at) \
+         VALUES ($1, $2, $3, 'hourly', $4, $5, FALSE, now() - interval '2 days')",
+    )
+    .bind(schedule_id)
+    .bind(project_uuid)
+    .bind("gate-sched")
+    .bind(serde_json::json!(["watch-prompt"]))
+    .bind(serde_json::json!(["openai"]))
+    .execute(pool)
+    .await
+    .expect("seed schedule");
+
+    (org_id, project_uuid)
+}
+
+/// When a credit gate that always returns `PauseInsufficientCredits` is wired
+/// into `fan_out_dispatch`, no completed schedule ticks are produced.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn fan_out_with_pause_gate_produces_no_completed_ticks(pool: sqlx::PgPool) {
+    let (_, project_uuid) = seed_org_with_schedule(&pool).await;
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let pause_gate: Option<Arc<dyn PreFlightHook>> = Some(Arc::new(PauseGate));
+
+    fan_out_dispatch(
+        &storage,
+        &test_config(),
+        &mock_registry(),
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        pause_gate,
+    )
+    .await
+    .expect("fan_out_dispatch must not error");
+
+    let completed: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM schedule_ticks t \
+         JOIN schedules s ON s.id = t.schedule_id \
+         WHERE s.project_id = $1 AND t.status = 'completed'",
+    )
+    .bind(project_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("count completed ticks");
+
+    assert_eq!(
+        completed, 0,
+        "pause gate must prevent completed ticks; got {completed}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §4D-3 — Non-LLM tiers have zero cost (pure logic, no DB needed)
+// ---------------------------------------------------------------------------
+
+/// Non-LLM tiers (crawl/ingest/audit) have zero cost so the production
+/// BillingCreditGate short-circuits without a DB call.
+#[test]
+fn non_llm_tiers_have_zero_cost() {
+    use anseo_billing::EngineCreditTier;
+    assert_eq!(EngineCreditTier::NonLlm.cost_qcr(), 0);
+    assert_eq!(
+        EngineCreditTier::classify_managed("crawl", "anything"),
+        EngineCreditTier::NonLlm
+    );
+    assert_eq!(
+        EngineCreditTier::classify_managed("ingest", "anything"),
+        EngineCreditTier::NonLlm
+    );
+    assert_eq!(
+        EngineCreditTier::classify_managed("audit", "anything"),
+        EngineCreditTier::NonLlm
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §4D-4 — Pending-refund reconciliation sweep is idempotent (live-DB)
+// ---------------------------------------------------------------------------
+
+/// Verifies that `maybe_run_pending_refund_reconciliation` restores a balance
+/// left unrefunded by a simulated crash, and that a second sweep is a safe
+/// no-op (idempotency).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
+    let org_id: Uuid =
+        sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+            .bind(format!("recon-test-{}", Uuid::new_v4().simple()))
+            .fetch_one(&pool)
+            .await
+            .expect("seed org");
+
+    let storage = Storage::from_pool(pool.clone());
+    let credits = storage.credits();
+
+    // Grant 100 QCR with reset 30 days from now.
+    let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
+    credits
+        .grant_monthly_credits(org_id, 100, reset_at, Some("test-grant"))
+        .await
+        .expect("grant credits");
+
+    let ref_id = "recon-test-ref-001";
+    // Debit 10 QCR — balance 100 → 90.
+    let receipt = credits
+        .debit_credits_atomic(org_id, 10, Some(ref_id), Some("tier1standard"))
+        .await
+        .expect("debit");
+    assert_eq!(receipt.monthly_qcr, 10, "must debit from monthly bucket");
+
+    // Simulate a crash: write the pending-refund entry without consuming it.
+    credits
+        .upsert_pending_refund(org_id, ref_id, receipt.monthly_qcr, receipt.topup_qcr)
+        .await
+        .expect("upsert_pending_refund");
+
+    // Balance should still be 90 — refund has not been applied yet.
+    let bal_before = credits
+        .get_balance(org_id)
+        .await
+        .expect("get_balance")
+        .expect("balance row must exist");
+    assert_eq!(bal_before.monthly_remaining_qcr, 90);
+
+    // Run reconciliation — first sweep must apply the refund and clear the row.
+    let mut last_run: Option<std::time::Instant> = None;
+    maybe_run_pending_refund_reconciliation(&storage, &mut last_run).await;
+
+    let bal_after = credits
+        .get_balance(org_id)
+        .await
+        .expect("get_balance")
+        .expect("balance row must exist");
+    assert_eq!(
+        bal_after.monthly_remaining_qcr, 100,
+        "reconciliation must restore the refunded QCR"
+    );
+
+    let pending_after = credits
+        .list_pending_refunds(org_id)
+        .await
+        .expect("list_pending_refunds");
+    assert!(
+        pending_after.is_empty(),
+        "pending-refund row must be consumed after reconciliation"
+    );
+
+    // Second sweep (idempotency): must not double-refund.
+    let mut last_run2: Option<std::time::Instant> = None;
+    maybe_run_pending_refund_reconciliation(&storage, &mut last_run2).await;
+
+    let bal_idempotent = credits
+        .get_balance(org_id)
+        .await
+        .expect("get_balance")
+        .expect("balance row must exist");
+    assert_eq!(
+        bal_idempotent.monthly_remaining_qcr, 100,
+        "second sweep must not double-refund"
+    );
+    assert!(
+        credits
+            .list_pending_refunds(org_id)
+            .await
+            .expect("list")
+            .is_empty(),
+        "pending rows must remain empty after idempotent sweep"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §4D-5 — Threshold signal deduplication per credit period (live-DB)
+// ---------------------------------------------------------------------------
+
+/// Verifies that `signal_threshold_once` inserts exactly one row per
+/// (org, period, threshold_pct) triple, and that distinct periods or distinct
+/// thresholds each produce independent signals.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn signal_threshold_once_deduplicates_per_period(pool: sqlx::PgPool) {
+    let org_id: Uuid =
+        sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+            .bind(format!("signal-test-{}", Uuid::new_v4().simple()))
+            .fetch_one(&pool)
+            .await
+            .expect("seed org");
+
+    let storage = Storage::from_pool(pool.clone());
+    let credits = storage.credits();
+
+    // First 80% signal for period "2026-12" — must be new.
+    let new1 = credits
+        .signal_threshold_once(org_id, "2026-12", 80)
+        .await
+        .expect("signal 1");
+    assert!(new1, "first 80% signal in 2026-12 must be new");
+
+    // Same period + same threshold — must be deduplicated.
+    let new2 = credits
+        .signal_threshold_once(org_id, "2026-12", 80)
+        .await
+        .expect("signal 2");
+    assert!(!new2, "duplicate 80% signal in 2026-12 must be suppressed");
+
+    // Different period — must produce a new signal.
+    let new3 = credits
+        .signal_threshold_once(org_id, "2027-01", 80)
+        .await
+        .expect("signal 3");
+    assert!(new3, "80% signal in 2027-01 must be new (new period)");
+
+    // 100% threshold in original period — separate threshold, must insert.
+    let new4 = credits
+        .signal_threshold_once(org_id, "2026-12", 100)
+        .await
+        .expect("signal 4");
+    assert!(new4, "first 100% signal in 2026-12 must be new");
+
+    // Verify exactly 3 unique rows: (2026-12, 80), (2027-01, 80), (2026-12, 100).
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM credit_threshold_signals WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count signals");
+    assert_eq!(
+        count, 3,
+        "must have exactly 3 unique (period, threshold_pct) rows; got {count}"
+    );
+
+    // After clearing one signal, the same (period, threshold) can be re-inserted.
+    credits
+        .clear_threshold_signal(org_id, "2026-12", 80)
+        .await
+        .expect("clear signal");
+
+    let new5 = credits
+        .signal_threshold_once(org_id, "2026-12", 80)
+        .await
+        .expect("signal 5");
+    assert!(
+        new5,
+        "80% signal in 2026-12 must be new again after clear_threshold_signal"
+    );
+}

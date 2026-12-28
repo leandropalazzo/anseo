@@ -20,8 +20,12 @@
 //! whose `providers` are the schedule's configured providers (those present in
 //! the registry). The base config still supplies brand identity + concurrency.
 
+use std::sync::Arc;
+
 use anseo_core::{Config, ProjectId, PromptConfig, ProviderConfig, ProviderName};
-use anseo_providers::{Orchestrator, OrchestratorFilter, PromptRunStatus, ProviderRegistry};
+use anseo_providers::{
+    Orchestrator, OrchestratorFilter, PreFlightHook, PromptRunStatus, ProviderRegistry,
+};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -134,7 +138,18 @@ pub async fn dispatch_due_schedules(
     claimed_by: &str,
     now: DateTime<Utc>,
 ) -> Result<Vec<LifecycleEvent>, WorkerError> {
-    dispatch_due_schedules_scoped(pool, storage, base_config, registry, None, claimed_by, now).await
+    dispatch_due_schedules_scoped(
+        pool,
+        storage,
+        base_config,
+        registry,
+        None,
+        claimed_by,
+        now,
+        None,
+        None,
+    )
+    .await
 }
 
 /// Project-scoped variant of [`dispatch_due_schedules`]. When `project_id` is
@@ -142,6 +157,10 @@ pub async fn dispatch_due_schedules(
 /// so the caller can pass a `base_config` whose brand overlay matches the
 /// project. Epic 36's worker fan-out calls this once per active project each
 /// tick. `None` preserves the global behaviour.
+///
+/// `org_id` and `hook` are optional Story 60.3 credit-gate parameters: when
+/// both are `Some`, the orchestrator runs a pre-flight debit before each LLM
+/// provider call.
 #[allow(clippy::too_many_arguments)]
 pub async fn dispatch_due_schedules_scoped(
     pool: &PgPool,
@@ -151,6 +170,8 @@ pub async fn dispatch_due_schedules_scoped(
     project_id: Option<Uuid>,
     claimed_by: &str,
     now: DateTime<Utc>,
+    org_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Vec<LifecycleEvent>, WorkerError> {
     let due = discover_due_schedules_scoped(pool, project_id, now).await?;
     let mut events = Vec::new();
@@ -166,14 +187,30 @@ pub async fn dispatch_due_schedules_scoped(
         let base = payload_for(d.project_id, d.schedule_id, &d.name, tick_id, d.tick_ts);
         events.push(LifecycleEvent::TickClaimed(base.clone()));
 
-        match run_tick(storage, base_config, registry, &d, tick_id).await {
-            Ok((total, failed)) => {
-                mark_tick(pool, tick_id, "completed", None).await?;
+        match run_tick(
+            storage,
+            base_config,
+            registry,
+            &d,
+            tick_id,
+            org_id,
+            hook.clone(),
+        )
+        .await
+        {
+            Ok((total, failed, paused)) => {
+                let tick_status = if paused > 0 && total == paused {
+                    "paused_insufficient_credits"
+                } else {
+                    "completed"
+                };
+                mark_tick(pool, tick_id, tick_status, None).await?;
                 tracing::info!(
                     event = "schedule.tick_completed",
                     schedule = %d.name,
                     prompt_run_count = total,
                     failed_run_count = failed,
+                    paused_run_count = paused,
                     "dispatched scheduled tick"
                 );
                 events.push(LifecycleEvent::TickCompleted(CompletedPayload {
@@ -207,6 +244,8 @@ pub struct RunNowOutcome {
     pub tick_id: Uuid,
     pub prompt_run_count: u32,
     pub failed_run_count: u32,
+    /// Story 60.3 — runs paused due to insufficient credits.
+    pub paused_count: u32,
 }
 
 /// Manually dispatch a single schedule immediately, ignoring its cadence and
@@ -227,6 +266,8 @@ pub async fn run_schedule_now(
     project_id: Uuid,
     claimed_by: &str,
     now: DateTime<Utc>,
+    org_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Option<RunNowOutcome>, WorkerError> {
     let Some(row) = sqlx::query(
         r#"
@@ -262,20 +303,27 @@ pub async fn run_schedule_now(
         return Err(WorkerError::TickAlreadyClaimed);
     };
 
-    match run_tick(storage, base_config, registry, &due, tick_id).await {
-        Ok((total, failed)) => {
-            mark_tick(pool, tick_id, "completed", None).await?;
+    match run_tick(storage, base_config, registry, &due, tick_id, org_id, hook).await {
+        Ok((total, failed, paused)) => {
+            let tick_status = if paused > 0 && total == paused {
+                "paused_insufficient_credits"
+            } else {
+                "completed"
+            };
+            mark_tick(pool, tick_id, tick_status, None).await?;
             tracing::info!(
                 event = "schedule.run_now_completed",
                 schedule = %due.name,
                 prompt_run_count = total,
                 failed_run_count = failed,
+                paused_run_count = paused,
                 "manual schedule run completed"
             );
             Ok(Some(RunNowOutcome {
                 tick_id,
                 prompt_run_count: total,
                 failed_run_count: failed,
+                paused_count: paused,
             }))
         }
         Err(e) => {
@@ -288,14 +336,16 @@ pub async fn run_schedule_now(
 
 /// Run one claimed tick: build the per-tick config, drive the orchestrator,
 /// persist a `prompt_runs` row per cell linked to `tick_id`. Returns
-/// `(total_runs, failed_runs)`.
+/// `(total_runs, failed_runs, paused_runs)`.
 async fn run_tick(
     storage: &Storage,
     base_config: &Config,
     registry: &ProviderRegistry,
     schedule: &DueSchedule,
     tick_id: Uuid,
-) -> Result<(u32, u32), WorkerError> {
+    org_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
+) -> Result<(u32, u32, u32), WorkerError> {
     let project_id = ProjectId::from_ulid(ulid::Ulid::from_bytes(*schedule.project_id.as_bytes()));
 
     // DB-authoritative prompts: resolve each scheduled prompt name to its
@@ -321,7 +371,7 @@ async fn run_tick(
         prompt_ids.insert(row.name.clone(), row.id);
     }
     if prompt_configs.is_empty() {
-        return Ok((0, 0));
+        return Ok((0, 0, 0));
     }
 
     // Providers: the schedule's declared set, filtered to those that are
@@ -376,25 +426,36 @@ async fn run_tick(
         });
     }
     if providers.is_empty() {
-        return Ok((0, 0));
+        return Ok((0, 0, 0));
     }
 
     let mut run_config = base_config.clone();
     run_config.prompts = prompt_configs;
     run_config.providers = providers;
 
-    let orchestrator = Orchestrator::new(run_config, registry.clone());
+    // Story 60.3: attach the billing hook when both org_id and hook are present.
+    let orchestrator = {
+        let base = Orchestrator::new(run_config, registry.clone());
+        if let (Some(oid), Some(h)) = (org_id, hook) {
+            base.with_billing_hook(oid, schedule.project_id, h)
+        } else {
+            base
+        }
+    };
     let records = orchestrator.run_all(OrchestratorFilter::default()).await;
 
     let now = Utc::now();
     let mut total = 0u32;
     let mut failed = 0u32;
+    let mut paused = 0u32;
     for record in records {
         let Some(prompt_id) = prompt_ids.get(&record.prompt_name).copied() else {
             continue;
         };
-        if record.status == PromptRunStatus::Failed {
-            failed += 1;
+        match record.status {
+            PromptRunStatus::Failed => failed += 1,
+            PromptRunStatus::PausedInsufficientCredits => paused += 1,
+            PromptRunStatus::Ok => {}
         }
         let mut params = record.request_parameters.clone();
         if let Some(obj) = params.as_object_mut() {
@@ -445,7 +506,7 @@ async fn run_tick(
             }
         }
     }
-    Ok((total, failed))
+    Ok((total, failed, paused))
 }
 
 /// INSERT one scheduled `prompt_runs` row with its `schedule_tick_id` set.

@@ -259,4 +259,10 @@ impl Storage {
     pub fn oidc_sso(&self) -> repositories::oidc_sso::OidcSsoRepo<'_> {
         repositories::oidc_sso::OidcSsoRepo::new(&self.pool)
     }
+
+    /// Story 60.3 — Encrypted BYO provider API key vault.  Keys are AES-256-GCM
+    /// encrypted at rest; the master key is sourced from `ANSEO_PROVIDER_KEY_MASTER_KEY`.
+    pub fn org_provider_keys(&self) -> repositories::org_provider_keys::OrgProviderKeysRepo<'_> {
+        repositories::org_provider_keys::OrgProviderKeysRepo::new(&self.pool)
+    }
 }

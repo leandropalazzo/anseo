@@ -308,6 +308,87 @@ impl EngineCreditTier {
             EngineCreditTier::ClaimFactCheckAddon => "claim_fact_check_addon",
         }
     }
+
+    /// Classify a managed (non-BYO) provider + model into the correct tier.
+    ///
+    /// Rules:
+    /// - Non-LLM providers (`crawl`, `ingest`, `audit`) → NonLlm
+    /// - Perplexity standard/fast models → Tier2FastSearch
+    /// - Any model with `web_search`, `grounding`, or Perplexity deep-research → Tier3PremiumSearch
+    /// - Standard direct LLM models (deepseek-v3, gpt-*-mini, haiku, gemini-flash, mistral) → Tier1Standard
+    /// - OpenRouter models: classified by the upstream model segment
+    /// - Unknown LLM models → Tier3PremiumSearch (safe default, never NonLlm)
+    ///
+    /// Plugin providers always return Tier3PremiumSearch (conservatively).
+    pub fn classify_managed(provider: &str, model: &str) -> Self {
+        let provider = provider.trim().to_ascii_lowercase();
+        let model = model.trim().to_ascii_lowercase();
+
+        // Non-LLM operations (crawl ingest, audit checks)
+        if matches!(provider.as_str(), "crawl" | "ingest" | "audit") {
+            return Self::NonLlm;
+        }
+
+        // OpenRouter: strip the vendor prefix and classify the upstream model
+        let model_key = if provider == "openrouter" {
+            // e.g. "openai/gpt-4o-mini" → "gpt-4o-mini"
+            model
+                .split_once('/')
+                .map(|x| x.1)
+                .unwrap_or(&model)
+                .to_string()
+        } else {
+            model.clone()
+        };
+
+        // Web search / grounding add-ons → Tier3
+        if model_key.contains("web_search")
+            || model_key.contains("grounding")
+            || model_key.contains("search-preview")
+            || model_key.contains("deep-research")
+            || model_key.contains("sonar-pro")
+            || model_key.contains("sonar-reasoning")
+        {
+            return Self::Tier3PremiumSearch;
+        }
+
+        // Perplexity standard / fast search
+        if provider == "perplexity"
+            || (provider == "openrouter"
+                && model.contains("perplexity/")
+                && !model.contains("sonar-pro")
+                && !model.contains("deep-research"))
+        {
+            return Self::Tier2FastSearch;
+        }
+
+        // DeepSeek search
+        if model_key.contains("deepseek-search") || model_key.contains("deepseek-r1") {
+            return Self::Tier2FastSearch;
+        }
+
+        // Tier1 standard models
+        let is_tier1 = model_key.contains("gpt-4o-mini")
+            || model_key.contains("gpt-3.5")
+            || model_key.contains("mini")
+            || model_key.contains("haiku")
+            || model_key.contains("flash")
+            || model_key.contains("deepseek-v3")
+            || model_key.contains("deepseek-coder")
+            || model_key.contains("mistral-small")
+            || model_key.contains("mistral-7b")
+            || model_key.contains("mistral-8x7b")
+            || model_key.contains("open-mistral")
+            || model_key.contains("open-mixtral")
+            || model_key.contains("gemma");
+
+        if is_tier1 {
+            return Self::Tier1Standard;
+        }
+
+        // Unknown LLM → Tier3 (never NonLlm)
+        Self::Tier3PremiumSearch
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1961,5 +2042,119 @@ mod tests {
                 "{plan:?}: PlanLimits.byok_enabled must equal Plan::allows_byok()"
             );
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // EngineCreditTier::classify_managed — exhaustive classification table
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn classify_managed_non_llm_providers() {
+        for provider in ["crawl", "ingest", "audit"] {
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, "anything"),
+                EngineCreditTier::NonLlm,
+                "{provider}: must be NonLlm"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_tier1_standard_models() {
+        let cases = [
+            ("openai", "gpt-4o-mini"),
+            ("openai", "gpt-3.5-turbo"),
+            ("anthropic", "claude-haiku-3"),
+            ("anthropic", "claude-3-5-haiku-20241022"),
+            ("gemini", "gemini-1.5-flash"),
+            ("gemini", "gemini-2.0-flash"),
+            ("mistral", "mistral-small-latest"),
+            ("mistral", "open-mistral-7b"),
+            ("grok", "grok-mini"),
+            ("openai", "deepseek-v3"),
+        ];
+        for (provider, model) in cases {
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, model),
+                EngineCreditTier::Tier1Standard,
+                "{provider}/{model}: must be Tier1Standard"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_tier2_fast_search_models() {
+        let cases = [
+            ("perplexity", "sonar"),
+            ("perplexity", "sonar-small"),
+            ("perplexity", "sonar-medium"),
+            ("openai", "deepseek-r1"),
+            ("openai", "deepseek-search"),
+            ("openrouter", "perplexity/sonar"),
+        ];
+        for (provider, model) in cases {
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, model),
+                EngineCreditTier::Tier2FastSearch,
+                "{provider}/{model}: must be Tier2FastSearch"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_tier3_premium_search_models() {
+        let cases = [
+            ("openai", "gpt-4o-web_search"),
+            ("gemini", "gemini-pro-grounding"),
+            ("openai", "o3-search-preview"),
+            ("perplexity", "sonar-deep-research"),
+            ("perplexity", "sonar-pro"),
+            ("perplexity", "sonar-reasoning"),
+        ];
+        for (provider, model) in cases {
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, model),
+                EngineCreditTier::Tier3PremiumSearch,
+                "{provider}/{model}: must be Tier3PremiumSearch"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_unknown_llm_defaults_to_tier3() {
+        // Any unrecognized LLM model must default to Tier3 (never NonLlm).
+        let result = EngineCreditTier::classify_managed("openai", "gpt-99-ultra-hypothetical");
+        assert_eq!(result, EngineCreditTier::Tier3PremiumSearch);
+    }
+
+    #[test]
+    fn classify_managed_openrouter_strips_vendor_prefix() {
+        // openrouter/openai/gpt-4o-mini → gpt-4o-mini → Tier1Standard
+        assert_eq!(
+            EngineCreditTier::classify_managed("openrouter", "openai/gpt-4o-mini"),
+            EngineCreditTier::Tier1Standard
+        );
+        // openrouter/anthropic/claude-3-haiku → Tier1Standard (contains "haiku")
+        assert_eq!(
+            EngineCreditTier::classify_managed("openrouter", "anthropic/claude-3-haiku-20240307"),
+            EngineCreditTier::Tier1Standard
+        );
+        // openrouter with Tier3 keyword → Tier3PremiumSearch
+        assert_eq!(
+            EngineCreditTier::classify_managed("openrouter", "openai/gpt-4-web_search"),
+            EngineCreditTier::Tier3PremiumSearch
+        );
+    }
+
+    #[test]
+    fn classify_managed_case_insensitive() {
+        assert_eq!(
+            EngineCreditTier::classify_managed("CRAWL", "ANYTHING"),
+            EngineCreditTier::NonLlm
+        );
+        assert_eq!(
+            EngineCreditTier::classify_managed("OpenAI", "GPT-4O-MINI"),
+            EngineCreditTier::Tier1Standard
+        );
     }
 }

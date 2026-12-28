@@ -26,10 +26,10 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use anseo_billing::{plan_daily_run_cap, Plan};
+use anseo_billing::{plan_daily_run_cap, plan_limits, Plan};
 use anseo_core::quota::{QuotaDecision, RunQuota};
 use anseo_core::Config;
-use anseo_providers::ProviderRegistry;
+use anseo_providers::{PreFlightHook, ProviderRegistry};
 use anseo_scheduler::dispatch::dispatch_due_schedules_scoped;
 use anseo_scheduler::events::LifecycleEvent;
 use anseo_scheduler::worker::WorkerError;
@@ -145,6 +145,194 @@ pub fn default_run_quota(storage: Arc<Storage>) -> Arc<dyn anseo_core::quota::Ru
     Arc::new(PlanRunQuota::new(storage))
 }
 
+// ---------------------------------------------------------------------------
+// Story 60.3 — BillingCreditGate (implements PreFlightHook)
+// ---------------------------------------------------------------------------
+
+/// Billing-aware credit gate for the scheduler dispatch path.
+///
+/// For each hosted (managed) LLM provider call, this gate:
+/// 1. Classifies the provider + model into an [`anseo_billing::EngineCreditTier`].
+/// 2. Atomically debits credits before the network call (`debit_credits_atomic`).
+/// 3. Records a durable pending-refund entry for crash recovery.
+/// 4. Issues a compensating refund on provider errors.
+///
+/// Non-LLM tiers (crawl/ingest/audit) have zero cost and bypass the debit.
+pub struct BillingCreditGate {
+    storage: Arc<Storage>,
+}
+
+impl BillingCreditGate {
+    pub fn new(storage: Arc<Storage>) -> Self {
+        Self { storage }
+    }
+}
+
+#[async_trait::async_trait]
+impl PreFlightHook for BillingCreditGate {
+    async fn pre_flight(
+        &self,
+        org_id: Uuid,
+        _project_id: Uuid,
+        ref_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<anseo_providers::PreFlightDecision, anseo_providers::PreFlightError> {
+        use anseo_billing::EngineCreditTier;
+        use anseo_providers::PreFlightDecision;
+        use anseo_storage::repositories::credits::{CreditError, DebitReceipt};
+
+        let tier = EngineCreditTier::classify_managed(provider, model);
+        let cost_qcr = tier.cost_qcr();
+
+        // Non-LLM operations (crawl, ingest, audit) are free — skip the debit.
+        if cost_qcr == 0 {
+            return Ok(PreFlightDecision::Proceed(DebitReceipt::zero(org_id)));
+        }
+
+        let credits = self.storage.credits();
+        match credits
+            .debit_credits_atomic(org_id, cost_qcr, Some(ref_id), Some(tier.as_str()))
+            .await
+        {
+            Ok(receipt) => {
+                // Record a durable pending-refund entry before the network call.
+                if let Err(e) = credits
+                    .upsert_pending_refund(org_id, ref_id, receipt.monthly_qcr, receipt.topup_qcr)
+                    .await
+                {
+                    tracing::warn!(
+                        event = "credit_gate.pending_refund_failed",
+                        error = %e,
+                        "failed to record pending-refund entry (non-fatal)"
+                    );
+                }
+                // AC6: emit 80%/100% threshold signals when the balance drops.
+                worker_maybe_signal_thresholds(&self.storage, org_id, receipt.monthly_qcr).await;
+                Ok(PreFlightDecision::Proceed(receipt))
+            }
+            // AC5: idempotent — already debited for this ref_id; skip to avoid double-charge.
+            Err(CreditError::DuplicateDebitRefId(_)) => {
+                Ok(PreFlightDecision::Proceed(DebitReceipt::zero(org_id)))
+            }
+            Err(CreditError::InsufficientCredits { .. }) => {
+                // Also signal 100% exhaustion for notification purposes.
+                worker_maybe_signal_exhausted(&self.storage, org_id).await;
+                Ok(PreFlightDecision::PauseInsufficientCredits)
+            }
+            Err(e) => Err(anseo_providers::PreFlightError::Storage(e.to_string())),
+        }
+    }
+
+    async fn on_success(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+    ) -> Result<(), anseo_providers::PreFlightError> {
+        self.storage
+            .credits()
+            .consume_pending_refund(org_id, ref_id)
+            .await
+            .map_err(|e| anseo_providers::PreFlightError::Storage(e.to_string()))
+    }
+
+    async fn on_provider_error(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+        receipt: &anseo_storage::repositories::credits::DebitReceipt,
+    ) -> Result<(), anseo_providers::PreFlightError> {
+        let credits = self.storage.credits();
+        // CRITICAL: only consume the pending-refund entry when the refund
+        // actually succeeds. If refund fails, leave the pending entry durable
+        // so the worker reconciliation sweep can retry it later.
+        match credits.refund_credits_atomic(org_id, receipt).await {
+            Ok(_) => credits
+                .consume_pending_refund(org_id, ref_id)
+                .await
+                .map_err(|e| anseo_providers::PreFlightError::Storage(e.to_string())),
+            Err(e) => {
+                tracing::warn!(
+                    event = "credit_gate.refund_failed",
+                    error = %e,
+                    "compensating refund failed; leaving pending-refund entry for worker sweep"
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+/// AC6: after a successful monthly debit, check if the balance has crossed
+/// the 80% or 100% usage threshold and emit a deduplicated signal if so.
+async fn worker_maybe_signal_thresholds(
+    storage: &anseo_storage::Storage,
+    org_id: Uuid,
+    monthly_qcr_debited: i32,
+) {
+    if monthly_qcr_debited == 0 {
+        return;
+    }
+
+    let credits = storage.credits();
+
+    let balance = match credits.get_balance(org_id).await {
+        Ok(Some(b)) => b,
+        _ => return,
+    };
+
+    let plan: Plan = storage
+        .org_entitlements()
+        .get(org_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|e| e.plan.parse().ok())
+        .unwrap_or(Plan::Free);
+
+    let Some(monthly_alloc) = plan_limits(plan).monthly_credits_qcr else {
+        return; // unlimited plan — no threshold signals
+    };
+    if monthly_alloc == 0 {
+        return;
+    }
+
+    let remaining = balance.monthly_remaining_qcr.max(0) as u32;
+    let credit_period = balance.monthly_reset_at.format("%Y-%m").to_string();
+
+    if remaining == 0 {
+        let _ = credits
+            .signal_threshold_once(org_id, &credit_period, 100)
+            .await;
+        let _ = credits
+            .signal_threshold_once(org_id, &credit_period, 80)
+            .await;
+    } else if remaining <= monthly_alloc / 5 {
+        // remaining ≤ 20% of allocation = ≥ 80% consumed
+        let _ = credits
+            .signal_threshold_once(org_id, &credit_period, 80)
+            .await;
+    }
+}
+
+/// Signal 80% and 100% exhaustion thresholds when InsufficientCredits is returned.
+async fn worker_maybe_signal_exhausted(storage: &anseo_storage::Storage, org_id: Uuid) {
+    let credits = storage.credits();
+    let credit_period = credits
+        .get_balance(org_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|b| b.monthly_reset_at.format("%Y-%m").to_string())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    let _ = credits
+        .signal_threshold_once(org_id, &credit_period, 100)
+        .await;
+    let _ = credits
+        .signal_threshold_once(org_id, &credit_period, 80)
+        .await;
+}
+
 /// Story 20.13 — Set the `app.org` GUC on a pooled connection for the duration
 /// of a worker dispatch unit.
 ///
@@ -216,6 +404,7 @@ async fn project_config(
 ///
 /// `base_config` / `registry` are deployment-wide (provider keys come from the
 /// boot YAML, not per project); only the brand overlay differs per project.
+#[allow(clippy::too_many_arguments)]
 pub async fn fan_out_dispatch(
     storage: &Storage,
     base_config: &Config,
@@ -224,6 +413,7 @@ pub async fn fan_out_dispatch(
     now: DateTime<Utc>,
     max_concurrency: usize,
     run_quota: Arc<dyn RunQuota>,
+    credit_gate: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<FanOutReport, WorkerError> {
     let projects = storage.projects().list_projects().await?;
 
@@ -261,6 +451,7 @@ pub async fn fan_out_dispatch(
         let claimed_by = claimed_by.to_string();
 
         let run_quota = Arc::clone(&run_quota);
+        let credit_gate = credit_gate.clone();
         let fut = async move {
             let cfg = cfg?;
 
@@ -289,25 +480,28 @@ pub async fn fan_out_dispatch(
                 // internally and sets the GUC per-query within its own txn.
 
                 // Story 57.3 [p4-cap-1] — Per-org daily run cap via RunQuota seam.
-                // Checks the quota and, on exceedance, logs the structured
-                // event and calls on_exceeded (audit append) before returning.
-                match run_quota.check(org_id).await {
-                    QuotaDecision::Allowed => {}
-                    QuotaDecision::Exceeded {
-                        cap,
-                        ref plan,
-                        runs_today,
-                    } => {
-                        tracing::info!(
-                            event = "worker.fanout.org_run_cap_exceeded",
-                            org_id = %org_id,
-                            plan = %plan,
-                            runs_today,
+                // AC5: when a credit gate is active, it IS the quota mechanism
+                // (pre-flight debit enforces the limit per-run). Skip the
+                // plan-based daily cap to avoid double-gating.
+                if credit_gate.is_none() {
+                    match run_quota.check(org_id).await {
+                        QuotaDecision::Allowed => {}
+                        QuotaDecision::Exceeded {
                             cap,
-                            "org daily run cap reached — skipping dispatch this tick"
-                        );
-                        run_quota.on_exceeded(org_id, cap, runs_today).await;
-                        return Ok(vec![]);
+                            ref plan,
+                            runs_today,
+                        } => {
+                            tracing::info!(
+                                event = "worker.fanout.org_run_cap_exceeded",
+                                org_id = %org_id,
+                                plan = %plan,
+                                runs_today,
+                                cap,
+                                "org daily run cap reached — skipping dispatch this tick"
+                            );
+                            run_quota.on_exceeded(org_id, cap, runs_today).await;
+                            return Ok(vec![]);
+                        }
                     }
                 }
             }
@@ -320,6 +514,8 @@ pub async fn fan_out_dispatch(
                 Some(project_uuid),
                 &claimed_by,
                 now,
+                project_org_id,
+                credit_gate,
             )
             .await
         };
@@ -570,6 +766,7 @@ mod tests {
             Utc::now(),
             DEFAULT_MAX_PROJECT_CONCURRENCY,
             quota.clone(),
+            None,
         )
         .await
         .expect("fan-out must not error");
@@ -812,6 +1009,7 @@ prompts:
             Utc::now(),
             DEFAULT_MAX_PROJECT_CONCURRENCY,
             Arc::new(Unlimited),
+            None,
         )
         .await
         .expect("fan-out should not error");
@@ -854,6 +1052,7 @@ prompts:
             Utc::now(),
             DEFAULT_MAX_PROJECT_CONCURRENCY,
             Arc::new(Unlimited),
+            None,
         )
         .await
         .expect("fan-out should not error");

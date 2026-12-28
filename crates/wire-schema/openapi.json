@@ -4307,6 +4307,216 @@
         "summary": "Server-Sent Events stream of ARCH-17 lifecycle events for one project."
       }
     },
+    "/v1/projects/{project_id}/providers/byo-key": {
+      "delete": {
+        "operationId": "deleteBYOKey",
+        "summary": "Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan. Returns 204 on success, 404 when no key exists for the given provider.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["provider"],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Key deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Key or project not found"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listBYOKeys",
+        "summary": "Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or Enterprise plan.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "provider": { "type": "string" },
+                          "key_hint": { "type": "string" },
+                          "project_scoped": { "type": "boolean" },
+                          "created_at": { "type": "string", "format": "date-time" },
+                          "updated_at": { "type": "string", "format": "date-time" }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "description": "BYO key metadata list"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          }
+        }
+      },
+      "post": {
+        "operationId": "upsertBYOKey",
+        "summary": "Story 60.3 — Create or rotate a BYO provider API key for a project. Returns 201 on create, 200 on rotate. Requires Agency or Enterprise plan. Fails 503 if ANSEO_PROVIDER_KEY_MASTER_KEY is not configured.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["provider", "key"],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
+                  },
+                  "key": {
+                    "type": "string",
+                    "description": "Plaintext API key (8–4096 printable ASCII, no whitespace)"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider": { "type": "string" },
+                    "key_hint": { "type": "string" },
+                    "created": { "type": "boolean" },
+                    "updated_at": { "type": "string", "format": "date-time" }
+                  }
+                }
+              }
+            },
+            "description": "Key rotated (existing key replaced)"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "provider": { "type": "string" },
+                    "key_hint": { "type": "string" },
+                    "created": { "type": "boolean" },
+                    "updated_at": { "type": "string", "format": "date-time" }
+                  }
+                }
+              }
+            },
+            "description": "Key created"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "ANSEO_PROVIDER_KEY_MASTER_KEY not configured"
+          }
+        }
+      }
+    },
     "/v1/prompt-runs": {
       "post": {
         "operationId": "createPromptRun",

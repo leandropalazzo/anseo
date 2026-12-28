@@ -1,0 +1,176 @@
+//! Story 60.3 — `BillingCreditGate` for the API server.
+//!
+//! Identical behaviour to `anseo_worker::dispatch::BillingCreditGate`: debits
+//! credits before each managed LLM call and issues compensating refunds on
+//! provider errors. Defined here (rather than imported from the worker crate)
+//! because `apps/api` does not depend on `apps/worker`.
+
+use std::sync::Arc;
+
+use anseo_billing::{plan_limits, EngineCreditTier, Plan};
+use anseo_providers::{PreFlightDecision, PreFlightError, PreFlightHook};
+use anseo_storage::repositories::credits::{CreditError, DebitReceipt};
+use anseo_storage::Storage;
+use uuid::Uuid;
+
+pub struct BillingCreditGate {
+    storage: Arc<Storage>,
+}
+
+impl BillingCreditGate {
+    pub fn new(storage: Arc<Storage>) -> Self {
+        Self { storage }
+    }
+}
+
+#[async_trait::async_trait]
+impl PreFlightHook for BillingCreditGate {
+    async fn pre_flight(
+        &self,
+        org_id: Uuid,
+        _project_id: Uuid,
+        ref_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<PreFlightDecision, PreFlightError> {
+        let tier = EngineCreditTier::classify_managed(provider, model);
+        let cost_qcr = tier.cost_qcr();
+
+        // Non-LLM operations (crawl, ingest, audit) are free — skip the debit.
+        if cost_qcr == 0 {
+            return Ok(PreFlightDecision::Proceed(DebitReceipt::zero(org_id)));
+        }
+
+        let credits = self.storage.credits();
+        match credits
+            .debit_credits_atomic(org_id, cost_qcr, Some(ref_id), Some(tier.as_str()))
+            .await
+        {
+            Ok(receipt) => {
+                if let Err(e) = credits
+                    .upsert_pending_refund(org_id, ref_id, receipt.monthly_qcr, receipt.topup_qcr)
+                    .await
+                {
+                    tracing::warn!(
+                        event = "credit_gate.pending_refund_failed",
+                        error = %e,
+                        "failed to record pending-refund entry (non-fatal)"
+                    );
+                }
+                // AC6: emit 80%/100% threshold signals when the balance drops.
+                maybe_signal_thresholds(&self.storage, org_id, receipt.monthly_qcr).await;
+                Ok(PreFlightDecision::Proceed(receipt))
+            }
+            // AC5: idempotent — already debited for this ref_id; skip to avoid double-charge.
+            Err(CreditError::DuplicateDebitRefId(_)) => {
+                Ok(PreFlightDecision::Proceed(DebitReceipt::zero(org_id)))
+            }
+            Err(CreditError::InsufficientCredits { .. }) => {
+                // Also signal 100% (fully exhausted) for notification purposes.
+                maybe_signal_exhausted(&self.storage, org_id).await;
+                Ok(PreFlightDecision::PauseInsufficientCredits)
+            }
+            Err(e) => Err(PreFlightError::Storage(e.to_string())),
+        }
+    }
+
+    async fn on_success(&self, org_id: Uuid, ref_id: &str) -> Result<(), PreFlightError> {
+        self.storage
+            .credits()
+            .consume_pending_refund(org_id, ref_id)
+            .await
+            .map_err(|e| PreFlightError::Storage(e.to_string()))
+    }
+
+    async fn on_provider_error(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+        receipt: &DebitReceipt,
+    ) -> Result<(), PreFlightError> {
+        let credits = self.storage.credits();
+        // CRITICAL: only consume the pending-refund entry when the refund
+        // actually succeeds. If refund fails, leave the pending entry durable
+        // so the worker reconciliation sweep can retry it later.
+        match credits.refund_credits_atomic(org_id, receipt).await {
+            Ok(_) => credits
+                .consume_pending_refund(org_id, ref_id)
+                .await
+                .map_err(|e| PreFlightError::Storage(e.to_string())),
+            Err(e) => {
+                tracing::warn!(
+                    event = "credit_gate.refund_failed",
+                    error = %e,
+                    "compensating refund failed; leaving pending-refund entry for worker sweep"
+                );
+                Ok(())
+            }
+        }
+    }
+}
+
+/// AC6: after a successful monthly debit, check if the balance has crossed
+/// the 80% or 100% usage threshold and emit a deduplicated signal if so.
+async fn maybe_signal_thresholds(storage: &Storage, org_id: Uuid, monthly_qcr_debited: i32) {
+    if monthly_qcr_debited == 0 {
+        return;
+    }
+
+    let credits = storage.credits();
+
+    let balance = match credits.get_balance(org_id).await {
+        Ok(Some(b)) => b,
+        _ => return,
+    };
+
+    let plan: Plan = storage
+        .org_entitlements()
+        .get(org_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|e| e.plan.parse().ok())
+        .unwrap_or(Plan::Free);
+
+    let Some(monthly_alloc) = plan_limits(plan).monthly_credits_qcr else {
+        return; // unlimited plan — no threshold signals
+    };
+    if monthly_alloc == 0 {
+        return;
+    }
+
+    let remaining = balance.monthly_remaining_qcr.max(0) as u32;
+    let credit_period = balance.monthly_reset_at.format("%Y-%m").to_string();
+
+    if remaining == 0 {
+        let _ = credits
+            .signal_threshold_once(org_id, &credit_period, 100)
+            .await;
+        let _ = credits
+            .signal_threshold_once(org_id, &credit_period, 80)
+            .await;
+    } else if remaining <= monthly_alloc / 5 {
+        // remaining ≤ 20% of allocation = ≥ 80% consumed
+        let _ = credits
+            .signal_threshold_once(org_id, &credit_period, 80)
+            .await;
+    }
+}
+
+/// Signal 80% and 100% exhaustion thresholds when InsufficientCredits is returned.
+async fn maybe_signal_exhausted(storage: &Storage, org_id: Uuid) {
+    let credits = storage.credits();
+    let credit_period = credits
+        .get_balance(org_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|b| b.monthly_reset_at.format("%Y-%m").to_string())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    let _ = credits
+        .signal_threshold_once(org_id, &credit_period, 100)
+        .await;
+    let _ = credits
+        .signal_threshold_once(org_id, &credit_period, 80)
+        .await;
+}

@@ -118,6 +118,18 @@ fn build_client(name: &ProviderName, secret: Secret) -> Arc<dyn Provider> {
     }
 }
 
+/// Story 60.3 — Build a live provider client from a BYO (bring-your-own) key.
+///
+/// The caller is responsible for supplying the plaintext key (retrieved from the
+/// vault). Returns `None` for unrecognised provider names so the caller can
+/// degrade gracefully.
+pub fn build_byo_provider(name: &ProviderName, secret: Secret) -> Option<Arc<dyn Provider>> {
+    match name {
+        ProviderName::Plugin(_) => None,
+        _ => Some(build_client(name, secret)),
+    }
+}
+
 /// Build a [`ProviderRegistry`] from `config`.
 ///
 /// Two passes:

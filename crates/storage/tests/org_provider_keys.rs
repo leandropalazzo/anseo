@@ -1,0 +1,421 @@
+//! Story 60.3 — Integration tests for the BYO API key vault repository.
+//!
+//! All tests use `#[sqlx::test(migrations = "./migrations")]` which applies
+//! every migration into a fresh, temporary database before each test.
+//!
+//! The vault cipher requires `ANSEO_PROVIDER_KEY_MASTER_KEY` to be set;
+//! each test that exercises encryption sets and clears this env var.
+//!
+//! Run with:
+//! ```
+//! DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo_60_3_verify \
+//!   cargo test -p anseo-storage --test org_provider_keys
+//! ```
+
+use anseo_core::Secret;
+use anseo_storage::{repositories::org_provider_keys::OrgProviderKeysRepo, Storage};
+use base64::Engine as _;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+const MASTER_KEY_ENV: &str = "ANSEO_PROVIDER_KEY_MASTER_KEY";
+
+/// A deterministic 32-byte test master key (not used in production).
+fn test_master_key_b64() -> String {
+    let key = [0x42u8; 32];
+    base64::engine::general_purpose::STANDARD.encode(key)
+}
+
+fn set_test_master_key() {
+    std::env::set_var(MASTER_KEY_ENV, test_master_key_b64());
+}
+
+/// Seed an org and return its id.
+async fn seed_org(pool: &PgPool) -> Uuid {
+    let slug = format!("test-org-{}", Uuid::new_v4().simple());
+    sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+        .bind(&slug)
+        .fetch_one(pool)
+        .await
+        .expect("seed org")
+}
+
+/// Seed a project under an org, return project_id.
+async fn seed_project(pool: &PgPool, org_id: Uuid) -> Uuid {
+    let name = format!("proj-{}", Uuid::new_v4().simple());
+    let project_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+        .bind(project_id)
+        .bind(&name)
+        .bind(org_id)
+        .execute(pool)
+        .await
+        .expect("seed project");
+    project_id
+}
+
+// ---------------------------------------------------------------------------
+// AC — Migration: table created with correct structure
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn migration_creates_org_provider_keys_table(pool: PgPool) {
+    let cols: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name::text FROM information_schema.columns \
+         WHERE table_schema = 'public' AND table_name = 'org_provider_keys' \
+         ORDER BY ordinal_position",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("list columns");
+
+    for expected in [
+        "id",
+        "org_id",
+        "project_id",
+        "provider",
+        "ciphertext",
+        "nonce",
+        "key_hint",
+        "created_at",
+        "updated_at",
+    ] {
+        assert!(
+            cols.iter().any(|c| c == expected),
+            "missing column: {expected}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Encryption: upsert encrypts, list_for_project returns no ciphertext
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn upsert_encrypts_list_returns_metadata_only(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    let plaintext = Secret::new("sk-abcdefghij1234567890".to_string());
+    let (row, created) = repo
+        .upsert(org_id, Some(project_id), "openai", &plaintext)
+        .await
+        .expect("upsert");
+
+    assert!(created, "first upsert must report created=true");
+    assert_eq!(row.provider, "openai");
+    assert_eq!(row.key_hint, "7890", "last-4 hint must match");
+    assert_eq!(row.org_id, org_id);
+    assert_eq!(row.project_id, Some(project_id));
+
+    // list_for_project must return metadata only — not expose ciphertext.
+    let keys = repo
+        .list_for_project(org_id, project_id)
+        .await
+        .expect("list");
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].provider, "openai");
+    assert_eq!(keys[0].key_hint, "7890");
+    assert!(keys[0].project_id.is_some());
+
+    // Directly query the DB to confirm ciphertext is different from plaintext.
+    let ct: Vec<u8> =
+        sqlx::query_scalar("SELECT ciphertext FROM org_provider_keys WHERE org_id=$1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("fetch ciphertext");
+    assert_ne!(
+        ct,
+        plaintext.expose().as_bytes(),
+        "must not store plaintext"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// AAD binding: decrypt_for_run roundtrip + wrong-provider fails
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn decrypt_for_run_round_trip(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    let plaintext = "sk-openai-test-round-trip-key-xx";
+    repo.upsert(
+        org_id,
+        Some(project_id),
+        "openai",
+        &Secret::new(plaintext.to_string()),
+    )
+    .await
+    .expect("upsert");
+
+    let decrypted = repo
+        .decrypt_for_run(org_id, project_id, "openai")
+        .await
+        .expect("decrypt");
+
+    assert!(decrypted.is_some(), "must find the key");
+    assert_eq!(
+        decrypted.unwrap().expose(),
+        plaintext,
+        "decrypted must match original plaintext"
+    );
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn decrypt_for_run_returns_none_when_no_key(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    let result = repo
+        .decrypt_for_run(org_id, project_id, "anthropic")
+        .await
+        .expect("decrypt");
+    assert!(result.is_none(), "must return None when no key stored");
+}
+
+// ---------------------------------------------------------------------------
+// RLS isolation: org A cannot read org B's key
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rls_isolation_org_a_cannot_read_org_b_keys(pool: PgPool) {
+    set_test_master_key();
+
+    let org_a = seed_org(&pool).await;
+    let org_b = seed_org(&pool).await;
+    let proj_a = seed_project(&pool, org_a).await;
+    let proj_b = seed_project(&pool, org_b).await;
+
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    // Seed a key for org B.
+    repo.upsert(
+        org_b,
+        Some(proj_b),
+        "anthropic",
+        &Secret::new("sk-org-b-key-anthropic-xx".to_string()),
+    )
+    .await
+    .expect("upsert org B key");
+
+    // Listing for org A's project must return zero keys (not org B's key).
+    let keys_for_a = repo
+        .list_for_project(org_a, proj_a)
+        .await
+        .expect("list for org A");
+    assert!(
+        keys_for_a.is_empty(),
+        "org A must not see org B's keys: {keys_for_a:?}"
+    );
+
+    // decrypt_for_run for org A must return None.
+    let dec = repo
+        .decrypt_for_run(org_a, proj_a, "anthropic")
+        .await
+        .expect("decrypt for org A");
+    assert!(dec.is_none(), "org A must not decrypt org B's key");
+}
+
+// ---------------------------------------------------------------------------
+// Rotation: second upsert updates ciphertext and updated_at
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rotation_updates_ciphertext_and_updated_at(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    let first_key = "sk-first-rotation-key-012345678";
+    let (row1, created1) = repo
+        .upsert(
+            org_id,
+            Some(project_id),
+            "gemini",
+            &Secret::new(first_key.to_string()),
+        )
+        .await
+        .expect("first upsert");
+    assert!(created1, "first upsert must be a create");
+
+    // Brief pause to ensure updated_at differs.
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+    let second_key = "sk-second-rotation-key-987654321";
+    let (row2, created2) = repo
+        .upsert(
+            org_id,
+            Some(project_id),
+            "gemini",
+            &Secret::new(second_key.to_string()),
+        )
+        .await
+        .expect("second upsert");
+    assert!(
+        !created2,
+        "second upsert must be a rotation (created=false)"
+    );
+    assert_eq!(row1.id, row2.id, "same row id after rotation");
+    assert_eq!(row2.key_hint, "4321");
+
+    // The second key must round-trip.
+    let dec = repo
+        .decrypt_for_run(org_id, project_id, "gemini")
+        .await
+        .expect("decrypt after rotation");
+    assert_eq!(dec.unwrap().expose(), second_key);
+}
+
+// ---------------------------------------------------------------------------
+// Project-key precedence over org-wide key
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn project_key_takes_precedence_over_org_wide_key(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    let org_wide_key = "sk-org-wide-key-xxxxxxxxxxxxxxxx";
+    let project_key = "sk-project-scoped-key-xxxxxxxxxxx";
+
+    // Seed org-wide key (project_id = None).
+    repo.upsert(
+        org_id,
+        None,
+        "mistral",
+        &Secret::new(org_wide_key.to_string()),
+    )
+    .await
+    .expect("upsert org-wide key");
+
+    // Seed project-scoped key.
+    repo.upsert(
+        org_id,
+        Some(project_id),
+        "mistral",
+        &Secret::new(project_key.to_string()),
+    )
+    .await
+    .expect("upsert project-scoped key");
+
+    // decrypt_for_run must prefer the project-scoped key.
+    let dec = repo
+        .decrypt_for_run(org_id, project_id, "mistral")
+        .await
+        .expect("decrypt");
+    assert_eq!(
+        dec.unwrap().expose(),
+        project_key,
+        "project-scoped key must win"
+    );
+
+    // list_for_project must return both entries.
+    let keys = repo
+        .list_for_project(org_id, project_id)
+        .await
+        .expect("list");
+    assert_eq!(
+        keys.len(),
+        2,
+        "both org-wide and project keys must be listed"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Hard-delete
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn delete_key_removes_it(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    repo.upsert(
+        org_id,
+        Some(project_id),
+        "perplexity",
+        &Secret::new("sk-perplexity-delete-test-12345".to_string()),
+    )
+    .await
+    .expect("upsert");
+
+    let deleted = repo
+        .delete(org_id, Some(project_id), "perplexity")
+        .await
+        .expect("delete");
+    assert!(deleted, "first delete must return true");
+
+    let deleted_again = repo
+        .delete(org_id, Some(project_id), "perplexity")
+        .await
+        .expect("second delete");
+    assert!(
+        !deleted_again,
+        "second delete must return false (not found)"
+    );
+
+    let keys = repo
+        .list_for_project(org_id, project_id)
+        .await
+        .expect("list after delete");
+    assert!(keys.is_empty(), "key must be gone after delete");
+}
+
+// ---------------------------------------------------------------------------
+// Invalid provider returns error
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn upsert_invalid_provider_returns_error(pool: PgPool) {
+    set_test_master_key();
+
+    let org_id = seed_org(&pool).await;
+    let project_id = seed_project(&pool, org_id).await;
+    let storage = Storage::from_pool(pool.clone());
+    let repo = OrgProviderKeysRepo::new(storage.pool());
+
+    let result = repo
+        .upsert(
+            org_id,
+            Some(project_id),
+            "plugin:invalid",
+            &Secret::new("sk-abcdefghij1234".to_string()),
+        )
+        .await;
+    assert!(result.is_err(), "invalid provider must return error");
+}
+
+// ---------------------------------------------------------------------------
+// defer helper (poor-man's Drop guard for env-var cleanup)
+// ---------------------------------------------------------------------------

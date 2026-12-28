@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::middleware::auth::AuthenticatedProject;
+use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -381,6 +382,7 @@ async fn run_schedule_now(
     Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
     State(state): State<AppState>,
     Path(id): Path<Uuid>,
+    org_context: Option<Extension<OrgContext>>,
 ) -> Result<Json<RunNowResponse>, (StatusCode, Json<serde_json::Value>)> {
     let Some(config) = state.config.as_ref() else {
         return Err(err(
@@ -397,6 +399,23 @@ async fn run_schedule_now(
         ));
     };
 
+    // Story 60.3 — in hosted mode (OrgContext present), debit credits before
+    // LLM calls. Fail closed if no credit gate is wired.
+    let (gate_org_id, gate_hook) = if let Some(Extension(ctx)) = org_context {
+        match state.credit_gate.as_ref() {
+            Some(gate) => (Some(ctx.org_id), Some(std::sync::Arc::clone(gate))),
+            None => {
+                return Err(err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "credit_gate_unavailable",
+                    "credit gate is required for hosted schedule runs but is not configured",
+                ));
+            }
+        }
+    } else {
+        (None, None)
+    };
+
     let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
     let outcome = anseo_scheduler::dispatch::run_schedule_now(
         state.storage.pool(),
@@ -407,6 +426,8 @@ async fn run_schedule_now(
         project_uuid,
         "api-run-now",
         Utc::now(),
+        gate_org_id,
+        gate_hook,
     )
     .await
     .map_err(|e| match e {

@@ -25,12 +25,15 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use tokio::sync::Semaphore;
+use uuid::Uuid;
 
 use anseo_core::{
     Config, ProjectId, PromptId, PromptRunId, ProviderErrorKind, ProviderName, RequestId,
 };
 
-use crate::{Provider, ProviderError, ProviderRequest, ProviderResponse};
+use crate::{
+    PreFlightDecision, PreFlightHook, Provider, ProviderError, ProviderRequest, ProviderResponse,
+};
 
 /// One row of the matrix output. Shape mirrors the FR-2 `prompt_runs`
 /// column manifest so Story 3.1 can persist with one mapping per field.
@@ -58,6 +61,9 @@ pub struct PromptRunRecord {
 pub enum PromptRunStatus {
     Ok,
     Failed,
+    /// Story 60.3 — credit debit was checked before this run and the org's
+    /// balance was exhausted. The run was paused; no provider call was made.
+    PausedInsufficientCredits,
 }
 
 impl PromptRunStatus {
@@ -65,6 +71,7 @@ impl PromptRunStatus {
         match self {
             Self::Ok => "ok",
             Self::Failed => "failed",
+            Self::PausedInsufficientCredits => "paused_insufficient_credits",
         }
     }
 }
@@ -87,6 +94,7 @@ impl RunSummary {
             match r.status {
                 PromptRunStatus::Ok => s.succeeded += 1,
                 PromptRunStatus::Failed => s.failed += 1,
+                PromptRunStatus::PausedInsufficientCredits => s.failed += 1,
             }
         }
         s
@@ -121,11 +129,36 @@ pub type ProviderRegistry = HashMap<ProviderName, Arc<dyn Provider>>;
 pub struct Orchestrator {
     config: Config,
     providers: ProviderRegistry,
+    /// Story 60.3 — optional credit-gate hook for the scheduler dispatch path.
+    org_id: Option<Uuid>,
+    billing_project_id: Option<Uuid>,
+    pre_flight: Option<Arc<dyn PreFlightHook>>,
 }
 
 impl Orchestrator {
     pub fn new(config: Config, providers: ProviderRegistry) -> Self {
-        Self { config, providers }
+        Self {
+            config,
+            providers,
+            org_id: None,
+            billing_project_id: None,
+            pre_flight: None,
+        }
+    }
+
+    /// Story 60.3 — attach a pre-flight credit-gate hook. When supplied, the
+    /// hook is called in `execute_single` for every LLM provider cell before
+    /// the network call.
+    pub fn with_billing_hook(
+        mut self,
+        org_id: Uuid,
+        project_id: Uuid,
+        hook: Arc<dyn PreFlightHook>,
+    ) -> Self {
+        self.org_id = Some(org_id);
+        self.billing_project_id = Some(project_id);
+        self.pre_flight = Some(hook);
+        self
     }
 
     /// Run every (declared prompt) × (declared provider) cell. The result
@@ -134,6 +167,11 @@ impl Orchestrator {
         let project_id = self.config.project_id();
         let concurrency_cap = self.config.concurrency.max(1) as usize;
         let semaphore = Arc::new(Semaphore::new(concurrency_cap));
+
+        // Story 60.3: clone billing hook refs once for all tasks.
+        let hook = self.pre_flight.clone();
+        let org_id = self.org_id;
+        let billing_project_id = self.billing_project_id;
 
         let mut handles = Vec::new();
 
@@ -192,6 +230,7 @@ impl Orchestrator {
                     let provider_name = provider_cfg.name.clone();
                     let timeout = Duration::from_secs(provider_cfg.timeout_seconds.max(1));
                     let semaphore = semaphore.clone();
+                    let hook = hook.clone();
 
                     handles.push(tokio::spawn(async move {
                         let _permit = semaphore
@@ -207,6 +246,9 @@ impl Orchestrator {
                             model,
                             prompt_text,
                             timeout,
+                            org_id,
+                            billing_project_id,
+                            hook,
                         )
                         .await
                     }));
@@ -243,6 +285,10 @@ async fn execute_single(
     model: String,
     prompt_text: String,
     timeout: Duration,
+    // Story 60.3 — optional credit-gate params (None for CLI path).
+    org_id: Option<Uuid>,
+    billing_project_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
 ) -> PromptRunRecord {
     let request_id = RequestId::new();
     let started_at = Utc::now();
@@ -265,6 +311,62 @@ async fn execute_single(
         }
     };
 
+    // Story 60.3 — pre-flight credit gate. Debit BEFORE the network call.
+    // If no hook is installed (CLI path / OSS path), proceed unconditionally.
+    let maybe_receipt = if let (Some(hook), Some(oid), Some(pid)) =
+        (&hook, org_id, billing_project_id)
+    {
+        let ref_id = run_id.to_string();
+        match hook
+            .pre_flight(
+                oid,
+                pid,
+                &ref_id,
+                &provider_name.as_wire_str(),
+                &validated_model,
+            )
+            .await
+        {
+            Ok(PreFlightDecision::Proceed(receipt)) => Some((ref_id, receipt, hook.clone(), oid)),
+            Ok(PreFlightDecision::PauseInsufficientCredits) => {
+                return paused_record(
+                    run_id,
+                    project_id,
+                    prompt_id,
+                    prompt_name,
+                    provider_name,
+                    validated_model,
+                    started_at,
+                    request_id,
+                );
+            }
+            Err(err) => {
+                // Hard hook error — fail closed: do NOT make the provider call.
+                tracing::error!(
+                    event = "credit_gate.pre_flight_error",
+                    error = %err,
+                    "pre-flight hook error; run failed closed"
+                );
+                return failure_record(
+                    run_id,
+                    project_id,
+                    prompt_id,
+                    prompt_name,
+                    provider_name,
+                    validated_model,
+                    started_at,
+                    ProviderError::new(
+                        ProviderErrorKind::NetworkError,
+                        format!("credit gate error: {err}"),
+                    ),
+                    request_id,
+                );
+            }
+        }
+    } else {
+        None
+    };
+
     let request = ProviderRequest::new(prompt_text, &validated_model).with_timeout(timeout);
     let request_parameters = request.request_parameters.clone();
 
@@ -272,36 +374,78 @@ async fn execute_single(
     let finished_at = Some(Utc::now());
 
     match outcome {
-        Ok(response) => success_record(
-            run_id,
-            project_id,
-            prompt_id,
-            prompt_name,
-            provider_name,
-            response,
-            started_at,
-            finished_at,
-            request_parameters,
-            request_id,
-        ),
-        Err(err) => PromptRunRecord {
-            id: run_id,
-            project_id,
-            prompt_id,
-            prompt_name,
-            provider: provider_name,
-            provider_model_version: validated_model,
-            provider_region: None,
-            started_at,
-            finished_at,
-            raw_response: serde_json::json!({}),
-            request_parameters,
-            message_text: None,
-            status: PromptRunStatus::Failed,
-            error_kind: Some(err.kind),
-            error_message: Some(err.message),
-            request_id,
-        },
+        Ok(response) => {
+            // On success: remove the durable pending-refund entry. Non-fatal if it fails.
+            if let Some((ref_id, _receipt, hook, oid)) = maybe_receipt {
+                if let Err(e) = hook.on_success(oid, &ref_id).await {
+                    tracing::warn!(
+                        event = "credit_gate.on_success_error",
+                        error = %e,
+                        "failed to consume pending-refund on success (non-fatal)"
+                    );
+                }
+            }
+            success_record(
+                run_id,
+                project_id,
+                prompt_id,
+                prompt_name,
+                provider_name,
+                response,
+                started_at,
+                finished_at,
+                request_parameters,
+                request_id,
+            )
+        }
+        Err(err) => {
+            // AC5: only refund on transient provider-side errors (5xx, network,
+            // timeout). For client/auth errors the debit was legitimate —
+            // consume the pending-refund row without issuing a refund.
+            if let Some((ref_id, receipt, hook, oid)) = maybe_receipt {
+                let refundable = matches!(
+                    err.kind,
+                    ProviderErrorKind::Provider5xx
+                        | ProviderErrorKind::NetworkError
+                        | ProviderErrorKind::ProviderTimeout
+                );
+                if refundable {
+                    if let Err(e) = hook.on_provider_error(oid, &ref_id, &receipt).await {
+                        tracing::warn!(
+                            event = "credit_gate.on_provider_error_error",
+                            error = %e,
+                            "failed to issue compensating refund on provider error (non-fatal)"
+                        );
+                    }
+                } else {
+                    if let Err(e) = hook.on_success(oid, &ref_id).await {
+                        tracing::warn!(
+                            event = "credit_gate.on_non_refundable_error",
+                            error = %e,
+                            "failed to consume pending-refund on non-refundable error (non-fatal)"
+                        );
+                    }
+                }
+            }
+            PromptRunRecord {
+                id: run_id,
+                project_id,
+                prompt_id,
+                prompt_name,
+                provider: provider_name,
+                provider_model_version: validated_model,
+                provider_region: None,
+                started_at,
+                finished_at,
+                raw_response: serde_json::json!({}),
+                request_parameters,
+                message_text: None,
+                status: PromptRunStatus::Failed,
+                error_kind: Some(err.kind),
+                error_message: Some(err.message),
+                request_id,
+            }
+        }
     }
 }
 
@@ -366,6 +510,38 @@ fn failure_record(
         status: PromptRunStatus::Failed,
         error_kind: Some(err.kind),
         error_message: Some(err.message),
+        request_id,
+    }
+}
+
+/// Story 60.3 — paused because the org has insufficient credits.
+#[allow(clippy::too_many_arguments)]
+fn paused_record(
+    id: PromptRunId,
+    project_id: ProjectId,
+    prompt_id: PromptId,
+    prompt_name: String,
+    provider_name: ProviderName,
+    model: String,
+    started_at: DateTime<Utc>,
+    request_id: RequestId,
+) -> PromptRunRecord {
+    PromptRunRecord {
+        id,
+        project_id,
+        prompt_id,
+        prompt_name,
+        provider: provider_name,
+        provider_model_version: model,
+        provider_region: None,
+        started_at,
+        finished_at: Some(Utc::now()),
+        raw_response: serde_json::json!({}),
+        request_parameters: serde_json::json!({}),
+        message_text: None,
+        status: PromptRunStatus::PausedInsufficientCredits,
+        error_kind: None,
+        error_message: Some("run paused: insufficient credits".to_string()),
         request_id,
     }
 }
