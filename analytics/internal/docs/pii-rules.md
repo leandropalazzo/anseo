@@ -15,6 +15,16 @@ and free-form references or property bags.
 - Nothing is hashed today. If hashing is ever needed, use a salted keyed hash
   (HMAC) with the salt held outside the warehouse, never a bare digest.
 
+## What the checks match
+
+- **Column names:** an exact list, plus any name containing `email` or
+  `password`, having an `iban`, `card`, `phone`, `passport` or `ssn` part, or
+  ending `_name`, `_token`, `_api_key`, `_secret`, `_ip`, `_ip_address` or
+  `_address`. Exceptions are only `SAFE_COLUMNS` in `check_pii.py` (technical
+  names such as `plan_name`, and `email_verified_at`).
+- **Keys:** Anseo (`ogeo_`), Stripe, OpenAI, Anthropic, Google, xAI, Groq,
+  GitHub, Slack and AWS key shapes, webhook secrets and JWTs.
+
 ## Enforcement
 
 | Check | Where |

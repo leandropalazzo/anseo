@@ -2,6 +2,10 @@
 -- MODELLED economics: revenue = credits consumed x list net revenue per credit
 -- (top-up pack rate for pack-funded credits), COGS = runs x recorded per-run
 -- rate. A group with any unknown rate has NULL for that measure.
+-- Excluded: the default org and refunded runs (including top-up refunds written
+-- as topup_expiry; see stg_run_credit_ledger). Trial credits earn 0.
+-- LIMITATION: plan_tier is the org's CURRENT plan, so usage before an upgrade,
+-- downgrade or cancellation is re-priced at today's plan.
 {% set cogs_rates = {} %}
 {% do cogs_rates.update(var('cogs_usd_per_run')) %}
 {% do cogs_rates.update(var('cogs_usd_per_run_overrides')) %}
@@ -12,14 +16,17 @@ with entries as (
         l.run_key,
         l.delta_qcr,
         l.bucket,
-        l.reason,
         l.engine_tier,
         l.pack_sku,
         l.created_at,
-        coalesce(s.plan, 'free') as plan_tier
+        coalesce(s.plan, 'free') as plan_tier,
+        l.is_trial_funded
+            or (l.bucket = 'monthly' and coalesce(l.created_at < s.trial_end, false)) as is_trial
     from {{ ref('stg_run_credit_ledger') }} as l
+    inner join {{ ref('stg_orgs') }} as o on o.org_id = l.org_id and not o.is_default_org
     left join {{ ref('stg_stripe_subscriptions') }} as s on s.org_id = l.org_id
-    where l.reason in ('debit', 'provider_error_refund')
+    where l.reason = 'debit'
+      and not l.is_refunded_run
       and l.created_at <= {{ as_of() }}
 ),
 
@@ -27,9 +34,10 @@ priced as (
     select
         *,
         -delta_qcr / 4.0 as credits,
-        case bucket
-            when 'monthly' then {{ rate_case('plan_tier', var('plan_net_usd_per_credit')) }}
-            when 'topup' then {{ rate_case('pack_sku', var('pack_net_usd_per_credit')) }}
+        case
+            when is_trial then 0
+            when bucket = 'monthly' then {{ rate_case('plan_tier', var('plan_net_usd_per_credit')) }}
+            when bucket = 'topup' then {{ rate_case('pack_sku', var('pack_net_usd_per_credit')) }}
         end as usd_per_credit
     from entries
 ),
@@ -40,13 +48,11 @@ runs as (
         run_key,
         plan_tier,
         date_trunc('month', min(created_at) at time zone 'UTC')::date as period_month,
-        coalesce(max(engine_tier) filter (where reason = 'debit'), 'unrecorded') as engine_tier,
+        coalesce(max(engine_tier), 'unrecorded') as engine_tier,
         sum(credits) as credits,
         case when count(*) = count(usd_per_credit) then sum(credits * usd_per_credit) end as revenue_usd
     from priced
     group by org_id, run_key, plan_tier
-    -- A fully refunded run consumed nothing and is not counted.
-    having sum(credits) > 0
 ),
 
 grouped as (

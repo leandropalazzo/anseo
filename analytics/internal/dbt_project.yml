@@ -35,7 +35,11 @@ vars:
 
   # Net USD per consumed credit: list price minus Stripe 2.9% + $0.30 and
   # Stripe Tax 0.5%, divided by credits granted (billing margin fixtures).
-  # "free" covers trial credits, which earn no revenue.
+  # Trial credits (trial_grant, or monthly-bucket use before trial_end) and the
+  # free plan earn no revenue.
+  # LIMITATION: only the CURRENT plan is stored. Past usage is re-priced at it:
+  # pre-upgrade paid usage takes the new rate, and after a cancellation past paid
+  # usage shows zero revenue (and can raise a false below_gm_floor).
   plan_net_usd_per_credit:
     free: 0
     starter: 0.047034        # 47.034 / 1000

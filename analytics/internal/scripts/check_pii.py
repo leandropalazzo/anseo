@@ -25,6 +25,30 @@ FORBIDDEN_COLUMNS = set(
     "referrer properties custom_domain".split()
 )
 
+# Token / suffix rules, so customer_email, org_name, session_token and the like
+# are caught without listing every spelling.
+FORBIDDEN_COLUMN_PATTERN = re.compile(
+    r"e_?mail|passw(or)?d"
+    r"|(^|_)(iban|card|phone|passport|ssn)(_|$)"
+    r"|_(token|api_?key|secret|ip|ip_address|address|name)$"
+    r"|^(apikey|fullname|firstname|lastname|username)$"
+)
+# Non-PII technical names the pattern would otherwise reject. Keep this tight.
+SAFE_COLUMNS = set(
+    "plan_name model_name stage_name metric_name recipe_name table_name schema_name "
+    "column_name event_name tier_name provider_name stage_label "
+    # a timestamp, selected only as a presence boolean
+    "email_verified_at".split()
+)
+
+
+def is_forbidden_column(name):
+    name = name.lower()
+    if name in SAFE_COLUMNS:
+        return False
+    return name in FORBIDDEN_COLUMNS or bool(FORBIDDEN_COLUMN_PATTERN.search(name))
+
+
 # SQL that must name an operational column in order to build or protect the
 # boundary. Exact file and identifier only; live output is still checked.
 ALLOWED_IDENTIFIERS = {
@@ -47,7 +71,16 @@ ALLOWED_IDENTIFIERS = {
 SECRET_PATTERNS = {
     "email address": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"),
     "API key": re.compile(r"\b(s" r"k|r" r"k|p" r"k)[-_](live_|test_|proj-|ant-)?[A-Za-z0-9_-]{16,}"),
-    "webhook secret": re.compile(r"\bwh" r"sec_[A-Za-z0-9]{8,}"),
+    # crates/core/src/api_key.rs: prefix plus 32 base62 characters.
+    "Anseo API key": re.compile(r"(?<![A-Za-z0-9])og" r"eo_[A-Za-z0-9]{20,}"),
+    "Google API key": re.compile(r"(?<![A-Za-z0-9])AI" r"za[0-9A-Za-z_-]{35}"),
+    "xAI API key": re.compile(r"(?<![A-Za-z0-9])xa" r"i-[A-Za-z0-9_-]{20,}"),
+    "Groq API key": re.compile(r"(?<![A-Za-z0-9])gs" r"k_[A-Za-z0-9]{20,}"),
+    "Anthropic API key": re.compile(r"(?<![A-Za-z0-9])s" r"k-ant-[A-Za-z0-9_-]{20,}"),
+    "OpenAI API key": re.compile(r"(?<![A-Za-z0-9])s" r"k-[A-Za-z0-9_-]{20,}"),
+    "GitHub token": re.compile(r"(?<![A-Za-z0-9])(gh" r"p_|gh" r"o_|github_" r"pat_)[A-Za-z0-9_]{20,}"),
+    "Slack token": re.compile(r"(?<![A-Za-z0-9])xo" r"x[baprs]-[A-Za-z0-9-]{10,}"),
+    "webhook secret":re.compile(r"\bwh" r"sec_[A-Za-z0-9]{8,}"),
     "Stripe object id": re.compile(r"\b(cus|sub|pi|cs|evt|pm)_(live_|test_)?(?=[A-Za-z]*\d)[A-Za-z0-9]{10,}"),
     "cloud or VCS token": re.compile(r"\b(AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,})"),
     "JWT": re.compile(r"\bey" r"J[A-Za-z0-9_-]{10,}\.ey" r"J[A-Za-z0-9_-]{10,}"),
@@ -106,7 +139,7 @@ def scan_content(relative, text):
         identifiers = json_keys(json.loads(text))
     else:
         identifiers = set()
-    bad = identifiers & FORBIDDEN_COLUMNS - ALLOWED_IDENTIFIERS.get(relative, set())
+    bad = {i for i in identifiers if is_forbidden_column(i)} - ALLOWED_IDENTIFIERS.get(relative, set())
     errors += [f"{relative}: forbidden column {column}" for column in sorted(bad)]
     return errors
 
@@ -128,7 +161,7 @@ def scan_static():
 
 
 def scan_rows(relation, columns, rows):
-    errors = [f"{relation}: forbidden column {c}" for c in columns if c.lower() in FORBIDDEN_COLUMNS]
+    errors = [f"{relation}: forbidden column {c}" for c in columns if is_forbidden_column(c)]
     for row in rows:
         for column, value in zip(columns, row):
             if value is not None:
@@ -176,11 +209,35 @@ def self_test():
         "forbidden output column": scan_rows("r", ["token"], []),
         "IP address in output row": scan_rows("r", ["label"], [["10.1.2" + ".3"]]),
     }
+    for column in (
+        "customer_email user_email billing_email org_name contact_name display_name full_name "
+        "first_name last_name session_token provider_api_key client_secret old_password_hash "
+        "source_ip_address payment_card_brand payout_iban"
+    ).split():
+        cases[f"column {column} in model"] = scan_content("models/x.sql", f"select {column} from t")
+        cases[f"column {column} in output"] = scan_rows("r", [column], [])
+    body = "a1B2" * 10
+    keys = {
+        "Anseo": "og" + "eo_" + body[:32],
+        "Google": "AI" + "za" + body[:35],
+        "xAI": "xa" + "i-" + body,
+        "Groq": "gs" + "k_" + body,
+        "Anthropic": "s" + "k-ant-" + body,
+        "OpenAI": "s" + "k-" + body,
+        "GitHub classic": "gh" + "p_" + body,
+        "GitHub OAuth": "gh" + "o_" + body,
+        "GitHub fine-grained": "github_" + "pat_" + body,
+        "Slack": "xo" + "xb-" + body,
+    }
+    for provider, key in keys.items():
+        cases[f"{provider} key in fixture"] = scan_content("fixtures/x.sql", f"select '{key}'")
+        cases[f"{provider} key in output row"] = scan_rows("r", ["label"], [[key]])
     failures = 0
     for label, errors in cases.items():
         print(f"self-test {'ok' if errors else 'FAIL'}: detects {label}")
         failures += not errors
-    clean = scan_content("models/x.sql", "select org_id, created_at from t") + scan_rows(
+    safe = ", ".join(sorted(SAFE_COLUMNS))
+    clean = scan_content("models/x.sql", f"select org_id, created_at, {safe} from t") + scan_rows(
         "r", ["org_id"], [["00000000-0000-4000-a000-000000000001"]]
     )
     print(f"self-test {'FAIL' if clean else 'ok'}: passes pseudonymous input")

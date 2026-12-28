@@ -82,4 +82,56 @@ INSERT INTO stripe_payment_dedup (org_id, payment_key, purchase_type) VALUES
 
 INSERT INTO stripe_events (event_id, event_type) VALUES ('synthetic-event-1', 'invoice.paid');
 
+-- Trial credits used before a monthly grant: priced at 0 although org C is now Pro.
+INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason, ref_id, engine_tier, created_at) VALUES
+    ('c0000000-0000-4000-a000-00000000000c',   200, 'monthly', 'trial_grant',   NULL, NULL, '2026-08-05T11:00:00Z'),
+    ('c0000000-0000-4000-a000-00000000000c',   -16, 'monthly', 'debit', 'synthetic-run-c0', 'tier3_premium_search', '2026-08-07T12:00:00Z'),
+    ('c0000000-0000-4000-a000-00000000000c', 16800, 'monthly', 'monthly_grant', NULL, NULL, '2026-09-01T00:00:00Z');
+
+-- Org E's only debit in its 30-day window is refunded: not retained.
+INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason, ref_id, engine_tier, created_at) VALUES
+    ('e0000000-0000-4000-a000-00000000000e',   -16, 'monthly', 'debit', 'synthetic-run-e1', 'tier3_premium_search', '2026-11-20T13:00:00Z'),
+    ('e0000000-0000-4000-a000-00000000000e',    16, 'monthly', 'provider_error_refund', 'synthetic-run-e1', 'tier3_premium_search', '2026-11-20T13:01:00Z');
+
+-- Default organization usage: excluded from marts.
+INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason, ref_id, engine_tier, created_at)
+SELECT id, -16, 'monthly', 'debit', 'synthetic-run-z1', 'tier3_premium_search', '2026-09-12T12:00:00Z'
+FROM organizations WHERE slug = 'default';
+
+-- An expired top-up allocation. d3 (top-up only) and d4 (split) failed after
+-- expiry, so their top-up refunds are topup_expiry rows without ref_id, as
+-- CreditRepo::refund_credits_atomic writes them. d5 succeeded.
+INSERT INTO topup_allocations (id, org_id, sku, credits_qcr, remaining_qcr, expires_at, created_at) VALUES
+    ('66000000-0000-4000-a000-0000000000ee', 'd0000000-0000-4000-a000-00000000000d', 'boost_750', 3000, 0, '2026-12-01T00:00:00Z', '2026-10-10T12:00:00Z');
+
+INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason, ref_id, engine_tier, topup_allocation_id, created_at) VALUES
+    ('d0000000-0000-4000-a000-00000000000d',  3000, 'topup',   'topup_purchase', NULL, NULL, '66000000-0000-4000-a000-0000000000ee', '2026-10-10T12:00:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',   -20, 'topup',   'debit', 'synthetic-run-d3', 'frontier_managed',    '66000000-0000-4000-a000-0000000000ee', '2026-11-20T12:00:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',    -8, 'monthly', 'debit', 'synthetic-run-d4', 'frontier_managed',    NULL, '2026-11-20T12:01:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',   -12, 'topup',   'debit', 'synthetic-run-d4', 'frontier_managed',    '66000000-0000-4000-a000-0000000000ee', '2026-11-20T12:01:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',   -16, 'topup',   'debit', 'synthetic-run-d5', 'gemini_flash_direct', '66000000-0000-4000-a000-0000000000ee', '2026-11-20T12:02:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d', -2952, 'topup',   'topup_expiry', NULL, NULL, '66000000-0000-4000-a000-0000000000ee', '2026-12-01T00:05:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',   -20, 'topup',   'topup_expiry', NULL, NULL, '66000000-0000-4000-a000-0000000000ee', '2026-12-02T12:00:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',     8, 'monthly', 'provider_error_refund', 'synthetic-run-d4', 'frontier_managed', NULL, '2026-12-03T12:00:00Z'),
+    ('d0000000-0000-4000-a000-00000000000d',   -12, 'topup',   'topup_expiry', NULL, NULL, '66000000-0000-4000-a000-0000000000ee', '2026-12-03T12:00:00Z');
+
+-- Of these subscriptions only A (in grace), C (cancels later) and D count in MRR.
+UPDATE org_entitlements SET dunning_state = 'grace'
+WHERE org_id = 'a0000000-0000-4000-a000-00000000000a';
+UPDATE org_entitlements SET cancel_at_period_end = true, current_period_end = '2027-01-05T00:00:00Z'
+WHERE org_id = 'c0000000-0000-4000-a000-00000000000c';
+
+INSERT INTO organizations (id, slug, name, created_at, state) VALUES
+    ('f0000000-0000-4000-a000-00000000000f', 'synthetic-org-f', 'Synthetic F', '2026-12-01T10:00:00Z', 'active'),
+    ('f1000000-0000-4000-a000-0000000000f1', 'synthetic-org-g', 'Synthetic G', '2026-12-02T10:00:00Z', 'active'),
+    ('f2000000-0000-4000-a000-0000000000f2', 'synthetic-org-h', 'Synthetic H', '2026-12-03T10:00:00Z', 'active'),
+    ('f3000000-0000-4000-a000-0000000000f3', 'synthetic-org-i', 'Synthetic I', '2026-12-04T10:00:00Z', 'active');
+
+INSERT INTO org_entitlements (org_id, plan, seat_count, billing_interval, stripe_subscription_id,
+                              dunning_state, trial_end, cancel_at_period_end, current_period_end) VALUES
+    ('f0000000-0000-4000-a000-00000000000f', 'starter', 1, 'month', 'synthetic-subscription-f', 'suspended',      NULL, false, NULL),
+    ('f1000000-0000-4000-a000-0000000000f1', 'pro',     1, 'month', 'synthetic-subscription-g', 'active',         '2027-01-10T00:00:00Z', false, NULL),
+    ('f2000000-0000-4000-a000-0000000000f2', 'agency',  1, 'month', 'synthetic-subscription-h', 'active',         NULL, true, '2026-12-15T00:00:00Z'),
+    ('f3000000-0000-4000-a000-0000000000f3', 'starter', 1, 'month', 'synthetic-subscription-i', 'pending_delete', NULL, false, NULL);
+
 COMMIT;

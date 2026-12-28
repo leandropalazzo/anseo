@@ -43,13 +43,15 @@ INTERPOLATION = re.compile(r"\{\{|\{%|\{\w*\}|\$\{|%s|%\(|(?<![:\w]):[A-Za-z_'\"
 
 
 def strip_literals_and_comments(sql):
-    """Blank out string literals and comments so keyword checks ignore them."""
-    return re.sub(
-        r"'(?:[^']|'')*'|--[^\n]*|/\*.*?\*/",
-        lambda m: "''" if m.group(0).startswith("'") else " ",
-        sql,
-        flags=re.S,
-    )
+    """Blank out string literals and comments; quoted identifiers are kept."""
+
+    def blank(match):
+        text = match.group(0)
+        if text.startswith("'"):
+            return "''"
+        return text if text.startswith('"') else " "
+
+    return re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/""", blank, sql, flags=re.S)
 
 
 def lint_sql(sql, param_count):
@@ -57,6 +59,8 @@ def lint_sql(sql, param_count):
     # Interpolation is checked on the raw text: it is just as bad inside quotes.
     if INTERPOLATION.search(sql):
         errors.append("string interpolation / non-positional placeholder")
+    if "\\" in sql or re.search(r"\bu&", sql, flags=re.I):
+        errors.append("backslash or unicode-escaped identifier")
     if "$$" in sql or re.search(r"\$[A-Za-z_]", sql):
         errors.append("dollar quoting")
     code = strip_literals_and_comments(sql).lower().strip()
@@ -80,14 +84,102 @@ def lint_sql(sql, param_count):
     return errors
 
 
+def tokens(sql):
+    """Words and punctuation; identifiers are unquoted, unquoted ones lowercased."""
+    found = []
+    for text in re.findall(r"""''|"(?:[^"]|"")*"|[^\W\d][\w$]*|\S""", strip_literals_and_comments(sql)):
+        if text.startswith('"'):
+            found.append(("name", text[1:-1].replace('""', '"')))
+        elif re.match(r"[^\W\d]", text):
+            found.append(("word", text.lower()))
+        else:
+            found.append(("punct", text))
+    return found
+
+
+# Words that can follow a relation and therefore are not its alias.
+CLAUSE_WORDS = set(
+    "where group order limit offset having window union intersect except on using join "
+    "inner left right full cross natural fetch for tablesample".split()
+)
+
+
 def relations(sql):
-    code = strip_literals_and_comments(sql).lower()
-    return set(re.findall(r"\b(?:from|join)\s+([a-z_][\w.]*)", code))
+    """Every relation named after FROM, JOIN or TABLE, including comma lists."""
+    stream = tokens(sql) + [("punct", "")] * 3
+    end = len(stream) - 3
+    found = set()
+
+    def closing(i):
+        """Index just after the parenthesis group that opens at i."""
+        depth = 0
+        while i < end:
+            depth += {("punct", "("): 1, ("punct", ")"): -1}.get(stream[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        return i + 1
+
+    def item(i):
+        """Read one FROM item; return the index after it."""
+        while stream[i] in (("word", "only"), ("word", "lateral")):
+            i += 1
+        if stream[i] == ("punct", "("):
+            # Subqueries are reached by the outer scan; a bare (relation) is read here.
+            if stream[i + 1][1] not in ("select", "with", "values"):
+                item(i + 1)
+            return closing(i)
+        if stream[i][0] == "punct":
+            return i
+        parts = [stream[i][1]]
+        i += 1
+        while stream[i] == ("punct", "."):
+            parts.append(stream[i + 1][1])
+            i += 2
+        found.add(".".join(parts))
+        return closing(i) if stream[i] == ("punct", "(") else i
+
+    for index, token in enumerate(stream[:end]):
+        if token not in (("word", "from"), ("word", "join"), ("word", "table")):
+            continue
+        if index and stream[index - 1] == ("word", "distinct"):
+            continue
+        i = item(index + 1)
+        while True:
+            if stream[i] == ("word", "as"):
+                i += 1
+            if stream[i][0] == "name" or (stream[i][0] == "word" and stream[i][1] not in CLAUSE_WORDS):
+                i += 1
+            if stream[i] == ("punct", "("):
+                i = closing(i)
+            if stream[i] != ("punct", ","):
+                break
+            i = item(i + 1)
+    return found
 
 
 def cte_names(sql):
-    code = strip_literals_and_comments(sql).lower()
+    code = strip_literals_and_comments(sql).lower().replace('"', "")
     return set(re.findall(r"(?:\bwith|,)\s*([a-z_]\w*)\s*(?:\([^()]*\))?\s+as\s*\(", code))
+
+
+def ungoverned(sql, meta):
+    """Relations read by the SQL that are not governed staging or mart models."""
+    bad = []
+    for relation in sorted(relations(sql) - cte_names(sql)):
+        schema, _, model = relation.partition(".")
+        if schema not in ("analytics_marts", "analytics_staging") or model not in meta:
+            bad.append(relation)
+    return bad
+
+
+def recipe_metadata(recipe):
+    """The discovery entry each model's meta.dbt_nova.recipes must carry."""
+    keys = "recipe_id version title description topics synonyms parameters output_shape lineage"
+    entry = {key: recipe.get(key) for key in keys.split()}
+    entry["description"] = str(entry["description"]).strip()
+    entry["source_file"] = f"recipes/{recipe['recipe_id']}.yml"
+    return entry
 
 
 def model_meta():
@@ -148,8 +240,9 @@ def lint_recipe(path, meta):
             continue
         if model not in lineage.get("marts", []) + lineage.get("staging_models", []):
             errors.append(f"{model} read but not in lineage")
-        if recipe["recipe_id"] not in meta[model].get("recipes", []):
-            errors.append(f"{model} meta.dbt_nova.recipes does not list this recipe")
+        entries = {e["recipe_id"]: e for e in meta[model].get("recipes", [])}
+        if entries.get(recipe["recipe_id"]) != recipe_metadata(recipe):
+            errors.append(f"{model} meta.dbt_nova.recipes entry is missing or out of date")
     for model in lineage.get("staging_models", []):
         if model not in meta:
             errors.append(f"unknown staging model in lineage: {model}")
@@ -211,6 +304,34 @@ def self_test():
         errors = lint_sql(sql, count)
         print(f"self-test {'ok' if errors else 'FAIL'}: rejects {label}")
         failures += not errors
+
+    governed = {"mart_funnel_conversion": {}}
+    mart = "analytics_marts.mart_funnel_conversion"
+    rejected = [
+        f"SELECT * FROM {mart}, public.operators",
+        'SELECT * FROM "public"."operators"',
+        f"SELECT * FROM {mart} AS a, public.operators b",
+        f"SELECT * FROM {mart} a JOIN public.operators b ON true",
+        "SELECT * FROM (SELECT 1) x, public.operators",
+        f"SELECT * FROM (public.operators CROSS JOIN {mart}) x",
+        f"SELECT (SELECT count(*) FROM public.operators) FROM {mart}",
+        "WITH x AS (SELECT * FROM public.operators) SELECT * FROM x",
+        f"SELECT * FROM {mart} UNION ALL TABLE public.operators",
+        f"SELECT * FROM {mart}, ONLY operators",
+    ]
+    accepted = [
+        f'SELECT * FROM "analytics_marts"."mart_funnel_conversion" a, {mart} b',
+        f"WITH x(n) AS (SELECT 1), y AS (SELECT * FROM {mart}) SELECT * FROM x, y",
+        f"SELECT 'from public.operators' FROM {mart} WHERE a IS DISTINCT FROM b",
+    ]
+    for sql in rejected:
+        found = ungoverned(sql, governed)
+        print(f"self-test {'ok' if found else 'FAIL'}: rejects relation in {sql!r}")
+        failures += not found
+    for sql in accepted:
+        found = ungoverned(sql, governed)
+        print(f"self-test {'FAIL' if found else 'ok'}: accepts relations in {sql!r}")
+        failures += bool(found)
     return 1 if failures else 0
 
 

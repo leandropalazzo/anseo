@@ -33,6 +33,16 @@ here. **None is requested.**
 These views are row-level (pseudonymous), not aggregated: the marts need
 per-organization rows for cohorts. Restrict the login to internal analytics.
 
+## Who can run the script
+
+A superuser, or a non-superuser with `CREATEROLE` that owns the operational
+tables, the `analytics_*` schemas and their relations, and is the dbt role (or a
+member of it). `ALTER VIEW ... OWNER TO` needs `SET ROLE` on the new owner, so
+the script grants `anseo_analytics_owner` to `CURRENT_USER` and revokes it before
+`COMMIT`. On PostgreSQL 16+ a non-superuser creator keeps `ADMIN OPTION` on the
+roles it created: it confers no data access, but it can grant membership again,
+so treat that account as privileged.
+
 ## Limits to review before activation
 
 - `default_transaction_read_only` and `statement_timeout` are defaults a session
@@ -48,8 +58,10 @@ per-organization rows for cohorts. Restrict the login to internal analytics.
 
 ## Local test
 
-`scripts/verify_local.py` applies the script to a throwaway database, connects as
-`anseo_analytics_ro`, checks the attributes, reads every mart, then turns
+`scripts/verify_local.py` creates a throwaway `anseo_analytics_deployer`
+(`NOSUPERUSER CREATEROLE`), gives it ownership of the tables and analytics
+relations, and applies the script as that role. It then connects as
+`anseo_analytics_ro`, checks the attributes, reads every mart, turns
 `default_transaction_read_only` off and requires `INSERT`, `UPDATE`, `DELETE`,
 non-granted `SELECT` and `SET ROLE` to fail with `42501`.
 

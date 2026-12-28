@@ -5,7 +5,7 @@ with orgs as (
     select
         org_id,
         created_at,
-        date_trunc('month', created_at at time zone 'UTC')::date as cohort_month
+        signup_month as cohort_month
     from {{ ref('stg_orgs') }}
     where not is_default_org
       and created_at <= {{ as_of() }}
@@ -21,6 +21,8 @@ activity as (
     select org_id, created_at
     from {{ ref('stg_run_credit_ledger') }}
     where reason = 'debit'
+      -- A failed, refunded run is not activity.
+      and not is_refunded_run
 ),
 
 offsets as (

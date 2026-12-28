@@ -25,9 +25,13 @@ from pathlib import Path
 import psycopg2
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+from lint_recipes import recipe_metadata
+
+ROOT =Path(__file__).resolve().parent.parent
 MIGRATIONS = ROOT.parent.parent / "crates" / "storage" / "migrations"
-ROLES = ("anseo_analytics_ro", "anseo_analytics_owner")
+# Drop order. The deployer is the non-superuser CREATEROLE table owner under test.
+DEPLOYER = "anseo_analytics_deployer"
+ROLES = ("anseo_analytics_ro", "anseo_analytics_owner", DEPLOYER)
 STAGING = (
     "stg_orgs", "stg_users", "stg_scans", "stg_run_credit_ledger",
     "stg_stripe_subscriptions", "stg_agensi_installs",
@@ -65,6 +69,8 @@ def run(command, env, label):
         print(output)
     if result.returncode != 0:
         raise Failure(f"{label} exited {result.returncode}")
+    if "deprecat" in output.lower():
+        raise Failure(f"{label} emitted a deprecation warning")
 
 
 def connect(cfg, dbname, user=None, password=None):
@@ -106,16 +112,20 @@ def run_recipe(connection, recipe, values):
             cursor.execute("ROLLBACK")
     expected = [c["name"] for c in recipe["output_shape"]["columns"]]
     check(columns == expected, f"{recipe['recipe_id']}: {len(rows)} rows, columns match output_shape")
-    return rows
+    lineage = {k: recipe["lineage"][k] for k in ("marts", "staging_models", "metrics")}
+    return {"rows": rows, "lineage": lineage, "definitions": recipe["lineage"]["definitions"]}
 
 
 def run_all_recipes(connection):
     for recipe_id, values in RECIPE_PARAMS.items():
         recipe = yaml.safe_load((ROOT / "recipes" / f"{recipe_id}.yml").read_text())
-        rows = run_recipe(connection, recipe, values)
+        result = run_recipe(connection, recipe, values)
+        rows, lineage = result["rows"], result["lineage"]
         check(bool(rows), f"{recipe_id}: returned at least one row")
+        check(bool(lineage["marts"] or lineage["staging_models"]) and bool(lineage["metrics"])
+              and bool(result["definitions"]), f"{recipe_id}: returns lineage and definitions")
         if recipe_id == "stripe_mrr_waterfall":
-            check(rows[-1][2] == Decimal("597.00"), "ending list-price MRR is 597.00")
+            check(rows[-1][2:4] == (Decimal("597.00"), 3), "ending MRR is 597.00 from 3 live subscriptions")
             check(all(r[2] is None for r in rows[:-1]), "unavailable MRR movements are NULL")
         if recipe_id == "agensi_skill_to_ci_upgrade":
             check(rows[0][:3] == (None, None, None), "Agensi measures are NULL, not zero")
@@ -156,7 +166,8 @@ def verify_role(ro, expected):
     # Same counts as the superuser saw: cross-org reads work without BYPASSRLS.
     verify_marts(ro, expected)
     count = query(ro, "select count(*) as n from analytics_src.src_run_credit_ledger")[0]["n"]
-    check(count == 11, "source view shows all organizations' ledger rows")
+    check(count == expected["staging_row_counts"]["stg_run_credit_ledger"],
+          "source view shows all organizations' ledger rows")
 
     # Turning the read-only default off must not help: grants are the barrier.
     query(ro, "set default_transaction_read_only = off")
@@ -166,7 +177,7 @@ def verify_role(ro, expected):
         "UPDATE mart": "update analytics_marts.mart_funnel_conversion set org_count = 0",
         "DELETE mart": "delete from analytics_marts.mart_funnel_conversion",
         "INSERT source view": "insert into analytics_src.src_stripe_events (event_type) values ('x')",
-        "UPDATE source view": "update analytics_src.src_orgs set created_at = now()",
+        "UPDATE source view": "update analytics_src.src_stripe_events set event_type = 'x'",
         "DELETE source view": "delete from analytics_src.src_stripe_events",
         "SELECT operational_secret_test": "select * from public.operational_secret_test",
         "INSERT operational_secret_test": "insert into public.operational_secret_test values ('x')",
@@ -178,6 +189,47 @@ def verify_role(ro, expected):
     }
     for label, sql in writes.items():
         must_fail(ro, sql, denied, label)
+
+
+def verify_manifest(manifest, models, connection):
+    for mart in MARTS:
+        columns = [r["column_name"] for r in query(
+            connection, "select column_name from information_schema.columns "
+                        "where table_schema = 'analytics_marts' and table_name = %s", (mart,))]
+        described = models[mart]["columns"]
+        missing = [c for c in columns if not described.get(c, {}).get("description", "").strip()]
+        check(not missing, f"{mart}: {len(columns)} columns, undescribed: {missing or 'none'}")
+        related = [n for n in manifest["nodes"].values()
+                   if n["resource_type"] == "test" and (n.get("attached_node") or "").endswith("." + mart)
+                   and (n.get("test_metadata") or {}).get("name") == "relationships"]
+        check(bool(related), f"{mart}: has a relationships test")
+    embedded = {
+        entry["recipe_id"]: entry
+        for model in models.values()
+        for entry in model["meta"]["dbt_nova"].get("recipes", [])
+    }
+    for recipe_id in RECIPE_PARAMS:
+        recipe = yaml.safe_load((ROOT / "recipes" / f"{recipe_id}.yml").read_text())
+        check(embedded.get(recipe_id) == recipe_metadata(recipe),
+              f"{recipe_id}: full discovery metadata is in manifest.json")
+
+
+def hand_over_to_deployer(db):
+    """Make the non-superuser deployer own the tables, schemas and relations."""
+    statements = query(db, """
+        select format('alter %%s %%I.%%I owner to %%I',
+                      case c.relkind when 'v' then 'view' when 'm' then 'materialized view' else 'table' end,
+                      n.nspname, c.relname, %s::text) as sql
+        from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname in ('public', 'analytics_src', 'analytics_staging', 'analytics_marts')
+          and c.relkind in ('r', 'p', 'v', 'm')
+          and not exists (select 1 from pg_depend d where d.objid = c.oid and d.deptype = 'e')
+        union all
+        select format('alter schema %%I owner to %%I', nspname, %s::text)
+        from pg_namespace where nspname in ('analytics_src', 'analytics_staging', 'analytics_marts')
+    """, (DEPLOYER, DEPLOYER))
+    for statement in statements:
+        query(db, statement["sql"])
 
 
 def main():
@@ -264,6 +316,7 @@ def main():
         models = {n["name"]: n for n in manifest["nodes"].values() if n["resource_type"] == "model"}
         check(set(models) == set(STAGING) | set(MARTS), "manifest has all 6 staging models and 3 marts")
         check(all(m["meta"].get("dbt_nova") for m in models.values()), "every model carries meta.dbt_nova")
+        verify_manifest(manifest, models, db)
 
         print("== 3. marts and staging against hand-computed expectations")
         verify_marts(db, expected)
@@ -271,12 +324,24 @@ def main():
         print("== 4. recipes with bind parameters")
         run_all_recipes(db)
 
-        print("== 5. read-only role")
+        print("== 5. read-only role, applied by a non-superuser CREATEROLE table owner")
         password = os.environ.get("ANSEO_ANALYTICS_RO_PASSWORD") or secrets.token_urlsafe(24)
+        deployer_password = secrets.token_urlsafe(24)
         roles_attempted = True
-        run(psql_base + ["-v", f"ro_password={password}", "-v", f"dbt_role={cfg['user']}",
-                         "-f", str(ROOT / "sql" / "create_analytics_ro_role.sql")], env,
-            "psql create_analytics_ro_role.sql")
+        query(admin, f"create role {DEPLOYER} login nosuperuser createrole password %s", (deployer_password,))
+        hand_over_to_deployer(db)
+        deployer = connect(cfg, args.db, user=DEPLOYER, password=deployer_password)
+        connections.append(deployer)
+        attributes = query(deployer, "select rolsuper, rolcreaterole, rolbypassrls from pg_roles "
+                                     "where rolname = current_user")[0]
+        check(list(attributes.values()) == [False, True, False], "deployer is CREATEROLE, not superuser")
+        deployer_base = list(psql_base)
+        deployer_base[deployer_base.index("-U") + 1] = DEPLOYER
+        run(deployer_base + ["-v", f"ro_password={password}", "-v", f"dbt_role={DEPLOYER}",
+                             "-f", str(ROOT / "sql" / "create_analytics_ro_role.sql")],
+            dict(env, PGPASSWORD=deployer_password), "psql create_analytics_ro_role.sql (non-superuser)")
+        inherited = query(deployer, "select pg_has_role('anseo_analytics_owner', 'usage') as u")[0]["u"]
+        check(not inherited, "deployer keeps no privileges of the view owner")
         ro = connect(cfg, args.db, user="anseo_analytics_ro", password=password)
         connections.append(ro)
         run_all_recipes(ro)
@@ -299,7 +364,7 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
         if args.keep:
             print(f"kept database {args.db} and any analytics roles. Remove with: "
-                  f"dropdb {args.db} && dropuser {ROLES[0]} && dropuser {ROLES[1]}")
+                  f"dropdb {args.db} && " + " && ".join(f"dropuser {r}" for r in ROLES))
         else:
             query(admin, f"drop database if exists {args.db} with (force)")
             # Only roles this run could have created: none existed at the start.

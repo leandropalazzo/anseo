@@ -6,7 +6,10 @@
 -- scripts/verify_local.py.
 --
 -- Prerequisites: analytics_src_views.sql applied and `dbt build` completed.
--- Run as a superuser or the table owner with CREATEROLE:
+-- Run as a superuser, or as a non-superuser with CREATEROLE that owns the
+-- operational tables, the analytics_* schemas and every relation in them, and
+-- is the dbt role (or a member of it). scripts/verify_local.py tests the
+-- non-superuser path:
 --   psql -v ON_ERROR_STOP=1 -v ro_password="$ANSEO_ANALYTICS_RO_PASSWORD" \
 --        -v dbt_role="$ANSEO_ANALYTICS_DB_USER" -f create_analytics_ro_role.sql
 -- No password is stored in this file. Fails if the roles already exist.
@@ -41,7 +44,7 @@ GRANT SELECT (id, org_id, delta_qcr, bucket, reason, ref_id, engine_tier,
     ON public.credit_ledger TO anseo_analytics_owner;
 GRANT SELECT (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at)
     ON public.org_credit_balances TO anseo_analytics_owner;
-GRANT SELECT (id, org_id, sku, created_at)
+GRANT SELECT (id, org_id, sku, credits_qcr, created_at)
     ON public.topup_allocations TO anseo_analytics_owner;
 GRANT SELECT (org_id, purchase_type, processed_at, payment_key)
     ON public.stripe_payment_dedup TO anseo_analytics_owner;
@@ -74,6 +77,9 @@ CREATE POLICY analytics_owner_read ON public.stripe_payment_dedup
 -- 3. Hand the source views to the controlled owner.
 -- ---------------------------------------------------------------------------
 GRANT USAGE, CREATE ON SCHEMA analytics_src TO anseo_analytics_owner;
+-- A non-superuser must be able to SET ROLE to the new owner to hand views over,
+-- and needs its privileges for the grants below. Revoked before COMMIT.
+GRANT anseo_analytics_owner TO CURRENT_USER;
 ALTER VIEW analytics_src.src_orgs                  OWNER TO anseo_analytics_owner;
 ALTER VIEW analytics_src.src_users                 OWNER TO anseo_analytics_owner;
 ALTER VIEW analytics_src.src_scans                 OWNER TO anseo_analytics_owner;
@@ -102,5 +108,9 @@ GRANT USAGE ON SCHEMA analytics_src TO :"dbt_role";
 GRANT SELECT ON ALL TABLES IN SCHEMA analytics_src TO :"dbt_role";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"dbt_role" IN SCHEMA analytics_staging, analytics_marts
     GRANT SELECT ON TABLES TO anseo_analytics_ro;
+
+-- Drop the temporary membership. On PostgreSQL 16+ a non-superuser creator
+-- keeps the automatic ADMIN OPTION only, which confers no data access.
+REVOKE anseo_analytics_owner FROM CURRENT_USER;
 
 COMMIT;

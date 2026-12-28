@@ -3,7 +3,8 @@
 ## A. Local self-test (no production access)
 
 Needs a local Postgres 15+ with your user as superuser, `psql`, Python 3.10+ for
-a fresh install, and no existing `anseo_analytics_ro` / `anseo_analytics_owner`
+a fresh install, password login for local TCP roles (or `trust`), and no existing
+`anseo_analytics_ro` / `anseo_analytics_owner` / `anseo_analytics_deployer`
 roles. Check out the open PR head; do not merge.
 
 ```bash
@@ -49,7 +50,7 @@ cp profiles.example.yml profiles.yml   # git-ignored
 ### Review checklist
 
 - [ ] `verify_local.py` ends with `RESULT: PASS`
-- [ ] Marts match `fixtures/expected_marts.json`; two rows are below the floor
+- [ ] Marts match `fixtures/expected_marts.json`; three rows are below the floor
 - [ ] dbt docs show grain, definitions and lineage for each mart
 - [ ] Five recipes reviewed in `recipes/`
 - [ ] PR is open, CI green, nothing deployed, no production role created

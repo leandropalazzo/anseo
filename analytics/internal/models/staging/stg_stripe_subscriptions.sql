@@ -18,5 +18,6 @@ select
     last_subscription_payment_at,
     topup_pack_count,
     created_at,
-    synced_at
+    synced_at,
+    {{ as_of() }} as as_of
 from {{ source('analytics_src', 'src_stripe_subscriptions') }}

@@ -1,8 +1,6 @@
 -- Grain: signup week (UTC, Monday) x funnel stage (Crawl -> Walk -> Run).
 with orgs as (
-    select
-        org_id,
-        date_trunc('week', created_at at time zone 'UTC')::date as period_start
+    select org_id, signup_week as period_start
     from {{ ref('stg_orgs') }}
     where not is_default_org
       and created_at <= {{ as_of() }}
@@ -14,13 +12,22 @@ paid as (
     where plan in ('starter', 'pro', 'agency', 'enterprise')
 ),
 
+-- Walk: zero rows until an Agensi install source exists.
+installers as (
+    select distinct org_id
+    from {{ ref('stg_agensi_installs') }}
+    where installed_at <= {{ as_of() }}
+),
+
 cohorts as (
     select
         o.period_start,
         count(*) as crawl_count,
+        count(i.org_id) as walk_count,
         count(p.org_id) as run_count
     from orgs as o
     left join paid as p on p.org_id = o.org_id
+    left join installers as i on i.org_id = o.org_id
     group by o.period_start
 ),
 
@@ -43,7 +50,7 @@ stages as (
         period_start,
         'walk',
         2,
-        null::bigint,
+        nullif(walk_count, 0),
         null::numeric,
         null::numeric,
         'not_yet_available',

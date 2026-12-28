@@ -29,7 +29,7 @@
 --                          EXCLUDED ref_id value
 --   org_credit_balances    org_id, monthly_remaining_qcr, topup_remaining_qcr,
 --                          monthly_reset_at, updated_at
---   topup_allocations      id, org_id, sku, created_at
+--   topup_allocations      id, org_id, sku, credits_qcr, created_at
 --                          EXCLUDED stripe_payment_intent_id, stripe_session_id
 --   stripe_payment_dedup   org_id, purchase_type, processed_at, payment_key
 --                          (filter only).  EXCLUDED payment_key value
@@ -52,8 +52,10 @@ SELECT
     o.id                       AS org_id,
     o.created_at,
     o.state::text              AS org_state,
-    (o.slug = 'default')       AS is_default_org
-FROM public.organizations o;
+    (o.slug = 'default')       AS is_default_org,
+    COALESCE(e.plan, 'free')   AS plan_tier
+FROM public.organizations o
+LEFT JOIN public.org_entitlements e ON e.org_id = o.id;
 
 CREATE OR REPLACE VIEW analytics_src.src_users AS
 SELECT
@@ -118,10 +120,17 @@ SELECT
     l.reason,
     l.engine_tier,
     t.sku                      AS pack_sku,
-    l.created_at
+    l.created_at,
+    t.id                       AS allocation_key,
+    t.credits_qcr              AS allocation_credits_qcr
 FROM public.credit_ledger l
+-- One expiry writer (BillingRepo::expire_due_topups_in_tx) records the
+-- allocation id in ref_id instead of topup_allocation_id.
 LEFT JOIN public.topup_allocations t
-       ON t.id = l.topup_allocation_id AND t.org_id = l.org_id;
+       ON t.org_id = l.org_id
+      AND t.id::text = COALESCE(
+              l.topup_allocation_id::text,
+              CASE WHEN l.reason = 'topup_expiry' THEN l.ref_id END);
 
 CREATE OR REPLACE VIEW analytics_src.src_org_credit_balances AS
 SELECT

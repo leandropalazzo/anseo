@@ -22,6 +22,9 @@ sql: |
       WHERE plan <> 'free'
         AND has_stripe_subscription
         AND list_price_monthly_cents IS NOT NULL
+        AND dunning_state NOT IN ('suspended', 'pending_delete')
+        AND (trial_end IS NULL OR trial_end <= as_of)
+        AND NOT (cancel_at_period_end AND coalesce(current_period_end <= as_of, false))
         AND ($1 = 'all' OR plan = $1)
   )
   SELECT movement_order, movement,
@@ -49,4 +52,5 @@ lineage:
   metrics: [ending_mrr_list_price]
   definitions:
     - Ending MRR is the sum of monthly list prices of live paid subscriptions, not invoiced revenue.
+    - Live excludes suspended and pending_delete dunning, unfinished trials, and cancel-at-period-end subscriptions past their period end. Grace is still live.
     - Annual subscriptions are counted at the monthly list price; custom plans are excluded.

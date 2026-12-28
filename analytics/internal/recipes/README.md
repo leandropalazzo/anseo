@@ -28,13 +28,20 @@ checks the contract statically.
 
 | Recipe concept | Where it lives in the dbt project |
 |---|---|
-| Discovery (`search_recipes`) | `title`, `description`, `topics`, `synonyms` here |
-| Recipe to model link | `meta.dbt_nova.recipes` on every model the SQL reads |
+| Discovery (`search_recipes`, `get_recipe`) | `meta.dbt_nova.recipes[]`: `recipe_id`, `version`, `title`, `description`, `topics`, `synonyms`, `parameters`, `output_shape`, `lineage`, `source_file` |
+| SQL (`run_recipe`) | the file named by `source_file` |
+| Recipe to model link | the entry sits on every model the SQL reads: mart recipes in `models/marts/schema.yml`; `stripe_mrr_waterfall` and `agensi_skill_to_ci_upgrade` read only staging models, so theirs are in `models/staging/schema.yml` |
 | Metric definitions | `meta.dbt_nova.metrics` in `models/**/schema.yml` |
 | Grain, domain, availability | `meta.dbt_nova` on each model |
 | Lineage | dbt `ref()` / `source()` edges in `target/manifest.json` |
 
-The linter enforces that the `meta.dbt_nova.recipes` links match the SQL.
+`dbt docs generate` embeds these entries in `target/manifest.json`. The recipe
+YAML is the source: the linter fails if an entry is missing or differs from it.
+
+A run returns `{rows, lineage, definitions}`. `lineage` is `marts`,
+`staging_models` and `metrics`; `definitions` comes from `lineage.definitions`.
+`run_recipe` in `scripts/verify_local.py` implements this and asserts both are
+non-empty, and that the manifest carries the full metadata.
 
 **Not verified:** this has not been run against a `dbt-nova` server. The
 `meta.dbt_nova` keys and this YAML format are Anseo's convention. Before
