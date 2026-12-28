@@ -1,4 +1,4 @@
-"""Decode dashboard error responses with the generated Python client."""
+"""Decode dashboard and analytics responses with the generated Python client."""
 
 from anseo.models.analytics_ask_response import AnalyticsAskResponse
 from anseo.models.error import Error

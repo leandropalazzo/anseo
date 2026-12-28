@@ -19,7 +19,7 @@
 //!
 //! A brand-scoped widget stores its `brand_id`, so it renders the same brand
 //! for every reader, including a share link that has no project header. The
-//! writer must be able to see that brand, and each reader of `/data` is
+//! writer must be able to see that brand when the widget is bound, and each reader of `/data` is
 //! checked again.
 //!
 //! A recipe's `required_capability` is checked on top of that: when a widget is

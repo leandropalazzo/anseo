@@ -1357,12 +1357,12 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "answer": { "type": "string" },
                     "widget": {
                         "nullable": true,
-                        "oneOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
+                        "oneOf": [{ "$ref": "#/components/schemas/WidgetSpec" }, { "type": "object", "nullable": true, "enum": [null] }],
                         "description": "Null when no recipe matched."
                     },
                     "lineage": {
                         "nullable": true,
-                        "oneOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }],
+                        "oneOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }, { "type": "object", "nullable": true, "enum": [null] }],
                         "description": "Null when no recipe matched."
                     },
                     "credits_charged": { "type": "integer", "enum": [0] },
@@ -1428,7 +1428,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "operationId": "getAnalyticsRecipe",
                 "summary": "One governed recipe with parameter schema and lineage.",
                 "parameters": [project, recipe_id],
-                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe.") }
+                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe, or project_not_found for an unknown or ambiguous X-Anseo-Project.") }
             } },
             "/v1/analytics/recipes/{recipe_id}/run": { "post": {
                 "operationId": "runAnalyticsRecipe",
@@ -1439,8 +1439,8 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": response("Pin-ready widget.", "WidgetSpec"),
                     "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
                     "401": unauthorized,
-                    "404": error("Unknown recipe, brand or domain."),
-                    "503": error("Recipe time limit exceeded.")
+                    "404": error("Unknown recipe, brand or domain, or project_not_found for an unknown or ambiguous X-Anseo-Project."),
+                    "503": error("Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed.")
                 }
             } },
             "/v1/analytics/metrics": { "get": {
@@ -1461,7 +1461,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "403": byok_forbidden,
                     "429": response("Per-organization fair-use cap; see Retry-After.", "AnalyticsFairUseError"),
                     "502": error("`analytics_llm_error`: unusable model response."),
-                    "503": error("`analytics_llm_unavailable` or fair-use state unavailable.")
+                    "503": error("`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability check could not be completed.")
                 }
             } },
             "/v1/analytics/byok": {
@@ -1519,9 +1519,13 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
     }
     for (path, method) in [
         ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(spec, path, method, "403", "Missing capability.");
+    }
+    for (path, method) in [
         ("/v1/analytics/recipes/{recipe_id}", "get"),
         ("/v1/analytics/recipes/{recipe_id}/run", "post"),
-        ("/v1/analytics/metrics", "get"),
     ] {
         add(
             spec,
@@ -1652,7 +1656,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     let rendered = |with_id: bool| {
         let mut properties = json!({
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
-            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec")] }
+            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec"), json!({"type": "object", "nullable": true, "enum": [null]})] }
         });
         if with_id {
             properties["widget_id"] = uuid.clone();
@@ -1986,6 +1990,48 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "description": "payload_too_large: the request body exceeds the size limit.",
             "content": content(reference("Error"))
         });
+    }
+
+    for operation_id in ["listDashboards", "listDashboardTemplates"] {
+        for item in spec["paths"]
+            .as_object_mut()
+            .into_iter()
+            .flatten()
+            .map(|(_, item)| item)
+        {
+            for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
+                if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
+                    operation["responses"]["404"]["description"] =
+                        json!("project_not_found: unknown or ambiguous X-Anseo-Project.");
+                }
+            }
+        }
+    }
+    for operation_id in [
+        "getDashboard",
+        "deleteDashboard",
+        "duplicateDashboard",
+        "pinDashboard",
+        "unpinDashboard",
+        "getDashboardData",
+        "listDashboardShareLinks",
+        "revokeDashboardShareLink",
+        "deleteDashboardWidget",
+    ] {
+        for item in spec["paths"]
+            .as_object_mut()
+            .into_iter()
+            .flatten()
+            .map(|(_, item)| item)
+        {
+            for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
+                if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
+                    if let Some(bad) = operation["responses"].get_mut("400") {
+                        bad["description"] = json!("Invalid path parameter.");
+                    }
+                }
+            }
+        }
     }
 
     spec["paths"]["/v1/dashboards/{id}/share-links"]["post"]["responses"]["409"] = json!({

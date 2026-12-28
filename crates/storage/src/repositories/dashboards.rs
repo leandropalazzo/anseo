@@ -5,7 +5,9 @@
 //! [`DashboardsRepo::resolve_share_link`], which calls the
 //! `resolve_dashboard_share_link` database function before any organization is
 //! known, and `project_org`, which resolves a project's organization through
-//! `resolve_project_org`. Reads of dashboard rows run in `READ ONLY` transactions. Runtime SQL
+//! `resolve_project_org`. Ordinary reads of dashboard rows run in `READ ONLY`
+//! transactions; share-link creation reads the locked dashboard in a read-write
+//! transaction, and `resolve_share_link` reads through the database function. Runtime SQL
 //! (no macros) keeps the offline cache unchanged.
 
 use chrono::{DateTime, Utc};

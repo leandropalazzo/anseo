@@ -79,6 +79,13 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/AnalyticsLineage"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
               }
             ],
             "description": "Null when no recipe matched."
@@ -101,6 +108,13 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/WidgetSpec"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
               }
             ],
             "description": "Null when no recipe matched."
@@ -718,6 +732,13 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
+                    },
+                    {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
                     }
                   ]
                 },
@@ -1425,6 +1446,13 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
+                    },
+                    {
+                      "type": "object",
+                      "nullable": true,
+                      "enum": [
+                        null
+                      ]
                     }
                   ]
                 },
@@ -3944,7 +3972,7 @@
                 }
               }
             },
-            "description": "`analytics_llm_unavailable` or fair-use state unavailable."
+            "description": "`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability check could not be completed."
           },
           "500": {
             "content": {
@@ -4301,7 +4329,7 @@
                 }
               }
             },
-            "description": "Missing capability, or the recipe or brand is not permitted."
+            "description": "Missing capability."
           },
           "500": {
             "content": {
@@ -4402,7 +4430,7 @@
                 }
               }
             },
-            "description": "Missing capability, or the recipe or brand is not permitted."
+            "description": "Missing capability."
           },
           "500": {
             "content": {
@@ -4477,7 +4505,7 @@
                 }
               }
             },
-            "description": "Unknown recipe."
+            "description": "Unknown recipe, or project_not_found for an unknown or ambiguous X-Anseo-Project."
           },
           "403": {
             "content": {
@@ -4582,7 +4610,7 @@
                 }
               }
             },
-            "description": "Unknown recipe, brand or domain."
+            "description": "Unknown recipe, brand or domain, or project_not_found for an unknown or ambiguous X-Anseo-Project."
           },
           "503": {
             "content": {
@@ -4592,7 +4620,7 @@
                 }
               }
             },
-            "description": "Recipe time limit exceeded."
+            "description": "Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed."
           },
           "403": {
             "content": {
@@ -5111,7 +5139,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5178,7 +5206,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5339,7 +5367,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5423,7 +5451,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5613,7 +5641,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5699,7 +5727,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5901,7 +5929,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5987,7 +6015,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6189,7 +6217,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6275,7 +6303,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6479,7 +6507,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid path parameter."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
