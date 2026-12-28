@@ -1155,10 +1155,10 @@ impl SecretStore for ChainedStore {
 
 /// Environment variable that, when set to a truthy value (`1`/`true`/`yes`),
 /// drops the [`KeyringStore`] leg from [`default_chain`]. Headless servers
-/// (e.g. the Dockerized API) have no OS keychain; the `sync-secret-service`
-/// backend can *block* trying to reach a non-existent D-Bus daemon, stalling
-/// every `get`/`set` until an upstream timeout fires. Setting this makes the
-/// chain go straight to the age-file (durable) and in-memory legs.
+/// (e.g. the Dockerized API) have no OS keychain or D-Bus session daemon for
+/// the Linux Secret Service backend (`async-secret-service` via pure-Rust
+/// `zbus`). Setting this avoids failed D-Bus probes and makes the chain go
+/// straight to the age-file (durable) and in-memory legs.
 pub const DISABLE_KEYRING_ENV: &str = "ANSEO_DISABLE_KEYRING";
 
 /// Deprecated alias for [`DISABLE_KEYRING_ENV`]. Accepted for one release;
