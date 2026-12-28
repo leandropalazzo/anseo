@@ -40,7 +40,7 @@ use anseo_storage::repositories::dashboards::{
     WidgetPatch, WidgetPosition, WidgetRow, WidgetValues,
 };
 use axum::body::{Body, Bytes};
-use axum::extract::rejection::PathRejection;
+use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Extension, Path, RawQuery, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -290,10 +290,41 @@ fn parse_id(raw: &str, missing: fn() -> Response) -> Result<Uuid, Response> {
     Uuid::parse_str(raw).map_err(|_| missing())
 }
 
+fn read_body(body: Result<Bytes, BytesRejection>) -> Result<Bytes, Response> {
+    body.map_err(|rejection| {
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "payload_too_large",
+                "the request body exceeds the size limit",
+            )
+        } else {
+            invalid("invalid_request", "the request body could not be read")
+        }
+    })
+}
+
+fn contains_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => text.contains('\0'),
+        Value::Array(items) => items.iter().any(contains_nul),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| key.contains('\0') || contains_nul(item)),
+        _ => false,
+    }
+}
+
 /// Parse a JSON body, rejecting SQL-carrying fields before anything else.
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| invalid("invalid_request", "expected a JSON body"))?;
+    if contains_nul(&value) {
+        return Err(invalid(
+            "invalid_request",
+            "text fields must not contain NUL characters",
+        ));
+    }
     if binding::carries_sql(&value) {
         return Err(invalid(
             "sql_not_allowed",
@@ -662,9 +693,10 @@ async fn create(
     caller: Caller,
     key: Key,
     scope: ProjectScope,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Reply {
     let actor = authorize(&state, caller, key, WRITE).await?;
+    let body = read_body(body)?;
     let request: CreateRequest = parse(&body)?;
     let template: Option<&Template> = match &request.template_id {
         None => None,
@@ -834,12 +866,13 @@ async fn update(
     caller: Caller,
     key: Key,
     id: Result<Path<String>, PathRejection>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Reply {
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
+    let body = read_body(body)?;
     let request: UpdateRequest = parse(&body)?;
     let patch = DashboardPatch {
         name: request.name.as_deref().map(check_name).transpose()?,
@@ -963,12 +996,13 @@ async fn add_widget(
     key: Key,
     scope: ProjectScope,
     id: Result<Path<String>, PathRejection>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Reply {
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
+    let body = read_body(body)?;
     let request: WidgetRequest = parse(&body)?;
     let recipe = catalog()?
         .recipe(&request.recipe_id)
@@ -1056,13 +1090,14 @@ async fn update_widget(
     key: Key,
     scope: ProjectScope,
     ids: Result<Path<(String, String)>, PathRejection>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Reply {
     let Path((id, widget_id)) =
         ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
+    let body = read_body(body)?;
     let request: WidgetPatchRequest = parse(&body)?;
     if let Some(widget_type) = &request.widget_type {
         check_widget_type(widget_type)?;
@@ -1196,12 +1231,13 @@ async fn layout(
     caller: Caller,
     key: Key,
     id: Result<Path<String>, PathRejection>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Reply {
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
+    let body = read_body(body)?;
     let request: Vec<PositionRequest> = parse(&body)?;
     let mut seen = std::collections::BTreeSet::new();
     let mut positions = Vec::with_capacity(request.len());
@@ -1641,12 +1677,13 @@ async fn create_share_link(
     caller: Caller,
     key: Key,
     id: Result<Path<String>, PathRejection>,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Reply {
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
+    let body = read_body(body)?;
     let request: ShareRequest = if body.is_empty() {
         ShareRequest::default()
     } else {
