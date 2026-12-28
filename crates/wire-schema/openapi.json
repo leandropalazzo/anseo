@@ -75,14 +75,19 @@
             "type": "object"
           },
           "lineage": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/AnalyticsLineage"
-              }
-            ],
             "description": "Null when no recipe matched.",
             "nullable": true,
-            "type": "object"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsLineage"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
           },
           "status": {
             "enum": [
@@ -98,14 +103,19 @@
             "type": "array"
           },
           "widget": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/WidgetSpec"
-              }
-            ],
             "description": "Null when no recipe matched.",
             "nullable": true,
-            "type": "object"
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WidgetSpec"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
           }
         },
         "required": [
@@ -723,13 +733,18 @@
                   "type": "integer"
                 },
                 "widget": {
-                  "allOf": [
+                  "nullable": true,
+                  "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
+                    },
+                    {
+                      "enum": [
+                        null
+                      ],
+                      "nullable": true
                     }
-                  ],
-                  "nullable": true,
-                  "type": "object"
+                  ]
                 },
                 "widget_id": {
                   "format": "uuid",
@@ -1434,13 +1449,18 @@
                   "type": "integer"
                 },
                 "widget": {
-                  "allOf": [
+                  "nullable": true,
+                  "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
+                    },
+                    {
+                      "enum": [
+                        null
+                      ],
+                      "nullable": true
                     }
-                  ],
-                  "nullable": true,
-                  "type": "object"
+                  ]
                 },
                 "widget_type": {
                   "enum": [
@@ -3928,7 +3948,7 @@
                 }
               }
             },
-            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
+            "description": "`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."
           },
           "404": {
             "content": {
@@ -3978,7 +3998,7 @@
                 }
               }
             },
-            "description": "`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability check could not be completed."
+            "description": "`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability, plan, or caller-resolution check could not be completed."
           }
         },
         "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL."
@@ -4038,7 +4058,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or plan check could not be completed."
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "Delete the BYOK endpoint and key (Agency and Enterprise)."
@@ -4103,7 +4123,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or plan check could not be completed."
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
@@ -4188,7 +4208,7 @@
                 }
               }
             },
-            "description": "Key vault unavailable, or service_unavailable when a capability or plan check could not be completed."
+            "description": "Key vault unavailable, or service_unavailable when a capability, plan, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise)."
@@ -4230,7 +4250,7 @@
                 }
               }
             },
-            "description": "Requires an Owner or Admin, or `brand_forbidden`."
+            "description": "Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."
           },
           "404": {
             "content": {
@@ -4260,7 +4280,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or plan check could not be completed."
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "Route future questions to the managed default without reading the stored key."
@@ -4345,7 +4365,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or plan check could not be completed."
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "Governed metric definitions."
@@ -4446,10 +4466,10 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or plan check could not be completed."
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
           }
         },
-        "summary": "Search governed Citation Intelligence recipes. Also served under /api/v1."
+        "summary": "Search governed Citation Intelligence recipes."
       }
     },
     "/v1/analytics/recipes/{recipe_id}": {
@@ -4531,7 +4551,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or plan check could not be completed."
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "One governed recipe with parameter schema and lineage."
@@ -5145,7 +5165,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "The four starter templates."
@@ -5212,7 +5232,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "List dashboards, pinned first."
@@ -5277,7 +5297,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "brand_not_found, domain_not_found, or project_not_found."
           },
           "413": {
             "content": {
@@ -5297,7 +5317,7 @@
                 }
               }
             },
-            "description": "Dashboard or widget limit reached."
+            "description": "dashboard_limit_exceeded."
           },
           "500": {
             "content": {
@@ -5317,7 +5337,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Create an empty dashboard or one from a starter template."
@@ -5376,7 +5396,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "500": {
             "content": {
@@ -5396,7 +5416,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Soft delete."
@@ -5460,7 +5480,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "500": {
             "content": {
@@ -5480,7 +5500,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "A dashboard with its widgets and filter preset."
@@ -5554,7 +5574,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, domain_not_found, or project_not_found."
           },
           "413": {
             "content": {
@@ -5584,7 +5604,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Rename, describe or change the filter preset."
@@ -5650,7 +5670,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "500": {
             "content": {
@@ -5670,7 +5690,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Run every widget through the guarded recipe executor."
@@ -5736,7 +5756,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "422": {
             "content": {
@@ -5746,7 +5766,7 @@
                 }
               }
             },
-            "description": "Dashboard or widget limit reached."
+            "description": "dashboard_limit_exceeded."
           },
           "500": {
             "content": {
@@ -5766,7 +5786,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Deep copy a dashboard and its widgets."
@@ -5819,7 +5839,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid input, invalid path parameter, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5842,7 +5862,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, or project_not_found."
           },
           "413": {
             "content": {
@@ -5872,7 +5892,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Atomically move widgets."
@@ -5938,7 +5958,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "500": {
             "content": {
@@ -5958,7 +5978,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Pin a dashboard."
@@ -6024,7 +6044,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "500": {
             "content": {
@@ -6044,7 +6064,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Share link metadata. Never tokens or hashes."
@@ -6095,7 +6115,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid input, invalid path parameter, invalid_expiry, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6118,7 +6138,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "409": {
             "content": {
@@ -6158,7 +6178,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Create a read-only expiring link. The token is returned once."
@@ -6226,7 +6246,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, share_link_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6246,7 +6266,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Revoke a share link."
@@ -6312,7 +6332,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "500": {
             "content": {
@@ -6332,7 +6352,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Unpin a dashboard."
@@ -6408,7 +6428,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found."
           },
           "413": {
             "content": {
@@ -6428,7 +6448,7 @@
                 }
               }
             },
-            "description": "Dashboard or widget limit reached."
+            "description": "widget_limit_exceeded."
           },
           "500": {
             "content": {
@@ -6448,7 +6468,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Bind a governed recipe as a widget."
@@ -6516,7 +6536,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6536,7 +6556,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Remove a widget."
@@ -6619,7 +6639,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found."
           },
           "413": {
             "content": {
@@ -6649,7 +6669,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability or brand check could not be completed."
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
           }
         },
         "summary": "Change a widget's title, widget_type, parameters, options or position."
@@ -6688,7 +6708,7 @@
                 }
               }
             },
-            "description": "Unknown, expired or revoked link."
+            "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted."
           },
           "500": {
             "content": {

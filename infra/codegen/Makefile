@@ -28,6 +28,7 @@ ts:
 	fi
 	@echo "Regenerating TypeScript SDK with orval@$(ORVAL_VERSION)…"
 	npx -y orval@$(ORVAL_VERSION) --config ./orval.config.cjs
+	python3 ./fix_ts_null_union.py $(TS_DIR)/src
 
 py:
 	python3 ./python_nullable_refs.py $(SPEC) /tmp/anseo-python-openapi.json

@@ -39,7 +39,7 @@ fi
 TS_OK=0
 if command -v npx >/dev/null 2>&1; then
   ( cd "$ROOT/infra/codegen" && \
-    npx -y orval@8.15.0 --config orval.config.cjs >/dev/null 2>&1 ) \
+    npx -y orval@8.15.0 --config orval.config.cjs >/dev/null 2>&1 && python3 "$ROOT/infra/codegen/fix_ts_null_union.py" "$TS_DIR/src" ) \
     && TS_OK=1 \
     || echo "::warning::orval invocation failed; treating as drift = true"
 else

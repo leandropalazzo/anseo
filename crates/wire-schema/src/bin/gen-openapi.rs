@@ -1358,15 +1358,19 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "status": { "type": "string", "enum": ["ok", "no_match"] },
                     "answer": { "type": "string" },
                     "widget": {
-                        "type": "object",
                         "nullable": true,
-                        "allOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
+                        "oneOf": [
+                            { "$ref": "#/components/schemas/WidgetSpec" },
+                            { "nullable": true, "enum": [null] }
+                        ],
                         "description": "Null when no recipe matched."
                     },
                     "lineage": {
-                        "type": "object",
                         "nullable": true,
-                        "allOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }],
+                        "oneOf": [
+                            { "$ref": "#/components/schemas/AnalyticsLineage" },
+                            { "nullable": true, "enum": [null] }
+                        ],
                         "description": "Null when no recipe matched."
                     },
                     "credits_charged": { "type": "integer", "enum": [0] },
@@ -1462,10 +1466,10 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": response("Answer.", "AnalyticsAskResponse"),
                     "400": error("Invalid question."),
                     "401": unauthorized,
-                    "403": byok_forbidden,
+                    "403": error("`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."),
                     "429": response("Per-organization fair-use cap; see Retry-After.", "AnalyticsFairUseError"),
                     "502": error("`analytics_llm_error`: unusable model response."),
-                    "503": error("`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability check could not be completed.")
+                    "503": error("`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability, plan, or caller-resolution check could not be completed.")
                 }
             } },
             "/v1/analytics/byok": {
@@ -1480,7 +1484,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise).",
                     "parameters": [project],
                     "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsByokRequest" } } } },
-                    "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "400": error("Invalid endpoint, model or key."), "401": unauthorized, "403": byok_forbidden, "503": error("Key vault unavailable, or service_unavailable when a capability or plan check could not be completed.") }
+                    "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "400": error("Invalid endpoint, model or key."), "401": unauthorized, "403": byok_forbidden, "503": error("Key vault unavailable, or service_unavailable when a capability, plan, caller-resolution, or brand access check could not be completed.") }
                 },
                 "delete": {
                     "operationId": "deleteAnalyticsByok",
@@ -1496,7 +1500,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "responses": {
                     "200": { "description": "Switched.", "content": { "application/json": { "schema": { "type": "object", "properties": { "use_managed_default": { "type": "boolean" } } } } } },
                     "401": unauthorized,
-                    "403": error("Requires an Owner or Admin, or `brand_forbidden`."),
+                    "403": error("Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."),
                     "404": error("Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project.")
                 }
             } }
@@ -1554,7 +1558,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             path,
             method,
             "503",
-            "service_unavailable: a capability or plan check could not be completed.",
+            "service_unavailable: a capability, caller-resolution, or brand access check could not be completed.",
         );
     }
     for (path, method) in [
@@ -1662,7 +1666,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     let rendered = |with_id: bool| {
         let mut properties = json!({
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
-            "widget": { "type": "object", "nullable": true, "allOf": [reference("WidgetSpec")] }
+            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec"), json!({"nullable": true, "enum": [null]})] }
         });
         if with_id {
             properties["widget_id"] = uuid.clone();
@@ -2063,13 +2067,118 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 responses.insert(
                     "503".into(),
                     json!({
-                        "description": "service_unavailable: a capability or brand check could not be completed.",
+                        "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed.",
                         "content": content(reference("Error"))
                     }),
                 );
             }
         }
     }
+
+    let set_desc =
+        |spec: &mut serde_json::Value, operation_id: &str, status: &str, description: &str| {
+            for item in spec["paths"]
+                .as_object_mut()
+                .into_iter()
+                .flatten()
+                .map(|(_, item)| item)
+            {
+                for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
+                    if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
+                        if let Some(response) = operation
+                            .get_mut("responses")
+                            .and_then(|r| r.get_mut(status))
+                        {
+                            response["description"] = json!(description);
+                        }
+                    }
+                }
+            }
+        };
+    set_desc(
+        spec,
+        "createDashboard",
+        "404",
+        "brand_not_found, domain_not_found, or project_not_found.",
+    );
+    for operation_id in [
+        "getDashboard",
+        "deleteDashboard",
+        "pinDashboard",
+        "unpinDashboard",
+        "getDashboardData",
+        "listDashboardShareLinks",
+    ] {
+        set_desc(
+            spec,
+            operation_id,
+            "404",
+            "dashboard_not_found or project_not_found.",
+        );
+    }
+    set_desc(
+        spec,
+        "duplicateDashboard",
+        "404",
+        "dashboard_not_found or project_not_found.",
+    );
+    set_desc(spec, "duplicateDashboard", "403", "Missing capability.");
+    set_desc(
+        spec,
+        "duplicateDashboard",
+        "422",
+        "dashboard_limit_exceeded.",
+    );
+    set_desc(spec, "createDashboard", "422", "dashboard_limit_exceeded.");
+    set_desc(spec, "addDashboardWidget", "422", "widget_limit_exceeded.");
+    for operation_id in [
+        "addDashboardWidget",
+        "updateDashboardWidget",
+        "deleteDashboardWidget",
+    ] {
+        set_desc(
+            spec,
+            operation_id,
+            "404",
+            "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found.",
+        );
+    }
+    set_desc(
+        spec,
+        "updateDashboard",
+        "404",
+        "dashboard_not_found, domain_not_found, or project_not_found.",
+    );
+    set_desc(
+        spec,
+        "setDashboardLayout",
+        "404",
+        "dashboard_not_found, widget_not_found, or project_not_found.",
+    );
+    set_desc(
+        spec,
+        "setDashboardLayout",
+        "400",
+        "Invalid input, invalid path parameter, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "createDashboardShareLink",
+        "404",
+        "dashboard_not_found or project_not_found.",
+    );
+    set_desc(
+        spec,
+        "createDashboardShareLink",
+        "400",
+        "Invalid input, invalid path parameter, invalid_expiry, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "revokeDashboardShareLink",
+        "404",
+        "dashboard_not_found, share_link_not_found, or project_not_found.",
+    );
 
     spec["paths"]["/v1/shared/dashboards/{token}"]["get"] = json!({
         "operationId": "getSharedDashboard",
@@ -2079,7 +2188,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         "parameters": [{ "name": "token", "in": "path", "required": true, "schema": string }],
         "responses": {
             "200": { "description": "Dashboard and widget data.", "content": content(reference("SharedDashboard")) },
-            "404": { "description": "Unknown, expired or revoked link.", "content": content(reference("Error")) }
+            "404": { "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted.", "content": content(reference("Error")) }
         }
     });
     if let Some(paths) = spec["paths"].as_object_mut() {
@@ -2281,7 +2390,7 @@ mod tests {
         let answer = &schemas["AnalyticsAskResponse"]["properties"]["widget"];
         assert_eq!(answer["nullable"], true);
         assert_eq!(
-            answer["allOf"][0]["$ref"],
+            answer["oneOf"][0]["$ref"],
             "#/components/schemas/WidgetSpec"
         );
 

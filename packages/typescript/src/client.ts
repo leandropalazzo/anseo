@@ -606,7 +606,7 @@ export const getSearchAnalyticsRecipesUrl = (params?: SearchAnalyticsRecipesPara
 
 /**
  * Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.
- * @summary Search governed Citation Intelligence recipes. Also served under /api/v1.
+ * @summary Search governed Citation Intelligence recipes.
  */
 export const searchAnalyticsRecipes = async (params?: SearchAnalyticsRecipesParams, options?: RequestInit): Promise<searchAnalyticsRecipesResponse> => {
 
