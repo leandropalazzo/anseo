@@ -263,7 +263,7 @@ async fn ensure_brand_visible(
         Decision::Deny { .. } => Err(forbidden_body()),
         Decision::Unavailable => Err((
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error": "service_unavailable", "detail": "brand access check failed"})),
+            Json(json!({"error": "service_unavailable", "message": "brand access check failed", "detail": "brand access check failed"})),
         )
             .into_response()),
     }

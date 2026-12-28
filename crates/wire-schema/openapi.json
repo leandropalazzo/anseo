@@ -3991,6 +3991,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL."
@@ -4106,6 +4116,16 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
@@ -4181,6 +4201,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise)."
@@ -4328,6 +4358,16 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Governed metric definitions."
@@ -4419,6 +4459,16 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Search governed Citation Intelligence recipes. Also served under /api/v1."
@@ -4494,6 +4544,16 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
           }
         },
         "summary": "One governed recipe with parameter schema and lineage."

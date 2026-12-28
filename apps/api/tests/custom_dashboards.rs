@@ -1660,3 +1660,26 @@ async fn data_filter_override_is_validated_and_not_persisted(pool: PgPool) {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown}");
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn invalid_path_parameters_return_documented_json(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let (status, _, body) = send(&app, "GET", "/api/v1/dashboards/%FF", None, true).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().is_some(), "{body}");
+    assert!(
+        body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{body}"
+    );
+
+    let (status, headers, body) =
+        send(&app, "GET", "/api/v1/shared/dashboards/%FF", None, false).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(body["error"].as_str().is_some(), "{body}");
+    assert!(
+        body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{body}"
+    );
+    assert_share_headers(&headers);
+}

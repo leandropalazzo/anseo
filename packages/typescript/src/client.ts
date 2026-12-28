@@ -150,6 +150,11 @@ export type askAnalyticsResponse403 = {
   status: 403
 }
 
+export type askAnalyticsResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type askAnalyticsResponse429 = {
   data: AnalyticsFairUseError
   status: 429
@@ -173,7 +178,7 @@ export type askAnalyticsResponse503 = {
 export type askAnalyticsResponseSuccess = (askAnalyticsResponse200) & {
   headers: Headers;
 };
-export type askAnalyticsResponseError = (askAnalyticsResponse400 | askAnalyticsResponse401 | askAnalyticsResponse403 | askAnalyticsResponse429 | askAnalyticsResponse500 | askAnalyticsResponse502 | askAnalyticsResponse503) & {
+export type askAnalyticsResponseError = (askAnalyticsResponse400 | askAnalyticsResponse401 | askAnalyticsResponse403 | askAnalyticsResponse404 | askAnalyticsResponse429 | askAnalyticsResponse500 | askAnalyticsResponse502 | askAnalyticsResponse503) & {
   headers: Headers;
 };
 
@@ -283,6 +288,11 @@ export type getAnalyticsByokResponse403 = {
   status: 403
 }
 
+export type getAnalyticsByokResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type getAnalyticsByokResponse500 = {
   data: Error
   status: 500
@@ -296,7 +306,7 @@ export type getAnalyticsByokResponse503 = {
 export type getAnalyticsByokResponseSuccess = (getAnalyticsByokResponse200) & {
   headers: Headers;
 };
-export type getAnalyticsByokResponseError = (getAnalyticsByokResponse401 | getAnalyticsByokResponse403 | getAnalyticsByokResponse500 | getAnalyticsByokResponse503) & {
+export type getAnalyticsByokResponseError = (getAnalyticsByokResponse401 | getAnalyticsByokResponse403 | getAnalyticsByokResponse404 | getAnalyticsByokResponse500 | getAnalyticsByokResponse503) & {
   headers: Headers;
 };
 
@@ -347,6 +357,11 @@ export type putAnalyticsByokResponse403 = {
   status: 403
 }
 
+export type putAnalyticsByokResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type putAnalyticsByokResponse500 = {
   data: Error
   status: 500
@@ -360,7 +375,7 @@ export type putAnalyticsByokResponse503 = {
 export type putAnalyticsByokResponseSuccess = (putAnalyticsByokResponse200) & {
   headers: Headers;
 };
-export type putAnalyticsByokResponseError = (putAnalyticsByokResponse400 | putAnalyticsByokResponse401 | putAnalyticsByokResponse403 | putAnalyticsByokResponse500 | putAnalyticsByokResponse503) & {
+export type putAnalyticsByokResponseError = (putAnalyticsByokResponse400 | putAnalyticsByokResponse401 | putAnalyticsByokResponse403 | putAnalyticsByokResponse404 | putAnalyticsByokResponse500 | putAnalyticsByokResponse503) & {
   headers: Headers;
 };
 
@@ -475,6 +490,11 @@ export type listAnalyticsMetricsResponse403 = {
   status: 403
 }
 
+export type listAnalyticsMetricsResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type listAnalyticsMetricsResponse500 = {
   data: Error
   status: 500
@@ -488,7 +508,7 @@ export type listAnalyticsMetricsResponse503 = {
 export type listAnalyticsMetricsResponseSuccess = (listAnalyticsMetricsResponse200) & {
   headers: Headers;
 };
-export type listAnalyticsMetricsResponseError = (listAnalyticsMetricsResponse400 | listAnalyticsMetricsResponse401 | listAnalyticsMetricsResponse403 | listAnalyticsMetricsResponse500 | listAnalyticsMetricsResponse503) & {
+export type listAnalyticsMetricsResponseError = (listAnalyticsMetricsResponse400 | listAnalyticsMetricsResponse401 | listAnalyticsMetricsResponse403 | listAnalyticsMetricsResponse404 | listAnalyticsMetricsResponse500 | listAnalyticsMetricsResponse503) & {
   headers: Headers;
 };
 
@@ -546,6 +566,11 @@ export type searchAnalyticsRecipesResponse403 = {
   status: 403
 }
 
+export type searchAnalyticsRecipesResponse404 = {
+  data: Error
+  status: 404
+}
+
 export type searchAnalyticsRecipesResponse500 = {
   data: Error
   status: 500
@@ -559,7 +584,7 @@ export type searchAnalyticsRecipesResponse503 = {
 export type searchAnalyticsRecipesResponseSuccess = (searchAnalyticsRecipesResponse200) & {
   headers: Headers;
 };
-export type searchAnalyticsRecipesResponseError = (searchAnalyticsRecipesResponse400 | searchAnalyticsRecipesResponse401 | searchAnalyticsRecipesResponse403 | searchAnalyticsRecipesResponse500 | searchAnalyticsRecipesResponse503) & {
+export type searchAnalyticsRecipesResponseError = (searchAnalyticsRecipesResponse400 | searchAnalyticsRecipesResponse401 | searchAnalyticsRecipesResponse403 | searchAnalyticsRecipesResponse404 | searchAnalyticsRecipesResponse500 | searchAnalyticsRecipesResponse503) & {
   headers: Headers;
 };
 
@@ -602,6 +627,11 @@ export type getAnalyticsRecipeResponse200 = {
   status: 200
 }
 
+export type getAnalyticsRecipeResponse400 = {
+  data: Error
+  status: 400
+}
+
 export type getAnalyticsRecipeResponse401 = {
   data: UnauthorizedResponse
   status: 401
@@ -630,7 +660,7 @@ export type getAnalyticsRecipeResponse503 = {
 export type getAnalyticsRecipeResponseSuccess = (getAnalyticsRecipeResponse200) & {
   headers: Headers;
 };
-export type getAnalyticsRecipeResponseError = (getAnalyticsRecipeResponse401 | getAnalyticsRecipeResponse403 | getAnalyticsRecipeResponse404 | getAnalyticsRecipeResponse500 | getAnalyticsRecipeResponse503) & {
+export type getAnalyticsRecipeResponseError = (getAnalyticsRecipeResponse400 | getAnalyticsRecipeResponse401 | getAnalyticsRecipeResponse403 | getAnalyticsRecipeResponse404 | getAnalyticsRecipeResponse500 | getAnalyticsRecipeResponse503) & {
   headers: Headers;
 };
 

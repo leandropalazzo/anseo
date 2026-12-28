@@ -18,7 +18,7 @@ use anseo_analytics::semantic::{self, RecipeError, RunContext};
 use anseo_core::access::{caps, CallerContext, Decision};
 use anseo_core::Secret;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -252,8 +252,15 @@ async fn search_recipes(
 async fn get_recipe(
     State(state): State<AppState>,
     caller: Caller,
-    Path(recipe_id): Path<String>,
+    recipe_id: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, Response> {
+    let Path(recipe_id) = recipe_id.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "path parameter is not valid UTF-8",
+        )
+    })?;
     require_cap(&state, &caller, caps::ORG_READ).await?;
     semantic::get_recipe(&recipe_id)
         .map_err(|e| internal("catalog", e))?
@@ -296,9 +303,16 @@ async fn run_recipe(
     caller: Caller,
     key: Key,
     scope: ProjectScope,
-    Path(recipe_id): Path<String>,
+    recipe_id: Result<Path<String>, PathRejection>,
     body: Result<Json<RunRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
+    let Path(recipe_id) = recipe_id.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "path parameter is not valid UTF-8",
+        )
+    })?;
     require_cap(&state, &caller, caps::ORG_READ).await?;
     let catalog = semantic::catalog().map_err(|e| internal("catalog", e))?;
     if let Some(recipe) = catalog.recipe(&recipe_id) {
