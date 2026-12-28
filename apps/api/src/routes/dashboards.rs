@@ -317,7 +317,7 @@ fn contains_nul(value: &Value) -> bool {
     }
 }
 
-/// Parse a JSON body, rejecting SQL-carrying fields before anything else.
+/// Parse a JSON body, rejecting NUL characters and then SQL-carrying fields.
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| invalid("invalid_request", "expected a JSON body"))?;

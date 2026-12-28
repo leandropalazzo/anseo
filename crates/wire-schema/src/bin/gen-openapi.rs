@@ -1361,9 +1361,9 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                         "description": "Null when no recipe matched."
                     },
                     "lineage": {
-                        "type": "object",
                         "nullable": true,
-                        "allOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }]
+                        "oneOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }],
+                        "description": "Null when no recipe matched."
                     },
                     "credits_charged": { "type": "integer", "enum": [0] },
                     "fair_use": {
@@ -1944,6 +1944,34 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             });
         }
         spec["paths"][path][method] = operation;
+    }
+
+    for (path, item) in spec["paths"].as_object_mut().into_iter().flatten() {
+        if !path.starts_with("/v1/dashboard") {
+            continue;
+        }
+        for (method, operation) in item.as_object_mut().into_iter().flatten() {
+            let Some(operation_id) = operation.get("operationId").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let keeps_422 = matches!(
+                operation_id,
+                "createDashboard" | "duplicateDashboard" | "addDashboardWidget"
+            );
+            let drops_400 = matches!(operation_id, "listDashboards" | "listDashboardTemplates");
+            if let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(|r| r.as_object_mut())
+            {
+                if !keeps_422 {
+                    responses.remove("422");
+                }
+                if drops_400 {
+                    responses.remove("400");
+                }
+            }
+            let _ = method;
+        }
     }
 
     for (path, method) in [

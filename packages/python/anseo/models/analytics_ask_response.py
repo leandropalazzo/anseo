@@ -30,7 +30,7 @@ class AnalyticsAskResponse:
         answer (str):
         credits_charged (AnalyticsAskResponseCreditsCharged):
         fair_use (AnalyticsAskResponseFairUse):
-        lineage (AnalyticsLineage):
+        lineage (AnalyticsLineage | None): Null when no recipe matched.
         status (AnalyticsAskResponseStatus):
         suggested_recipes (list[AnalyticsAskResponseSuggestedRecipesItem]):
         widget (None | WidgetSpec): Null when no recipe matched.
@@ -39,13 +39,14 @@ class AnalyticsAskResponse:
     answer: str
     credits_charged: AnalyticsAskResponseCreditsCharged
     fair_use: AnalyticsAskResponseFairUse
-    lineage: AnalyticsLineage
+    lineage: AnalyticsLineage | None
     status: AnalyticsAskResponseStatus
     suggested_recipes: list[AnalyticsAskResponseSuggestedRecipesItem]
     widget: None | WidgetSpec
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.analytics_lineage import AnalyticsLineage
         from ..models.widget_spec import WidgetSpec
 
         answer = self.answer
@@ -54,7 +55,11 @@ class AnalyticsAskResponse:
 
         fair_use = self.fair_use.to_dict()
 
-        lineage = self.lineage.to_dict()
+        lineage: dict[str, Any] | None
+        if isinstance(self.lineage, AnalyticsLineage):
+            lineage = self.lineage.to_dict()
+        else:
+            lineage = self.lineage
 
         status = self.status.value
 
@@ -101,7 +106,20 @@ class AnalyticsAskResponse:
 
         fair_use = AnalyticsAskResponseFairUse.from_dict(d.pop("fair_use"))
 
-        lineage = AnalyticsLineage.from_dict(d.pop("lineage"))
+        def _parse_lineage(data: object) -> AnalyticsLineage | None:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                lineage_type_0 = AnalyticsLineage.from_dict(data)
+
+                return lineage_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(AnalyticsLineage | None, data)
+
+        lineage = _parse_lineage(d.pop("lineage"))
 
         status = AnalyticsAskResponseStatus(d.pop("status"))
 

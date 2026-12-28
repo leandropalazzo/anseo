@@ -75,13 +75,13 @@
             "type": "object"
           },
           "lineage": {
-            "allOf": [
+            "nullable": true,
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/AnalyticsLineage"
               }
             ],
-            "nullable": true,
-            "type": "object"
+            "description": "Null when no recipe matched."
           },
           "status": {
             "enum": [
@@ -5090,16 +5090,6 @@
             },
             "description": "Success."
           },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
-          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5122,16 +5112,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5177,16 +5157,6 @@
             },
             "description": "Success."
           },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
-          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
@@ -5209,16 +5179,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5404,16 +5364,6 @@
             },
             "description": "Unknown or foreign-organization id."
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
-          },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
             "content": {
@@ -5497,16 +5447,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5601,16 +5541,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5707,16 +5637,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -5910,16 +5830,6 @@
             },
             "description": "Unknown or foreign-organization id."
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
-          },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
             "content": {
@@ -6016,16 +5926,6 @@
             },
             "description": "Unknown or foreign-organization id."
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
-          },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
             "content": {
@@ -6111,16 +6011,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -6226,16 +6116,6 @@
             },
             "description": "share_conflict: the dashboard changed while the share link was being created; retry."
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
-          },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
             "content": {
@@ -6334,16 +6214,6 @@
             },
             "description": "Unknown or foreign-organization id."
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
-          },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
             "content": {
@@ -6429,16 +6299,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
@@ -6644,16 +6504,6 @@
             },
             "description": "Unknown or foreign-organization id."
           },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
-          },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",
             "content": {
@@ -6756,16 +6606,6 @@
               }
             },
             "description": "Unknown or foreign-organization id."
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Dashboard or widget limit reached."
           },
           "503": {
             "description": "service_unavailable: a capability or brand check could not be completed.",

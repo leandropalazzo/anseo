@@ -1190,11 +1190,6 @@ export type listDashboardTemplatesResponse200 = {
   status: 200
 }
 
-export type listDashboardTemplatesResponse400 = {
-  data: Error
-  status: 400
-}
-
 export type listDashboardTemplatesResponse401 = {
   data: UnauthorizedResponse
   status: 401
@@ -1210,11 +1205,6 @@ export type listDashboardTemplatesResponse404 = {
   status: 404
 }
 
-export type listDashboardTemplatesResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type listDashboardTemplatesResponse500 = {
   data: Error
   status: 500
@@ -1228,7 +1218,7 @@ export type listDashboardTemplatesResponse503 = {
 export type listDashboardTemplatesResponseSuccess = (listDashboardTemplatesResponse200) & {
   headers: Headers;
 };
-export type listDashboardTemplatesResponseError = (listDashboardTemplatesResponse400 | listDashboardTemplatesResponse401 | listDashboardTemplatesResponse403 | listDashboardTemplatesResponse404 | listDashboardTemplatesResponse422 | listDashboardTemplatesResponse500 | listDashboardTemplatesResponse503) & {
+export type listDashboardTemplatesResponseError = (listDashboardTemplatesResponse401 | listDashboardTemplatesResponse403 | listDashboardTemplatesResponse404 | listDashboardTemplatesResponse500 | listDashboardTemplatesResponse503) & {
   headers: Headers;
 };
 
@@ -1264,11 +1254,6 @@ export type listDashboardsResponse200 = {
   status: 200
 }
 
-export type listDashboardsResponse400 = {
-  data: Error
-  status: 400
-}
-
 export type listDashboardsResponse401 = {
   data: UnauthorizedResponse
   status: 401
@@ -1284,11 +1269,6 @@ export type listDashboardsResponse404 = {
   status: 404
 }
 
-export type listDashboardsResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type listDashboardsResponse500 = {
   data: Error
   status: 500
@@ -1302,7 +1282,7 @@ export type listDashboardsResponse503 = {
 export type listDashboardsResponseSuccess = (listDashboardsResponse200) & {
   headers: Headers;
 };
-export type listDashboardsResponseError = (listDashboardsResponse400 | listDashboardsResponse401 | listDashboardsResponse403 | listDashboardsResponse404 | listDashboardsResponse422 | listDashboardsResponse500 | listDashboardsResponse503) & {
+export type listDashboardsResponseError = (listDashboardsResponse401 | listDashboardsResponse403 | listDashboardsResponse404 | listDashboardsResponse500 | listDashboardsResponse503) & {
   headers: Headers;
 };
 
@@ -1437,11 +1417,6 @@ export type deleteDashboardResponse404 = {
   status: 404
 }
 
-export type deleteDashboardResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type deleteDashboardResponse500 = {
   data: Error
   status: 500
@@ -1455,7 +1430,7 @@ export type deleteDashboardResponse503 = {
 export type deleteDashboardResponseSuccess = (deleteDashboardResponse204) & {
   headers: Headers;
 };
-export type deleteDashboardResponseError = (deleteDashboardResponse400 | deleteDashboardResponse401 | deleteDashboardResponse403 | deleteDashboardResponse404 | deleteDashboardResponse422 | deleteDashboardResponse500 | deleteDashboardResponse503) & {
+export type deleteDashboardResponseError = (deleteDashboardResponse400 | deleteDashboardResponse401 | deleteDashboardResponse403 | deleteDashboardResponse404 | deleteDashboardResponse500 | deleteDashboardResponse503) & {
   headers: Headers;
 };
 
@@ -1511,11 +1486,6 @@ export type getDashboardResponse404 = {
   status: 404
 }
 
-export type getDashboardResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type getDashboardResponse500 = {
   data: Error
   status: 500
@@ -1529,7 +1499,7 @@ export type getDashboardResponse503 = {
 export type getDashboardResponseSuccess = (getDashboardResponse200) & {
   headers: Headers;
 };
-export type getDashboardResponseError = (getDashboardResponse400 | getDashboardResponse401 | getDashboardResponse403 | getDashboardResponse404 | getDashboardResponse422 | getDashboardResponse500 | getDashboardResponse503) & {
+export type getDashboardResponseError = (getDashboardResponse400 | getDashboardResponse401 | getDashboardResponse403 | getDashboardResponse404 | getDashboardResponse500 | getDashboardResponse503) & {
   headers: Headers;
 };
 
@@ -1590,11 +1560,6 @@ export type updateDashboardResponse413 = {
   status: 413
 }
 
-export type updateDashboardResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type updateDashboardResponse500 = {
   data: Error
   status: 500
@@ -1608,7 +1573,7 @@ export type updateDashboardResponse503 = {
 export type updateDashboardResponseSuccess = (updateDashboardResponse200) & {
   headers: Headers;
 };
-export type updateDashboardResponseError = (updateDashboardResponse400 | updateDashboardResponse401 | updateDashboardResponse403 | updateDashboardResponse404 | updateDashboardResponse413 | updateDashboardResponse422 | updateDashboardResponse500 | updateDashboardResponse503) & {
+export type updateDashboardResponseError = (updateDashboardResponse400 | updateDashboardResponse401 | updateDashboardResponse403 | updateDashboardResponse404 | updateDashboardResponse413 | updateDashboardResponse500 | updateDashboardResponse503) & {
   headers: Headers;
 };
 
@@ -1665,11 +1630,6 @@ export type getDashboardDataResponse404 = {
   status: 404
 }
 
-export type getDashboardDataResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type getDashboardDataResponse500 = {
   data: Error
   status: 500
@@ -1683,7 +1643,7 @@ export type getDashboardDataResponse503 = {
 export type getDashboardDataResponseSuccess = (getDashboardDataResponse200) & {
   headers: Headers;
 };
-export type getDashboardDataResponseError = (getDashboardDataResponse400 | getDashboardDataResponse401 | getDashboardDataResponse403 | getDashboardDataResponse404 | getDashboardDataResponse422 | getDashboardDataResponse500 | getDashboardDataResponse503) & {
+export type getDashboardDataResponseError = (getDashboardDataResponse400 | getDashboardDataResponse401 | getDashboardDataResponse403 | getDashboardDataResponse404 | getDashboardDataResponse500 | getDashboardDataResponse503) & {
   headers: Headers;
 };
 
@@ -1818,11 +1778,6 @@ export type setDashboardLayoutResponse413 = {
   status: 413
 }
 
-export type setDashboardLayoutResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type setDashboardLayoutResponse500 = {
   data: Error
   status: 500
@@ -1836,7 +1791,7 @@ export type setDashboardLayoutResponse503 = {
 export type setDashboardLayoutResponseSuccess = (setDashboardLayoutResponse200) & {
   headers: Headers;
 };
-export type setDashboardLayoutResponseError = (setDashboardLayoutResponse400 | setDashboardLayoutResponse401 | setDashboardLayoutResponse403 | setDashboardLayoutResponse404 | setDashboardLayoutResponse413 | setDashboardLayoutResponse422 | setDashboardLayoutResponse500 | setDashboardLayoutResponse503) & {
+export type setDashboardLayoutResponseError = (setDashboardLayoutResponse400 | setDashboardLayoutResponse401 | setDashboardLayoutResponse403 | setDashboardLayoutResponse404 | setDashboardLayoutResponse413 | setDashboardLayoutResponse500 | setDashboardLayoutResponse503) & {
   headers: Headers;
 };
 
@@ -1893,11 +1848,6 @@ export type pinDashboardResponse404 = {
   status: 404
 }
 
-export type pinDashboardResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type pinDashboardResponse500 = {
   data: Error
   status: 500
@@ -1911,7 +1861,7 @@ export type pinDashboardResponse503 = {
 export type pinDashboardResponseSuccess = (pinDashboardResponse200) & {
   headers: Headers;
 };
-export type pinDashboardResponseError = (pinDashboardResponse400 | pinDashboardResponse401 | pinDashboardResponse403 | pinDashboardResponse404 | pinDashboardResponse422 | pinDashboardResponse500 | pinDashboardResponse503) & {
+export type pinDashboardResponseError = (pinDashboardResponse400 | pinDashboardResponse401 | pinDashboardResponse403 | pinDashboardResponse404 | pinDashboardResponse500 | pinDashboardResponse503) & {
   headers: Headers;
 };
 
@@ -1967,11 +1917,6 @@ export type listDashboardShareLinksResponse404 = {
   status: 404
 }
 
-export type listDashboardShareLinksResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type listDashboardShareLinksResponse500 = {
   data: Error
   status: 500
@@ -1985,7 +1930,7 @@ export type listDashboardShareLinksResponse503 = {
 export type listDashboardShareLinksResponseSuccess = (listDashboardShareLinksResponse200) & {
   headers: Headers;
 };
-export type listDashboardShareLinksResponseError = (listDashboardShareLinksResponse400 | listDashboardShareLinksResponse401 | listDashboardShareLinksResponse403 | listDashboardShareLinksResponse404 | listDashboardShareLinksResponse422 | listDashboardShareLinksResponse500 | listDashboardShareLinksResponse503) & {
+export type listDashboardShareLinksResponseError = (listDashboardShareLinksResponse400 | listDashboardShareLinksResponse401 | listDashboardShareLinksResponse403 | listDashboardShareLinksResponse404 | listDashboardShareLinksResponse500 | listDashboardShareLinksResponse503) & {
   headers: Headers;
 };
 
@@ -2051,11 +1996,6 @@ export type createDashboardShareLinkResponse413 = {
   status: 413
 }
 
-export type createDashboardShareLinkResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type createDashboardShareLinkResponse500 = {
   data: Error
   status: 500
@@ -2069,7 +2009,7 @@ export type createDashboardShareLinkResponse503 = {
 export type createDashboardShareLinkResponseSuccess = (createDashboardShareLinkResponse201) & {
   headers: Headers;
 };
-export type createDashboardShareLinkResponseError = (createDashboardShareLinkResponse400 | createDashboardShareLinkResponse401 | createDashboardShareLinkResponse403 | createDashboardShareLinkResponse404 | createDashboardShareLinkResponse409 | createDashboardShareLinkResponse413 | createDashboardShareLinkResponse422 | createDashboardShareLinkResponse500 | createDashboardShareLinkResponse503) & {
+export type createDashboardShareLinkResponseError = (createDashboardShareLinkResponse400 | createDashboardShareLinkResponse401 | createDashboardShareLinkResponse403 | createDashboardShareLinkResponse404 | createDashboardShareLinkResponse409 | createDashboardShareLinkResponse413 | createDashboardShareLinkResponse500 | createDashboardShareLinkResponse503) & {
   headers: Headers;
 };
 
@@ -2126,11 +2066,6 @@ export type revokeDashboardShareLinkResponse404 = {
   status: 404
 }
 
-export type revokeDashboardShareLinkResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type revokeDashboardShareLinkResponse500 = {
   data: Error
   status: 500
@@ -2144,7 +2079,7 @@ export type revokeDashboardShareLinkResponse503 = {
 export type revokeDashboardShareLinkResponseSuccess = (revokeDashboardShareLinkResponse204) & {
   headers: Headers;
 };
-export type revokeDashboardShareLinkResponseError = (revokeDashboardShareLinkResponse400 | revokeDashboardShareLinkResponse401 | revokeDashboardShareLinkResponse403 | revokeDashboardShareLinkResponse404 | revokeDashboardShareLinkResponse422 | revokeDashboardShareLinkResponse500 | revokeDashboardShareLinkResponse503) & {
+export type revokeDashboardShareLinkResponseError = (revokeDashboardShareLinkResponse400 | revokeDashboardShareLinkResponse401 | revokeDashboardShareLinkResponse403 | revokeDashboardShareLinkResponse404 | revokeDashboardShareLinkResponse500 | revokeDashboardShareLinkResponse503) & {
   headers: Headers;
 };
 
@@ -2202,11 +2137,6 @@ export type unpinDashboardResponse404 = {
   status: 404
 }
 
-export type unpinDashboardResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type unpinDashboardResponse500 = {
   data: Error
   status: 500
@@ -2220,7 +2150,7 @@ export type unpinDashboardResponse503 = {
 export type unpinDashboardResponseSuccess = (unpinDashboardResponse200) & {
   headers: Headers;
 };
-export type unpinDashboardResponseError = (unpinDashboardResponse400 | unpinDashboardResponse401 | unpinDashboardResponse403 | unpinDashboardResponse404 | unpinDashboardResponse422 | unpinDashboardResponse500 | unpinDashboardResponse503) & {
+export type unpinDashboardResponseError = (unpinDashboardResponse400 | unpinDashboardResponse401 | unpinDashboardResponse403 | unpinDashboardResponse404 | unpinDashboardResponse500 | unpinDashboardResponse503) & {
   headers: Headers;
 };
 
@@ -2356,11 +2286,6 @@ export type deleteDashboardWidgetResponse404 = {
   status: 404
 }
 
-export type deleteDashboardWidgetResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type deleteDashboardWidgetResponse500 = {
   data: Error
   status: 500
@@ -2374,7 +2299,7 @@ export type deleteDashboardWidgetResponse503 = {
 export type deleteDashboardWidgetResponseSuccess = (deleteDashboardWidgetResponse204) & {
   headers: Headers;
 };
-export type deleteDashboardWidgetResponseError = (deleteDashboardWidgetResponse400 | deleteDashboardWidgetResponse401 | deleteDashboardWidgetResponse403 | deleteDashboardWidgetResponse404 | deleteDashboardWidgetResponse422 | deleteDashboardWidgetResponse500 | deleteDashboardWidgetResponse503) & {
+export type deleteDashboardWidgetResponseError = (deleteDashboardWidgetResponse400 | deleteDashboardWidgetResponse401 | deleteDashboardWidgetResponse403 | deleteDashboardWidgetResponse404 | deleteDashboardWidgetResponse500 | deleteDashboardWidgetResponse503) & {
   headers: Headers;
 };
 
@@ -2437,11 +2362,6 @@ export type updateDashboardWidgetResponse413 = {
   status: 413
 }
 
-export type updateDashboardWidgetResponse422 = {
-  data: Error
-  status: 422
-}
-
 export type updateDashboardWidgetResponse500 = {
   data: Error
   status: 500
@@ -2455,7 +2375,7 @@ export type updateDashboardWidgetResponse503 = {
 export type updateDashboardWidgetResponseSuccess = (updateDashboardWidgetResponse200) & {
   headers: Headers;
 };
-export type updateDashboardWidgetResponseError = (updateDashboardWidgetResponse400 | updateDashboardWidgetResponse401 | updateDashboardWidgetResponse403 | updateDashboardWidgetResponse404 | updateDashboardWidgetResponse413 | updateDashboardWidgetResponse422 | updateDashboardWidgetResponse500 | updateDashboardWidgetResponse503) & {
+export type updateDashboardWidgetResponseError = (updateDashboardWidgetResponse400 | updateDashboardWidgetResponse401 | updateDashboardWidgetResponse403 | updateDashboardWidgetResponse404 | updateDashboardWidgetResponse413 | updateDashboardWidgetResponse500 | updateDashboardWidgetResponse503) & {
   headers: Headers;
 };
 

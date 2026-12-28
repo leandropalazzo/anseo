@@ -1,9 +1,11 @@
 //! Story 69.2 — custom dashboards, their widgets and share links.
 //!
-//! Every query runs inside `begin_in_org` and also carries an explicit
-//! organization predicate. The one exception is [`DashboardsRepo::resolve_share_link`],
-//! which calls the `resolve_dashboard_share_link` database function before any
-//! organization is known. Reads run in `READ ONLY` transactions. Runtime SQL
+//! Queries that touch dashboard rows run inside `begin_in_org` and also carry
+//! an explicit organization predicate. Two lookups run outside that helper:
+//! [`DashboardsRepo::resolve_share_link`], which calls the
+//! `resolve_dashboard_share_link` database function before any organization is
+//! known, and `project_org`, which resolves a project's organization through
+//! `resolve_project_org`. Reads of dashboard rows run in `READ ONLY` transactions. Runtime SQL
 //! (no macros) keeps the offline cache unchanged.
 
 use chrono::{DateTime, Utc};
@@ -512,8 +514,9 @@ impl<'a> DashboardsRepo<'a> {
         default_y_cap: Option<i32>,
     ) -> Result<WidgetRow, DashboardError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
-        // The row lock serializes additions, so the cap holds and two widgets
-        // cannot take the same default row.
+        // The row lock serializes additions, so the cap holds. Default rows are
+        // distinct until the bottom reaches the row cap, after which further
+        // widgets added without `y` share that capped row.
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM dashboard_widgets WHERE org_id = $1 AND dashboard_id = $2",
