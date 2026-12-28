@@ -130,20 +130,27 @@ export function AskDrawer({
       const matches = await searchRecipes(text)
         .then((r) => r.recipes.slice(0, 3))
         .catch(() => []);
+      // Resolve this answer's recipe before replacing the screen, so a new
+      // answer is never shown with the previous answer's widget or pin action.
+      let nextSelection: Selection | null = null;
+      let nextRecipeError: string | null = null;
+      if (out.widget) {
+        const spec = out.widget;
+        try {
+          const recipe = await getRecipe(spec.recipe_id);
+          nextSelection = { recipe, params: spec.parameters, spec };
+        } catch (e) {
+          nextRecipeError = "The answer arrived, but its recipe could not be loaded. " + errorMessage(e);
+        }
+      }
       setAnswer({
         status: out.status,
         text: sanitizeText(out.answer),
         matches,
         suggestions: out.suggested_recipes,
       });
-      setRecipeError(null);
-      if (out.widget) {
-        const spec = out.widget;
-        const recipe = await getRecipe(spec.recipe_id);
-        setSelection({ recipe, params: spec.parameters, spec });
-      } else {
-        setSelection(null);
-      }
+      setSelection(nextSelection);
+      setRecipeError(nextRecipeError);
     } catch (e) {
       if (e instanceof ApiError && e.status === 429) {
         const seconds = e.retryAfterSeconds;

@@ -100,6 +100,29 @@ describe("AskDrawer", () => {
     });
   });
 
+  it.each([500, 503])("drops the previous widget when the new answer's recipe read fails with %s", async (status) => {
+    open();
+    ask();
+    await screen.findByTestId("recipe-panel");
+    expect(screen.getByRole("button", { name: "Pin to Dashboard" })).toBeInTheDocument();
+
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (String(path).startsWith("/api/analytics/recipes/")) {
+        return json(status, { error: "recipe_unavailable", message: "Recipe could not be read." });
+      }
+      return original(path, init);
+    });
+    askReply = () => okAnswer("A different answer about citations.");
+    ask("which domains cite acme");
+
+    await waitFor(() => expect(screen.getByTestId("answer-text")).toHaveTextContent("A different answer about citations."));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The answer arrived, but its recipe could not be loaded.");
+    expect(screen.queryByTestId("recipe-panel")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pin to Dashboard" })).toBeNull();
+    expect(screen.queryByTestId("unavailable-notice")).toBeNull();
+  });
+
   it("does not let a viewer pin", async () => {
     open(false);
     ask();
