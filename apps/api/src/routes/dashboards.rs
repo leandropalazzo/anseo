@@ -24,8 +24,8 @@
 //!
 //! A recipe's `required_capability` is checked on top of that: when a widget is
 //! bound or copied, when a dashboard is shared, and each time it is rendered.
-//! A share link carries the capabilities its creator held, so a widget added
-//! later never widens what the link shows.
+//! A share link carries only the capabilities and brands of the widgets present
+//! when it was created, so a widget added later never widens what the link shows.
 
 use anseo_analytics::semantic::catalog::Recipe;
 use anseo_analytics::semantic::widget::{
@@ -1210,6 +1210,7 @@ async fn run_widget(
     org_id: Uuid,
     caller: Option<CallerContext>,
     granted: &[String],
+    brands: Option<&[Uuid]>,
     filters: &GlobalFilters,
     widget: &WidgetRow,
 ) -> Result<Result<WidgetSpec, &'static str>, Response> {
@@ -1230,6 +1231,9 @@ async fn run_widget(
         else {
             return Ok(Err("brand_not_found"));
         };
+        if brands.is_some_and(|pinned| !pinned.contains(&brand)) {
+            return Ok(Err("brand_forbidden"));
+        }
         match brand_decision(state, caller, brand).await {
             Decision::Allow { .. } => default_brand = brand,
             Decision::Unavailable => return Err(brand_unavailable()),
@@ -1301,7 +1305,15 @@ async fn data(
             "x": w.x, "y": w.y, "w": w.w, "h": w.h,
             "options": w.options,
         });
-        let outcome = run_widget(&state, actor.org_id, actor.caller, &granted, &filters, w);
+        let outcome = run_widget(
+            &state,
+            actor.org_id,
+            actor.caller,
+            &granted,
+            None,
+            &filters,
+            w,
+        );
         match outcome.await? {
             Ok(spec) => out["widget"] = json!(spec),
             Err(code) => {
@@ -1327,7 +1339,7 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
         .map(|_| token)
         .ok_or_else(not_found)?;
     let repo = state.storage.dashboards();
-    let (org_id, dashboard_id, granted) = repo
+    let (org_id, dashboard_id, granted, brands) = repo
         .resolve_share_link(&Sha256::digest(token.as_bytes()))
         .await
         .map_err(|e| internal("share_resolve", e))?
@@ -1345,7 +1357,7 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
             "x": w.x, "y": w.y, "w": w.w, "h": w.h,
             "options": w.options,
         });
-        match run_widget(&state, org_id, None, &granted, &filters, w).await? {
+        match run_widget(&state, org_id, None, &granted, Some(&brands), &filters, w).await? {
             Ok(mut spec) => {
                 if let Some(parameters) = spec.parameters.as_object_mut() {
                     parameters.remove("brand_id");
@@ -1429,16 +1441,26 @@ async fn create_share_link(
             "expires_in_days must be between 1 and 30",
         ));
     }
-    // A link publishes every brand on the dashboard.
+    // The dashboard stays locked from here until the link is committed, so the
+    // widgets checked are exactly the widgets the link is pinned to.
     let repo = state.storage.dashboards();
-    let (_, widgets) = repo.get(actor.org_id, id).await.map_err(storage_error)?;
-    for brand in widgets.iter().filter_map(|w| {
-        w.params
-            .get("brand_id")
-            .and_then(Value::as_str)
-            .and_then(semantic::params::parse_id)
-    }) {
-        match brand_decision(&state, actor.caller, brand).await {
+    let (tx, widgets) = repo
+        .lock_for_share_link(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    let mut brands: Vec<Uuid> = widgets
+        .iter()
+        .filter_map(|w| {
+            w.params
+                .get("brand_id")
+                .and_then(Value::as_str)
+                .and_then(semantic::params::parse_id)
+        })
+        .collect();
+    brands.sort();
+    brands.dedup();
+    for brand in &brands {
+        match brand_decision(&state, actor.caller, *brand).await {
             Decision::Allow { .. } => {}
             Decision::Unavailable => return Err(brand_unavailable()),
             Decision::Deny { .. } => {
@@ -1451,25 +1473,31 @@ async fn create_share_link(
         }
     }
 
+    let granted = granted_capabilities(&state, actor.caller).await?;
+    let catalog = catalog()?;
+    let Some(pinned) = pinned_capabilities(catalog, &widgets, &granted) else {
+        return Err(forbidden(
+            "the dashboard includes a widget that needs a capability you lack",
+        ));
+    };
+
     let mut bytes = [0u8; TOKEN_BYTES];
     OsRng
         .try_fill_bytes(&mut bytes)
         .map_err(|e| internal("csprng", e))?;
     let token = URL_SAFE_NO_PAD.encode(bytes);
-    // The link is pinned to what its creator may see. The widgets are checked
-    // under the dashboard lock, so none can be added in between.
-    let granted = granted_capabilities(&state, actor.caller).await?;
-    let catalog = catalog()?;
     let link = repo
-        .create_share_link(
+        .insert_share_link(
+            tx,
             actor.org_id,
             actor.operator_id,
             id,
             &NewShareLink {
                 token_hash: &Sha256::digest(token.as_bytes()),
                 ttl_days: days as i32,
+                pinned_capabilities: &pinned,
+                pinned_brand_ids: &brands,
             },
-            |widgets| pinned_capabilities(catalog, widgets, &granted),
         )
         .await
         .map_err(storage_error)?;

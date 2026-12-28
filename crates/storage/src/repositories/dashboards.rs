@@ -172,6 +172,10 @@ pub struct ShareLinkRow {
 pub struct NewShareLink<'a> {
     pub token_hash: &'a [u8],
     pub ttl_days: i32,
+    /// Capabilities required by the widgets present at creation.
+    pub pinned_capabilities: &'a [String],
+    /// Brands of the widgets present at creation.
+    pub pinned_brand_ids: &'a [Uuid],
 }
 
 const DASHBOARD_COLUMNS: &str = "id, name, description, template_id, global_filters, is_pinned, \
@@ -657,24 +661,34 @@ impl<'a> DashboardsRepo<'a> {
 
     /// `permit` sees the widgets under the dashboard lock, which also blocks
     /// additions until the link is committed; `false` writes nothing.
-    pub async fn create_share_link(
+    /// Locks the dashboard (FOR UPDATE) and returns the open transaction with
+    /// its widgets, so the caller can authorize them before the link is written.
+    /// Widget additions take the same lock and wait until this commits.
+    pub async fn lock_for_share_link(
         &self,
+        org_id: Uuid,
+        dashboard_id: Uuid,
+    ) -> Result<(Transaction<'static, Postgres>, Vec<WidgetRow>), DashboardError> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
+        let widgets = fetch_widgets(&mut tx, org_id, dashboard_id).await?;
+        Ok((tx, widgets))
+    }
+
+    /// Writes the link inside the transaction from lock_for_share_link.
+    pub async fn insert_share_link(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
         org_id: Uuid,
         actor: Option<Uuid>,
         dashboard_id: Uuid,
         link: &NewShareLink<'_>,
-        permit: impl FnOnce(&[WidgetRow]) -> Option<Vec<String>>,
     ) -> Result<ShareLinkRow, DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
-        fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
-        let Some(pinned) = permit(&fetch_widgets(&mut tx, org_id, dashboard_id).await?) else {
-            return Err(DashboardError::CapabilityForbidden);
-        };
         let row = sqlx::query_as(&format!(
             "INSERT INTO dashboard_share_links \
              (org_id, dashboard_id, token_hash, expires_at, created_by, \
-              authorized_capabilities) \
-             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6) \
+              authorized_capabilities, authorized_brand_ids) \
+             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6, $7) \
              RETURNING {SHARE_COLUMNS}"
         ))
         .bind(org_id)
@@ -682,7 +696,8 @@ impl<'a> DashboardsRepo<'a> {
         .bind(link.token_hash)
         .bind(link.ttl_days)
         .bind(actor)
-        .bind(&pinned)
+        .bind(link.pinned_capabilities)
+        .bind(link.pinned_brand_ids)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -735,10 +750,9 @@ impl<'a> DashboardsRepo<'a> {
     pub async fn resolve_share_link(
         &self,
         token_hash: &[u8],
-    ) -> Result<Option<(Uuid, Uuid, Vec<String>)>, sqlx::Error> {
+    ) -> Result<Option<(Uuid, Uuid, Vec<String>, Vec<Uuid>)>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT org_id, dashboard_id, authorized_capabilities \
-             FROM resolve_dashboard_share_link($1)",
+            "SELECT org_id, dashboard_id, authorized_capabilities, authorized_brand_ids FROM resolve_dashboard_share_link($1)",
         )
         .bind(token_hash)
         .fetch_optional(self.pool)
