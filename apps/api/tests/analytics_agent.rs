@@ -7,7 +7,7 @@
 mod org_admin;
 
 use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anseo_api::analytics_agent::AnalyticsAgentConfig;
 use anseo_api::{router, AppState};
@@ -45,10 +45,10 @@ impl anseo_core::access::CallerResolver for FixedOrg {
     }
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
+#[derive(Clone)]
+struct SharedLogWriter(Arc<Mutex<Vec<u8>>>);
 
-impl Write for Logs {
+impl Write for SharedLogWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
@@ -58,23 +58,37 @@ impl Write for Logs {
     }
 }
 
+static GLOBAL_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+
+struct Logs {
+    buf: Arc<Mutex<Vec<u8>>>,
+    start: usize,
+}
+
 impl Logs {
-    /// Capture everything logged on this thread while the guard lives.
-    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
-        let logs = Self::default();
-        let writer = logs.clone();
-        let guard = tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_max_level(tracing::Level::TRACE)
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish(),
-        );
-        (logs, guard)
+    /// Capture everything logged across all Tokio worker threads from this point on.
+    fn capture() -> (Self, ()) {
+        let buf = GLOBAL_LOGS
+            .get_or_init(|| {
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let writer = SharedLogWriter(buf.clone());
+                let _ = tracing::subscriber::set_global_default(
+                    tracing_subscriber::fmt()
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_ansi(false)
+                        .with_writer(move || writer.clone())
+                        .finish(),
+                );
+                buf
+            })
+            .clone();
+        let start = buf.lock().unwrap().len();
+        (Self { buf, start }, ())
     }
 
     fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+        let guard = self.buf.lock().unwrap();
+        String::from_utf8_lossy(&guard[self.start..]).into_owned()
     }
 }
 

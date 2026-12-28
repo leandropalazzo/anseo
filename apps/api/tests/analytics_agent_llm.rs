@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::io::Write;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anseo_analytics::semantic::RunContext;
@@ -27,16 +27,49 @@ fn endpoint(server: &MockServer, model: &str) -> LlmEndpoint {
     LlmEndpoint::operator(&format!("{}/v1/", server.uri()), KEY, model).expect("valid endpoint")
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
+#[derive(Clone)]
+struct SharedLogWriter(Arc<Mutex<Vec<u8>>>);
 
-impl Write for Logs {
+impl Write for SharedLogWriter {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+static GLOBAL_LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+
+struct Logs {
+    buf: Arc<Mutex<Vec<u8>>>,
+    start: usize,
+}
+
+impl Logs {
+    fn capture() -> Self {
+        let buf = GLOBAL_LOGS
+            .get_or_init(|| {
+                let buf = Arc::new(Mutex::new(Vec::new()));
+                let writer = SharedLogWriter(buf.clone());
+                let _ = tracing::subscriber::set_global_default(
+                    tracing_subscriber::fmt()
+                        .with_max_level(tracing::Level::TRACE)
+                        .with_ansi(false)
+                        .with_writer(move || writer.clone())
+                        .finish(),
+                );
+                buf
+            })
+            .clone();
+        let start = buf.lock().unwrap().len();
+        Self { buf, start }
+    }
+
+    fn text(&self) -> String {
+        let guard = self.buf.lock().unwrap();
+        String::from_utf8_lossy(&guard[self.start..]).into_owned()
     }
 }
 
@@ -212,15 +245,7 @@ async fn a_model_that_never_stops_calling_tools_is_cut_off_at_four_calls() {
 #[tokio::test]
 async fn upstream_failures_are_classified_without_leaking_bodies() {
     let leak = format!("upstream secret echo {KEY}");
-    let logs = Logs::default();
-    let writer = logs.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let logs = Logs::capture();
     for (template, expected, attempts) in [
         (
             ResponseTemplate::new(500).set_body_string(leak.clone()),
@@ -258,7 +283,7 @@ async fn upstream_failures_are_classified_without_leaking_bodies() {
         assert!(!format!("{error:?}").contains(KEY));
         assert_eq!(bodies(&server).await.len(), attempts, "{expected:?}");
     }
-    let captured = String::from_utf8_lossy(&logs.0.lock().unwrap()).into_owned();
+    let captured = logs.text();
     assert!(!captured.is_empty(), "log capture is active");
     assert!(!captured.contains(KEY), "key in logs");
 }
