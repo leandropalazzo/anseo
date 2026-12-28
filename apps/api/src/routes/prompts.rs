@@ -468,7 +468,7 @@ async fn fetch_summary(
     )
     .bind(project_id)
     .bind(since)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut items = Vec::with_capacity(rows.len());
@@ -569,7 +569,7 @@ async fn tag_summary(
     )
     .bind(pid)
     .bind(since)
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await
     .map_err(storage_err)?;
 

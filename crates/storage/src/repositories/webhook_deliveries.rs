@@ -18,8 +18,9 @@
 //! Like the `api_keys` repo, this uses the runtime `sqlx::query` form
 //! since the migration shipped without a `.sqlx/` offline cache entry.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -45,12 +46,12 @@ pub struct PendingDelivery {
 }
 
 pub struct WebhookDeliveryRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> WebhookDeliveryRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Record a new delivery row in `pending`. The caller (dispatcher)

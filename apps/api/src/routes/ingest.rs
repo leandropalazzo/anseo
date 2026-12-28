@@ -668,7 +668,7 @@ async fn ingest_run(
     let (contribution, sealed) =
         decide_contribution(contribute_this_run, &consented_terms, kek.as_ref(), raw);
 
-    let mut tx = state.storage.pool().begin().await.map_err(|e| {
+    let mut tx = state.storage.tenant_pool().begin().await.map_err(|e| {
         tracing::error!(error = %e, "ingest: failed to begin transaction");
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -676,7 +676,7 @@ async fn ingest_run(
             "failed to persist ingested run".to_string(),
         )
     })?;
-    PromptRunRepo::new(state.storage.pool())
+    PromptRunRepo::new(state.storage.tenant_pool())
         .insert_in_tx(&mut tx, &row)
         .await
         .map_err(|e| {

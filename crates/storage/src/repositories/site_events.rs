@@ -13,7 +13,7 @@
 //! Dynamic sqlx only (`sqlx::query` / `query_as::<_, Row>`) — no `query!`
 //! macros (project HARD RULE).
 
-use sqlx::PgPool;
+use crate::tenant::TenantPool;
 use sqlx::Row as _;
 
 use crate::error::Error;
@@ -79,12 +79,12 @@ pub struct EventTypeCount {
 
 /// Borrowing repository over a shared pool.
 pub struct SiteEventRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> SiteEventRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Insert one raw site event. The caller MUST have already validated
@@ -511,6 +511,7 @@ impl<'a> SiteEventRepo<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::PgPool;
 
     #[test]
     fn taxonomy_has_ten_events_and_validates() {

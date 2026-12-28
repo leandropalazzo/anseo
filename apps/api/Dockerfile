@@ -15,7 +15,18 @@ COPY crates ./crates
 # image so operators can run `docker compose exec api anseo …` against the
 # deployed stack (e.g. `anseo api key create`) — the api container already
 # carries DATABASE_URL, ANSEO_CONFIG, and the secrets volume the CLI needs.
-RUN SQLX_OFFLINE=true cargo build --release -p anseo-api -p anseo-cli
+#
+# ANSEO_API_FEATURES defaults to `workos` so this image can run
+# ANSEO_AUTH_PROVIDER=workos; the provider itself stays `legacy` unless set.
+# Pass an empty value for a default-feature build. The CLI is built separately
+# because it has no such features.
+ARG ANSEO_API_FEATURES="workos"
+RUN SQLX_OFFLINE=true cargo build --release -p anseo-cli \
+ && if [ -n "$ANSEO_API_FEATURES" ]; then \
+      SQLX_OFFLINE=true cargo build --release -p anseo-api --features "$ANSEO_API_FEATURES"; \
+    else \
+      SQLX_OFFLINE=true cargo build --release -p anseo-api; \
+    fi
 
 ## Runtime
 FROM debian:bookworm-slim

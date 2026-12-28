@@ -213,7 +213,7 @@ async fn get_mcp_calls(
     State(state): State<AppState>,
     Query(params): Query<CallsParams>,
 ) -> Result<Json<McpCallsResponse>, (StatusCode, Json<serde_json::Value>)> {
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
     let limit = params.limit.clamp(1, 200);
 
     let rows = sqlx::query(
@@ -259,7 +259,7 @@ async fn get_mcp_stats(
     State(state): State<AppState>,
     Query(params): Query<StatsParams>,
 ) -> Result<Json<McpToolStats>, (StatusCode, Json<serde_json::Value>)> {
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
     let tool_name = params.tool;
 
     let row = sqlx::query(

@@ -5,9 +5,9 @@
 //!   2. `extract_api_key` returns the raw token (no scheme prefix).
 //!   3. `looks_like_key` rejects malformed shapes without a DB round-trip
 //!      (the cheapest filter; protects the lookup index from junk).
-//!   4. `sha256_hex` over the token, then `ApiKeyRepo::lookup_active_project`.
+//!   4. `sha256_hex` over the token, then `ApiKeyRepo::lookup_active`.
 //!   5. On hit: stamp `AuthenticatedProject(project_id)` into request
-//!      extensions and call `next`. On miss: 401.
+//!      extensions and call `next` inside the key's tenant scope. On miss: 401.
 //!   6. After the handler returns, `touch_last_used` runs as a fire-and-
 //!      forget update — operators see "last used" within one request of
 //!      reality without paying the latency cost on the response path.
@@ -61,8 +61,8 @@ pub async fn require_api_key(
     // unauthenticated caller does not get to learn the auth backend is
     // ailing. Operators investigating a 401 storm should pivot on the
     // `auth.lookup_failed` tracing event below, not on HTTP status.
-    let project_id = match state.storage.api_keys().lookup_active_project(&hash).await {
-        Ok(Some(pid)) => pid,
+    let key = match state.storage.api_keys().lookup_active(&hash).await {
+        Ok(Some(key)) => key,
         Ok(None) => return Err(StatusCode::UNAUTHORIZED),
         Err(err) => {
             tracing::warn!(
@@ -76,9 +76,9 @@ pub async fn require_api_key(
 
     request
         .extensions_mut()
-        .insert(AuthenticatedProject(project_id));
+        .insert(AuthenticatedProject(key.project_id));
 
-    let response = next.run(request).await;
+    let response = anseo_storage::tenant::with_org(key.org_id, next.run(request)).await;
 
     // Touch last_used_at AFTER the response. A failure here doesn't change
     // the auth outcome — it's just an audit-quality update.
@@ -91,7 +91,8 @@ pub async fn require_api_key(
     // (large fan-out, no shared pool), reconsider — at that point a
     // bounded JoinSet or a periodic batched UPDATE becomes the right fix.
     let storage = state.storage.clone();
-    tokio::spawn(async move {
+    // The task does not inherit the request's tenant scope, so set it again.
+    tokio::spawn(anseo_storage::tenant::with_org(key.org_id, async move {
         if let Err(err) = storage.api_keys().touch_last_used(&hash).await {
             tracing::debug!(
                 event = "auth.touch_failed",
@@ -99,7 +100,7 @@ pub async fn require_api_key(
                 "last_used_at update failed (non-fatal)"
             );
         }
-    });
+    }));
 
     Ok(response)
 }

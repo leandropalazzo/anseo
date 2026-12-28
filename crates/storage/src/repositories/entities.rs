@@ -21,7 +21,7 @@
 //! Simultaneous-claim conflicts are handled by the `conflict` transition in
 //! [`EntityRepo::mark_pending_conflict`].
 
-use sqlx::PgPool;
+use crate::tenant::TenantPool;
 use sqlx::Row as _;
 
 use crate::error::Error;
@@ -90,12 +90,12 @@ pub struct DedupQueueEntry {
 }
 
 pub struct EntityRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> EntityRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     // -------------------------------------------------------------------------
@@ -247,20 +247,27 @@ impl<'a> EntityRepo<'a> {
     /// (zero, or two-or-more projects) is reported so the caller refuses to
     /// guess and never shreds a KEK shared by unrelated contributors.
     pub async fn project_for_domain(&self, domain: &str) -> Result<EntityProjectMapping, Error> {
-        let rows = sqlx::query(
-            r#"
-            SELECT DISTINCT project_id::text AS project_id
-            FROM contributions
-            WHERE entity_domain = $1
-            "#,
-        )
-        .bind(domain)
-        .fetch_all(self.pool)
-        .await?;
-        let ids: Vec<String> = rows
-            .into_iter()
-            .map(|r| r.get::<String, _>("project_id"))
-            .collect();
+        // `contributions` is under forced row security: visit every
+        // organization, or a restricted role would report no owner and the
+        // caller would skip the crypto-shred (Story 66.1).
+        let mut tx = self.pool.begin().await?;
+        let mut projects = std::collections::BTreeSet::new();
+        for org_id in organization_ids(&mut tx).await? {
+            scope_to(&mut tx, org_id).await?;
+            let found: Vec<String> = sqlx::query_scalar(
+                r#"
+                SELECT DISTINCT project_id::text
+                FROM contributions
+                WHERE entity_domain = $1
+                "#,
+            )
+            .bind(domain)
+            .fetch_all(&mut *tx)
+            .await?;
+            projects.extend(found);
+        }
+        tx.commit().await?;
+        let ids: Vec<String> = projects.into_iter().collect();
         Ok(match ids.len() {
             0 => EntityProjectMapping::None,
             1 => EntityProjectMapping::Unique(ids.into_iter().next().unwrap()),
@@ -302,10 +309,15 @@ impl<'a> EntityRepo<'a> {
         // ON DELETE RESTRICT FK does not block the entity delete below. The
         // contribution payload's identifiability is destroyed by the KEK
         // crypto-shred; the aggregate row itself is retained, just orphaned.
-        sqlx::query(r#"UPDATE contributions SET entity_domain = NULL WHERE entity_domain = $1"#)
+        for org_id in organization_ids(&mut tx).await? {
+            scope_to(&mut tx, org_id).await?;
+            sqlx::query(
+                r#"UPDATE contributions SET entity_domain = NULL WHERE entity_domain = $1"#,
+            )
             .bind(domain)
             .execute(&mut *tx)
             .await?;
+        }
 
         let entity = sqlx::query(r#"DELETE FROM entities WHERE domain = $1"#)
             .bind(domain)
@@ -643,6 +655,27 @@ fn levenshtein_le2(a: &str, b: &str) -> usize {
 pub const AUTO_MERGE_THRESHOLD: u8 = 90;
 /// Similarity score at or above which ambiguous candidates enter the review queue.
 pub const REVIEW_QUEUE_THRESHOLD: u8 = 60;
+
+/// Every organization id, for the statements that must visit each tenant.
+async fn organization_ids(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+) -> Result<Vec<uuid::Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(&mut **tx)
+        .await
+}
+
+/// Scope the rest of the transaction to `org_id`.
+async fn scope_to(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: uuid::Uuid,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT set_config('app.org', $1, true)")
+        .bind(org_id.to_string())
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
 
 #[cfg(test)]
 mod tests {

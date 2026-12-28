@@ -216,7 +216,7 @@ async fn list_anomalies_handler(
     .bind(kinds)
     .bind(interval)
     .bind(q.since)
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         tracing::error!(error = %e, route = "anomalies", "fetch failed");

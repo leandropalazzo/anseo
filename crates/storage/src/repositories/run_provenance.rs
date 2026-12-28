@@ -9,9 +9,9 @@
 //! Uses RUNTIME `sqlx::query` / `query_as` (no `query!` macros) so the offline
 //! `.sqlx/` cache stays untouched.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::PromptRunId;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -49,12 +49,12 @@ impl StepStatus {
 }
 
 pub struct RunProvenanceRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> RunProvenanceRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Append one provenance step for a run. `detail` is free-form JSON

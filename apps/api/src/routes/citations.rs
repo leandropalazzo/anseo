@@ -314,7 +314,7 @@ async fn fetch_filtered_rows(
     .bind(provider_opt)
     .bind(prompt_opt)
     .bind(limit)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
@@ -371,7 +371,7 @@ async fn enrich_sample_ids(
     .bind(project_id)
     .bind(interval)
     .bind(domains.clone())
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await;
 
     let Ok(rows) = res else {
@@ -427,7 +427,7 @@ async fn fetch_provider_breakdown(
     .bind(project_id)
     .bind(interval)
     .bind(prompt_opt)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
     rows.into_iter()
         .map(|r| {
@@ -482,7 +482,7 @@ async fn compute_growth_rate(
     .bind(prior_lower)
     .bind(provider_opt)
     .bind(prompt_opt)
-    .fetch_one(storage.pool())
+    .fetch_one(storage.tenant_pool())
     .await?;
     let curr: i64 = row.try_get("curr_total")?;
     let prior: i64 = row.try_get("prior_total")?;
@@ -534,7 +534,7 @@ async fn fetch_score_totals(
     .bind(interval)
     .bind(provider_opt)
     .bind(prompt_opt)
-    .fetch_one(storage.pool())
+    .fetch_one(storage.tenant_pool())
     .await?;
     Ok(ScoreTotals {
         total: row.try_get("total")?,

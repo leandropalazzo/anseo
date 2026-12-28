@@ -18,6 +18,7 @@ anseo-core = { path = "../../crates/core", features = ["sqlx"] }
 anseo-storage = { path = "../../crates/storage" }
 anseo-billing = { path = "../../crates/billing" }
 anseo-authz = { path = "../../crates/authz" }
+anseo-authn = { path = "../../crates/authn", optional = true }
 anseo-analytics = { path = "../../crates/analytics" }
 anseo-crawler-ingest = { path = "../../crates/crawler-ingest" }
 anseo-audit = { path = "../../crates/audit" }
@@ -55,11 +56,21 @@ flate2 = "1.1"
 hickory-resolver = "0.24"
 
 [dev-dependencies]
+# The WorkOS tests drive the real verifier even without the `workos` feature.
+anseo-authn = { path = "../../crates/authn" }
 tower = { version = "0.5", features = ["util"] }
 tempfile = { workspace = true }
+wiremock = { workspace = true }
+jsonwebtoken = "9"
+base64 = "0.22"
+rsa = "0.9"
+rand = "0.8"
 
 [features]
 default = []
+# Story 66.1 — WorkOS access-token authentication. Off by default so the OSS
+# build does not depend on `anseo-authn`.
+workos = ["dep:anseo-authn"]
 # No premium feature: composition is runtime (Story 57.1). A composing binary
 # builds on `anseo_api::boot::build_parts` and `anseo_api::router_with`; see
 # `tests/open_core_boundary.rs`.

@@ -29,8 +29,9 @@ use std::sync::Arc;
 
 use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
+use anseo_comms::resend::{transport_from_env, UnconfiguredResend};
 use anseo_comms::template::TransactionalTemplate;
-use anseo_comms::transport::SmtpTransport;
+use anseo_comms::transport::Transport;
 use anseo_comms::Stream;
 use anseo_storage::repositories::entities::EntityRepo;
 #[cfg(test)]
@@ -397,7 +398,7 @@ async fn send_magic_link(
 ) -> Result<MagicLinkOutcome, ApiError> {
     let verify_url = format!("{}/v1/verify/{}", verify_base_url(), raw_token);
     let from = Stream::Transactional.subdomain(&mail_root());
-    let message = TransactionalTemplate::DomainVerification {
+    let mut message = TransactionalTemplate::DomainVerification {
         verify_url: verify_url.clone(),
     }
     .build(&from, email)
@@ -406,8 +407,18 @@ async fn send_magic_link(
     let recipient = recipient_hash(email);
     let dedup_key = anseo_storage::repositories::verification::hash_token(raw_token);
 
-    let transport = SmtpTransport::new(format!("smtp.mail.{}", mail_root()), 587)
-        .map_err(|e| storage_err(format!("smtp config: {e}")))?;
+    message.event_id = Some(dedup_key.clone());
+
+    let hosted = state.auth_provider.is_workos();
+    let transport: Box<dyn Transport> =
+        match transport_from_env(hosted, &format!("smtp.mail.{}", mail_root())) {
+            Ok(transport) => transport,
+            Err(e) => {
+                // Loud, and audited as a failed send by the dispatcher.
+                tracing::error!(event = "comms.mail_misconfigured", error = %e);
+                Box::new(UnconfiguredResend)
+            }
+        };
     let dispatcher = Dispatcher::new(state.storage.pool(), &transport);
     let result = dispatcher
         .send_transactional(

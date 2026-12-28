@@ -2,6 +2,7 @@
 //! (FR-17..FR-20). Phase 1 keeps the API tightly scoped to what `apps/web`
 //! consumes; the public REST surface (Phase 2) builds on these handlers.
 
+pub mod auth_provider;
 pub mod boot;
 pub mod color_validator;
 pub mod extension;
@@ -28,6 +29,7 @@ use tokio::sync::{broadcast, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 use ulid::Ulid;
 
+pub use crate::auth_provider::AuthProvider;
 use crate::extension::merge_family;
 pub use crate::extension::{ApiExtension, LegacyProSurface, LEGACY_PRO_ROUTE_FAMILIES};
 use crate::routes::serve_status::ServeInfo;
@@ -36,6 +38,7 @@ use crate::routes::setup::InstallState;
 use crate::middleware::auth::{require_api_key, require_operator_key};
 use crate::middleware::geo_gate::geo_gate_middleware;
 use crate::middleware::rate_limit::RateLimitStore;
+use crate::middleware::workos_auth::{require_tenant_auth, AccessTokenVerifier};
 
 /// Plan-based entitlements: the transitional default for `AppState.entitlements`.
 ///
@@ -162,6 +165,12 @@ pub struct AppState {
     /// Optional secret-store override for setup API-key handlers. Defaults to
     /// `None`, which uses [`anseo_core::default_chain`] on every call.
     pub secret_store: Option<Arc<dyn anseo_core::SecretStore>>,
+    /// Story 66.1 — `ANSEO_AUTH_PROVIDER`; legacy unless a WorkOS deployment.
+    pub auth_provider: AuthProvider,
+    /// Story 66.1 — verifies AuthKit access tokens. `None` disables them.
+    pub workos: Option<Arc<dyn AccessTokenVerifier>>,
+    /// Story 66.1 — why `/healthz` must report not-ready, if it must.
+    pub readiness_failure: Option<&'static str>,
 }
 
 impl AppState {
@@ -196,7 +205,26 @@ impl AppState {
             caller_resolver: Arc::new(NoCaller),
             entitlements: plan_entitlements,
             secret_store: None,
+            auth_provider: AuthProvider::Legacy,
+            workos: None,
+            readiness_failure: None,
         }
+    }
+
+    /// Select the authentication provider (default [`AuthProvider::Legacy`]).
+    pub fn with_auth_provider(mut self, provider: AuthProvider) -> Self {
+        self.auth_provider = provider;
+        self
+    }
+
+    /// Accept WorkOS access tokens on the tenant surface and select the WorkOS
+    /// provider. Membership, role capabilities and, for `operator` and
+    /// `viewer`, brand grants are checked per request.
+    /// [`AppState::with_policy`] can narrow them further.
+    pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
+        self.auth_provider = AuthProvider::Workos;
+        self.workos = Some(verifier);
+        self
     }
 
     /// Set the project `Config` loaded from `anseo.yaml`.
@@ -394,7 +422,7 @@ pub fn router_with(
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            require_api_key,
+            require_tenant_auth,
         ));
 
     // Story 36.3 — operator-scoped project registry. These endpoints manage
@@ -471,6 +499,9 @@ pub fn router_with(
         .fold(v1_operator_admin_surface, |routes, ext| {
             routes.merge(ext.operator_admin_routes())
         })
+        .route_layer(axum::middleware::from_fn(
+            middleware::org_guc::scope_to_path_org,
+        ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     // Organization administration: per-org impersonation grants, portal
@@ -517,6 +548,9 @@ pub fn router_with(
             state.clone(),
             middleware::caller::populate_caller,
         ))
+        .route_layer(axum::middleware::from_fn(
+            middleware::org_guc::scope_to_path_org,
+        ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     let phase_1_at_root_gated = phase_1_reads_at_root.route_layer(
@@ -546,11 +580,23 @@ pub fn router_with(
         v1_public_surface,
         legacy,
         "signup",
-        routes::signup::public_router,
+        if state.auth_provider.is_workos() {
+            routes::signup::retired_router
+        } else {
+            routes::signup::public_router
+        },
     );
     // Story 21.2 — public OAuth stub (redirect + callback, no API key).
-    let v1_public_surface =
-        merge_family(v1_public_surface, legacy, "sso", routes::sso::public_router);
+    let v1_public_surface = merge_family(
+        v1_public_surface,
+        legacy,
+        "sso",
+        if state.auth_provider.is_workos() {
+            routes::sso::retired_router
+        } else {
+            routes::sso::public_router
+        },
+    );
     // Leaderboard is public aggregate data — no API key required.
     // Client-side fetches from the web app hit this unauthenticated.
     let v1_public_surface = v1_public_surface.merge(routes::leaderboard::v1_router());

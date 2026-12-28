@@ -156,7 +156,7 @@ async fn marketplace_handler(
     State(state): State<AppState>,
 ) -> Result<Json<MarketplaceResponse>, ApiError> {
     // Installed state first (cheap, local). Keyed by plugin id (== slug).
-    let installed = PluginInstallsRepo::new(state.storage.pool())
+    let installed = PluginInstallsRepo::new(state.storage.tenant_pool())
         .find_active()
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;

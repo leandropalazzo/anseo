@@ -10,8 +10,9 @@
 //!
 //! Dynamic sqlx only (no `query!` macros → no `.sqlx` cache regen).
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 
 use crate::error::Error;
 
@@ -52,12 +53,12 @@ impl GateConfig {
 }
 
 pub struct BenchmarkGateRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> BenchmarkGateRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Read the gate config. Returns the persisted row, or the built-in default

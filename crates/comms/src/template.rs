@@ -21,7 +21,21 @@ pub struct Message {
     pub from: String,
     pub to: String,
     pub subject: String,
+    /// Plain-text body.
     pub body: String,
+    /// HTML body; a transport derives one from `body` when absent.
+    pub html: Option<String>,
+    /// Template name, used for provider tags.
+    pub template: String,
+    /// Id of the event that triggered this message; the idempotency source.
+    pub event_id: Option<String>,
+}
+
+impl Message {
+    pub fn with_event_id(mut self, event_id: impl Into<String>) -> Self {
+        self.event_id = Some(event_id.into());
+        self
+    }
 }
 
 /// Errors raised when a template violates its stream's content policy.
@@ -112,7 +126,14 @@ impl TransactionalTemplate {
             ),
         };
         content_policy::assert_no_promotion(&subject, &body)?;
+        let template = match self {
+            TransactionalTemplate::DomainVerification { .. } => "domain_verification",
+            TransactionalTemplate::VerificationRevoked { .. } => "verification_revoked",
+        };
         Ok(Message {
+            html: None,
+            template: template.to_string(),
+            event_id: None,
             stream: Stream::Transactional,
             from: from.to_string(),
             to: to.to_string(),
@@ -184,6 +205,9 @@ impl MarketingTemplate {
             postal = self.postal_address,
         );
         Ok(Message {
+            html: None,
+            template: "marketing".to_string(),
+            event_id: None,
             stream: Stream::Marketing,
             from: from.to_string(),
             to: to.to_string(),

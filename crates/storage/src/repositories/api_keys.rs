@@ -6,9 +6,10 @@
 //! DATABASE_URL can regenerate the cache and convert to `query!` if the
 //! project decides to enforce compile-time SQL across Phase 2 storage.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -32,13 +33,20 @@ pub struct ApiKeyRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// What an active key authenticates as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct ApiKeyScope {
+    pub org_id: Uuid,
+    pub project_id: ProjectId,
+}
+
 pub struct ApiKeyRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> ApiKeyRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Insert a freshly-generated key. The plaintext is the caller's
@@ -72,28 +80,27 @@ impl<'a> ApiKeyRepo<'a> {
         Ok(id)
     }
 
-    /// Look up the project_id for a sha256 hash, only if the key is active
-    /// (revoked_at IS NULL). The hot path the API auth middleware calls on
-    /// every request. Index `idx_api_keys_sha256_active` covers the
-    /// `WHERE revoked_at IS NULL` predicate so this is O(1) regardless of
-    /// the revoked-row count.
+    /// The organization and project of an active (not revoked) key, by sha256
+    /// hash. The hot path the API auth middleware calls on every request.
+    ///
+    /// Story 66.1: no tenant is known yet, so the lookup goes through
+    /// `lookup_api_key_by_hash`, which works under a role subject to row
+    /// security. It visits one organization at a time.
+    pub async fn lookup_active(&self, sha256_hash: &str) -> Result<Option<ApiKeyScope>, Error> {
+        Ok(
+            sqlx::query_as("SELECT org_id, project_id FROM lookup_api_key_by_hash($1)")
+                .bind(sha256_hash)
+                .fetch_optional(self.pool)
+                .await?,
+        )
+    }
+
+    /// [`Self::lookup_active`], project only.
     pub async fn lookup_active_project(
         &self,
         sha256_hash: &str,
     ) -> Result<Option<ProjectId>, Error> {
-        let row = sqlx::query(
-            r#"
-            SELECT project_id
-            FROM api_keys
-            WHERE sha256_hash = $1
-              AND revoked_at IS NULL
-            LIMIT 1
-            "#,
-        )
-        .bind(sha256_hash)
-        .fetch_optional(self.pool)
-        .await?;
-        Ok(row.map(|r| r.try_get("project_id")).transpose()?)
+        Ok(self.lookup_active(sha256_hash).await?.map(|k| k.project_id))
     }
 
     /// Record successful authentication. Fire-and-forget from the

@@ -1,3 +1,5 @@
+use axum::extract::State;
+use axum::http::StatusCode;
 use axum::routing::get;
 use axum::Router;
 
@@ -14,6 +16,9 @@ pub fn v1_router() -> Router<AppState> {
     Router::new().route("/healthz", get(health))
 }
 
-async fn health() -> &'static str {
-    "ok"
+async fn health(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    match state.readiness_failure {
+        Some(reason) => (StatusCode::SERVICE_UNAVAILABLE, reason),
+        None => (StatusCode::OK, "ok"),
+    }
 }

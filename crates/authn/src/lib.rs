@@ -19,10 +19,12 @@ pub mod error;
 pub mod invites;
 pub mod jwks;
 pub mod totp;
+pub mod workos;
 
 pub use bearer::{BearerTokenAuth, TokenClaims};
 pub use error::AuthnError;
 pub use jwks::JwksClient;
+pub use workos::{WorkOsClaims, WorkOsConfig, WorkOsTokenVerifier};
 
 /// The authentication outcome returned by any `Authentication` impl.
 /// Resolves to the caller's identity and the org context it may act in.

@@ -5,8 +5,8 @@
 //!
 //! All methods are re-entrant: calling a step that is already done is a no-op.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::Error;
@@ -24,12 +24,12 @@ pub struct SagaRow {
 }
 
 pub struct ProvisioningSagaRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> ProvisioningSagaRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Create a new saga row (step=created). Idempotent: if a saga already

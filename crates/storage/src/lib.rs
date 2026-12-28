@@ -35,11 +35,15 @@
 pub mod error;
 pub mod models;
 pub mod repositories;
+pub mod tenant;
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
 pub use error::Error;
+pub use tenant::TenantPool;
+
+static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("./migrations");
 
 pub struct Storage {
     pool: PgPool,
@@ -66,12 +70,54 @@ impl Storage {
     /// Apply every embedded migration in forward order. Idempotent: previously
     /// applied migrations are skipped via the `_sqlx_migrations` table.
     pub async fn migrate(&self) -> Result<(), Error> {
-        sqlx::migrate!("./migrations").run(&self.pool).await?;
+        MIGRATOR.run(&self.pool).await?;
         Ok(())
+    }
+
+    /// [`Self::migrate`], except that a database already holding exactly the
+    /// embedded migrations is left alone. The migrator issues DDL even when it
+    /// has nothing to apply, which a restricted runtime role may not do
+    /// (Story 66.1).
+    pub async fn migrate_if_pending(&self) -> Result<(), Error> {
+        if self.is_migrated().await? {
+            return Ok(());
+        }
+        self.migrate().await
+    }
+
+    async fn is_migrated(&self) -> Result<bool, Error> {
+        let recorded: bool =
+            sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        if !recorded {
+            return Ok(false);
+        }
+        let applied: Vec<(i64, Vec<u8>, bool)> = sqlx::query_as(
+            "SELECT version, checksum, success FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let mut embedded: Vec<(i64, Vec<u8>, bool)> = MIGRATOR
+            .iter()
+            .map(|m| (m.version, m.checksum.to_vec(), true))
+            .collect();
+        embedded.sort();
+        Ok(applied == embedded)
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The pool handle that applies the request's tenant scope (Story 66.1).
+    pub fn tenant_pool(&self) -> TenantPool<'_> {
+        TenantPool::from(&self.pool)
+    }
+
+    /// Story 66.1 — external identity mapping and database role posture.
+    pub fn identity(&self) -> repositories::identity::IdentityRepo<'_> {
+        repositories::identity::IdentityRepo::new(&self.pool)
     }
 
     pub fn projects(&self) -> repositories::projects::ProjectRepo<'_> {

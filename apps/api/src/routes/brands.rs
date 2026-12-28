@@ -149,7 +149,7 @@ async fn fetch_brand_stats(
     )
     .bind(project_id)
     .bind(match_set.clone())
-    .fetch_one(storage.pool())
+    .fetch_one(storage.tenant_pool())
     .await?;
     let mention_count: i64 = row.try_get("mention_count")?;
     let avg_rank: Option<f64> = row.try_get("avg_rank")?;
@@ -168,7 +168,7 @@ async fn fetch_brand_stats(
     )
     .bind(project_id)
     .bind(match_set.clone())
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
     let providers: Vec<String> = prov_rows
         .into_iter()

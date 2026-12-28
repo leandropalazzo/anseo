@@ -151,6 +151,7 @@ version = "0.6.0"
 dependencies = [
  "anseo-analytics",
  "anseo-audit",
+ "anseo-authn",
  "anseo-authz",
  "anseo-benchmark",
  "anseo-billing",
@@ -168,13 +169,17 @@ dependencies = [
  "anyhow",
  "async-trait",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "flate2",
  "futures",
  "hex",
  "hickory-resolver",
  "hmac 0.12.1",
+ "jsonwebtoken",
+ "rand 0.8.8",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -190,6 +195,7 @@ dependencies = [
  "tracing-subscriber",
  "ulid",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -217,7 +223,9 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "jsonwebtoken",
+ "rand 0.8.8",
  "reqwest",
+ "rsa",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -226,6 +234,7 @@ dependencies = [
  "tokio",
  "totp-rs",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -334,6 +343,7 @@ dependencies = [
  "chrono",
  "hex",
  "hmac 0.12.1",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -343,6 +353,7 @@ dependencies = [
  "tokio",
  "tracing",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -545,6 +556,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
+ "futures-util",
  "hex",
  "serde",
  "serde_json",

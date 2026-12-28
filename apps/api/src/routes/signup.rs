@@ -26,6 +26,25 @@ pub fn public_router() -> Router<AppState> {
         .route("/auth/verify-email", post(verify_email))
 }
 
+/// Story 66.1 — the same paths under `ANSEO_AUTH_PROVIDER=workos`. No request
+/// body is read and nothing is written.
+pub fn retired_router() -> Router<AppState> {
+    Router::new()
+        .route("/auth/signup", post(gone))
+        .route("/auth/verify-email", post(gone))
+}
+
+async fn gone() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::GONE,
+        Json(serde_json::json!({
+            "error": "signup_moved",
+            "message": "Sign up at https://anseo.ai/signup",
+            "signup_url": "https://anseo.ai/signup",
+        })),
+    )
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SignupRequest {
     pub email: String,

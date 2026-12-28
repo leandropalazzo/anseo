@@ -1,16 +1,16 @@
+use crate::tenant::TenantPool;
 use anseo_core::ids::{MentionId, PromptRunId};
-use sqlx::PgPool;
 
 use crate::error::Error;
 use crate::models::MentionRow;
 
 pub struct MentionRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> MentionRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn insert(&self, row: &MentionRow) -> Result<MentionId, Error> {
