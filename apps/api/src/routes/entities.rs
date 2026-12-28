@@ -233,7 +233,7 @@ async fn get_leaderboard(
         LIMIT 100
         "#,
     )
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         (
@@ -343,7 +343,7 @@ async fn get_brand_profile(
         "#,
     )
     .bind(&domain)
-    .fetch_optional(state.storage.pool())
+    .fetch_optional(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         (
@@ -385,7 +385,7 @@ async fn get_brand_profile(
         "#,
     )
     .bind(&domain)
-    .fetch_optional(state.storage.pool())
+    .fetch_optional(state.storage.tenant_pool())
     .await
     .ok()
     .flatten();

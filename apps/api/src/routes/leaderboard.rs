@@ -186,7 +186,7 @@ async fn fetch_named_leaderboard(
     ))
     .bind(days)
     .bind(K_FLOOR)
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await;
 
     match rows {

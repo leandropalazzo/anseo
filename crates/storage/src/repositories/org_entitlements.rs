@@ -1,8 +1,8 @@
 //! Story 24.1 — per-org billing entitlement repository.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::Error;
@@ -18,12 +18,12 @@ pub struct EntitlementRow {
 
 #[derive(Debug, Clone)]
 pub struct OrgEntitlementsRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OrgEntitlementsRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn upsert(

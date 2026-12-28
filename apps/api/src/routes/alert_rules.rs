@@ -6,7 +6,7 @@
 //! handlers return `(StatusCode, Json<serde_json::Value>)` on failure
 //! rather than a crate-level error enum (none exists in this crate).
 //!
-//! The repo is constructed inline from `state.storage.pool()`, matching the
+//! The repo is constructed inline from `state.storage.tenant_pool()`, matching the
 //! `routes::prompt_runs` convention (AppState carries no per-table repo
 //! handles).
 //!
@@ -107,7 +107,7 @@ fn fires_for_rule(_name: &str) -> i64 {
 async fn list_alert_rules(
     State(state): State<AppState>,
 ) -> ApiResult<Json<ListAlertRulesResponse>> {
-    let repo = AlertRulesRepo::new(state.storage.pool());
+    let repo = AlertRulesRepo::new(state.storage.tenant_pool());
     let rows = repo.list().await.map_err(|e| {
         tracing::error!(error = %e, route = "alert_rules", "list failed");
         err(
@@ -137,7 +137,7 @@ async fn create_alert_rule(
             "`name` is required",
         ));
     }
-    let repo = AlertRulesRepo::new(state.storage.pool());
+    let repo = AlertRulesRepo::new(state.storage.tenant_pool());
     let r = repo
         .create(&body.name, &body.on, &body.target, &body.channels)
         .await
@@ -165,7 +165,7 @@ async fn patch_alert_rule(
             "`status` must be 'armed' or 'muted'",
         ));
     }
-    let repo = AlertRulesRepo::new(state.storage.pool());
+    let repo = AlertRulesRepo::new(state.storage.tenant_pool());
     let updated = repo.set_status(&name, &body.status).await.map_err(|e| {
         tracing::error!(error = %e, route = "alert_rules", "patch failed");
         err(
@@ -189,7 +189,7 @@ async fn delete_alert_rule(
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let repo = AlertRulesRepo::new(state.storage.pool());
+    let repo = AlertRulesRepo::new(state.storage.tenant_pool());
     let affected = repo.delete(&name).await.map_err(|e| {
         tracing::error!(error = %e, route = "alert_rules", "delete failed");
         err(

@@ -16,7 +16,9 @@ use anseo_storage::Storage;
 use axum::Router;
 
 use crate::extension::{ApiExtension, LegacyProSurface};
+use crate::middleware::workos_auth::AccessTokenVerifier;
 use crate::routes::serve_status::ServeInfo;
+use crate::AuthProvider;
 use crate::{
     bootstrap_key_material, check_bind_acceptable, parse_project_id, router_with, AppState,
 };
@@ -100,6 +102,19 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         serve_info,
     } = opts;
 
+    // Story 66.1 — fail before touching the database on a bad auth setup.
+    let auth_provider = AuthProvider::from_env().map_err(|msg| anyhow::anyhow!(msg))?;
+    let workos = if auth_provider.is_workos() {
+        // First, so a build without WorkOS support says so before anything else.
+        let verifier = workos_verifier().await?;
+        if anseo_comms::resend::ResendTransport::from_env()?.is_none() {
+            return Err(anseo_comms::resend::MailConfigError::MissingApiKey.into());
+        }
+        Some(verifier)
+    } else {
+        None
+    };
+
     let loaded_config: Option<anseo_core::Config> = std::fs::read_to_string(&config_path)
         .ok()
         .and_then(|yaml| anseo_core::Config::from_yaml_str(&yaml).ok());
@@ -135,6 +150,11 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
 
     let storage = Arc::new(Storage::connect(&database_url).await?);
     storage.migrate().await?;
+
+    // Story 66.1 — a role that bypasses row security voids tenant isolation.
+    let production =
+        auth_provider.is_workos() || std::env::var("ANSEO_ENV").as_deref() == Ok("production");
+    let readiness_failure = db_role_readiness(&storage, production).await?;
 
     // DB-authoritative brand config: once a project row exists, its
     // name/variants/competitors win over the bootstrap `anseo.yaml`.
@@ -265,12 +285,61 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         .with_provider_registry(provider_registry)
         .with_serve_info(serve_info)
         .with_loaded_plugins(loaded_plugins);
+    let mut state = match workos {
+        Some(verifier) => state.with_workos(verifier),
+        None => state,
+    };
+    state.readiness_failure = readiness_failure;
 
     Ok(BootedParts {
         socket,
         state,
         events: events_tx,
     })
+}
+
+#[cfg(feature = "workos")]
+async fn workos_verifier() -> Result<Arc<dyn AccessTokenVerifier>, Box<dyn std::error::Error>> {
+    let config = anseo_authn::WorkOsConfig::from_env()?;
+    Ok(Arc::new(
+        anseo_authn::WorkOsTokenVerifier::from_config(config).await?,
+    ))
+}
+
+#[cfg(not(feature = "workos"))]
+async fn workos_verifier() -> Result<Arc<dyn AccessTokenVerifier>, Box<dyn std::error::Error>> {
+    Err(anyhow::anyhow!(
+        "ANSEO_AUTH_PROVIDER=workos, but this binary has no WorkOS support; \
+         build anseo-api with `--features workos`"
+    )
+    .into())
+}
+
+/// The readiness failure caused by the database role, if any. Only the role
+/// name is logged.
+pub async fn db_role_readiness(
+    storage: &Storage,
+    production: bool,
+) -> Result<Option<&'static str>, anseo_storage::Error> {
+    let role = storage.identity().current_db_role().await?;
+    if !role.bypasses_row_security() {
+        return Ok(None);
+    }
+    if production {
+        tracing::error!(
+            event = "service.db_role_bypasses_rls",
+            role = %role.rolname,
+            "database role is a superuser or has BYPASSRLS; row-level security is not enforced"
+        );
+        Ok(Some("database role bypasses row-level security"))
+    } else {
+        tracing::warn!(
+            event = "service.db_role_bypasses_rls",
+            role = %role.rolname,
+            "database role bypasses row-level security (allowed outside production)"
+        );
+        Ok(None)
+    }
 }
 
 /// Bind the booted API to its validated socket and serve until `shutdown`

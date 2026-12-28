@@ -1,19 +1,19 @@
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use anseo_core::{project_id_for_name, BrandConfig};
 use chrono::Utc;
 use serde_json::Value as JsonValue;
-use sqlx::PgPool;
 
 use crate::error::Error;
 use crate::models::{BrandRow, ProjectRow};
 
 pub struct ProjectRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> ProjectRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn insert(&self, row: &ProjectRow) -> Result<ProjectId, Error> {

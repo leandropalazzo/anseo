@@ -20,7 +20,7 @@
 //! Dynamic sqlx only (`sqlx::query` / `query_as::<_, Row>`) — no `query!`
 //! macros (project HARD RULE).
 
-use sqlx::PgPool;
+use crate::tenant::TenantPool;
 use sqlx::Row as _;
 
 use crate::error::Error;
@@ -68,12 +68,12 @@ pub const DISPUTE_TYPES: &[&str] = &[
 
 /// Borrowing repository over a shared pool.
 pub struct DisputeRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> DisputeRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     // -------------------------------------------------------------------------

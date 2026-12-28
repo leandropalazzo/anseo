@@ -4,8 +4,8 @@
 //! (migration 20261214210000). Every method runs in a transaction scoped to
 //! the grant's target org and also filters on target_org_id explicitly.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::repositories::org_scope::begin_in_org;
@@ -34,12 +34,12 @@ pub struct ImpersonationGrant {
 }
 
 pub struct ImpersonationRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> ImpersonationRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn create(

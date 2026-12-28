@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use crate::tenant::TenantPool;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -16,12 +16,12 @@ pub struct NotificationRow {
 }
 
 pub struct NotificationsRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> NotificationsRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn create(

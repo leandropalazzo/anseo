@@ -8,8 +8,8 @@
 //! (an opaque KMS DEK-wrapped store reference). Wiring to real KMS is the
 //! cloud-deferred part.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 /// Column tuple from `oidc_sso_connectors` RETURNING / SELECT.
@@ -58,12 +58,12 @@ impl From<ConnectorRow> for OidcSsoConnector {
 }
 
 pub struct OidcSsoRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OidcSsoRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// List all connectors for an org. RLS requires `app.org` GUC to be set

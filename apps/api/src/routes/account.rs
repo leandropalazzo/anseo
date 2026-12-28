@@ -93,7 +93,7 @@ async fn list_sessions(
         "#,
     )
     .bind(operator_id)
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         (
@@ -135,7 +135,7 @@ async fn revoke_session(
     )
     .bind(session_id)
     .bind(operator_id)
-    .execute(state.storage.pool())
+    .execute(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         (
@@ -176,7 +176,7 @@ async fn mfa_status(
         "#,
     )
     .bind(operator_id)
-    .fetch_optional(state.storage.pool())
+    .fetch_optional(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         (
@@ -212,7 +212,7 @@ async fn revoke_mfa_enrollment(
         "#,
     )
     .bind(operator_id)
-    .execute(state.storage.pool())
+    .execute(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         (

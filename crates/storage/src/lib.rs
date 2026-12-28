@@ -35,11 +35,13 @@
 pub mod error;
 pub mod models;
 pub mod repositories;
+pub mod tenant;
 
 use sqlx::postgres::PgPoolOptions;
 use sqlx::PgPool;
 
 pub use error::Error;
+pub use tenant::TenantPool;
 
 pub struct Storage {
     pool: PgPool,
@@ -72,6 +74,16 @@ impl Storage {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    /// The pool handle that applies the request's tenant scope (Story 66.1).
+    pub fn tenant_pool(&self) -> TenantPool<'_> {
+        TenantPool::from(&self.pool)
+    }
+
+    /// Story 66.1 — external identity mapping and database role posture.
+    pub fn identity(&self) -> repositories::identity::IdentityRepo<'_> {
+        repositories::identity::IdentityRepo::new(&self.pool)
     }
 
     pub fn projects(&self) -> repositories::projects::ProjectRepo<'_> {

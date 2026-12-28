@@ -4,8 +4,8 @@
 //! match the workspace's no-offline-cache discipline for the newer tables.
 //! Borrows `&PgPool` like the sibling repos (`PromptRepo`, `ProjectRepo`).
 
+use crate::tenant::TenantPool;
 use sqlx::types::Json;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -21,12 +21,12 @@ pub struct AlertRuleRecord {
 }
 
 pub struct AlertRulesRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> AlertRulesRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn list(&self) -> Result<Vec<AlertRuleRecord>, sqlx::Error> {

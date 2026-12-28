@@ -118,7 +118,7 @@ pub async fn list_runs(
         limit,
         offset,
     )
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     Ok(raw
@@ -169,7 +169,7 @@ pub async fn citation_summary(
         project_id as ProjectId,
         limit,
     )
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
     Ok(rows)
 }
@@ -211,7 +211,7 @@ pub async fn citation_graph_rows(
         project_id as ProjectId,
         interval,
     )
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
     Ok(raw
         .into_iter()
@@ -266,7 +266,7 @@ pub async fn heatmap_rows(
         brand_entity,
         interval,
     )
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
     Ok(raw
         .into_iter()
@@ -336,7 +336,7 @@ pub async fn volatility_samples(
         provider_name,
         interval,
     )
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let observations: std::collections::BTreeMap<chrono::NaiveDate, Option<f64>> =
@@ -386,7 +386,7 @@ pub async fn visibility_trend(
         prompt_name,
         interval,
     )
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
     Ok(rows)
 }
@@ -435,7 +435,7 @@ pub async fn visibility_matrix(
     .bind(project_id)
     .bind(brand_entity)
     .bind(interval)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
@@ -502,7 +502,7 @@ pub async fn visibility_trend_all(
     .bind(project_id)
     .bind(brand_entity)
     .bind(interval)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
@@ -563,7 +563,7 @@ pub async fn kpi_trend(
     )
     .bind(project_id)
     .bind(interval)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());
@@ -634,7 +634,7 @@ pub async fn citation_trend(
     .bind(project_id)
     .bind(interval)
     .bind(limit)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut out: std::collections::HashMap<String, Vec<CitationTrendPoint>> =

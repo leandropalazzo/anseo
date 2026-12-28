@@ -119,7 +119,7 @@ async fn create_prompt_run(
     // API requires the operator to have already declared the prompt via
     // `ogeo prompt add` or YAML — undeclared names get a 404 with a
     // pointer rather than auto-creating a row.
-    let prompt = anseo_storage::repositories::prompts::PromptRepo::new(state.storage.pool())
+    let prompt = anseo_storage::repositories::prompts::PromptRepo::new(state.storage.tenant_pool())
         .find_by_name(project_id, &request.prompt_name)
         .await
         .map_err(|e| {
@@ -176,7 +176,7 @@ async fn create_prompt_run(
             tenant_id: None,
             created_at: now,
         };
-        anseo_storage::repositories::prompt_runs::PromptRunRepo::new(state.storage.pool())
+        anseo_storage::repositories::prompt_runs::PromptRunRepo::new(state.storage.tenant_pool())
             .insert(&row)
             .await
             .map_err(|e| {
@@ -314,7 +314,7 @@ async fn create_prompt_run(
         tenant_id: None,
         created_at: now,
     };
-    anseo_storage::repositories::prompt_runs::PromptRunRepo::new(state.storage.pool())
+    anseo_storage::repositories::prompt_runs::PromptRunRepo::new(state.storage.tenant_pool())
         .insert(&row)
         .await
         .map_err(|e| {

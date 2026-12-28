@@ -21,7 +21,7 @@
 //! Simultaneous-claim conflicts are handled by the `conflict` transition in
 //! [`EntityRepo::mark_pending_conflict`].
 
-use sqlx::PgPool;
+use crate::tenant::TenantPool;
 use sqlx::Row as _;
 
 use crate::error::Error;
@@ -90,12 +90,12 @@ pub struct DedupQueueEntry {
 }
 
 pub struct EntityRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> EntityRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     // -------------------------------------------------------------------------

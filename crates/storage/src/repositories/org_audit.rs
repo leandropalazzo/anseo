@@ -5,20 +5,20 @@
 //! application code path can mutate or erase a record. All queries use runtime
 //! (non-macro) SQL so the offline `.sqlx/` cache needs no regen for this table.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::Error;
 
 pub struct OrgAuditRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OrgAuditRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Append one event. Fire-and-forget from route handlers: a storage failure

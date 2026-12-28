@@ -1,21 +1,21 @@
 //! Site-audit history persistence (Epic 32). Runtime queries (no compile-time
 //! macros) so the offline sqlx cache needs no regen for this table.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use serde_json::Value as JsonValue;
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::error::Error;
 use crate::models::AuditRunSummary;
 
 pub struct AuditRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> AuditRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Persist one audit run. Returns the new row id.

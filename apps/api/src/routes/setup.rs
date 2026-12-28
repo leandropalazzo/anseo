@@ -542,7 +542,7 @@ async fn get_clickhouse_etl_status(
          FROM analytics_migration_state WHERE project_id = $1",
     )
     .bind(project.id())
-    .fetch_optional(state.storage.pool())
+    .fetch_optional(state.storage.tenant_pool())
     .await;
 
     let row = match row {
@@ -645,7 +645,7 @@ async fn post_clickhouse_resume(
     project: crate::extractors::ProjectScope,
     State(state): State<AppState>,
 ) -> (StatusCode, Json<ResumeAccepted>) {
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
 
     // The `etl_jobs.project_id` column is a Postgres UUID; convert the ULID
     // newtype to its canonical UUID byte form so the FK to `projects(id)`

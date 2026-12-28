@@ -287,7 +287,7 @@ async fn fetch_comparison_rows(
     .bind(&subjects_vec)
     .bind(&prompt_vec)
     .bind(&provider_vec)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     let mut out = Vec::with_capacity(rows.len());

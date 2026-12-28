@@ -1,16 +1,16 @@
+use crate::tenant::TenantPool;
 use anseo_core::ids::{CitationId, PromptRunId};
-use sqlx::PgPool;
 
 use crate::error::Error;
 use crate::models::CitationRow;
 
 pub struct CitationRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> CitationRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn insert(&self, row: &CitationRow) -> Result<CitationId, Error> {

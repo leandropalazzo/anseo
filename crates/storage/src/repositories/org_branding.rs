@@ -1,8 +1,8 @@
 //! Story 25.1 — org branding GET/PUT repository.
 //! Story 25.2 — custom domain state machine methods added.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::Error;
@@ -21,12 +21,12 @@ pub struct OrgBrandingRow {
 }
 
 pub struct OrgBrandingRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OrgBrandingRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn get(&self, org_id: Uuid) -> Result<Option<OrgBrandingRow>, Error> {

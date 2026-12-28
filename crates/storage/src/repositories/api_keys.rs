@@ -6,9 +6,10 @@
 //! DATABASE_URL can regenerate the cache and convert to `query!` if the
 //! project decides to enforce compile-time SQL across Phase 2 storage.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -33,12 +34,12 @@ pub struct ApiKeyRow {
 }
 
 pub struct ApiKeyRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> ApiKeyRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Insert a freshly-generated key. The plaintext is the caller's

@@ -248,7 +248,7 @@ async fn create_schedule(
     .bind(candidate.debounce_minutes as i32)
     .bind(projection.cost.projected_monthly_usd)
     .bind(acknowledged_at)
-    .execute(state.storage.pool())
+    .execute(state.storage.tenant_pool())
     .await;
 
     if let Err(sqlx::Error::Database(db_err)) = &inserted {
@@ -312,7 +312,7 @@ async fn update_schedule(
     .bind(request.paused)
     .bind(request.acknowledge_projection)
     .bind(now)
-    .execute(state.storage.pool())
+    .execute(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         tracing::error!(error = %e, "schedule update failed");
@@ -347,7 +347,7 @@ async fn delete_schedule(
     let result = sqlx::query(r#"DELETE FROM schedules WHERE id = $1 AND project_id = $2"#)
         .bind(id)
         .bind(project_id)
-        .execute(state.storage.pool())
+        .execute(state.storage.tenant_pool())
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "schedule delete failed");
@@ -527,7 +527,7 @@ async fn fetch_schedules(
         project_id as ProjectId,
         only_id,
     )
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await
     .map_err(|e| {
         tracing::error!(error = %e, route = "schedules", "fetch failed");

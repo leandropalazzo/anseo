@@ -5,9 +5,10 @@
 //! decide whether the current operator is on the current
 //! `TERMS_VERSION`.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -56,12 +57,12 @@ impl ConsentRow {
 }
 
 pub struct BenchmarkConsentRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> BenchmarkConsentRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Append an opt-in event on the **anonymous** tier (Story 13.1

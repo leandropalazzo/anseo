@@ -123,7 +123,7 @@ async fn import_bundle(
         ));
     }
 
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
     let mut projects_imported = 0usize;
     let mut prompts_imported = 0usize;
     let mut runs_imported = 0usize;

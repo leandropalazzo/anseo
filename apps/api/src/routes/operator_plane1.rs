@@ -313,7 +313,7 @@ async fn kek_status(State(state): State<AppState>) -> Result<Json<KekStatusRespo
             r#"SELECT COUNT(*)::bigint FROM contributions WHERE project_id = $1"#,
         )
         .bind(pid)
-        .fetch_one(state.storage.pool())
+        .fetch_one(state.storage.tenant_pool())
         .await
         .map_err(storage_err)?;
         out.push(KekStatusView {
@@ -387,7 +387,7 @@ async fn contributions_density(
         "#,
     )
     .bind(window_days)
-    .fetch_all(state.storage.pool())
+    .fetch_all(state.storage.tenant_pool())
     .await
     .unwrap_or_default();
 
@@ -456,7 +456,7 @@ async fn verification_throughput(
         "#,
     )
     .bind(window_hours)
-    .fetch_one(state.storage.pool())
+    .fetch_one(state.storage.tenant_pool())
     .await
     .map_err(storage_err)?;
 

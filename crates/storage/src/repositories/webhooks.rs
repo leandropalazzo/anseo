@@ -12,10 +12,11 @@
 //! for encrypting before write and decrypting after read; the in-tree
 //! `anseo_core::secret_store` keychain backend is the Phase 2 default.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -34,12 +35,12 @@ pub struct WebhookRow {
 }
 
 pub struct WebhookRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> WebhookRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Persist a freshly-declared webhook. The caller has already

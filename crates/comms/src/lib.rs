@@ -19,6 +19,7 @@
 //!   [`transport::SmtpTransport`] is the production path (SMTP first, but the
 //!   trait is pluggable for SES/Postmark later). [`transport::InMemoryTransport`]
 //!   captures messages for tests — **no real mail is ever sent in tests**.
+//! * [`resend`] — the Resend HTTP transport used by hosted deployments.
 //! * [`template`] — [`template::TransactionalTemplate`] /
 //!   [`template::MarketingTemplate`] assembly. The transactional builder runs a
 //!   [`template::content_policy`] guard that REFUSES promotional content, so an
@@ -33,6 +34,7 @@
 pub mod dispatch;
 pub mod recipient;
 pub mod repo;
+pub mod resend;
 pub mod template;
 pub mod token;
 pub mod transport;

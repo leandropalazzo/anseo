@@ -7,9 +7,10 @@
 //! exist yet; the substrate is in place so plugin install/uninstall
 //! code can land without a separate migration.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -44,12 +45,12 @@ pub struct NewPluginInstall<'a> {
 }
 
 pub struct PluginInstallsRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> PluginInstallsRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Record an install event. Idempotency / dedupe is the SDK's job:

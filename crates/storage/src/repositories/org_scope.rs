@@ -9,15 +9,17 @@
 //! set_config('app.org', <org>, true), i.e. transaction-locally, so it
 //! never outlives the transaction on a pooled connection.
 
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
+
+use crate::tenant::TenantPool;
 
 /// Begin a transaction whose first statement scopes it to org_id.
 pub(crate) async fn begin_in_org(
-    pool: &PgPool,
+    pool: TenantPool<'_>,
     org_id: Uuid,
 ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.raw().begin().await?;
     sqlx::query("SELECT set_config('app.org', $1, true)")
         .bind(org_id.to_string())
         .execute(&mut *tx)
