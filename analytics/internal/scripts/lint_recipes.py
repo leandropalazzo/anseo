@@ -51,7 +51,7 @@ def strip_literals_and_comments(sql):
             return "''"
         return text if text.startswith('"') else " "
 
-    return re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/""", blank, sql, flags=re.S)
+    return re.sub(r"""'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n\r]*|/\*.*?\*/""", blank, sql, flags=re.S)
 
 
 def lint_sql(sql, param_count):
@@ -61,8 +61,10 @@ def lint_sql(sql, param_count):
         errors.append("string interpolation / non-positional placeholder")
     if "\\" in sql or re.search(r"\bu&", sql, flags=re.I):
         errors.append("backslash or unicode-escaped identifier")
-    if "$$" in sql or re.search(r"\$[A-Za-z_]", sql):
-        errors.append("dollar quoting")
+    if "\r" in sql:
+        errors.append("carriage return is not allowed in recipe SQL")
+    if re.search(r"\$(?![0-9])", sql):
+        errors.append("dollar quoting or non-positional $")
     if "/*" in sql or "*/" in sql:
         errors.append("block comments are not allowed in recipe SQL")
     code = strip_literals_and_comments(sql).lower().strip()
@@ -297,6 +299,9 @@ def self_test():
         "config change": ("SELECT set_config('app.org', 'x', false)", 0),
         "undeclared bind": ("SELECT $1, $2", 1),
         "nested block comment injection": ("SELECT 1 /* /* */ ' */ ; DELETE FROM t --'", 0),
+        "carriage return comment injection": ("SELECT 1 --\r; DELETE FROM t", 0),
+        "carriage return hidden relation": ("SELECT 1 --\r FROM public.operators", 0),
+        "non-ascii dollar quote injection": ("SELECT $é$ ' $é$ ; DELETE FROM t --'", 0),
     }
     failures = 0
     for sql, count in good:
