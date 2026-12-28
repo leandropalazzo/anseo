@@ -221,7 +221,7 @@ fn build_spec() -> serde_json::Value {
                         "request_parameters": {
                             "type": "object",
                             "additionalProperties": true,
-                            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 4096) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one."
+                            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one."
                         },
                         "credential_mode": {
                             "nullable": true,

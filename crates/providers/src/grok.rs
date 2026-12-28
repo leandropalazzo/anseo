@@ -107,7 +107,8 @@ impl Provider for GrokProvider {
 }
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let wire = WireRequest::new(request);
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
     let mut obj = wire.params;
     obj.remove("top_k");
     obj.insert("model".into(), wire.model.into());
@@ -165,5 +166,13 @@ mod tests {
             classify_status(503, "Grok is down").kind,
             ProviderErrorKind::Provider5xx
         );
+    }
+
+    #[test]
+    fn build_chat_body_applies_default_max_tokens_cap() {
+        let req = ProviderRequest::new("hello", DEFAULT_GROK_MODEL);
+        let body = build_chat_body(&req);
+        assert_eq!(body["max_tokens"], serde_json::json!(1024));
+        assert_eq!(body["model"], serde_json::json!(DEFAULT_GROK_MODEL));
     }
 }

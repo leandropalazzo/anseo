@@ -112,7 +112,8 @@ impl Provider for MistralProvider {
 }
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let wire = WireRequest::new(request);
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
     let mut obj = wire.params;
     obj.remove("top_k");
     if let Some(seed) = obj.remove("seed") {
@@ -169,5 +170,13 @@ mod tests {
             classify_status(429, "slow").kind,
             ProviderErrorKind::ProviderRateLimited
         );
+    }
+
+    #[test]
+    fn build_chat_body_applies_default_max_tokens_cap() {
+        let req = ProviderRequest::new("hello", DEFAULT_MISTRAL_MODEL);
+        let body = build_chat_body(&req);
+        assert_eq!(body["max_tokens"], serde_json::json!(1024));
+        assert_eq!(body["model"], serde_json::json!(DEFAULT_MISTRAL_MODEL));
     }
 }
