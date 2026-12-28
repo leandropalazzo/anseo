@@ -33,7 +33,7 @@ FORBIDDEN_WORDS = (
     "insert update delete merge upsert drop alter create truncate grant revoke "
     "copy call do execute prepare deallocate vacuum analyze lock set reset "
     "listen notify refresh reindex cluster comment into begin commit rollback"
-).split()
+).split() + ["tablesample", "lateral", "recursive"]
 FORBIDDEN_FUNCTIONS = re.compile(
     r"\b(pg_\w+|set_config|nextval|setval|currval|lastval|random|setseed|"
     r"gen_random_uuid|clock_timestamp|timeofday|txid_current|dblink\w*|lo_\w+|"
@@ -67,7 +67,13 @@ def lint_sql(sql, param_count):
         errors.append("dollar quoting or non-positional $")
     if "/*" in sql or "*/" in sql:
         errors.append("block comments are not allowed in recipe SQL")
+    if '"' in sql:
+        errors.append("quoted identifiers are not allowed in recipe SQL")
     code = strip_literals_and_comments(sql).lower().strip()
+    if any(ord(c) > 127 for c in code):
+        errors.append("non-ASCII characters are not allowed in recipe SQL")
+    if has_comma_join(sql):
+        errors.append("comma joins are not allowed in recipe SQL")
     if "'" in code.replace("''", ""):
         errors.append("unterminated string literal")
     if ";" in code:
@@ -162,15 +168,142 @@ def relations(sql):
     return found
 
 
-def cte_names(sql):
-    code = strip_literals_and_comments(sql).lower().replace('"', "")
-    return set(re.findall(r"(?:\bwith|,)\s*([a-z_]\w*)\s*(?:\([^()]*\))?\s+as\s*\(", code))
+FROM_END_WORDS = set(
+    "where group order limit offset having window union intersect except fetch for".split()
+)
+
+
+def has_comma_join(sql):
+    """True if any FROM clause contains a top-level comma (implicit cross join)."""
+    stream = tokens(sql)
+    n = len(stream)
+    for idx, tok in enumerate(stream):
+        if tok != ("word", "from"):
+            continue
+        if idx and stream[idx - 1] == ("word", "distinct"):
+            continue
+        depth = 0
+        j = idx + 1
+        while j < n:
+            t_kind, t_val = stream[j]
+            if t_kind == "punct" and t_val == "(":
+                depth += 1
+            elif t_kind == "punct" and t_val == ")":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif depth == 0:
+                if t_kind == "punct" and t_val == ",":
+                    return True
+                if t_kind == "word" and t_val in FROM_END_WORDS:
+                    break
+            j += 1
+    return False
+
+
+def _relations_in_tokens(stream):
+    """Relations named after FROM, JOIN or TABLE inside a token slice."""
+    s = list(stream) + [("punct", "")] * 3
+    end = len(s) - 3
+    found = set()
+
+    def closing(i):
+        depth = 0
+        while i < end:
+            depth += {("punct", "("): 1, ("punct", ")"): -1}.get(s[i], 0)
+            if depth == 0:
+                break
+            i += 1
+        return i + 1
+
+    def item(i):
+        while s[i] in (("word", "only"), ("word", "lateral")):
+            i += 1
+        if s[i] == ("punct", "("):
+            if s[i + 1][1] not in ("select", "with", "values"):
+                item(i + 1)
+            return closing(i)
+        if s[i][0] == "punct":
+            return i
+        parts = [s[i][1]]
+        i += 1
+        while s[i] == ("punct", "."):
+            parts.append(s[i + 1][1])
+            i += 2
+        found.add(".".join(parts))
+        return closing(i) if s[i] == ("punct", "(") else i
+
+    for index, token in enumerate(s[:end]):
+        if token not in (("word", "from"), ("word", "join"), ("word", "table")):
+            continue
+        if index and s[index - 1] == ("word", "distinct"):
+            continue
+        i = item(index + 1)
+        while True:
+            if s[i] == ("word", "as"):
+                i += 1
+            if s[i][0] == "name" or (s[i][0] == "word" and s[i][1] not in CLAUSE_WORDS):
+                i += 1
+            if s[i] == ("punct", "("):
+                i = closing(i)
+            if s[i] != ("punct", ","):
+                break
+            i = item(i + 1)
+    return found
+
+
+def external_relations(sql):
+    """All non-CTE relations read by SQL; each CTE body sees only prior CTEs."""
+    stream = tokens(sql)
+    n = len(stream)
+    defined = set()
+    used = set()
+    i = 0
+    if i < n and stream[i] == ("word", "with"):
+        i += 1
+        if i < n and stream[i] == ("word", "recursive"):
+            i += 1
+        while i < n:
+            if stream[i][0] not in ("word", "name"):
+                break
+            cte_name = stream[i][1]
+            i += 1
+            if i < n and stream[i] == ("punct", "("):
+                depth = 0
+                while i < n:
+                    depth += {("punct", "("): 1, ("punct", ")"): -1}.get(stream[i], 0)
+                    i += 1
+                    if depth == 0:
+                        break
+            if i < n and stream[i] == ("word", "as"):
+                i += 1
+            while i < n and stream[i] in (("word", "not"), ("word", "materialized")):
+                i += 1
+            if i >= n or stream[i] != ("punct", "("):
+                break
+            body_start = i + 1
+            depth = 0
+            while i < n:
+                depth += {("punct", "("): 1, ("punct", ")"): -1}.get(stream[i], 0)
+                i += 1
+                if depth == 0:
+                    break
+            body_end = i - 1
+            # A CTE body may reference only previously defined CTEs, never itself.
+            used |= _relations_in_tokens(stream[body_start:body_end]) - defined
+            defined.add(cte_name)
+            if i < n and stream[i] == ("punct", ","):
+                i += 1
+                continue
+            break
+    used |= _relations_in_tokens(stream[i:]) - defined
+    return used
 
 
 def ungoverned(sql, meta):
     """Relations read by the SQL that are not governed staging or mart models."""
     bad = []
-    for relation in sorted(relations(sql) - cte_names(sql)):
+    for relation in sorted(external_relations(sql)):
         schema, _, model = relation.partition(".")
         if schema not in ("analytics_marts", "analytics_staging") or model not in meta:
             bad.append(relation)
@@ -228,7 +361,7 @@ def lint_recipe(path, meta):
 
     errors += lint_sql(recipe["sql"], len(params))
 
-    used = relations(recipe["sql"]) - cte_names(recipe["sql"])
+    used = external_relations(recipe["sql"])
     lineage = recipe["lineage"]
     for key in ("marts", "staging_models", "metrics", "definitions"):
         if key not in lineage:
@@ -302,6 +435,10 @@ def self_test():
         "carriage return comment injection": ("SELECT 1 --\r; DELETE FROM t", 0),
         "carriage return hidden relation": ("SELECT 1 --\r FROM public.operators", 0),
         "non-ascii dollar quote injection": ("SELECT $é$ ' $é$ ; DELETE FROM t --'", 0),
+        "quoted function call (R5-1)": ('SELECT "set_config"(\'default_transaction_read_only\',\'off\',false)', 0),
+        "comma join after JOIN ON (R5-2)": ("SELECT * FROM analytics_marts.mart_funnel_conversion a JOIN analytics_marts.mart_funnel_conversion b ON true, public.operators", 0),
+        "tablesample comma join (R5-2)": ("SELECT * FROM analytics_marts.mart_funnel_conversion TABLESAMPLE SYSTEM (100), public.operators", 0),
+        "non-ascii emoji alias": ("SELECT * FROM analytics_marts.mart_funnel_conversion a😀", 0),
     }
     failures = 0
     for sql, count in good:
@@ -326,10 +463,11 @@ def self_test():
         "WITH x AS (SELECT * FROM public.operators) SELECT * FROM x",
         f"SELECT * FROM {mart} UNION ALL TABLE public.operators",
         f"SELECT * FROM {mart}, ONLY operators",
+        "WITH operators AS (SELECT * FROM operators) SELECT * FROM operators",
     ]
     accepted = [
-        f'SELECT * FROM "analytics_marts"."mart_funnel_conversion" a, {mart} b',
-        f"WITH x(n) AS (SELECT 1), y AS (SELECT * FROM {mart}) SELECT * FROM x, y",
+        f"SELECT * FROM {mart} a JOIN {mart} b ON a.funnel_key = b.funnel_key",
+        f"WITH x(n) AS (SELECT 1), y AS (SELECT * FROM {mart}) SELECT * FROM x JOIN y ON true",
         f"SELECT 'from public.operators' FROM {mart} WHERE a IS DISTINCT FROM b",
     ]
     for sql in rejected:
