@@ -1559,6 +1559,12 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         properties[extra_name] = extra;
         shape(properties)
     };
+    let dashboard = {
+        let mut properties = summary.clone();
+        properties["widgets"] = array(reference("DashboardWidget"));
+        properties["permissions"] = reference("DashboardPermissions");
+        shape(properties)
+    };
     let rendered = |with_id: bool| {
         let mut properties = json!({
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
@@ -1603,9 +1609,16 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h,
             "options": object, "created_at": time, "updated_at": time
         })),
-        "Dashboard": with("widgets", array(reference("DashboardWidget"))),
+        "DashboardPermissions": shape(json!({
+            "can_write": { "type": "boolean", "description": "The caller may create and change dashboards." },
+            "can_view_billing": { "type": "boolean", "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative." }
+        })),
+        "Dashboard": dashboard,
         "DashboardSummary": with("widget_count", integer.clone()),
-        "DashboardList": shape(json!({ "dashboards": array(reference("DashboardSummary")) })),
+        "DashboardList": shape(json!({
+            "dashboards": array(reference("DashboardSummary")),
+            "permissions": reference("DashboardPermissions")
+        })),
         "DashboardCreateRequest": request(json!([]), json!({
             "name": name, "description": description,
             "template_id": { "type": "string", "enum": ["executive_overview", "multi_llm_sov", "technical_readiness_apex_parity", "agency_client_report"] },

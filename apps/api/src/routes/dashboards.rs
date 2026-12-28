@@ -525,9 +525,35 @@ fn widget_json(w: &WidgetRow) -> Value {
     })
 }
 
-fn dashboard_json((row, widgets): &(DashboardRow, Vec<WidgetRow>)) -> Value {
+/// What the caller may do, so a client never has to guess it from a role
+/// name. Same policy call as enforcement; anything but an explicit allow is
+/// reported as `false`. Without a caller context (self-host single-tenant)
+/// every capability is held.
+async fn permissions_json(state: &AppState, caller: Option<CallerContext>) -> Value {
+    let (can_write, can_view_billing) = match caller {
+        None => (true, true),
+        Some(ctx) => (
+            matches!(
+                state.policy.authorize(&ctx, WRITE).await,
+                Decision::Allow { .. }
+            ),
+            matches!(
+                state.policy.authorize(&ctx, caps::BILLING_READ).await,
+                Decision::Allow { .. }
+            ),
+        ),
+    };
+    json!({"can_write": can_write, "can_view_billing": can_view_billing})
+}
+
+async fn dashboard_json(
+    state: &AppState,
+    caller: Option<CallerContext>,
+    (row, widgets): &(DashboardRow, Vec<WidgetRow>),
+) -> Value {
     let mut out = dashboard_summary(row);
     out["widgets"] = widgets.iter().map(widget_json).collect();
+    out["permissions"] = permissions_json(state, caller).await;
     out
 }
 
@@ -570,7 +596,10 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
             out
         })
         .collect();
-    Ok(ok(json!({ "dashboards": dashboards })))
+    let permissions = permissions_json(&state, actor.caller).await;
+    Ok(ok(
+        json!({ "dashboards": dashboards, "permissions": permissions }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -658,7 +687,9 @@ async fn create(
         )
         .await
         .map_err(storage_error)?;
-    Ok(created(dashboard_json(&dashboard)))
+    Ok(created(
+        dashboard_json(&state, actor.caller, &dashboard).await,
+    ))
 }
 
 /// The template widgets a holder of `granted` may instantiate. The others are
@@ -695,7 +726,7 @@ async fn read_one(
         .get(actor.org_id, id)
         .await
         .map_err(storage_error)?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await))
 }
 
 #[derive(Deserialize)]
@@ -731,7 +762,7 @@ async fn update(
         .update(actor.org_id, actor.operator_id, id, &patch)
         .await
         .map_err(storage_error)?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await))
 }
 
 async fn remove(
@@ -771,7 +802,9 @@ async fn duplicate(
         })
         .await
         .map_err(storage_error)?;
-    Ok(created(dashboard_json(&dashboard)))
+    Ok(created(
+        dashboard_json(&state, actor.caller, &dashboard).await,
+    ))
 }
 
 async fn set_pinned(state: AppState, caller: Caller, key: Key, id: String, pinned: bool) -> Reply {
@@ -783,7 +816,7 @@ async fn set_pinned(state: AppState, caller: Caller, key: Key, id: String, pinne
         .set_pinned(actor.org_id, actor.operator_id, id, pinned)
         .await
         .map_err(storage_error)?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await))
 }
 
 async fn pin(
@@ -1088,7 +1121,7 @@ async fn layout(
             ),
             e => storage_error(e),
         })?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await))
 }
 
 // ---------------------------------------------------------------------------

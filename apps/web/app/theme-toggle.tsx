@@ -36,9 +36,9 @@ function getSnapshot(): Theme {
 }
 
 function getServerSnapshot(): Theme {
-  // Match the `light` fallback in the layout's pre-hydration theme script so
+  // Match the `dark` fallback in the layout's pre-hydration theme script so
   // the first paint label agrees with the default DOM state.
-  return "light";
+  return "dark";
 }
 
 export function ThemeToggle() {

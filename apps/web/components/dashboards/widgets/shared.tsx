@@ -7,6 +7,10 @@ export interface WidgetViewProps {
   spec: WidgetSpec;
   /** True when a period-over-period comparison applies. */
   compare: boolean;
+  /** True unless comparison is switched off; it may still not apply. */
+  compareRequested?: boolean;
+  /** The card's title, so a view need not repeat it. */
+  title?: string;
 }
 
 const number = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });

@@ -103,3 +103,85 @@ describe("dashboard widgets", () => {
     }
   });
 });
+
+// Shapes as crates/analytics/src/semantic/shape.rs returns them.
+const READINESS = makeSpec({
+  recipe_id: "readiness_vs_citation_correlation",
+  kpi_summary: [
+    { metric_id: "readiness_citation_correlation", label: "Correlation", value: 0.62, unit: "coefficient", delta: null },
+    { metric_id: "readiness_score", label: "Average readiness", value: 80, unit: "score", delta: null },
+    { metric_id: "domain_citation_rate", label: "Average citation rate", value: 47.5, unit: "percent", delta: null },
+  ],
+});
+
+describe("KPI headline", () => {
+  const kpiCard = (title: string, spec = READINESS) =>
+    render(<WidgetCard title={title} widgetType="kpi" state={{ spec }} compare />);
+
+  it.each(["Readiness Score", "Readiness KPIs"])("headlines average readiness for %s", (title) => {
+    kpiCard(title);
+    expect(screen.getByTestId("kpi-value")).toHaveTextContent("80");
+    expect(screen.getByTestId("kpi-label")).toHaveTextContent("Average readiness");
+    expect(screen.getByRole("group", { name: `${title} content` })).toHaveTextContent("Correlation0.62");
+    expect(screen.getByRole("group", { name: `${title} content` })).toHaveTextContent("Average citation rate47.5%");
+  });
+
+  it("follows a metric the title names", () => {
+    kpiCard("Readiness correlation");
+    expect(screen.getByTestId("kpi-value")).toHaveTextContent("0.62");
+  });
+
+  it("does not repeat the title as a subtitle", () => {
+    kpiCard("Share of Voice", makeSpec());
+    expect(screen.queryByTestId("kpi-label")).toBeNull();
+    expect(screen.getByTestId("kpi-value")).toHaveTextContent("45.2%");
+  });
+});
+
+describe("provider comparison", () => {
+  const NOTE = "Comparison with the previous period isn't available for this widget.";
+  const series = [
+    { id: "brand", label: "Acme", points: [{ x: "openai", y: 45.2 }] },
+    { id: "competitor:Globex", label: "Globex", points: [{ x: "openai", y: 54.8 }] },
+  ];
+  const noDelta = makeSpec().kpi_summary.map((k) => ({ ...k, delta: null }));
+  const bars = (spec: WidgetSpec, compareRequested = true) =>
+    render(
+      <WidgetCard
+        title="Providers"
+        widgetType="provider_bar"
+        state={{ spec }}
+        compare={compareRequested}
+        compareRequested={compareRequested}
+      />,
+    );
+
+  it("labels every bar and shows no legend without a previous series", () => {
+    bars(makeSpec({ series }));
+    expect(screen.getByText("Acme")).toBeInTheDocument();
+    expect(screen.getByText("Globex")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Comparison legend" })).toBeNull();
+    expect(screen.queryByText("Current period bars")).toBeNull();
+    // The KPI delta is previous-period data.
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("says when a requested comparison is not available", () => {
+    bars(makeSpec({ series, kpi_summary: noDelta }));
+    expect(screen.getByText(NOTE)).toBeInTheDocument();
+    cleanup();
+    bars(makeSpec({ series, kpi_summary: noDelta }), false);
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+
+  it("shows a legend when a previous-period series exists", () => {
+    bars(
+      makeSpec({
+        series: [series[0], { id: "previous", label: "Previous period", points: [{ x: "openai", y: 40 }] }],
+        kpi_summary: noDelta,
+      }),
+    );
+    expect(screen.getByRole("list", { name: "Comparison legend" })).toHaveTextContent("Previous period");
+    expect(screen.queryByText(NOTE)).toBeNull();
+  });
+});

@@ -5,11 +5,6 @@
 import { API_BASE_URL, setupHeaders } from "@/lib/api";
 import { sanitizeJson } from "@/lib/dashboards/sanitize";
 
-export const ROLE_HEADER = "X-Anseo-Role";
-export const ROLE_COOKIE = "anseo_role";
-
-const ROLE_PATTERN = /^[a-z_]{1,32}$/;
-
 export interface ProxyOptions {
   /** Path segments below `/v1`; each one is encoded. */
   segments: string[];
@@ -17,19 +12,8 @@ export interface ProxyOptions {
   query?: Record<string, string>;
   /** Response keys exempt from sanitizing. */
   preserve?: string[];
-  /** Token-authorised route: send no key, project or role. */
+  /** Token-authorised route: send no key or project. */
   isPublic?: boolean;
-}
-
-function roleFrom(request: Request): string | null {
-  const header = request.headers.get(ROLE_HEADER);
-  const cookie = request.headers
-    .get("cookie")
-    ?.split(";")
-    .map((part) => part.trim().split("="))
-    .find(([name]) => name === ROLE_COOKIE)?.[1];
-  const role = (header ?? cookie)?.toLowerCase();
-  return role && ROLE_PATTERN.test(role) ? role : null;
 }
 
 function json(status: number, body: unknown, headers: Headers): Response {
@@ -55,13 +39,11 @@ export async function proxy(request: Request, options: ProxyOptions): Promise<Re
   const suffix = search.size > 0 ? `?${search.toString()}` : "";
   const path = options.segments.map(encodeURIComponent).join("/");
 
-  const role = options.isPublic ? null : roleFrom(request);
   let upstream: Response;
   try {
     const upstreamHeaders: Record<string, string> = options.isPublic
       ? {}
       : await setupHeaders(Boolean(body));
-    if (role) upstreamHeaders[ROLE_HEADER] = role;
     upstream = await fetch(`${API_BASE_URL}/v1/${path}${suffix}`, {
       method,
       headers: upstreamHeaders,
@@ -80,8 +62,6 @@ export async function proxy(request: Request, options: ProxyOptions): Promise<Re
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
   }
-  const effectiveRole = upstream.headers.get(ROLE_HEADER) ?? role;
-  if (effectiveRole) headers.set(ROLE_HEADER, effectiveRole);
 
   if (upstream.status === 204) return new Response(null, { status: 204, headers });
 

@@ -572,6 +572,9 @@
           "name": {
             "type": "string"
           },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardPermissions"
+          },
           "pinned_at": {
             "format": "date-time",
             "nullable": true,
@@ -605,6 +608,7 @@
           "id",
           "is_pinned",
           "name",
+          "permissions",
           "pinned_at",
           "template_id",
           "updated_at",
@@ -854,10 +858,31 @@
               "$ref": "#/components/schemas/DashboardSummary"
             },
             "type": "array"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardPermissions"
           }
         },
         "required": [
-          "dashboards"
+          "dashboards",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "DashboardPermissions": {
+        "properties": {
+          "can_view_billing": {
+            "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative.",
+            "type": "boolean"
+          },
+          "can_write": {
+            "description": "The caller may create and change dashboards.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "can_view_billing",
+          "can_write"
         ],
         "type": "object"
       },

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AddWidgetDialog } from "@/components/dashboards/add-widget-dialog";
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
 import { DashboardGrid, type GridWidget } from "@/components/dashboards/dashboard-grid";
+import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { GlobalFilterBar } from "@/components/dashboards/global-filter-bar";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
 import {
@@ -19,10 +20,10 @@ import {
 } from "@/components/dashboards/ui";
 import { useWidgetStates } from "@/components/dashboards/use-widget-states";
 import {
-  canWriteDashboards,
   errorMessage,
   getDashboard,
   getDashboardData,
+  parsePermissions,
   removeWidget,
   saveLayout,
   updateDashboard,
@@ -45,7 +46,7 @@ function withPositions(dashboard: Dashboard, items: ReadonlyArray<GridItem>): Da
 export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [data, setData] = useState<DashboardDataResponse | null>(null);
-  const [role, setRole] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [override, setOverride] = useState<GlobalFilters | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
@@ -69,9 +70,8 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         getDashboard(dashboardId),
         getDashboardData(dashboardId),
       ]);
-      confirmed.current = loaded.data.widgets.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
-      setDashboard(loaded.data);
-      setRole(loaded.role);
+      confirmed.current = loaded.widgets.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
+      setDashboard(loaded);
       setData(rendered);
       setLoadError(null);
     } catch (e) {
@@ -86,7 +86,9 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   const saved = dashboard?.global_filters ?? {};
   const filters = override ?? saved;
   const { states, filterError } = useWidgetStates(dashboard, data, filters);
-  const canWrite = dashboard !== null && canWriteDashboards(role);
+  // Read-only until the server says otherwise, and again if a load fails.
+  const canWrite =
+    dashboard !== null && loadError === null && parsePermissions(dashboard.permissions).can_write;
   const compare = (filters.compare ?? "previous_period") === "previous_period";
 
   const changeLayout = (items: GridItem[]) => {
@@ -177,6 +179,9 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         <div className="flex flex-wrap gap-[8px]">
           {canWrite && (
             <>
+              <button type="button" className={BUTTON} onClick={() => setRenaming(true)}>
+                Edit details
+              </button>
               <button type="button" className={editing ? BUTTON_PRIMARY : BUTTON} aria-pressed={editing} onClick={() => setEditing(!editing)}>
                 {editing ? "Done editing" : "Edit layout"}
               </button>
@@ -226,13 +231,19 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         <DashboardGrid
           widgets={widgets}
           compare={compare}
+          compareRequested={filters.compare !== "none"}
           editing={editing && canWrite}
           onLayout={changeLayout}
           onRemove={setRemoving}
         />
       )}
 
-      <AddWidgetDialog open={adding} dashboardId={dashboardId} onClose={() => setAdding(false)} onAdded={() => void load()} />
+      <AddWidgetDialog open={adding && canWrite} dashboardId={dashboardId} onClose={() => setAdding(false)} onAdded={() => void load()} />
+      <EditDashboardDialog
+        dashboard={renaming && canWrite ? dashboard : null}
+        onClose={() => setRenaming(false)}
+        onSaved={() => void load()}
+      />
       <ShareDialog dashboardId={sharing && canWrite ? dashboardId : null} onClose={() => setSharing(false)} />
       <AskDrawer
         open={asking}
@@ -242,7 +253,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
           if (target === dashboardId) void load();
         }}
       />
-      <Dialog open={removing !== null} onClose={() => setRemoving(null)} title="Remove widget?">
+      <Dialog open={removing !== null && canWrite} onClose={() => setRemoving(null)} title="Remove widget?">
         <p className="mt-0">The widget will be removed from this dashboard.</p>
         <button type="button" className={BUTTON_DANGER} onClick={() => void confirmRemove()}>
           Remove widget

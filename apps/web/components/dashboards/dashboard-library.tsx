@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
+import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
 import {
   BUTTON,
@@ -18,7 +19,6 @@ import {
   KICKER,
 } from "@/components/dashboards/ui";
 import {
-  canWriteDashboards,
   createDashboard,
   deleteDashboard,
   duplicateDashboard,
@@ -42,7 +42,8 @@ export function DashboardLibrary() {
   const router = useRouter();
   const [dashboards, setDashboards] = useState<DashboardSummary[] | null>(null);
   const [templates, setTemplates] = useState<DashboardTemplate[]>([]);
-  const [role, setRole] = useState<string | null>(null);
+  const [writable, setWritable] = useState(false);
+  const [editing, setEditing] = useState<DashboardSummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [search, setSearch] = useState("");
@@ -58,8 +59,8 @@ export function DashboardLibrary() {
     () =>
       listDashboards()
         .then((out) => {
-          setDashboards(out.data);
-          setRole(out.role);
+          setDashboards(out.dashboards);
+          setWritable(out.permissions.can_write);
           setLoadError(null);
         })
         .catch((e: unknown) => setLoadError(errorMessage(e))),
@@ -73,8 +74,8 @@ export function DashboardLibrary() {
       .catch((e: unknown) => setActionError(errorMessage(e)));
   }, [load]);
 
-  // No write controls until the role is known.
-  const canWrite = dashboards !== null && canWriteDashboards(role);
+  // Read-only until the server says otherwise, and again if a load fails.
+  const canWrite = dashboards !== null && !loadError && writable;
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -127,7 +128,7 @@ export function DashboardLibrary() {
         </div>
       </div>
 
-      {dashboards !== null && !canWrite && (
+      {dashboards !== null && !loadError && !canWrite && (
         <p className={`${CARD} m-0 px-[12px] py-[8px]`}>
           You have read-only access to these dashboards.
         </p>
@@ -173,6 +174,9 @@ export function DashboardLibrary() {
               {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
               {canWrite && (
                 <div className="mt-auto flex flex-wrap gap-[6px]">
+                  <button type="button" className={BUTTON} aria-label={`Edit ${d.name}`} onClick={() => setEditing(d)}>
+                    Edit
+                  </button>
                   <button type="button" className={BUTTON} disabled={busy} aria-label={`${d.is_pinned ? "Unpin" : "Pin"} ${d.name}`} onClick={() => void act(() => setDashboardPinned(d.id, !d.is_pinned))}>
                     {d.is_pinned ? "Unpin" : "Pin"}
                   </button>
@@ -210,7 +214,7 @@ export function DashboardLibrary() {
         </section>
       )}
 
-      <Dialog open={creating} onClose={() => setCreating(false)} title="New dashboard" kicker="Citation Intelligence">
+      <Dialog open={creating && canWrite} onClose={() => setCreating(false)} title="New dashboard" kicker="Citation Intelligence">
         <form
           className="flex flex-col gap-[8px]"
           onSubmit={(event) => {
@@ -233,7 +237,7 @@ export function DashboardLibrary() {
         </form>
       </Dialog>
 
-      <Dialog open={deleting !== null} onClose={() => setDeleting(null)} title="Delete dashboard?" testId="delete-dialog">
+      <Dialog open={deleting !== null && canWrite} onClose={() => setDeleting(null)} title="Delete dashboard?" testId="delete-dialog">
         <p className="mt-0">
           “{deleting?.name}” and its share links will stop working. This cannot be undone here.
         </p>
@@ -252,6 +256,11 @@ export function DashboardLibrary() {
         </button>
       </Dialog>
 
+      <EditDashboardDialog
+        dashboard={canWrite ? editing : null}
+        onClose={() => setEditing(null)}
+        onSaved={() => void load()}
+      />
       <ShareDialog dashboardId={canWrite ? sharing : null} onClose={() => setSharing(null)} />
       <AskDrawer open={asking} onClose={() => setAsking(false)} canWrite={canWrite} onPinned={() => void load()} />
     </div>

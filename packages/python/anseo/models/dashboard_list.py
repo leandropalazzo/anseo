@@ -7,6 +7,7 @@ from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
 if TYPE_CHECKING:
+    from ..models.dashboard_permissions import DashboardPermissions
     from ..models.dashboard_summary import DashboardSummary
 
 
@@ -18,9 +19,11 @@ class DashboardList:
     """
     Attributes:
         dashboards (list[DashboardSummary]):
+        permissions (DashboardPermissions):
     """
 
     dashboards: list[DashboardSummary]
+    permissions: DashboardPermissions
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -29,11 +32,14 @@ class DashboardList:
             dashboards_item = dashboards_item_data.to_dict()
             dashboards.append(dashboards_item)
 
+        permissions = self.permissions.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
                 "dashboards": dashboards,
+                "permissions": permissions,
             }
         )
 
@@ -41,6 +47,7 @@ class DashboardList:
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.dashboard_permissions import DashboardPermissions
         from ..models.dashboard_summary import DashboardSummary
 
         d = dict(src_dict)
@@ -51,8 +58,11 @@ class DashboardList:
 
             dashboards.append(dashboards_item)
 
+        permissions = DashboardPermissions.from_dict(d.pop("permissions"))
+
         dashboard_list = cls(
             dashboards=dashboards,
+            permissions=permissions,
         )
 
         dashboard_list.additional_properties = d

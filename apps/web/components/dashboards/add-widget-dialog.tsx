@@ -45,7 +45,8 @@ export function AddWidgetDialog({
 }) {
   const [recipes, setRecipes] = useState<RecipeSummary[] | null>(null);
   const [recipe, setRecipe] = useState<RecipeDetail | null>(null);
-  const [type, setType] = useState<WidgetType>("kpi");
+  // Null until the user picks a type; the recipe's own type applies until then.
+  const [picked, setPicked] = useState<WidgetType | null>(null);
   const [title, setTitle] = useState("");
   const [params, setParams] = useState<WidgetParams>({});
   const [error, setError] = useState<string | null>(null);
@@ -69,14 +70,22 @@ export function AddWidgetDialog({
       setRecipe(detail);
       setTitle(detail.title);
       setParams(initialParams(detail));
-      setType(widgetTypeFor(detail.output_shape.chart_type));
     } catch (e) {
       setError(errorMessage(e));
     }
   };
 
+  const type = picked ?? (recipe ? widgetTypeFor(recipe.output_shape.chart_type) : null);
+
+  const close = () => {
+    setPicked(null);
+    setRecipe(null);
+    setError(null);
+    onClose();
+  };
+
   const submit = async () => {
-    if (!recipe) return;
+    if (!recipe || !type) return;
     setBusy(true);
     setError(null);
     try {
@@ -88,9 +97,8 @@ export function AddWidgetDialog({
         params: pickParams(Object.keys(recipe.parameter_schema.properties), params),
         ...(type === "kpi" ? { w: 4, h: 2 } : { w: 6, h: 4 }),
       });
-      setRecipe(null);
       onAdded();
-      onClose();
+      close();
     } catch (e) {
       setError(errorMessage(e));
     } finally {
@@ -99,7 +107,7 @@ export function AddWidgetDialog({
   };
 
   return (
-    <Dialog open={open} onClose={onClose} title="Add widget" kicker="Widget library" testId="add-widget-dialog">
+    <Dialog open={open} onClose={close} title="Add widget" kicker="Widget library" testId="add-widget-dialog">
       <div className="flex flex-col gap-[12px]">
         {error && !recipe && <ErrorNote>{error}</ErrorNote>}
         <fieldset className="m-0 border-0 p-0">
@@ -111,7 +119,7 @@ export function AddWidgetDialog({
                   type="radio"
                   name="widget-type"
                   checked={type === option.type}
-                  onChange={() => setType(option.type)}
+                  onChange={() => setPicked(option.type)}
                 />
                 <span>
                   <span className="block font-semibold">{option.label}</span>

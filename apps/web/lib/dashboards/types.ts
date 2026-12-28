@@ -247,8 +247,20 @@ export interface DashboardSummary extends DashboardBase {
   widget_count: number;
 }
 
+/** What the caller may do, as derived by the server. */
+export interface DashboardPermissions {
+  can_write: boolean;
+  can_view_billing: boolean;
+}
+
 export interface Dashboard extends DashboardBase {
   widgets: DashboardWidget[];
+  permissions?: DashboardPermissions;
+}
+
+export interface DashboardList {
+  dashboards: DashboardSummary[];
+  permissions: DashboardPermissions;
 }
 
 export interface RenderedWidgetBase {

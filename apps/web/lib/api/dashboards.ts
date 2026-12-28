@@ -7,7 +7,8 @@ import type {
   CreatedShareLink,
   Dashboard,
   DashboardDataResponse,
-  DashboardSummary,
+  DashboardList,
+  DashboardPermissions,
   DashboardTemplate,
   DashboardWidget,
   GlobalFilters,
@@ -20,25 +21,6 @@ import type {
   WidgetParams,
   WidgetSpec,
 } from "@/lib/dashboards/types";
-
-const ROLE_HEADER = "X-Anseo-Role";
-const ROLE_COOKIE = "anseo_role";
-const WRITE_ROLES: ReadonlySet<string> = new Set(["owner", "admin", "operator", "local"]);
-
-/** No role at all means a local, single-operator deployment. */
-export function canWriteDashboards(role: string | null | undefined): boolean {
-  if (!role) return true;
-  return WRITE_ROLES.has(role.toLowerCase());
-}
-
-export function readRoleCookie(): string | null {
-  if (typeof document === "undefined") return null;
-  const match = document.cookie
-    .split(";")
-    .map((part) => part.trim().split("="))
-    .find(([name]) => name === ROLE_COOKIE);
-  return match?.[1]?.toLowerCase() ?? null;
-}
 
 export class ApiError extends Error {
   constructor(
@@ -61,10 +43,21 @@ export function isWithheld(code: string | null | undefined): code is WithheldCod
   return code === "billing_forbidden" || code === "brand_forbidden";
 }
 
-export interface WithRole<T> {
-  data: T;
-  role: string | null;
+/** Anything but an explicit `true` means the caller does not hold it. */
+export function parsePermissions(value: unknown): DashboardPermissions {
+  const record = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
+  return {
+    can_write: record.can_write === true,
+    can_view_billing: record.can_view_billing === true,
+  };
 }
+
+/** The API's `auth_forbidden` details that only a billing analysis can cause. */
+const BILLING_DENIALS: ReadonlyArray<RegExp> = [
+  /not permitted to perform billing[_:]read/,
+  /includes a widget this operator is not permitted to copy or share/,
+  /needs data this operator is not permitted to read/,
+];
 
 interface ErrorBody {
   error?: unknown;
@@ -100,7 +93,7 @@ function retryAfter(response: Response, body: ErrorBody): number | null {
   return null;
 }
 
-async function request<T>(method: string, path: string, body?: unknown): Promise<WithRole<T>> {
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, {
@@ -112,8 +105,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   } catch {
     throw new ApiError(0, "network_error", "The dashboard could not be reached. Try again.");
   }
-  const role = response.headers.get(ROLE_HEADER) ?? readRoleCookie();
-  if (response.status === 204) return { data: undefined as T, role };
+  if (response.status === 204) return undefined as T;
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
     const error = (payload ?? {}) as ErrorBody;
@@ -126,7 +118,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     const rawMessage = error.message ?? error.detail ?? nested.message;
     const isBilling403 =
       rawCode === "billing_forbidden" ||
-      (response.status === 403 && typeof rawMessage === "string" && /billing/i.test(rawMessage));
+      (response.status === 403 &&
+        typeof rawMessage === "string" &&
+        BILLING_DENIALS.some((pattern) => pattern.test(rawMessage)));
     const code = isBilling403
       ? "billing_forbidden"
       : typeof rawCode === "string"
@@ -141,76 +135,72 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (payload === null) {
     throw new ApiError(response.status, "invalid_response", "The response could not be read.");
   }
-  return { data: payload as T, role };
-}
-
-async function data<T>(method: string, path: string, body?: unknown): Promise<T> {
-  return (await request<T>(method, path, body)).data;
+  return payload as T;
 }
 
 const id = encodeURIComponent;
 const dashboardPath = (dashboardId: string) => `/api/dashboards/${id(dashboardId)}`;
 
-export async function listDashboards(): Promise<WithRole<DashboardSummary[]>> {
-  const out = await request<{ dashboards: DashboardSummary[] }>("GET", "/api/dashboards");
-  return { data: out.data.dashboards ?? [], role: out.role };
+export async function listDashboards(): Promise<DashboardList> {
+  const out = await request<Partial<DashboardList>>("GET", "/api/dashboards");
+  return { dashboards: out.dashboards ?? [], permissions: parsePermissions(out.permissions) };
 }
 
 export const listTemplates = async (): Promise<DashboardTemplate[]> =>
-  (await data<{ templates: DashboardTemplate[] }>("GET", "/api/dashboard-templates")).templates ?? [];
+  (await request<{ templates: DashboardTemplate[] }>("GET", "/api/dashboard-templates")).templates ?? [];
 
 export const getDashboard = (dashboardId: string) =>
   request<Dashboard>("GET", dashboardPath(dashboardId));
 
 export const getDashboardData = (dashboardId: string) =>
-  data<DashboardDataResponse>("GET", `${dashboardPath(dashboardId)}/data`);
+  request<DashboardDataResponse>("GET", `${dashboardPath(dashboardId)}/data`);
 
 export const createDashboard = (body: {
   name?: string;
   description?: string;
   template_id?: string;
-}) => data<Dashboard>("POST", "/api/dashboards", body);
+}) => request<Dashboard>("POST", "/api/dashboards", body);
 
 export const updateDashboard = (
   dashboardId: string,
   body: { name?: string; description?: string | null; global_filters?: GlobalFilters },
-) => data<Dashboard>("PATCH", dashboardPath(dashboardId), body);
+) => request<Dashboard>("PATCH", dashboardPath(dashboardId), body);
 
 export const deleteDashboard = (dashboardId: string) =>
-  data<void>("DELETE", dashboardPath(dashboardId));
+  request<void>("DELETE", dashboardPath(dashboardId));
 
 export const duplicateDashboard = (dashboardId: string) =>
-  data<Dashboard>("POST", `${dashboardPath(dashboardId)}/duplicate`);
+  request<Dashboard>("POST", `${dashboardPath(dashboardId)}/duplicate`);
 
 export const setDashboardPinned = (dashboardId: string, pinned: boolean) =>
-  data<Dashboard>("POST", `${dashboardPath(dashboardId)}/${pinned ? "pin" : "unpin"}`);
+  request<Dashboard>("POST", `${dashboardPath(dashboardId)}/${pinned ? "pin" : "unpin"}`);
 
 export const saveLayout = (dashboardId: string, layout: LayoutItem[]) =>
-  data<Dashboard>("PUT", `${dashboardPath(dashboardId)}/layout`, layout);
+  request<Dashboard>("PUT", `${dashboardPath(dashboardId)}/layout`, layout);
 
 export const addWidget = (dashboardId: string, widget: NewWidgetRequest) =>
-  data<DashboardWidget>("POST", `${dashboardPath(dashboardId)}/widgets`, widget);
+  request<DashboardWidget>("POST", `${dashboardPath(dashboardId)}/widgets`, widget);
 
 export const removeWidget = (dashboardId: string, widgetId: string) =>
-  data<void>("DELETE", `${dashboardPath(dashboardId)}/widgets/${id(widgetId)}`);
+  request<void>("DELETE", `${dashboardPath(dashboardId)}/widgets/${id(widgetId)}`);
 
 export const listShareLinks = async (dashboardId: string): Promise<ShareLink[]> =>
-  (await data<{ share_links: ShareLink[] }>("GET", `${dashboardPath(dashboardId)}/share-links`))
+  (await request<{ share_links: ShareLink[] }>("GET", `${dashboardPath(dashboardId)}/share-links`))
     .share_links ?? [];
 
 export const createShareLink = (dashboardId: string, expiresInDays: number) =>
-  data<CreatedShareLink>("POST", `${dashboardPath(dashboardId)}/share-links`, {
+  request<CreatedShareLink>("POST", `${dashboardPath(dashboardId)}/share-links`, {
     expires_in_days: expiresInDays,
   });
 
 export const revokeShareLink = (dashboardId: string, linkId: string) =>
-  data<void>("DELETE", `${dashboardPath(dashboardId)}/share-links/${id(linkId)}`);
+  request<void>("DELETE", `${dashboardPath(dashboardId)}/share-links/${id(linkId)}`);
 
 export const getSharedDashboard = (token: string) =>
-  data<SharedDashboardResponse>("GET", `/api/shared/dashboards/${id(token)}`);
+  request<SharedDashboardResponse>("GET", `/api/shared/dashboards/${id(token)}`);
 
 export const searchRecipes = (query = "") =>
-  data<RecipeListResponse>(
+  request<RecipeListResponse>(
     "GET",
     query.trim()
       ? `/api/analytics/recipes?q=${encodeURIComponent(query.trim())}`
@@ -218,13 +208,13 @@ export const searchRecipes = (query = "") =>
   );
 
 export const getRecipe = (recipeId: string) =>
-  data<RecipeDetail>("GET", `/api/analytics/recipes/${id(recipeId)}`);
+  request<RecipeDetail>("GET", `/api/analytics/recipes/${id(recipeId)}`);
 
 export const runRecipe = (recipeId: string, parameters: WidgetParams) =>
-  data<WidgetSpec>("POST", `/api/analytics/recipes/${id(recipeId)}/run`, { parameters });
+  request<WidgetSpec>("POST", `/api/analytics/recipes/${id(recipeId)}/run`, { parameters });
 
 export const askAnalytics = (question: string) =>
-  data<AskResponse>("POST", "/api/analytics/ask", { question });
+  request<AskResponse>("POST", "/api/analytics/ask", { question });
 
 export function errorMessage(error: unknown): string {
   return error instanceof ApiError ? error.message : "Something went wrong. Try again.";

@@ -178,6 +178,34 @@ describe("AskDrawer", () => {
     expect(screen.getAllByTestId("widget-preview")).toHaveLength(1);
   });
 
+  it.each([
+    "the answer needs data this operator is not permitted to read",
+    "role operator is not permitted to perform billing_read",
+  ])("shows billing copy for the API's denial: %s", async (detail) => {
+    askReply = () => json(403, { error: "auth_forbidden", detail });
+    open();
+    ask("how much did we spend");
+    expect(await screen.findByRole("alert")).toHaveTextContent("owners, admins, and billing members");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("billing_read");
+  });
+
+  it("does not call a billing member's write denial a billing denial", async () => {
+    askReply = () =>
+      json(403, { error: "auth_forbidden", detail: "role billing is not permitted to perform project_update" });
+    open();
+    ask();
+    expect(await screen.findByRole("alert")).not.toHaveTextContent("owners, admins");
+  });
+
+  it("states a long fair-use wait in words", async () => {
+    askReply = () => json(429, { error: "analytics_fair_use_limit_exceeded", retry_after_seconds: 5400 });
+    open();
+    ask();
+    const notice = await screen.findByTestId("fair-use-notice");
+    expect(notice).toHaveTextContent("about 2 hours");
+    expect(notice).not.toHaveTextContent("5400");
+  });
+
   it("renders no data when the first question is denied", async () => {
     askReply = () => json(403, { error: "billing_forbidden" });
     open();

@@ -18,6 +18,7 @@ import {
   runRecipe,
   searchRecipes,
 } from "@/lib/api/dashboards";
+import { formatDuration } from "@/lib/dashboards/duration";
 import { pickParams } from "@/lib/dashboards/filters";
 import { sanitizeText } from "@/lib/dashboards/sanitize";
 import type {
@@ -209,13 +210,13 @@ export function AskDrawer({
               <p className="m-0 font-semibold">You have reached the question limit for now.</p>
               <p className="m-0">
                 {cooldown?.seconds
-                  ? `You can ask again in about ${cooldown.seconds} seconds.`
+                  ? `You can ask again in ${formatDuration(cooldown.seconds)}.`
                   : "Please try again later."}{" "}
                 Your question is kept, and governed recipes still work.
               </p>
               {cooldown?.seconds && (
                 <p aria-hidden className="tabular-nums m-0 font-[family-name:var(--font-mono)] text-[color:var(--text-muted)]">
-                  {remaining}s remaining
+                  Time left: {formatDuration(remaining)}
                 </p>
               )}
             </div>
@@ -416,7 +417,7 @@ function PinControl({
   if (!canWrite) {
     return (
       <p className="m-0 text-[color:var(--text-muted)]">
-        Your role is read-only, so results cannot be pinned to a dashboard.
+        You have read-only access, so results cannot be pinned to a dashboard.
       </p>
     );
   }
@@ -426,8 +427,8 @@ function PinControl({
     setDone("");
     try {
       const out = await listDashboards();
-      setDashboards(out.data);
-      setTarget(out.data[0]?.id ?? NEW_DASHBOARD);
+      setDashboards(out.dashboards);
+      setTarget(out.dashboards[0]?.id ?? NEW_DASHBOARD);
     } catch (e) {
       setError(errorMessage(e));
     }

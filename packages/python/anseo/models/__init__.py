@@ -125,6 +125,7 @@ from .dashboard_global_filters import DashboardGlobalFilters
 from .dashboard_global_filters_compare import DashboardGlobalFiltersCompare
 from .dashboard_layout_item import DashboardLayoutItem
 from .dashboard_list import DashboardList
+from .dashboard_permissions import DashboardPermissions
 from .dashboard_share_link import DashboardShareLink
 from .dashboard_share_link_created import DashboardShareLinkCreated
 from .dashboard_share_link_list import DashboardShareLinkList
@@ -401,6 +402,7 @@ __all__ = (
     "DashboardGlobalFiltersCompare",
     "DashboardLayoutItem",
     "DashboardList",
+    "DashboardPermissions",
     "DashboardShareLink",
     "DashboardShareLinkCreated",
     "DashboardShareLinkList",

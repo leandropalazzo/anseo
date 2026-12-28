@@ -6,9 +6,12 @@
 // return 500; a question containing `__trigger_429__` / `__trigger_503__`
 // exercises the fair-use and unavailable paths.
 //
-// Role `operator_no_billing` is an operator without `owner, admin, or billing`: billing
-// widgets are withheld and billing requests return 403. Responses report the
-// role as `operator`, so write controls stay enabled.
+// Test-only caller simulation, by dashboard name. Responses carry the same
+// `permissions` field and 403 envelope as the API.
+//   `__viewer__`          may neither write nor see billing
+//   `__no_billing__`      an operator: may write, may not see billing
+//                         (also honoured in an Ask question)
+//   `__no_permissions__`  the `permissions` field is left out
 
 import { randomBytes, randomUUID } from "node:crypto";
 
@@ -28,6 +31,16 @@ const METRICS = {
   readiness_score: "Latest technical audit score of a domain.",
   run_credits_consumed: "Run Credits debited in the window.",
   claim_gap_count: "Claims that contradict or lack support from ground truth.",
+  brand_mention_presence_rate: "Share of successful runs that name the brand.",
+  brand_claim_count: "Claims about the brand in the window.",
+  claim_gap_rate: "Share of claims that are gaps.",
+  domain_citation_rate: "Share of successful runs citing an audited domain.",
+  readiness_citation_correlation: "Pearson correlation of readiness and citation rate.",
+  competitor_only_domain_count: "Domains cited for competitors only.",
+  run_credit_burn_rate: "Run Credits consumed per day.",
+  run_credits_remaining: "Run Credits left.",
+  run_credit_days_to_exhaustion: "Days until Run Credits run out.",
+  run_credit_margin_at_reset: "Run Credits projected to remain at reset.",
   competitor_domain_citations: "Citations of domains cited for competitors only.",
 };
 
@@ -57,12 +70,12 @@ function recipe(recipe_id, title, description, chart_type, params, metrics, rule
 }
 
 const RECIPES = [
-  recipe("citation_drop_diagnostics", "Citation drop diagnostics", "Why citations dropped versus the previous period.", "line", ["brand_id", "window_days", "end_date", "providers"], ["citation_count", "successful_run_count"]),
-  recipe("citation_source_domain_gaps", "Citation source domain gaps", "Domains cited alongside competitors but never alongside the brand.", "table", ["brand_id", "window_days", "end_date", "providers", "limit"], ["competitor_domain_citations"]),
-  recipe("claim_fact_check_gaps", "Claim fact-check gaps", "Claims that contradict or lack support from ground truth.", "list", ["brand_id", "window_days", "end_date"], ["claim_gap_count"]),
-  recipe("credit_burn_and_margin_forecast", "Run Credit burn and margin forecast", "Run Credit consumption and projected margin.", "area", ["window_days", "end_date"], ["run_credits_consumed"], "latest ledger entry or balance update"),
+  recipe("citation_drop_diagnostics", "Citation drop diagnostics", "Why citations dropped versus the previous period.", "line", ["brand_id", "window_days", "end_date", "providers"], ["citation_count", "successful_run_count", "brand_mention_presence_rate"]),
+  recipe("citation_source_domain_gaps", "Citation source domain gaps", "Domains cited alongside competitors but never alongside the brand.", "table", ["brand_id", "window_days", "end_date", "providers", "limit"], ["competitor_only_domain_count", "competitor_domain_citations"]),
+  recipe("claim_fact_check_gaps", "Claim fact-check gaps", "Claims that contradict or lack support from ground truth.", "list", ["brand_id", "window_days", "end_date"], ["brand_claim_count", "claim_gap_count", "claim_gap_rate"]),
+  recipe("credit_burn_and_margin_forecast", "Run Credit burn and margin forecast", "Run Credit consumption and projected margin.", "area", ["window_days", "end_date"], ["run_credits_consumed", "run_credit_burn_rate", "run_credits_remaining", "run_credit_days_to_exhaustion", "run_credit_margin_at_reset"], "latest ledger entry or balance update"),
   recipe("provider_sov_comparison", "Share of voice by provider", "Share of voice by AI provider for the brand against competitors.", "bar", ["brand_id", "window_days", "end_date", "providers"], ["share_of_voice", "successful_run_count"]),
-  recipe("readiness_vs_citation_correlation", "Readiness versus citation rate", "Technical readiness against citation rate per audited domain.", "scatter", ["brand_id", "window_days", "end_date", "domain"], ["readiness_score"], "last audit and last completed run"),
+  recipe("readiness_vs_citation_correlation", "Readiness versus citation rate", "Technical readiness against citation rate per audited domain.", "scatter", ["brand_id", "window_days", "end_date", "domain"], ["readiness_score", "domain_citation_rate", "readiness_citation_correlation"], "last audit and last completed run"),
 ];
 
 const BILLING_RECIPES = new Set(["credit_burn_and_margin_forecast"]);
@@ -131,6 +144,7 @@ function shape(r, params) {
   const windowDays = params.window_days ?? 30;
   const providers = params.providers ?? ["openai", "anthropic", "perplexity"];
   const out = { series: [], kpi_summary: [], table: { columns: [], rows: [] }, x: ["x", "X", "category"], y: ["y", "Y", "number"] };
+  const DAYS = ["2026-05-18", "2026-05-19", "2026-05-20", "2026-05-21", "2026-05-22", "2026-05-23", "2026-05-24"];
 
   if (r.recipe_id === "provider_sov_comparison") {
     const brand = windowDays === 7 ? 61.5 : windowDays === 90 ? 38 : 45.2;
@@ -143,32 +157,62 @@ function shape(r, params) {
     out.kpi_summary = [kpi("share_of_voice", "Share of voice", brand, "percent", 2.5)];
     out.table = {
       columns: ["provider", "entity", "mention_runs", "share_of_voice"],
-      rows: providers.map((p, i) => [p, "Acme", 12, brand + i]),
+      rows: providers.flatMap((p, i) => [
+        [p, "Acme", 12, brand + i],
+        [p, "Globex", 14, 100 - brand - i],
+      ]),
     };
-  } else if (r.recipe_id === "citation_drop_diagnostics" || BILLING_RECIPES.has(r.recipe_id)) {
-    const credits = BILLING_RECIPES.has(r.recipe_id);
-    const DAYS = ["2026-05-18", "2026-05-19", "2026-05-20", "2026-05-21", "2026-05-22", "2026-05-23", "2026-05-24"];
+  } else if (r.recipe_id === "citation_drop_diagnostics") {
     const CUR = [11, 14, 13, 16, 12, 9, 15];
     const PREV = [15, 16, 18, 17, 15, 14, 16];
     const points = (vals) => DAYS.map((date, i) => ({ x: i, date, y: vals[i] }));
     out.x = ["day_offset", "Day of period", "integer"];
-    out.y = credits ? ["credits", "Credits", "number"] : ["citations", "Citations", "number"];
-    out.series = credits
-      ? [{ id: "consumed", label: "Run Credits consumed", points: points([4, 5, 6, 5, 7, 6, 8]) }]
-      : [
-          { id: "current", label: "Current period", points: points(CUR) },
-          { id: "previous", label: "Previous period", points: points(PREV) },
-        ];
-    out.kpi_summary = [kpi(r.metrics[0], credits ? "Run Credits consumed" : "Citations", windowDays * 3, "count", credits ? null : -7)];
+    out.y = ["citations", "Citations", "number"];
+    out.series = [
+      { id: "current", label: "Current period", points: points(CUR) },
+      { id: "previous", label: "Previous period", points: points(PREV) },
+    ];
+    out.kpi_summary = [
+      kpi("citation_count", "Citations", windowDays * 3, "citations", -7),
+      kpi("successful_run_count", "Successful runs", windowDays, "runs", 3),
+      kpi("brand_mention_presence_rate", "Brand presence rate", 64, "percent", -1.5),
+    ];
     out.table = { columns: ["dimension", "key", "previous", "current", "delta"], rows: [["provider", "openai", 20, 13, -7]] };
+  } else if (BILLING_RECIPES.has(r.recipe_id)) {
+    const burn = [4, 5, 6, 5, 7, 6, 8];
+    out.x = ["day", "Day (UTC)", "date"];
+    out.y = ["credits", "Run Credits", "number"];
+    out.series = [{ id: "consumed", label: "Run Credits consumed", points: DAYS.map((day, i) => ({ x: day, y: burn[i] })) }];
+    out.kpi_summary = [
+      kpi("run_credits_consumed", "Run Credits consumed", 41, "credits"),
+      kpi("run_credit_burn_rate", "Daily burn rate", 1.37, "credits_per_day"),
+      kpi("run_credits_remaining", "Run Credits remaining", 320, "credits"),
+      kpi("run_credit_days_to_exhaustion", "Days to exhaustion", 233.6, "days"),
+      kpi("run_credit_margin_at_reset", "Projected margin at reset", 306, "credits"),
+    ];
+    out.table = { columns: ["engine_tier", "credits"], rows: [["standard", 41]] };
   } else if (r.recipe_id === "readiness_vs_citation_correlation") {
     out.x = ["readiness_score", "Readiness score", "number"];
     out.y = ["citation_rate", "Citation rate", "percent"];
     out.series = [{ id: "domains", label: "Audited domains", points: [{ x: 72, y: 34, domain: "example.com" }, { x: 88, y: 61, domain: "docs.example.org" }] }];
-    out.kpi_summary = [kpi("readiness_score", "Average readiness", 80, "score")];
-    out.table = { columns: ["domain", "readiness_score", "citation_rate"], rows: [["example.com", 72, 34], ["docs.example.org", 88, 61]] };
+    out.kpi_summary = [
+      kpi("readiness_citation_correlation", "Correlation", 0.62, "coefficient"),
+      kpi("readiness_score", "Average readiness", 80, "score"),
+      kpi("domain_citation_rate", "Average citation rate", 47.5, "percent"),
+    ];
+    out.table = {
+      columns: ["domain", "readiness_score", "citing_runs", "total_runs", "citation_rate"],
+      rows: [["example.com", 72, 17, 50, 34], ["docs.example.org", 88, 61, 100, 61]],
+    };
   } else if (r.recipe_id === "claim_fact_check_gaps") {
-    out.kpi_summary = [kpi("claim_gap_count", "Claim gaps", 2, "claims")];
+    out.x = ["support", "Support", "category"];
+    out.y = ["claims", "Claims", "number"];
+    out.series = [{ id: "claims", label: "Claims by support", points: [{ x: "contradicted", y: 1 }, { x: "unsupported", y: 1 }, { x: "supported", y: 6 }] }];
+    out.kpi_summary = [
+      kpi("brand_claim_count", "Claims checked", 8, "claims"),
+      kpi("claim_gap_count", "Claim gaps", 2, "claims"),
+      kpi("claim_gap_rate", "Gap rate", 25, "percent"),
+    ];
     out.table = {
       columns: ["claim", "provider", "support", "fact_key"],
       rows: [
@@ -177,7 +221,13 @@ function shape(r, params) {
       ],
     };
   } else {
-    out.kpi_summary = [kpi("competitor_domain_citations", "Competitor citations", 17, "count")];
+    out.x = ["domain", "Cited domain", "category"];
+    out.y = ["citations", "Competitor citations", "number"];
+    out.series = [{ id: "competitor_citations", label: "Competitor citations", points: [{ x: "news.example.net", y: 11 }, { x: "reviews.example.io", y: 6 }] }];
+    out.kpi_summary = [
+      kpi("competitor_only_domain_count", "Competitor-only domains", 2, "domains"),
+      kpi("competitor_domain_citations", "Competitor citations", 17, "citations"),
+    ];
     out.table = { columns: ["domain", "Globex", "total"], rows: [["news.example.net", 11, 11], ["reviews.example.io", 6, 6]] };
   }
   return out;
@@ -328,9 +378,19 @@ const reply = (status, body, headers = {}) => ({ status, body, headers });
 const fail = (status, error, message) => reply(status, { error, message });
 const notFound = () => fail(404, "dashboard_not_found", "dashboard not found");
 const now = () => new Date().toISOString();
-const lacksBilling = (role) => role === "operator_no_billing";
-const billingDenied = () =>
-  reply(403, { error: { code: "billing_forbidden", message: "Billing analytics are only visible to owners, admins, and billing members." } });
+const forbidden = (detail) => reply(403, { error: "auth_forbidden", detail });
+const DENIED = {
+  write: "role viewer is not permitted to perform project_update",
+  billing: "role operator is not permitted to perform billing_read",
+  copy: "the dashboard includes a widget this operator is not permitted to copy or share",
+  answer: "the answer needs data this operator is not permitted to read",
+};
+
+const isViewer = (d) => d.name.includes("__viewer__");
+const lacksBilling = (d) => isViewer(d) || d.name.includes("__no_billing__");
+const permissionsFor = (d) => ({ can_write: !isViewer(d), can_view_billing: !lacksBilling(d) });
+/** A dashboard as the API returns it. */
+const view = (d) => (d.name.includes("__no_permissions__") ? d : { ...d, permissions: permissionsFor(d) });
 const hasBillingWidget = (d) => d.widgets.some((w) => BILLING_RECIPES.has(w.recipe_id));
 
 const summary = (d) => {
@@ -409,7 +469,7 @@ const linkJson = ({ token, dashboard_id, ...link }) => {
   return { ...link, active: !link.revoked_at && Date.parse(link.expires_at) > Date.now() };
 };
 
-function dashboardRoutes(method, parts, data, role) {
+function dashboardRoutes(method, parts, data) {
   const [root, id, action, childId] = parts;
   if (root === "dashboard-templates") return reply(200, { templates: TEMPLATES });
 
@@ -417,6 +477,7 @@ function dashboardRoutes(method, parts, data, role) {
     if (method === "GET") {
       return reply(200, {
         dashboards: [...dashboards.values()].map((d) => ({ ...summary(d), widget_count: d.widgets.length })),
+        permissions: { can_write: true, can_view_billing: true },
       });
     }
     const template = TEMPLATES.find((t) => t.template_id === data.template_id);
@@ -426,7 +487,7 @@ function dashboardRoutes(method, parts, data, role) {
     const widgets = (template?.widgets ?? []).map((w) => newWidget({ ...w, params: bindParams(w.recipe_id, w.params) }));
     return reply(
       201,
-      newDashboard({ name, description: data.description ?? template?.description ?? null, template_id: data.template_id ?? null, widgets }),
+      view(newDashboard({ name, description: data.description ?? template?.description ?? null, template_id: data.template_id ?? null, widgets })),
     );
   }
 
@@ -436,8 +497,10 @@ function dashboardRoutes(method, parts, data, role) {
     dashboard.updated_at = now();
   };
 
+  if (method !== "GET" && isViewer(dashboard)) return forbidden(DENIED.write);
+
   if (!action) {
-    if (method === "GET") return reply(200, dashboard);
+    if (method === "GET") return reply(200, view(dashboard));
     if (method === "DELETE") {
       dashboards.delete(id);
       return reply(204, "");
@@ -451,27 +514,27 @@ function dashboardRoutes(method, parts, data, role) {
     if (data.name !== undefined) dashboard.name = data.name.trim();
     if (data.description !== undefined) dashboard.description = data.description;
     touch();
-    return reply(200, dashboard);
+    return reply(200, view(dashboard));
   }
 
   if (action === "duplicate") {
-    if (lacksBilling(role) && hasBillingWidget(dashboard)) return billingDenied();
+    if (lacksBilling(dashboard) && hasBillingWidget(dashboard)) return forbidden(DENIED.copy);
     return reply(
       201,
-      newDashboard({
+      view(newDashboard({
         name: `${dashboard.name} (copy)`,
         description: dashboard.description,
         template_id: dashboard.template_id,
         global_filters: { ...dashboard.global_filters },
         widgets: dashboard.widgets.map((w) => newWidget(w)),
-      }),
+      })),
     );
   }
   if (action === "pin" || action === "unpin") {
     dashboard.is_pinned = action === "pin";
     dashboard.pinned_at = dashboard.is_pinned ? now() : null;
     touch();
-    return reply(200, dashboard);
+    return reply(200, view(dashboard));
   }
   if (action === "data") {
     return reply(200, {
@@ -487,7 +550,7 @@ function dashboardRoutes(method, parts, data, role) {
         w: w.w,
         h: w.h,
         options: w.options,
-        ...(lacksBilling(role) && BILLING_RECIPES.has(w.recipe_id)
+        ...(lacksBilling(dashboard) && BILLING_RECIPES.has(w.recipe_id)
           ? { widget: null, error: { code: "billing_forbidden" } }
           : { widget: renderWidget(w, dashboard.global_filters) }),
       })),
@@ -510,7 +573,7 @@ function dashboardRoutes(method, parts, data, role) {
       Object.assign(dashboard.widgets.find((item) => item.id === widget_id), { x, y, w, h });
     }
     touch();
-    return reply(200, dashboard);
+    return reply(200, view(dashboard));
   }
   if (action === "widgets") {
     if (childId) {
@@ -524,7 +587,7 @@ function dashboardRoutes(method, parts, data, role) {
       Object.assign(dashboard.widgets[index], data, { updated_at: now() });
       return reply(200, dashboard.widgets[index]);
     }
-    if (lacksBilling(role) && BILLING_RECIPES.has(data.recipe_id)) return billingDenied();
+    if (lacksBilling(dashboard) && BILLING_RECIPES.has(data.recipe_id)) return forbidden(DENIED.billing);
     const r = findRecipe(data.recipe_id);
     if (!r) return fail(400, "unknown_recipe", "unknown recipe_id");
     if (!WIDGET_TYPES.includes(data.widget_type)) return fail(400, "invalid_widget_type", "unknown widget_type");
@@ -554,7 +617,7 @@ function dashboardRoutes(method, parts, data, role) {
     if (method === "GET") {
       return reply(200, { share_links: [...shareLinks.values()].filter((l) => l.dashboard_id === id).map(linkJson) });
     }
-    if (lacksBilling(role) && hasBillingWidget(dashboard)) return billingDenied();
+    if (lacksBilling(dashboard) && hasBillingWidget(dashboard)) return forbidden(DENIED.copy);
     const days = data.expires_in_days ?? 7;
     if (!(days >= 1 && days <= 30)) return fail(400, "invalid_expiry", "expires_in_days must be between 1 and 30");
     const link = {
@@ -563,7 +626,7 @@ function dashboardRoutes(method, parts, data, role) {
       token: randomBytes(32).toString("base64url"),
       expires_at: new Date(Date.now() + days * 86_400_000).toISOString(),
       revoked_at: null,
-      created_by: role ? randomUUID() : null,
+      created_by: null,
       created_at: now(),
     };
     shareLinks.set(link.id, link);
@@ -642,9 +705,9 @@ function ask(data, headers) {
 
 function analyticsRoutes(method, parts, data, searchParams, headers) {
   const [, section, id, action] = parts;
-  const noBilling = lacksBilling(headers["x-anseo-role"]);
   if (section === "ask") {
-    if (noBilling && /billing|credit/i.test(String(data.question ?? ""))) return billingDenied();
+    const question = String(data.question ?? "");
+    if (question.includes("__no_billing__") && /billing|credit/i.test(question)) return forbidden(DENIED.answer);
     return ask(data, headers);
   }
   if (section === "metrics") return reply(200, { catalog_version: CATALOG_VERSION, metrics: Object.keys(METRICS).map(metric) });
@@ -654,7 +717,6 @@ function analyticsRoutes(method, parts, data, searchParams, headers) {
   const r = findRecipe(id);
   if (!r) return fail(404, "recipe_not_found", "unknown recipe");
   if (action !== "run") return reply(200, recipeDetail(r));
-  if (noBilling && BILLING_RECIPES.has(r.recipe_id)) return billingDenied();
   const params = data.parameters ?? {};
   const report = parameterReport(r, params);
   if (report) return reply(400, report);
@@ -683,14 +745,5 @@ export function handleDashboards({ method, pathname, searchParams, headers, body
   }
   if (analytics) return analyticsRoutes(method, parts, data, searchParams, headers);
 
-  const role = headers["x-anseo-role"];
-  const readOnly = role === "viewer" || role === "billing";
-  const result =
-    method !== "GET" && readOnly
-      ? fail(403, "forbidden", "your role cannot change dashboards")
-      : dashboardRoutes(method, parts, data, role);
-  if (role) {
-    result.headers = { ...result.headers, "X-Anseo-Role": lacksBilling(role) ? "operator" : role };
-  }
-  return result;
+  return dashboardRoutes(method, parts, data);
 }

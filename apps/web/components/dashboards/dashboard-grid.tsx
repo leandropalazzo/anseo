@@ -11,17 +11,21 @@ import {
 import { WidgetCard, type WidgetState } from "@/components/dashboards/widgets/widget-card";
 import {
   applyKeyboardOp,
+  canPointerDrag,
   GRID_COLUMNS,
+  GRID_GAP_PX,
+  MOBILE_BREAKPOINT_PX,
   moveItem,
+  reorderItem,
   resizeItem,
+  ROW_HEIGHT_PX,
+  rowsFromPixels,
   sameLayout,
   sortReadingOrder,
   type GridItem,
+  type KeyboardOp,
 } from "@/lib/dashboards/grid-layout";
 import type { WidgetType } from "@/lib/dashboards/types";
-
-const ROW_PX = 64;
-const GAP_PX = 16;
 
 export interface GridWidget extends GridItem {
   title: string;
@@ -32,12 +36,15 @@ export interface GridWidget extends GridItem {
 export function DashboardGrid({
   widgets,
   compare,
+  compareRequested = compare,
   editing,
   onLayout,
   onRemove,
 }: {
   widgets: ReadonlyArray<GridWidget>;
   compare: boolean;
+  /** True unless comparison is switched off; it may still not apply. */
+  compareRequested?: boolean;
   editing: boolean;
   onLayout?: (items: GridItem[]) => void;
   onRemove?: (id: string) => void;
@@ -74,14 +81,15 @@ export function DashboardGrid({
     const item = base.find((i) => i.id === id);
     const grid = ref.current;
     if (!item || !grid || event.button !== 0) return;
+    if (!canPointerDrag(event.pointerType, window.innerWidth)) return;
     event.preventDefault();
-    const column = (grid.getBoundingClientRect().width + GAP_PX) / GRID_COLUMNS || 1;
+    const column = (grid.getBoundingClientRect().width + GRID_GAP_PX) / GRID_COLUMNS || 1;
     const startX = event.clientX;
     const startY = event.clientY + window.scrollY;
     let next = base;
     const onMove = (move: PointerEvent) => {
       const dx = Math.round((move.clientX - startX) / column);
-      const dy = Math.round((move.clientY + window.scrollY - startY) / (ROW_PX + GAP_PX));
+      const dy = rowsFromPixels(move.clientY + window.scrollY - startY);
       next =
         mode === "move"
           ? moveItem(base, id, item.x + dx, item.y + dy)
@@ -105,12 +113,27 @@ export function DashboardGrid({
     cleanup.current = stop;
   };
 
+  const applyOp = (id: string, op: KeyboardOp) => {
+    // The single-column view only shows reading order, so up and down reorder it.
+    const narrow = window.innerWidth < MOBILE_BREAKPOINT_PX;
+    const next =
+      narrow && (op === "up" || op === "down")
+        ? reorderItem(base, id, op === "up" ? -1 : 1)
+        : applyKeyboardOp(base, id, op);
+    commit(next, id);
+  };
+
   return (
     <>
       <p role="status" aria-live="polite" className="sr-only" data-testid="layout-announcer">
         {announcement}
       </p>
-      <div ref={ref} className="dash-grid" data-testid="dashboard-grid">
+      <div
+        ref={ref}
+        className="dash-grid"
+        data-testid="dashboard-grid"
+        style={{ "--dash-row": `${ROW_HEIGHT_PX}px`, "--dash-gap": `${GRID_GAP_PX}px` } as CSSProperties}
+      >
         {ordered.map((widget) => (
           <div
             key={widget.id}
@@ -135,10 +158,11 @@ export function DashboardGrid({
               widgetType={widget.widgetType}
               state={widget.state}
               compare={compare}
+              compareRequested={compareRequested}
               edit={
                 editing
                   ? {
-                      onOp: (op) => commit(applyKeyboardOp(base, widget.id, op), widget.id),
+                      onOp: (op) => applyOp(widget.id, op),
                       onRemove: () => onRemove?.(widget.id),
                       onDragStart: (event) => startPointer(widget.id, "move", event),
                       onResizeStart: (event) => startPointer(widget.id, "resize", event),

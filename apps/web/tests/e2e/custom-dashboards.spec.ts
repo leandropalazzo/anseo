@@ -2,7 +2,7 @@
 // Runs against the stateful mock in mock-dashboards.mjs. The mock is shared by
 // parallel workers, so every test creates its own uniquely named dashboards.
 
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
 
@@ -20,6 +20,30 @@ const card = (page: Page, name: string) =>
   page.getByTestId("dashboard-card").filter({ has: page.getByRole("link", { name, exact: true }) });
 
 const items = (page: Page) => page.getByTestId("dash-item");
+
+/** Rewrite what the BFF returns, to simulate a caller the mock cannot name. */
+async function rewriteList(page: Page, change: (body: Record<string, unknown>) => unknown) {
+  await page.route("**/api/dashboards", async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    await route.fulfill({ response, json: change(await response.json()) });
+  });
+}
+
+const LIBRARY_WRITES = /New dashboard|Use template|Edit |Share |Delete |Pin |Duplicate /;
+
+/** Drag an element straight down by an exact number of pixels. */
+async function dragDown(page: Page, target: Locator, pixels: number) {
+  await target.scrollIntoViewIfNeeded();
+  const box = (await target.boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  const saved = page.waitForResponse((r) => r.url().endsWith("/layout") && r.ok());
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + pixels, { steps: 8 });
+  await page.mouse.up();
+  await saved;
+}
 
 async function positions(page: Page) {
   return items(page).evaluateAll((nodes) =>
@@ -86,6 +110,10 @@ test.describe("AC1 library, templates and sharing", () => {
     await expect(items(reader)).toHaveCount(5);
     await expect(reader.getByTestId("app-sidebar")).toHaveCount(0);
     await expect(reader.getByRole("button", { name: /Edit|Share|Pin|Add widget|Remove/ })).toHaveCount(0);
+    const anonymous = await page.context().browser()!.newContext({ baseURL: new URL(url).origin });
+    const visit = await anonymous.request.get(new URL(url).pathname);
+    expect(visit.headers()["set-cookie"] ?? "").not.toContain("anseo_project");
+    await anonymous.close();
 
     await dialog.getByRole("button", { name: "Revoke" }).click();
     await expect(dialog.getByTestId("share-link")).toContainText("Revoked");
@@ -139,6 +167,51 @@ test.describe("AC2 layout editing", () => {
     await page.reload();
     await expect(items(page)).toHaveCount(5);
     expect(await positions(page)).toEqual(before);
+  });
+
+  test("renames a dashboard and edits its description", async ({ page, request }) => {
+    const name = unique("Rename");
+    await createDashboard(request, { name });
+    await page.goto("/app/dashboards");
+    await page.getByRole("button", { name: `Edit ${name}` }).click();
+    const dialog = page.getByTestId("edit-dialog");
+    await dialog.getByLabel("Name").fill(`${name} renamed`);
+    await dialog.getByLabel("Description (optional)").fill("Weekly review");
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await expect(card(page, `${name} renamed`)).toContainText("Weekly review");
+    await page.reload();
+    await expect(card(page, `${name} renamed`)).toContainText("Weekly review");
+  });
+
+  test("pointer drag and resize follow the row pitch", async ({ page, request }) => {
+    const { id } = await createDashboard(request, { name: unique("Pitch") });
+    const added = await request.post(`/api/dashboards/${id}/widgets`, {
+      data: { recipe_id: "provider_sov_comparison", recipe_version: 1, widget_type: "kpi", title: "Pitched", params: {}, x: 0, y: 0, w: 6, h: 4 },
+    });
+    expect(added.status()).toBe(201);
+    await page.setViewportSize({ width: 1280, height: 1400 });
+    await page.goto(`/app/dashboards/${id}`);
+    await page.getByRole("button", { name: "Edit layout" }).click();
+    const item = items(page).first();
+
+    // Rows are 88px with a 16px gap.
+    await dragDown(page, item.getByTestId("resize-handle"), 2 * 104);
+    await expect(item).toHaveAttribute("data-h", "6");
+    await dragDown(page, item.getByTestId("drag-handle"), 3 * 104);
+    await expect(item).toHaveAttribute("data-y", "3");
+  });
+
+  test("hides the drag handle below 768px and keeps the move menu", async ({ page, request }) => {
+    const { id } = await createDashboard(request, { name: unique("Narrow"), template_id: "executive_overview" });
+    await page.setViewportSize({ width: 375, height: 900 });
+    await page.goto(`/app/dashboards/${id}`);
+    await page.getByRole("button", { name: "Edit layout" }).click();
+    await expect(page.getByTestId("drag-handle").first()).toBeHidden();
+
+    const titles = () => page.getByTestId("widget-card").evaluateAll((n) => n.map((e) => e.getAttribute("aria-label")));
+    const [first, second] = await titles();
+    await page.getByRole("button", { name: `Move down: ${first}` }).click();
+    await expect.poll(async () => (await titles()).slice(0, 2)).toEqual([second, first]);
   });
 
   test("rolls back a failed layout save", async ({ page, request }) => {
@@ -286,18 +359,18 @@ test.describe("AC4 and AC7 Ask Citation Intelligence", () => {
   });
 });
 
-test("viewer gets a read-only dashboard with session filters and questions", async ({ page, request, context, baseURL }) => {
-  const name = unique("Viewer");
+test("viewer gets a read-only dashboard with session filters and questions", async ({ page, request }) => {
+  const name = unique("__viewer__");
   const { id } = await createDashboard(request, { name, template_id: "executive_overview" });
-  await context.addCookies([{ name: "anseo_role", value: "viewer", url: baseURL! }]);
+  await rewriteList(page, (body) => ({ ...body, permissions: { can_write: false, can_view_billing: false } }));
 
   await page.goto("/app/dashboards");
   await expect(card(page, name)).toBeVisible();
-  await expect(page.getByRole("button", { name: /New dashboard|Use template|Share|Delete|Pin |Duplicate/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: LIBRARY_WRITES })).toHaveCount(0);
 
   await page.goto(`/app/dashboards/${id}`);
   await expect(items(page)).toHaveCount(5);
-  await expect(page.getByRole("button", { name: /Edit layout|Add widget|^Share$/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Edit details|Edit layout|Add widget|^Share$/ })).toHaveCount(0);
   const filters = page.getByRole("region", { name: "Global filters" });
   await filters.getByRole("button", { name: "7d" }).click();
   await expect(filters.getByText(/this session only/)).toBeVisible();
@@ -317,13 +390,35 @@ test("viewer gets a read-only dashboard with session filters and questions", asy
   expect(denied.status()).toBe(403);
 });
 
+test("missing permissions and a failed list load both leave the UI read-only", async ({ page, request }) => {
+  const name = unique("__no_permissions__");
+  const { id } = await createDashboard(request, { name });
+  await rewriteList(page, ({ permissions, ...body }) => {
+    void permissions;
+    return body;
+  });
+
+  await page.goto("/app/dashboards");
+  await expect(card(page, name)).toBeVisible();
+  await expect(page.getByRole("button", { name: LIBRARY_WRITES })).toHaveCount(0);
+  await page.goto(`/app/dashboards/${id}`);
+  await expect(page.getByText("This dashboard has no widgets yet.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Edit details|Edit layout|Add widget|^Share$/ })).toHaveCount(0);
+
+  await page.unrouteAll();
+  await page.route("**/api/dashboards", (route) =>
+    route.fulfill({ status: 500, json: { error: "internal_error", message: "the request could not be completed" } }),
+  );
+  await page.goto("/app/dashboards");
+  await expect(page.getByRole("alert").filter({ hasText: "could not be completed" })).toBeVisible();
+  await expect(page.getByRole("button", { name: LIBRARY_WRITES })).toHaveCount(0);
+});
+
 test("without owners, admins, and billing members, billing data is withheld and billing actions are denied inline", async ({
   page,
   request,
-  context,
-  baseURL,
 }) => {
-  const name = unique("Billing");
+  let name = unique("Billing");
   const { id } = await createDashboard(request, { name });
   for (const [recipe_id, title] of [
     ["provider_sov_comparison", "Visibility"],
@@ -334,7 +429,8 @@ test("without owners, admins, and billing members, billing data is withheld and 
     });
     expect(added.status()).toBe(201);
   }
-  await context.addCookies([{ name: "anseo_role", value: "operator_no_billing", url: baseURL! }]);
+  name = `${name} __no_billing__`;
+  expect((await request.patch(`/api/dashboards/${id}`, { data: { name } })).status()).toBe(200);
   const denial = "Billing analytics are only visible to owners, admins, and billing members.";
 
   await page.goto(`/app/dashboards/${id}`);
@@ -374,10 +470,10 @@ test("without owners, admins, and billing members, billing data is withheld and 
   await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
   const drawer = page.getByTestId("ask-drawer");
   const question = drawer.getByLabel("Your question");
-  await question.fill("how many run credits did we burn");
+  await question.fill("how many run credits did we burn __no_billing__");
   await drawer.getByRole("button", { name: "Ask", exact: true }).click();
   await expect(drawer.getByRole("alert")).toHaveText(denial);
-  await expect(question).toHaveValue("how many run credits did we burn");
+  await expect(question).toHaveValue("how many run credits did we burn __no_billing__");
   await expect(drawer.getByTestId("answer-text")).toHaveCount(0);
   await expect(drawer.getByTestId("widget-preview")).toHaveCount(0);
 });

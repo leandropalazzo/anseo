@@ -67,10 +67,14 @@ export function WidgetBody({
   widgetType,
   state,
   compare,
+  compareRequested = compare,
+  title,
 }: {
   widgetType: WidgetType;
   state: WidgetState;
   compare: boolean;
+  compareRequested?: boolean;
+  title?: string;
 }) {
   // Checked first: a withheld widget never renders data, even if a spec came with it.
   if (isWithheld(state.error)) {
@@ -123,7 +127,7 @@ export function WidgetBody({
   const View = VIEWS[widgetType] ?? CitationMatrixWidget;
   return (
     <div data-state="ok">
-      <View spec={spec} compare={compare} />
+      <View spec={spec} compare={compare} compareRequested={compareRequested} title={title} />
     </div>
   );
 }
@@ -133,12 +137,14 @@ export function WidgetCard({
   widgetType,
   state,
   compare,
+  compareRequested = compare,
   edit,
 }: {
   title: string;
   widgetType: WidgetType;
   state: WidgetState;
   compare: boolean;
+  compareRequested?: boolean;
   edit?: EditControls;
 }) {
   return (
@@ -155,7 +161,7 @@ export function WidgetCard({
           <div className="flex shrink-0 gap-[6px]">
             <button
               type="button"
-              className={`${BUTTON} cursor-grab touch-none`}
+              className={`${BUTTON} cursor-grab max-md:hidden`}
               aria-label={`Drag ${title}. Arrow keys move, Shift and arrow keys resize.`}
               onPointerDown={edit.onDragStart}
               onKeyDown={(event) => {
@@ -207,7 +213,13 @@ export function WidgetCard({
         role="group"
         aria-label={`${title} content`}
       >
-        <WidgetBody widgetType={widgetType} state={state} compare={compare} />
+        <WidgetBody
+          widgetType={widgetType}
+          state={state}
+          compare={compare}
+          compareRequested={compareRequested}
+          title={title}
+        />
       </div>
       {state.spec && !state.loading && !isWithheld(state.error) && (
         <footer className="border-t border-[color:var(--hairline)] px-[12px] py-[4px]">

@@ -1199,3 +1199,91 @@ async fn a_share_link_never_exceeds_its_creators_capabilities(pool: PgPool) {
     .expect("capabilities");
     assert_eq!(stored, [vec![], vec!["billing:read".to_string()]]);
 }
+
+// ---------------------------------------------------------------------------
+// Server-derived permissions
+// ---------------------------------------------------------------------------
+
+/// `permissions` as reported by both the list and the single-dashboard read.
+async fn read_permissions(app: &Router, dashboard: &Value, who: &str) -> Value {
+    let (status, list) = call(app, "GET", "/api/v1/dashboards", None).await;
+    assert_eq!(status, StatusCode::OK, "{who}: {list}");
+    let (status, one) = call(app, "GET", &url(dashboard, ""), None).await;
+    assert_eq!(status, StatusCode::OK, "{who}: {one}");
+    assert_eq!(list["permissions"], one["permissions"], "{who}");
+    one["permissions"].clone()
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn reads_report_the_callers_permissions(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let dashboard = create(&owner, json!({"name": "d"})).await;
+
+    for (role, can_write, can_view_billing) in [
+        ("owner", true, true),
+        ("admin", true, true),
+        ("operator", true, false),
+        ("billing", false, true),
+        ("viewer", false, false),
+    ] {
+        let app = member_app(&pool, org, role, false).await;
+        assert_eq!(
+            read_permissions(&app, &dashboard, role).await,
+            json!({"can_write": can_write, "can_view_billing": can_view_billing}),
+            "{role}"
+        );
+    }
+}
+
+/// Allows reading, and cannot tell about anything else.
+struct ReadOnlyLookup;
+
+#[async_trait::async_trait]
+impl anseo_core::access::AccessPolicy for ReadOnlyLookup {
+    async fn authorize(
+        &self,
+        _ctx: &anseo_core::access::CallerContext,
+        cap: &str,
+    ) -> anseo_core::access::Decision {
+        if cap == anseo_core::access::caps::ORG_READ {
+            anseo_core::access::Decision::Allow { role: None }
+        } else {
+            anseo_core::access::Decision::Unavailable
+        }
+    }
+
+    async fn can_access_brand(
+        &self,
+        _ctx: &anseo_core::access::CallerContext,
+        _brand_id: Uuid,
+    ) -> anseo_core::access::Decision {
+        anseo_core::access::Decision::Unavailable
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn unknown_permissions_are_reported_as_false(pool: PgPool) {
+    let org = seed(&pool).await;
+    let dashboard = create(&app(&pool, org), json!({"name": "d"})).await;
+    let app = router(
+        state(&pool)
+            .with_policy(Arc::new(ReadOnlyLookup))
+            .with_caller_resolver(caller(org, None)),
+    );
+    assert_eq!(
+        read_permissions(&app, &dashboard, "unavailable").await,
+        json!({"can_write": false, "can_view_billing": false})
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn self_host_api_key_holds_every_permission(pool: PgPool) {
+    seed_project(&pool, None).await;
+    let app = router(state(&pool));
+    let dashboard = create(&app, json!({"name": "d"})).await;
+    assert_eq!(
+        read_permissions(&app, &dashboard, "api key").await,
+        json!({"can_write": true, "can_view_billing": true})
+    );
+}

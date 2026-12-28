@@ -3,13 +3,40 @@ import {
   formatValue,
   type WidgetViewProps,
 } from "@/components/dashboards/widgets/shared";
+import type { Kpi, WidgetSpec } from "@/lib/dashboards/types";
 
-export function KpiStatWidget({ spec, compare }: WidgetViewProps) {
-  const [headline, ...rest] = spec.kpi_summary;
+/** Each recipe's headline metric. The API's KPI order is not a ranking. */
+const PRIMARY_METRIC: Readonly<Record<string, string>> = {
+  citation_drop_diagnostics: "citation_count",
+  provider_sov_comparison: "share_of_voice",
+  readiness_vs_citation_correlation: "readiness_score",
+  credit_burn_and_margin_forecast: "run_credits_consumed",
+  claim_fact_check_gaps: "claim_gap_count",
+  citation_source_domain_gaps: "competitor_only_domain_count",
+};
+
+/** A KPI named by the widget title wins, then the recipe's primary metric. */
+export function headlineKpi(spec: WidgetSpec, title = ""): Kpi | undefined {
+  const needle = title.toLowerCase();
+  return (
+    spec.kpi_summary.find((k) => needle.includes(k.label.toLowerCase())) ??
+    spec.kpi_summary.find((k) => k.metric_id === PRIMARY_METRIC[spec.recipe_id]) ??
+    spec.kpi_summary[0]
+  );
+}
+
+export function KpiStatWidget({ spec, compare, title }: WidgetViewProps) {
+  const headline = headlineKpi(spec, title);
   if (!headline) return <p>No headline figure for this recipe.</p>;
+  const rest = spec.kpi_summary.filter((k) => k !== headline);
+  const repeatsTitle = title?.trim().toLowerCase() === headline.label.toLowerCase();
   return (
     <div>
-      <p className="m-0 text-[color:var(--text-muted)]">{headline.label}</p>
+      {!repeatsTitle && (
+        <p data-testid="kpi-label" className="m-0 text-[color:var(--text-muted)]">
+          {headline.label}
+        </p>
+      )}
       <div className="flex flex-wrap items-baseline gap-[8px]">
         <span
           data-testid="kpi-value"

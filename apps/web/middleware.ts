@@ -18,7 +18,14 @@ interface ProjectsPayload {
   projects?: Array<{ name: string }>;
 }
 
+/** Token-authorised pages: an anonymous visitor must learn nothing about projects. */
+const PUBLIC_PREFIXES = ["/shared/", "/api/shared/"];
+
 export async function middleware(req: NextRequest): Promise<NextResponse> {
+  if (PUBLIC_PREFIXES.some((prefix) => req.nextUrl.pathname.startsWith(prefix))) {
+    return NextResponse.next();
+  }
+
   // Fast path: project already selected — nothing to do.
   if (req.cookies.get(PROJECT_COOKIE)?.value) {
     return NextResponse.next();

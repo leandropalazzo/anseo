@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   applyKeyboardOp,
+  canPointerDrag,
   clampItem,
   itemsOverlap,
+  moveDown,
   moveItem,
+  reorderItem,
   resizeItem,
+  rowsFromPixels,
   resolveCollisions,
   sortReadingOrder,
   toLayoutPayload,
@@ -65,7 +69,8 @@ describe("grid layout", () => {
       for (const id of ["a", "b", "c"]) expectValid(applyKeyboardOp(layout, id, op));
     }
     expect(applyKeyboardOp(layout, "a", "narrower")[0].w).toBe(5);
-    expect(applyKeyboardOp(layout, "a", "down")[0].y).toBe(1);
+    // "c" sits directly beneath "a", so moving down swaps past it.
+    expect(applyKeyboardOp(layout, "a", "down")[0].y).toBe(2);
     // Moving up onto a neighbour swaps their order.
     expect(sortReadingOrder(applyKeyboardOp([item("a", 0, 0, 12, 1), item("b", 0, 1, 12, 1)], "b", "up"))[0].id).toBe("b");
   });
@@ -74,5 +79,60 @@ describe("grid layout", () => {
     const shuffled = [layout[2], layout[1], layout[0]];
     expect(sortReadingOrder(shuffled).map((i) => i.id)).toEqual(["a", "b", "c"]);
     expect(toLayoutPayload(shuffled)[0]).toEqual({ widget_id: "a", x: 0, y: 0, w: 6, h: 4 });
+  });
+});
+
+const order = (items: GridItem[]) => sortReadingOrder(items).map((i) => i.id);
+
+describe("moving down and reordering", () => {
+  const stack = [item("a", 0, 0, 12, 4), item("b", 0, 4, 12, 4)];
+
+  it("moves down past the widget below", () => {
+    const out = applyKeyboardOp(stack, "a", "down");
+    expect(out).toEqual([item("a", 0, 4, 12, 4), item("b", 0, 0, 12, 4)]);
+    expectValid(out);
+  });
+
+  it("closes a gap one row at a time before swapping", () => {
+    let out = [item("a", 0, 0, 12, 2), item("b", 0, 3, 12, 2)];
+    out = moveDown(out, "a");
+    expect(order(out)).toEqual(["a", "b"]);
+    out = moveDown(out, "a");
+    expect(order(out)).toEqual(["b", "a"]);
+    expectValid(out);
+  });
+
+  it("passes several widgets side by side", () => {
+    const out = moveDown([item("a", 0, 0, 12, 2), item("b", 0, 2, 6, 3), item("c", 6, 2, 6, 2)], "a");
+    expect(order(out)).toEqual(["b", "c", "a"]);
+    expectValid(out);
+  });
+
+  it("swaps reading-order neighbours for the single-column view", () => {
+    const down = reorderItem(layout, "a", 1);
+    expect(order(down)).toEqual(["b", "a", "c"]);
+    expectValid(down);
+    const up = reorderItem(layout, "c", -1);
+    expect(order(up)).toEqual(["a", "c", "b"]);
+    expectValid(up);
+    expect(reorderItem(layout, "a", -1)).toEqual(layout);
+    expect(reorderItem(layout, "c", 1)).toEqual(layout);
+  });
+});
+
+describe("pointer drag", () => {
+  it("converts pixels to rows using the rendered row pitch (88px + 16px gap)", () => {
+    expect(rowsFromPixels(0)).toBe(0);
+    expect(rowsFromPixels(104)).toBe(1);
+    expect(rowsFromPixels(312)).toBe(3);
+    expect(rowsFromPixels(-208)).toBe(-2);
+    expect(rowsFromPixels(51)).toBe(0);
+  });
+
+  it("is off for touch and below 768px", () => {
+    expect(canPointerDrag("mouse", 1280)).toBe(true);
+    expect(canPointerDrag("pen", 768)).toBe(true);
+    expect(canPointerDrag("touch", 1280)).toBe(false);
+    expect(canPointerDrag("mouse", 767)).toBe(false);
   });
 });

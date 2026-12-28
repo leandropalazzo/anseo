@@ -59,7 +59,12 @@ export function SharedDashboard({ token }: { token: string }) {
       {!data && !missing && !error && <p role="status">Loading dashboard…</p>}
       {data && widgets.length === 0 && <p>This dashboard has no widgets.</p>}
       {data && widgets.length > 0 && (
-        <DashboardGrid widgets={widgets} compare={data.compare.applied === "previous_period"} editing={false} />
+        <DashboardGrid
+          widgets={widgets}
+          compare={data.compare.applied === "previous_period"}
+          compareRequested={data.compare.requested !== "none"}
+          editing={false}
+        />
       )}
     </main>
   );
