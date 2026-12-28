@@ -1037,17 +1037,24 @@ impl<'a> CreditsRepo<'a> {
         Ok(())
     }
 
-    /// Return all pending refunds for an org (used at worker startup for crash recovery).
+    /// Return all pending refunds for an org that are older than `min_age_secs`
+    /// seconds (used at worker startup for crash recovery). The age filter
+    /// prevents refunding in-flight runs whose pending-refund entry was just
+    /// written.
     pub async fn list_pending_refunds(
         &self,
         org_id: Uuid,
+        min_age_secs: i64,
     ) -> Result<Vec<PendingRefundRow>, CreditError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
         let rows = sqlx::query(
             "SELECT ref_id, monthly_qcr, topup_qcr \
-             FROM pending_refunds WHERE org_id=$1 ORDER BY created_at",
+             FROM pending_refunds WHERE org_id=$1 \
+             AND created_at < now() - make_interval(secs => $2::float8) \
+             ORDER BY created_at",
         )
         .bind(org_id)
+        .bind(min_age_secs as f64)
         .fetch_all(&mut *tx)
         .await?;
         tx.rollback().await.ok();

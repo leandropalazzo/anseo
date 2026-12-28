@@ -1753,6 +1753,87 @@
         },
         "type": "object"
       },
+      "RunNowResponse": {
+        "description": "Story 60.3 — outcome of a manual schedule run-now trigger.",
+        "type": "object",
+        "required": ["tick_id", "prompt_run_count", "failed_run_count", "paused_count"],
+        "properties": {
+          "tick_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "prompt_run_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed_run_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "paused_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of runs paused due to insufficient credits."
+          }
+        }
+      },
+      "ScheduleSummary": {
+        "description": "Story 10.4 — a declared schedule with its latest tick metadata.",
+        "type": "object",
+        "required": ["id", "name", "cron", "prompts", "providers", "debounce_minutes", "paused", "created_at", "credential_mode"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "cron": { "type": "string" },
+          "prompts": { "type": "array", "items": { "type": "string" } },
+          "providers": { "type": "array", "items": { "type": "string" } },
+          "debounce_minutes": { "type": "integer", "format": "int32" },
+          "projected_monthly_usd": { "type": "number", "format": "double", "nullable": true },
+          "projection_acknowledged_at": { "type": "string", "format": "date-time", "nullable": true },
+          "paused": { "type": "boolean" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "credential_mode": {
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "description": "Story 60.3 — `auto` (default) uses a BYO key if one is stored, otherwise managed; `managed` forces managed pricing; `byo_key` requires a stored BYO key (Agency/Enterprise only)."
+          },
+          "last_tick_at": { "type": "string", "format": "date-time", "nullable": true },
+          "last_tick_status": { "type": "string", "nullable": true }
+        }
+      },
+      "CreateScheduleRequest": {
+        "description": "Story 10.4 — declare a new schedule.",
+        "type": "object",
+        "required": ["name", "cron", "prompts", "providers"],
+        "properties": {
+          "name": { "type": "string" },
+          "cron": { "type": "string" },
+          "prompts": { "type": "array", "items": { "type": "string" } },
+          "providers": { "type": "array", "items": { "type": "string" } },
+          "debounce_minutes": { "type": "integer", "format": "int32" },
+          "allow_expensive": { "type": "boolean" },
+          "credential_mode": {
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "nullable": true,
+            "description": "Story 60.3 — `auto` | `managed` | `byo_key`. Defaults to `auto` when omitted."
+          }
+        }
+      },
+      "UpdateScheduleRequest": {
+        "description": "Story 10.4 — update a schedule's paused state, projection ack, or credential mode.",
+        "type": "object",
+        "properties": {
+          "paused": { "type": "boolean", "nullable": true },
+          "acknowledge_projection": { "type": "boolean", "nullable": true },
+          "credential_mode": {
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "nullable": true,
+            "description": "Story 60.3 — `auto` | `managed` | `byo_key`. Defaults to `auto` when omitted."
+          }
+        }
+      },
       "SetupStatus": {
         "description": "Story 15.1 — best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: \"unknown\"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).",
         "properties": {

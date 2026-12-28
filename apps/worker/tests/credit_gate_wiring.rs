@@ -261,8 +261,8 @@ fn non_llm_tiers_have_zero_cost() {
 // ---------------------------------------------------------------------------
 
 /// Verifies that `maybe_run_pending_refund_reconciliation` restores a balance
-/// left unrefunded by a simulated crash, and that a second sweep is a safe
-/// no-op (idempotency).
+/// left unrefunded by a simulated crash, that fresh rows are protected by the
+/// 600-second staleness guard, and that a second sweep is a safe no-op.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
     let org_id: Uuid =
@@ -304,7 +304,46 @@ async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
         .expect("balance row must exist");
     assert_eq!(bal_before.monthly_remaining_qcr, 90);
 
-    // Run reconciliation — first sweep must apply the refund and clear the row.
+    // ---------------------------------------------------------------------------
+    // Phase 0 — STALENESS GUARD: fresh row (created_at ≈ now()) must NOT be
+    // refunded. The 600-second guard protects in-flight runs.
+    // ---------------------------------------------------------------------------
+    let mut last_run_fresh: Option<std::time::Instant> = None;
+    maybe_run_pending_refund_reconciliation(&storage, &mut last_run_fresh).await;
+
+    let bal_after_fresh = credits
+        .get_balance(org_id)
+        .await
+        .expect("get_balance")
+        .expect("balance must exist");
+    assert_eq!(
+        bal_after_fresh.monthly_remaining_qcr, 90,
+        "fresh row must NOT be refunded (staleness guard protects in-flight runs)"
+    );
+
+    // The pending row must still exist (not consumed by the guard-blocked sweep).
+    let pending_still_fresh = credits
+        .list_pending_refunds(org_id, 0)
+        .await
+        .expect("list_pending_refunds(0)");
+    assert!(
+        !pending_still_fresh.is_empty(),
+        "pending-refund row must still exist after guard-blocked sweep"
+    );
+
+    // ---------------------------------------------------------------------------
+    // Phase 1 — BACKDATE: simulate the entry ageing past the staleness window
+    // and run a second sweep. Must apply the refund and consume the row.
+    // ---------------------------------------------------------------------------
+    sqlx::query(
+        "UPDATE pending_refunds SET created_at = now() - interval '15 minutes' WHERE ref_id = $1",
+    )
+    .bind(ref_id)
+    .execute(&pool)
+    .await
+    .expect("backdate pending_refund");
+
+    // Reset last_run so the sweep is due (None → due unconditionally).
     let mut last_run: Option<std::time::Instant> = None;
     maybe_run_pending_refund_reconciliation(&storage, &mut last_run).await;
 
@@ -319,7 +358,7 @@ async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
     );
 
     let pending_after = credits
-        .list_pending_refunds(org_id)
+        .list_pending_refunds(org_id, 0)
         .await
         .expect("list_pending_refunds");
     assert!(
@@ -327,7 +366,9 @@ async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
         "pending-refund row must be consumed after reconciliation"
     );
 
-    // Second sweep (idempotency): must not double-refund.
+    // ---------------------------------------------------------------------------
+    // Phase 2 — IDEMPOTENCY: a second sweep must not double-refund.
+    // ---------------------------------------------------------------------------
     let mut last_run2: Option<std::time::Instant> = None;
     maybe_run_pending_refund_reconciliation(&storage, &mut last_run2).await;
 
@@ -342,7 +383,7 @@ async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
     );
     assert!(
         credits
-            .list_pending_refunds(org_id)
+            .list_pending_refunds(org_id, 0)
             .await
             .expect("list")
             .is_empty(),
@@ -422,5 +463,149 @@ async fn signal_threshold_once_deduplicates_per_period(pool: sqlx::PgPool) {
     assert!(
         new5,
         "80% signal in 2026-12 must be new again after clear_threshold_signal"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §4D-6 — Enterprise plan + custom monthly_allowance_qcr threshold signals
+// ---------------------------------------------------------------------------
+
+/// D6: `BillingCreditGate` with `Plan::Enterprise` and a custom
+/// `monthly_allowance_qcr` emits both 80% and 100% threshold signals at the
+/// correct crossing points, and deduplicates repeat crossings.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d6_enterprise_custom_allowance_threshold_signals(pool: sqlx::PgPool) {
+    let org_id: Uuid =
+        sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+            .bind(format!("d6-ent-test-{}", Uuid::new_v4().simple()))
+            .fetch_one(&pool)
+            .await
+            .expect("seed org");
+
+    // Enterprise plan with custom allowance of 20 QCR (small for test speed).
+    // 80% threshold: remaining <= 20/5 = 4 → triggered after 16th debit.
+    // 100% threshold: remaining = 0 → triggered after 20th debit.
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count, monthly_allowance_qcr) \
+         VALUES ($1, 'enterprise', 1, 20)",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("seed entitlement");
+
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let credits = storage.credits();
+
+    let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
+    credits
+        .grant_monthly_credits(org_id, 20, reset_at, Some("ent-grant"))
+        .await
+        .expect("grant credits");
+
+    let gate = BillingCreditGate::new(Arc::clone(&storage));
+    let project_id = Uuid::new_v4();
+
+    // Debit 16 × 1 QCR (ByoKey tier, is_byok=true) → remaining = 4 ≤ 20/5 = 4.
+    // This crosses the 80% threshold.
+    for i in 0..16u32 {
+        let ref_id = format!("d6-80pct-{i}");
+        let decision = gate
+            .pre_flight(org_id, project_id, &ref_id, "openai", "gpt-4o-mini", true)
+            .await
+            .expect("pre_flight must not error");
+        // is_byok=true → EngineCreditTier::ByoKey → 1 QCR per call
+        assert!(
+            matches!(decision, anseo_providers::PreFlightDecision::Proceed(_)),
+            "debit {i} must Proceed"
+        );
+        // Consume pending-refund entry (simulates successful run).
+        gate.on_success(org_id, &ref_id).await.expect("on_success");
+    }
+
+    // 80% signal must now be recorded.
+    let count_80: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_threshold_signals WHERE org_id = $1 AND threshold_pct = 80",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count 80 signal");
+    assert_eq!(
+        count_80, 1,
+        "80% signal must be recorded after crossing threshold"
+    );
+
+    // 100% signal must NOT be recorded yet.
+    let count_100: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_threshold_signals WHERE org_id = $1 AND threshold_pct = 100",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count 100 signal");
+    assert_eq!(
+        count_100, 0,
+        "100% signal must NOT be recorded before exhaustion"
+    );
+
+    // Debit remaining 4 QCR → remaining = 0 → crosses 100% threshold.
+    for i in 16..20u32 {
+        let ref_id = format!("d6-100pct-{i}");
+        let decision = gate
+            .pre_flight(org_id, project_id, &ref_id, "openai", "gpt-4o-mini", true)
+            .await
+            .expect("pre_flight");
+        assert!(
+            matches!(decision, anseo_providers::PreFlightDecision::Proceed(_)),
+            "debit {i} must Proceed"
+        );
+        gate.on_success(org_id, &ref_id).await.expect("on_success");
+    }
+
+    // 100% signal must now be recorded.
+    let count_100_after: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_threshold_signals WHERE org_id = $1 AND threshold_pct = 100",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count 100 signal");
+    assert_eq!(
+        count_100_after, 1,
+        "100% signal must be recorded after exhaustion"
+    );
+
+    // Next pre_flight must return PauseInsufficientCredits (balance = 0).
+    let exhausted = gate
+        .pre_flight(
+            org_id,
+            project_id,
+            "d6-exhausted",
+            "openai",
+            "gpt-4o-mini",
+            true,
+        )
+        .await
+        .expect("pre_flight on exhausted");
+    assert!(
+        matches!(
+            exhausted,
+            anseo_providers::PreFlightDecision::PauseInsufficientCredits
+        ),
+        "must pause when balance = 0"
+    );
+
+    // Total signal rows: exactly 2 — (period, 80) and (period, 100).
+    // Repeat crossings (from additional calls) must be deduplicated.
+    let total_signals: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM credit_threshold_signals WHERE org_id = $1")
+            .bind(org_id)
+            .fetch_one(&pool)
+            .await
+            .expect("count all signals");
+    assert_eq!(
+        total_signals, 2,
+        "must have exactly 2 unique (period, threshold_pct) signals; got {total_signals}"
     );
 }

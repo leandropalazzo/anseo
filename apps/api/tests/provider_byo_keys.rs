@@ -530,15 +530,50 @@ async fn post_byo_key_returns_404_for_unknown_project(pool: sqlx::PgPool) {
 
     let (org_id, project_uuid) = seed_org_project_key(&pool).await;
     seed_entitlement(&pool, org_id, "agency").await;
+
+    // Seed a real project belonging to a DIFFERENT org, plus an API key for it.
+    // With FixedOrg(org_id), the key matches path `unknown_project` (so the
+    // cross-project guard passes), and `verify_project(&state, unknown_project, org_id)`
+    // must fail closed with 404 project_not_found because the project does not belong to org_id.
+    let other_org_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)")
+        .bind(other_org_id)
+        .bind("Other Org")
+        .bind(format!("other-org-{other_org_id}"))
+        .execute(&pool)
+        .await
+        .expect("seed other org");
+    let unknown_project = Uuid::new_v4();
+    let unknown_project_id =
+        anseo_core::ProjectId::from_ulid(ulid::Ulid::from_bytes(*unknown_project.as_bytes()));
+    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+        .bind(unknown_project)
+        .bind("Other Project")
+        .bind(other_org_id)
+        .execute(&pool)
+        .await
+        .expect("seed other project");
+    const UNKNOWN_PROJECT_KEY: &str = "ogeo_UnknownProjKey000000000000000000";
+    let storage = anseo_storage::Storage::from_pool(pool.clone());
+    storage
+        .api_keys()
+        .insert(
+            unknown_project_id,
+            "unknown-brand",
+            &anseo_core::api_key::sha256_hex(UNKNOWN_PROJECT_KEY),
+            &UNKNOWN_PROJECT_KEY[5..13],
+        )
+        .await
+        .expect("seed unknown project key");
+
     let state = build_state(pool, project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
     let app = router(state);
 
-    let unknown_project = Uuid::new_v4();
     let (status, body) = oneshot_json(
         app,
         "POST",
         &format!("/v1/projects/{unknown_project}/providers/byo-key"),
-        Some(org_admin::PROJECT_KEY),
+        Some(UNKNOWN_PROJECT_KEY),
         Some(serde_json::json!({ "provider": "openai", "api_key": "sk-abcdefghijklmno" })),
     )
     .await;
@@ -809,5 +844,318 @@ async fn credential_mode_managed_bypasses_byok_gate(pool: sqlx::PgPool) {
         status,
         StatusCode::ACCEPTED,
         "managed mode → failed run (no credits) → still 202: {body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Story 60.3 Defect 5 — project-scoped API key cross-project 403 guard
+// ---------------------------------------------------------------------------
+
+/// D5: A project-scoped API key for Project A used against Project B's BYO
+/// key endpoint must receive 403 for all three verbs.
+///
+/// The fix: all three BYO key handlers extract `AuthenticatedProject` and
+/// compare it against the path `project_id` before any other check.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5_cross_project_api_key_post_returns_403(pool: sqlx::PgPool) {
+    let _lock = VAULT_ENV.lock().await;
+    std::env::set_var(MASTER_KEY_ENV, TEST_MASTER_KEY_B64);
+
+    let (org_id, project_a_uuid) = seed_org_project_key(&pool).await;
+    seed_entitlement(&pool, org_id, "agency").await;
+
+    // project_B_uuid is a random UUID not matching the API key's project.
+    let project_b_uuid = Uuid::new_v4();
+
+    let state = build_state(pool, project_a_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+
+    let (status, body) = oneshot_json(
+        app,
+        "POST",
+        &format!("/v1/projects/{project_b_uuid}/providers/byo-key"),
+        Some(org_admin::PROJECT_KEY),
+        Some(serde_json::json!({ "provider": "openai", "api_key": "sk-test" })),
+    )
+    .await;
+
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "POST with cross-project key must return 403; body={body}"
+    );
+
+    std::env::remove_var(MASTER_KEY_ENV);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5_cross_project_api_key_get_returns_403(pool: sqlx::PgPool) {
+    let (org_id, project_a_uuid) = seed_org_project_key(&pool).await;
+    seed_entitlement(&pool, org_id, "agency").await;
+
+    let project_b_uuid = Uuid::new_v4();
+
+    let state = build_state(pool, project_a_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+
+    let (status, body) = oneshot_json(
+        app,
+        "GET",
+        &format!("/v1/projects/{project_b_uuid}/providers/byo-key"),
+        Some(org_admin::PROJECT_KEY),
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "GET with cross-project key must return 403; body={body}"
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5_cross_project_api_key_delete_returns_403(pool: sqlx::PgPool) {
+    let (org_id, project_a_uuid) = seed_org_project_key(&pool).await;
+    seed_entitlement(&pool, org_id, "agency").await;
+
+    let project_b_uuid = Uuid::new_v4();
+
+    let state = build_state(pool, project_a_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+
+    let (status, body) = oneshot_json(
+        app,
+        "DELETE",
+        &format!("/v1/projects/{project_b_uuid}/providers/byo-key?provider=openai"),
+        Some(org_admin::PROJECT_KEY),
+        None,
+    )
+    .await;
+
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "DELETE with cross-project key must return 403; body={body}"
+    );
+}
+
+/// D5 extra: scope="organization" with an unknown `:project_id` must still
+/// return 404 (`verify_project` fires unconditionally before `resolve_scope`).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d5_org_scope_unknown_project_fails_closed(pool: sqlx::PgPool) {
+    let _lock = VAULT_ENV.lock().await;
+    std::env::set_var(MASTER_KEY_ENV, TEST_MASTER_KEY_B64);
+
+    let (org_id, project_uuid) = seed_org_project_key(&pool).await;
+    seed_entitlement(&pool, org_id, "agency").await;
+
+    // Seed a real project belonging to a DIFFERENT org, plus an API key for it.
+    // With FixedOrg(org_id), the key matches path `unknown_project` (so the
+    // cross-project guard passes), and `verify_project` must fail closed with 404
+    // even when scope="organization".
+    let other_org_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO organizations (id, name, slug) VALUES ($1, $2, $3)")
+        .bind(other_org_id)
+        .bind("Other Org Scope")
+        .bind(format!("other-org-scope-{other_org_id}"))
+        .execute(&pool)
+        .await
+        .expect("seed other org");
+    let unknown_project = Uuid::new_v4();
+    let unknown_project_id =
+        anseo_core::ProjectId::from_ulid(ulid::Ulid::from_bytes(*unknown_project.as_bytes()));
+    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+        .bind(unknown_project)
+        .bind("Other Org Scope Project")
+        .bind(other_org_id)
+        .execute(&pool)
+        .await
+        .expect("seed other project");
+    const UNKNOWN_ORG_KEY: &str = "ogeo_UnknownOrgScopeKey00000000000000";
+    let storage = anseo_storage::Storage::from_pool(pool.clone());
+    storage
+        .api_keys()
+        .insert(
+            unknown_project_id,
+            "unknown-org-brand",
+            &anseo_core::api_key::sha256_hex(UNKNOWN_ORG_KEY),
+            &UNKNOWN_ORG_KEY[5..13],
+        )
+        .await
+        .expect("seed key");
+
+    let state = build_state(pool, project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+
+    // POST with scope="organization" and unknown project_id → 404.
+    let (post_status, post_body) = oneshot_json(
+        app.clone(),
+        "POST",
+        &format!("/v1/projects/{unknown_project}/providers/byo-key"),
+        Some(UNKNOWN_ORG_KEY),
+        Some(serde_json::json!({
+            "provider": "openai",
+            "api_key": "sk-abcdefghijklmno",
+            "scope": "organization",
+        })),
+    )
+    .await;
+    assert_eq!(
+        post_status,
+        StatusCode::NOT_FOUND,
+        "org-scope POST to unknown project must be 404: {post_body}"
+    );
+    assert_eq!(post_body["error"], "project_not_found");
+
+    // GET with unknown project_id → 404.
+    let (get_status, get_body) = oneshot_json(
+        app.clone(),
+        "GET",
+        &format!("/v1/projects/{unknown_project}/providers/byo-key"),
+        Some(UNKNOWN_ORG_KEY),
+        None,
+    )
+    .await;
+    assert_eq!(
+        get_status,
+        StatusCode::NOT_FOUND,
+        "GET unknown project must be 404: {get_body}"
+    );
+    assert_eq!(get_body["error"], "project_not_found");
+
+    // DELETE with scope=organization and unknown project_id → 404.
+    let (del_status, del_body) = oneshot_json(
+        app,
+        "DELETE",
+        &format!(
+            "/v1/projects/{unknown_project}/providers/byo-key?provider=openai&scope=organization"
+        ),
+        Some(UNKNOWN_ORG_KEY),
+        None,
+    )
+    .await;
+    assert_eq!(
+        del_status,
+        StatusCode::NOT_FOUND,
+        "DELETE unknown project with org scope must be 404: {del_body}"
+    );
+    assert_eq!(del_body["error"], "project_not_found");
+
+    std::env::remove_var(MASTER_KEY_ENV);
+}
+
+// ---------------------------------------------------------------------------
+// D3a — Schedule CRUD: credential_mode field validation
+// ---------------------------------------------------------------------------
+
+/// Helper: build a minimal schedule request body.
+fn schedule_body(name: &str, credential_mode: Option<&str>) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "name": name,
+        "cron": "hourly",
+        "prompts": ["test-prompt"],
+        "providers": ["openai"],
+    });
+    if let Some(cm) = credential_mode {
+        body["credential_mode"] = serde_json::json!(cm);
+    }
+    body
+}
+
+/// D3a: Creating a schedule with `credential_mode` = "auto" / "managed" /
+/// "byo_key" succeeds; the value is persisted and returned in GET.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn d3a_schedule_crud_credential_mode(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_project_key(&pool).await;
+    seed_entitlement(&pool, org_id, "agency").await;
+    seed_prompt(&pool, project_uuid, "test-prompt").await;
+
+    let state = build_state(pool, project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+
+    // POST with credential_mode = "byo_key" → 201.
+    let (status1, body1) = oneshot_json(
+        app.clone(),
+        "POST",
+        "/v1/schedules",
+        Some(org_admin::PROJECT_KEY),
+        Some(schedule_body("cred-mode-byok", Some("byo_key"))),
+    )
+    .await;
+    assert_eq!(
+        status1,
+        StatusCode::CREATED,
+        "POST with byo_key must be 201: {body1}"
+    );
+    assert_eq!(
+        body1["credential_mode"], "byo_key",
+        "credential_mode must be persisted: {body1}"
+    );
+    let schedule_id = body1["id"].as_str().expect("id must be string");
+
+    // GET → credential_mode round-trips.
+    let (get_status, get_body) = oneshot_json(
+        app.clone(),
+        "GET",
+        &format!("/v1/schedules/{schedule_id}"),
+        Some(org_admin::PROJECT_KEY),
+        None,
+    )
+    .await;
+    assert_eq!(get_status, StatusCode::OK, "GET must be 200: {get_body}");
+    assert_eq!(
+        get_body["credential_mode"], "byo_key",
+        "GET must return persisted credential_mode: {get_body}"
+    );
+
+    // PUT → update credential_mode to "managed".
+    let (put_status, put_body) = oneshot_json(
+        app.clone(),
+        "PUT",
+        &format!("/v1/schedules/{schedule_id}"),
+        Some(org_admin::PROJECT_KEY),
+        Some(serde_json::json!({ "credential_mode": "managed" })),
+    )
+    .await;
+    assert_eq!(put_status, StatusCode::OK, "PUT must be 200: {put_body}");
+    assert_eq!(
+        put_body["credential_mode"], "managed",
+        "PUT must update credential_mode: {put_body}"
+    );
+
+    // POST with credential_mode = "auto" (default) → 201.
+    let (status2, body2) = oneshot_json(
+        app.clone(),
+        "POST",
+        "/v1/schedules",
+        Some(org_admin::PROJECT_KEY),
+        Some(schedule_body("cred-mode-auto", Some("auto"))),
+    )
+    .await;
+    assert_eq!(
+        status2,
+        StatusCode::CREATED,
+        "POST with auto must be 201: {body2}"
+    );
+    assert_eq!(body2["credential_mode"], "auto");
+
+    // POST with invalid credential_mode → 400 "invalid_credential_mode".
+    let (bad_status, bad_body) = oneshot_json(
+        app,
+        "POST",
+        "/v1/schedules",
+        Some(org_admin::PROJECT_KEY),
+        Some(schedule_body("cred-mode-invalid", Some("invalid_value"))),
+    )
+    .await;
+    assert_eq!(
+        bad_status,
+        StatusCode::BAD_REQUEST,
+        "invalid credential_mode must be 400: {bad_body}"
+    );
+    assert_eq!(
+        bad_body["error"], "invalid_credential_mode",
+        "error code must be invalid_credential_mode: {bad_body}"
     );
 }

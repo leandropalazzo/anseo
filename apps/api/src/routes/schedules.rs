@@ -24,6 +24,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::middleware::auth::AuthenticatedProject;
@@ -54,6 +55,7 @@ pub struct ScheduleSummary {
     pub projection_acknowledged_at: Option<DateTime<Utc>>,
     pub paused: bool,
     pub created_at: DateTime<Utc>,
+    pub credential_mode: String,
     pub last_tick_at: Option<DateTime<Utc>>,
     pub last_tick_status: Option<String>,
 }
@@ -77,6 +79,9 @@ pub struct CreateScheduleRequest {
     /// cap. Mirrors the CLI's `--allow-expensive`.
     #[serde(default)]
     pub allow_expensive: bool,
+    /// `"auto"` | `"managed"` | `"byo_key"`. Defaults to `"auto"` when omitted.
+    #[serde(default)]
+    pub credential_mode: Option<String>,
 }
 
 fn default_debounce() -> u32 {
@@ -92,6 +97,9 @@ pub struct UpdateScheduleRequest {
     /// Sets `projection_acknowledged_at` to `now()` when `true`.
     #[serde(default)]
     pub acknowledge_projection: Option<bool>,
+    /// `"auto"` | `"managed"` | `"byo_key"`. Defaults to `"auto"` when omitted.
+    #[serde(default)]
+    pub credential_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -222,6 +230,24 @@ async fn create_schedule(
         ));
     }
 
+    // Validate credential_mode
+    let credential_mode = match request.credential_mode.as_deref().unwrap_or("auto") {
+        "auto" | "managed" | "byo_key" => request
+            .credential_mode
+            .as_deref()
+            .unwrap_or("auto")
+            .to_string(),
+        other => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "invalid_credential_mode",
+                &format!(
+                    "`credential_mode` must be one of `auto`, `managed`, `byo_key`; got `{other}`"
+                ),
+            ))
+        }
+    };
+
     let id = Uuid::new_v4();
     let acknowledged_at = if above_cap { Some(Utc::now()) } else { None };
     let prompts_json = serde_json::to_value(&candidate.prompts).expect("Vec<String> serializes");
@@ -235,9 +261,9 @@ async fn create_schedule(
         INSERT INTO schedules (
             id, project_id, name, cron, prompts, providers,
             debounce_minutes, projected_monthly_usd,
-            projection_acknowledged_at, paused
+            projection_acknowledged_at, paused, credential_mode
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10)
         "#,
     )
     .bind(id)
@@ -249,6 +275,7 @@ async fn create_schedule(
     .bind(candidate.debounce_minutes as i32)
     .bind(projection.cost.projected_monthly_usd)
     .bind(acknowledged_at)
+    .bind(&credential_mode)
     .execute(state.storage.pool())
     .await;
 
@@ -287,12 +314,28 @@ async fn update_schedule(
     Path(id): Path<Uuid>,
     Json(request): Json<UpdateScheduleRequest>,
 ) -> Result<Json<ScheduleSummary>, (StatusCode, Json<serde_json::Value>)> {
-    if request.paused.is_none() && request.acknowledge_projection.is_none() {
+    if request.paused.is_none()
+        && request.acknowledge_projection.is_none()
+        && request.credential_mode.is_none()
+    {
         return Err(err(
             StatusCode::BAD_REQUEST,
             "no_op",
-            "at least one of `paused` or `acknowledge_projection` is required",
+            "at least one of `paused`, `acknowledge_projection`, or `credential_mode` is required",
         ));
+    }
+
+    // Validate credential_mode if provided
+    if let Some(ref cm) = request.credential_mode {
+        if !matches!(cm.as_str(), "auto" | "managed" | "byo_key") {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "invalid_credential_mode",
+                &format!(
+                    "`credential_mode` must be one of `auto`, `managed`, `byo_key`; got `{cm}`"
+                ),
+            ));
+        }
     }
 
     let now = Utc::now();
@@ -304,7 +347,8 @@ async fn update_schedule(
             projection_acknowledged_at = CASE
                 WHEN $4::boolean IS TRUE THEN $5
                 ELSE projection_acknowledged_at
-            END
+            END,
+            credential_mode = COALESCE($6, credential_mode)
         WHERE id = $1 AND project_id = $2
         "#,
     )
@@ -313,6 +357,7 @@ async fn update_schedule(
     .bind(request.paused)
     .bind(request.acknowledge_projection)
     .bind(now)
+    .bind(request.credential_mode)
     .execute(state.storage.pool())
     .await
     .map_err(|e| {
@@ -373,6 +418,7 @@ pub struct RunNowResponse {
     pub tick_id: Uuid,
     pub prompt_run_count: u32,
     pub failed_run_count: u32,
+    pub paused_count: u32,
 }
 
 /// `POST /v1/schedules/:id/run` — dispatch a schedule immediately, ignoring its
@@ -451,6 +497,7 @@ async fn run_schedule_now(
             tick_id: o.tick_id,
             prompt_run_count: o.prompt_run_count,
             failed_run_count: o.failed_run_count,
+            paused_count: o.paused_count,
         })),
         None => Err(err(
             StatusCode::NOT_FOUND,
@@ -499,55 +546,43 @@ async fn fetch_schedules(
     project_id: ProjectId,
     only_id: Option<Uuid>,
 ) -> Result<Vec<ScheduleSummary>, (StatusCode, Json<serde_json::Value>)> {
-    struct Raw {
-        id: Uuid,
-        name: String,
-        cron: String,
-        prompts: serde_json::Value,
-        providers: serde_json::Value,
-        debounce_minutes: i32,
-        projected_monthly_usd: Option<f64>,
-        projection_acknowledged_at: Option<DateTime<Utc>>,
-        paused: bool,
-        created_at: DateTime<Utc>,
-        last_tick_at: Option<DateTime<Utc>>,
-        last_tick_status: Option<String>,
-    }
-    let raw = sqlx::query_as!(
-        Raw,
+    let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
+
+    let raw = sqlx::query(
         r#"
         SELECT
-            s.id                              AS "id!: Uuid",
-            s.name                            AS "name!: String",
-            s.cron                            AS "cron!: String",
-            s.prompts                         AS "prompts!: serde_json::Value",
-            s.providers                       AS "providers!: serde_json::Value",
-            s.debounce_minutes                AS "debounce_minutes!: i32",
-            s.projected_monthly_usd           AS "projected_monthly_usd: f64",
-            s.projection_acknowledged_at      AS "projection_acknowledged_at: DateTime<Utc>",
-            s.paused                          AS "paused!: bool",
-            s.created_at                      AS "created_at!: DateTime<Utc>",
+            s.id                              AS id,
+            s.name                            AS name,
+            s.cron                            AS cron,
+            s.prompts                         AS prompts,
+            s.providers                       AS providers,
+            s.debounce_minutes                AS debounce_minutes,
+            s.projected_monthly_usd           AS projected_monthly_usd,
+            s.projection_acknowledged_at      AS projection_acknowledged_at,
+            s.paused                          AS paused,
+            s.created_at                      AS created_at,
+            s.credential_mode                 AS credential_mode,
             (
                 SELECT MAX(t.tick_ts)
                 FROM schedule_ticks t
                 WHERE t.schedule_id = s.id
-            ) AS "last_tick_at: DateTime<Utc>",
+            ) AS last_tick_at,
             (
                 SELECT t.status
                 FROM schedule_ticks t
                 WHERE t.schedule_id = s.id
                 ORDER BY t.tick_ts DESC
                 LIMIT 1
-            ) AS "last_tick_status: String"
+            ) AS last_tick_status
         FROM schedules s
         WHERE s.project_id = $1
           AND ($2::uuid IS NULL OR s.id = $2)
         ORDER BY s.created_at DESC
         LIMIT 500
         "#,
-        project_id as ProjectId,
-        only_id,
     )
+    .bind(project_uuid)
+    .bind(only_id)
     .fetch_all(state.storage.pool())
     .await
     .map_err(|e| {
@@ -559,21 +594,143 @@ async fn fetch_schedules(
         )
     })?;
 
-    Ok(raw
-        .into_iter()
-        .map(|r| ScheduleSummary {
-            id: r.id,
-            name: r.name,
-            cron: r.cron,
-            prompts: serde_json::from_value(r.prompts).unwrap_or_default(),
-            providers: serde_json::from_value(r.providers).unwrap_or_default(),
-            debounce_minutes: r.debounce_minutes,
-            projected_monthly_usd: r.projected_monthly_usd,
-            projection_acknowledged_at: r.projection_acknowledged_at,
-            paused: r.paused,
-            created_at: r.created_at,
-            last_tick_at: r.last_tick_at,
-            last_tick_status: r.last_tick_status,
-        })
-        .collect())
+    raw.iter()
+        .map(
+            |r| -> Result<ScheduleSummary, (StatusCode, Json<serde_json::Value>)> {
+                let prompts_val: serde_json::Value = r.try_get("prompts").map_err(|e| {
+                    tracing::error!(error = %e, "schedule prompts decode failed");
+                    err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal_error",
+                        "schedule decode failed",
+                    )
+                })?;
+                let providers_val: serde_json::Value = r.try_get("providers").map_err(|e| {
+                    tracing::error!(error = %e, "schedule providers decode failed");
+                    err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal_error",
+                        "schedule decode failed",
+                    )
+                })?;
+                Ok(ScheduleSummary {
+                    id: r.try_get("id").map_err(|e| {
+                        tracing::error!(error = %e);
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "schedule decode failed",
+                        )
+                    })?,
+                    name: r.try_get("name").map_err(|e| {
+                        tracing::error!(error = %e);
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "schedule decode failed",
+                        )
+                    })?,
+                    cron: r.try_get("cron").map_err(|e| {
+                        tracing::error!(error = %e);
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "schedule decode failed",
+                        )
+                    })?,
+                    prompts: serde_json::from_value(prompts_val).unwrap_or_default(),
+                    providers: serde_json::from_value(providers_val).unwrap_or_default(),
+                    debounce_minutes: r.try_get("debounce_minutes").map_err(|e| {
+                        tracing::error!(error = %e);
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "schedule decode failed",
+                        )
+                    })?,
+                    projected_monthly_usd: r.try_get("projected_monthly_usd").unwrap_or(None),
+                    projection_acknowledged_at: r
+                        .try_get("projection_acknowledged_at")
+                        .unwrap_or(None),
+                    paused: r.try_get("paused").map_err(|e| {
+                        tracing::error!(error = %e);
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "schedule decode failed",
+                        )
+                    })?,
+                    created_at: r.try_get("created_at").map_err(|e| {
+                        tracing::error!(error = %e);
+                        err(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal_error",
+                            "schedule decode failed",
+                        )
+                    })?,
+                    credential_mode: r
+                        .try_get::<String, _>("credential_mode")
+                        .unwrap_or_else(|_| "auto".to_string()),
+                    last_tick_at: r.try_get("last_tick_at").unwrap_or(None),
+                    last_tick_status: r.try_get("last_tick_status").unwrap_or(None),
+                })
+            },
+        )
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// D4: `RunNowResponse` must serialize `paused_count` in the JSON wire
+    /// format so callers can distinguish paused-insufficient-credits cells from
+    /// failed cells.
+    #[test]
+    fn run_now_response_serializes_paused_count() {
+        let r = RunNowResponse {
+            tick_id: uuid::Uuid::new_v4(),
+            prompt_run_count: 2,
+            failed_run_count: 0,
+            paused_count: 3,
+        };
+        let json = serde_json::to_value(&r).expect("must serialize");
+        assert_eq!(
+            json["paused_count"], 3,
+            "paused_count must be present in JSON: {json}"
+        );
+        assert_eq!(json["prompt_run_count"], 2);
+        assert_eq!(json["failed_run_count"], 0);
+        assert!(
+            json.get("tick_id").is_some(),
+            "tick_id must be present in JSON"
+        );
+    }
+
+    /// D4 partial-pause scenario: a mix of paused and successful cells produces
+    /// a correct `paused_count` in the response shape.
+    #[test]
+    fn run_now_response_partial_pause_shape() {
+        // 1 success + 2 paused → paused_count = 2
+        let r = RunNowResponse {
+            tick_id: uuid::Uuid::new_v4(),
+            prompt_run_count: 1,
+            failed_run_count: 0,
+            paused_count: 2,
+        };
+        let json = serde_json::to_value(&r).expect("must serialize");
+        assert_eq!(
+            json["paused_count"], 2,
+            "partial-pause: paused_count must be 2"
+        );
+        // A partial-pause tick must have both paused_count >= 1 and prompt_run_count >= 1.
+        assert!(
+            json["paused_count"].as_u64().unwrap() >= 1,
+            "paused_count must be >= 1 on partial pause"
+        );
+        assert!(
+            json["prompt_run_count"].as_u64().unwrap() >= 1,
+            "prompt_run_count must be >= 1 on partial success"
+        );
+    }
 }

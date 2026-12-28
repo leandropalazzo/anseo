@@ -21,6 +21,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
 use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
@@ -253,9 +254,24 @@ async fn upsert_byo_key(
     Path(project_id): Path<Uuid>,
     State(state): State<AppState>,
     org_context: Option<Extension<OrgContext>>,
+    authed_project: Option<Extension<AuthenticatedProject>>,
     Json(request): Json<UpsertBYOKeyRequest>,
 ) -> Result<(StatusCode, Json<UpsertBYOKeyResponse>), (StatusCode, Json<serde_json::Value>)> {
     let ctx = org_context.ok_or_else(byok_forbidden)?.0;
+
+    // 403: project-scoped API key must match the path project_id.
+    if let Some(Extension(AuthenticatedProject(authed_pid))) = authed_project {
+        let authed_uuid = Uuid::from_bytes(authed_pid.into_ulid().to_bytes());
+        if authed_uuid != project_id {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "project_key_forbidden",
+                    "message": "this API key is scoped to a different project",
+                })),
+            ));
+        }
+    }
 
     // Enforce POST-specific capability.
     enforce_capability(&state, Some(ctx), caps::API_KEY_CREATE)
@@ -263,6 +279,9 @@ async fn upsert_byo_key(
         .map_err(authz_err)?;
 
     require_byok_plan(&state, ctx.org_id).await?;
+
+    // Verify path project_id belongs to this org unconditionally.
+    verify_project(&state, project_id, ctx.org_id).await?;
 
     // Resolve scope → project_id_for_vault.
     let resolved_project_id = resolve_scope(request.scope.as_deref(), project_id)?;
@@ -272,11 +291,6 @@ async fn upsert_byo_key(
         enforce_capability(&state, Some(ctx), caps::ORG_UPDATE)
             .await
             .map_err(authz_err)?;
-    }
-
-    // For project-scoped keys, verify the project belongs to this org.
-    if let Some(pid) = resolved_project_id {
-        verify_project(&state, pid, ctx.org_id).await?;
     }
 
     // Fail closed if master key is missing or invalid.
@@ -336,8 +350,23 @@ async fn list_byo_keys(
     Path(project_id): Path<Uuid>,
     State(state): State<AppState>,
     org_context: Option<Extension<OrgContext>>,
+    authed_project: Option<Extension<AuthenticatedProject>>,
 ) -> Result<Json<ListByoKeysResponse>, (StatusCode, Json<serde_json::Value>)> {
     let ctx = org_context.ok_or_else(byok_forbidden)?.0;
+
+    // 403: project-scoped API key must match the path project_id.
+    if let Some(Extension(AuthenticatedProject(authed_pid))) = authed_project {
+        let authed_uuid = Uuid::from_bytes(authed_pid.into_ulid().to_bytes());
+        if authed_uuid != project_id {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "project_key_forbidden",
+                    "message": "this API key is scoped to a different project",
+                })),
+            ));
+        }
+    }
 
     enforce_capability(&state, Some(ctx), caps::API_KEY_LIST)
         .await
@@ -373,15 +402,33 @@ async fn delete_byo_key(
     Path(project_id): Path<Uuid>,
     State(state): State<AppState>,
     org_context: Option<Extension<OrgContext>>,
+    authed_project: Option<Extension<AuthenticatedProject>>,
     Query(params): Query<DeleteByoKeyParams>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     let ctx = org_context.ok_or_else(byok_forbidden)?.0;
+
+    // 403: project-scoped API key must match the path project_id.
+    if let Some(Extension(AuthenticatedProject(authed_pid))) = authed_project {
+        let authed_uuid = Uuid::from_bytes(authed_pid.into_ulid().to_bytes());
+        if authed_uuid != project_id {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "project_key_forbidden",
+                    "message": "this API key is scoped to a different project",
+                })),
+            ));
+        }
+    }
 
     enforce_capability(&state, Some(ctx), caps::API_KEY_REVOKE)
         .await
         .map_err(authz_err)?;
 
     require_byok_plan(&state, ctx.org_id).await?;
+
+    // Verify path project_id belongs to this org unconditionally.
+    verify_project(&state, project_id, ctx.org_id).await?;
 
     // Resolve scope.
     let resolved_project_id = resolve_scope(params.scope.as_deref(), project_id)?;
@@ -391,11 +438,6 @@ async fn delete_byo_key(
         enforce_capability(&state, Some(ctx), caps::ORG_UPDATE)
             .await
             .map_err(authz_err)?;
-    }
-
-    // For project-scoped deletes, verify the project belongs to this org.
-    if let Some(pid) = resolved_project_id {
-        verify_project(&state, pid, ctx.org_id).await?;
     }
 
     let deleted = state

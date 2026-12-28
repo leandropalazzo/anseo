@@ -218,7 +218,7 @@ impl PreFlightHook for BillingCreditGate {
             }
             // AC5: idempotent — already debited for this ref_id; skip to avoid double-charge.
             Err(CreditError::DuplicateDebitRefId(_)) => {
-                Ok(PreFlightDecision::Proceed(DebitReceipt::zero(org_id)))
+                Ok(anseo_providers::PreFlightDecision::SkipDuplicate)
             }
             Err(CreditError::InsufficientCredits { .. }) => {
                 // Also signal 100% exhaustion for notification purposes.
@@ -328,6 +328,19 @@ impl PreFlightHook for BillingCreditGate {
             secret,
         ))
     }
+
+    async fn has_byo_key_stored(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        provider: &str,
+    ) -> Result<bool, anseo_providers::PreFlightError> {
+        self.storage
+            .org_provider_keys()
+            .has_key_for_provider(org_id, project_id, provider)
+            .await
+            .map_err(|e| anseo_providers::PreFlightError::Storage(e.to_string()))
+    }
 }
 
 /// AC6: after a successful monthly debit, check if the balance has crossed
@@ -357,28 +370,73 @@ async fn worker_maybe_signal_thresholds(
         .and_then(|e| e.plan.parse().ok())
         .unwrap_or(Plan::Free);
 
-    let Some(monthly_alloc) = plan_limits(plan).monthly_credits_qcr else {
-        return; // unlimited plan — no threshold signals
+    let monthly_alloc: u32 = match plan_limits(plan).monthly_credits_qcr {
+        Some(alloc) if alloc > 0 => alloc,
+        Some(_) => return, // zero allocation — skip
+        None => {
+            // Enterprise: use custom allowance if set.
+            match storage
+                .billing()
+                .get_entitlement_extended(org_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|e| e.monthly_allowance_qcr)
+                .filter(|&a| a > 0)
+            {
+                Some(a) => a as u32,
+                None => return, // Enterprise with no custom allowance — skip
+            }
+        }
     };
-    if monthly_alloc == 0 {
-        return;
-    }
 
     let remaining = balance.monthly_remaining_qcr.max(0) as u32;
     let credit_period = balance.monthly_reset_at.format("%Y-%m").to_string();
 
     if remaining == 0 {
-        let _ = credits
+        if let Ok(true) = credits
             .signal_threshold_once(org_id, &credit_period, 100)
-            .await;
-        let _ = credits
+            .await
+        {
+            tracing::info!(
+                event = "billing.threshold_signal",
+                org_id = %org_id,
+                threshold_pct = 100,
+                remaining_qcr = remaining,
+                used_qcr = monthly_alloc - remaining,
+                allowance_qcr = monthly_alloc,
+                "credit threshold signal emitted"
+            );
+        }
+        if let Ok(true) = credits
             .signal_threshold_once(org_id, &credit_period, 80)
-            .await;
+            .await
+        {
+            tracing::info!(
+                event = "billing.threshold_signal",
+                org_id = %org_id,
+                threshold_pct = 80,
+                remaining_qcr = remaining,
+                used_qcr = monthly_alloc - remaining,
+                allowance_qcr = monthly_alloc,
+                "credit threshold signal emitted"
+            );
+        }
     } else if remaining <= monthly_alloc / 5 {
-        // remaining ≤ 20% of allocation = ≥ 80% consumed
-        let _ = credits
+        if let Ok(true) = credits
             .signal_threshold_once(org_id, &credit_period, 80)
-            .await;
+            .await
+        {
+            tracing::info!(
+                event = "billing.threshold_signal",
+                org_id = %org_id,
+                threshold_pct = 80,
+                remaining_qcr = remaining,
+                used_qcr = monthly_alloc.saturating_sub(remaining),
+                allowance_qcr = monthly_alloc,
+                "credit threshold signal emitted"
+            );
+        }
     }
 }
 

@@ -167,8 +167,9 @@ pub struct AppState {
     /// management. `None` when STRIPE_SECRET_KEY is not configured (handlers
     /// return 503 when unset).
     pub billing_client: Option<Arc<anseo_billing::BillingClient>>,
-    /// Story 60.3 — pre-flight credit gate for hosted LLM runs. Wired at boot
-    /// when `ANSEO_PROVIDER_KEY_MASTER_KEY` is set; `None` in self-host mode.
+    /// Story 60.3 — pre-flight credit gate for hosted LLM runs. Wired
+    /// unconditionally in production boot (optional BYO cipher sourced from
+    /// `ANSEO_PROVIDER_KEY_MASTER_KEY`); `None` in self-host / OSS mode.
     /// Handlers that call the orchestrator for hosted orgs must gate on this
     /// field — if `OrgContext` is present but the gate is `None`, the run is
     /// rejected (fail-closed).

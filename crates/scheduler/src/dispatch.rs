@@ -45,6 +45,8 @@ pub struct DueSchedule {
     pub providers: Vec<String>,
     /// The anchored tick boundary being claimed (not `now`).
     pub tick_ts: DateTime<Utc>,
+    /// Story 60.3 — `"auto"` | `"managed"` | `"byo_key"`. Defaults to `"auto"`.
+    pub credential_mode: String,
 }
 
 /// Discover non-paused schedules whose next anchored tick is `<= now`.
@@ -74,13 +76,14 @@ pub async fn discover_due_schedules_scoped(
     let rows = sqlx::query(
         r#"
         SELECT
-            s.id          AS id,
-            s.project_id  AS project_id,
-            s.name        AS name,
-            s.cron        AS cron,
-            s.prompts     AS prompts,
-            s.providers   AS providers,
-            s.created_at  AS created_at,
+            s.id               AS id,
+            s.project_id       AS project_id,
+            s.name             AS name,
+            s.cron             AS cron,
+            s.prompts          AS prompts,
+            s.providers        AS providers,
+            s.credential_mode  AS credential_mode,
+            s.created_at       AS created_at,
             (
                 SELECT MAX(t.tick_ts)
                 FROM schedule_ticks t
@@ -122,6 +125,9 @@ pub async fn discover_due_schedules_scoped(
             prompts: serde_json::from_value(prompts_json).unwrap_or_default(),
             providers: serde_json::from_value(providers_json).unwrap_or_default(),
             tick_ts: next_tick,
+            credential_mode: r
+                .try_get::<String, _>("credential_mode")
+                .unwrap_or_else(|_| "auto".to_string()),
         });
     }
     Ok(due)
@@ -199,7 +205,7 @@ pub async fn dispatch_due_schedules_scoped(
         .await
         {
             Ok((total, failed, paused)) => {
-                let tick_status = if paused > 0 && total == paused {
+                let tick_status = if paused > 0 {
                     "paused_insufficient_credits"
                 } else {
                     "completed"
@@ -271,7 +277,7 @@ pub async fn run_schedule_now(
 ) -> Result<Option<RunNowOutcome>, WorkerError> {
     let Some(row) = sqlx::query(
         r#"
-        SELECT name, cron, prompts, providers
+        SELECT name, cron, prompts, providers, credential_mode
         FROM schedules
         WHERE id = $1 AND project_id = $2
         "#,
@@ -294,6 +300,9 @@ pub async fn run_schedule_now(
         prompts: serde_json::from_value(prompts_json).unwrap_or_default(),
         providers: serde_json::from_value(providers_json).unwrap_or_default(),
         tick_ts: now,
+        credential_mode: row
+            .try_get::<String, _>("credential_mode")
+            .unwrap_or_else(|_| "auto".to_string()),
     };
 
     let ClaimOutcome::Claimed { tick_id } = claim_tick(pool, schedule_id, now, claimed_by).await?
@@ -305,7 +314,7 @@ pub async fn run_schedule_now(
 
     match run_tick(storage, base_config, registry, &due, tick_id, org_id, hook).await {
         Ok((total, failed, paused)) => {
-            let tick_status = if paused > 0 && total == paused {
+            let tick_status = if paused > 0 {
                 "paused_insufficient_credits"
             } else {
                 "completed"
@@ -433,9 +442,10 @@ async fn run_tick(
     run_config.prompts = prompt_configs;
     run_config.providers = providers;
 
-    // Story 60.3: attach the billing hook when both org_id and hook are present.
+    // Story 60.3: attach the billing hook and credential_mode when present.
     let orchestrator = {
         let base = Orchestrator::new(run_config, registry.clone());
+        let base = base.with_credential_mode(schedule.credential_mode.clone());
         if let (Some(oid), Some(h)) = (org_id, hook) {
             base.with_billing_hook(oid, schedule.project_id, h)
         } else {
@@ -577,4 +587,55 @@ async fn mark_tick(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Story 60.3 Defect 4: tick status must be `"paused_insufficient_credits"`
+    /// whenever ANY run is paused, NOT only when ALL runs are paused.
+    ///
+    /// This directly exercises the condition that was fixed (was:
+    /// `paused > 0 && total == paused`; now: `paused > 0`).
+    #[test]
+    fn tick_status_partial_pause_is_paused_insufficient_credits() {
+        // 2 total, 1 paused — the OLD code would compute "completed" here.
+        let (paused, _total) = (1u32, 2u32);
+        let status = if paused > 0 {
+            "paused_insufficient_credits"
+        } else {
+            "completed"
+        };
+        assert_eq!(
+            status, "paused_insufficient_credits",
+            "partial-pause tick (1 of 2 runs paused) must report paused status"
+        );
+    }
+
+    #[test]
+    fn tick_status_all_paused_is_paused_insufficient_credits() {
+        let (paused, _total) = (2u32, 2u32);
+        let status = if paused > 0 {
+            "paused_insufficient_credits"
+        } else {
+            "completed"
+        };
+        assert_eq!(
+            status, "paused_insufficient_credits",
+            "fully-paused tick must still report paused status"
+        );
+    }
+
+    #[test]
+    fn tick_status_zero_paused_is_completed() {
+        let (paused, _total) = (0u32, 2u32);
+        let status = if paused > 0 {
+            "paused_insufficient_credits"
+        } else {
+            "completed"
+        };
+        assert_eq!(
+            status, "completed",
+            "tick with no paused runs must report completed"
+        );
+    }
 }

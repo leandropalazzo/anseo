@@ -164,6 +164,9 @@ pub enum PreFlightDecision {
     Proceed(anseo_storage::repositories::credits::DebitReceipt),
     /// Org has insufficient credits; pause the run, do NOT call the provider.
     PauseInsufficientCredits,
+    /// Already debited for this ref_id; return immediately with 0 provider
+    /// calls and 0 additional debit. Do NOT call post_flight.
+    SkipDuplicate,
 }
 
 /// Story 60.3 — error from a [`PreFlightHook`] call.
@@ -228,6 +231,21 @@ pub trait PreFlightHook: Send + Sync {
         _provider: &str,
     ) -> Result<Option<Arc<dyn crate::Provider>>, PreFlightError> {
         Ok(None)
+    }
+
+    /// Story 60.3 — check whether a BYO key exists for (org, project, provider)
+    /// WITHOUT performing a plan eligibility check. Used by `"auto"` credential
+    /// mode to decide whether BYO resolution should be attempted.
+    ///
+    /// Default returns `false` (no key) so existing implementors not requiring
+    /// BYOK continue to compile unchanged.
+    async fn has_byo_key_stored(
+        &self,
+        _org_id: Uuid,
+        _project_id: Uuid,
+        _provider: &str,
+    ) -> Result<bool, PreFlightError> {
+        Ok(false)
     }
 
     /// Called AFTER a successful provider call. Removes the durable

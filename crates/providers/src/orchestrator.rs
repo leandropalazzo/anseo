@@ -214,27 +214,40 @@ impl Orchestrator {
                 };
 
                 let maybe_provider = self.providers.get(&provider_cfg.name).cloned();
+                // Story 60.3 Defect 3(c): when the managed registry has no
+                // entry for a provider, BYO mode may still resolve it at
+                // execute_single time. Use a placeholder so the run proceeds.
+                let byo_possible = matches!(
+                    credential_mode.as_deref().unwrap_or("auto"),
+                    "byo_key" | "auto"
+                ) && hook.is_some();
 
                 for model in models {
-                    let Some(provider) = maybe_provider.clone() else {
-                        // Provider declared in config but no instance registered
-                        // (e.g. missing API key). Synthesise a failed record per
-                        // (prompt, provider, model) so the output covers the full
-                        // matrix.
-                        handles.push(tokio::spawn({
-                            let prompt_name = prompt.name.clone();
-                            let provider_name = provider_cfg.name.clone();
-                            async move {
-                                unregistered_record(
-                                    project_id,
-                                    prompt_id,
-                                    prompt_name,
-                                    provider_name,
-                                    model,
-                                )
-                            }
-                        }));
-                        continue;
+                    let provider: Arc<dyn crate::Provider> = match maybe_provider.clone() {
+                        Some(p) => p,
+                        None if byo_possible => Arc::new(crate::mock::ByoPlaceholderProvider::new(
+                            provider_cfg.name.clone(),
+                        )),
+                        None => {
+                            // Provider declared in config but no instance registered
+                            // (e.g. missing API key). Synthesise a failed record per
+                            // (prompt, provider, model) so the output covers the full
+                            // matrix.
+                            handles.push(tokio::spawn({
+                                let prompt_name = prompt.name.clone();
+                                let provider_name = provider_cfg.name.clone();
+                                async move {
+                                    unregistered_record(
+                                        project_id,
+                                        prompt_id,
+                                        prompt_name,
+                                        provider_name,
+                                        model,
+                                    )
+                                }
+                            }));
+                            continue;
+                        }
                     };
 
                     let prompt_text = prompt.text.clone();
@@ -378,6 +391,88 @@ async fn execute_single(
         } else {
             (provider, false)
         }
+    } else if credential_mode.as_deref() == Some("auto") {
+        if let (Some(hook), Some(oid), Some(pid)) = (&hook, org_id, billing_project_id) {
+            use crate::PreFlightError;
+            // First check if a BYO key exists (no plan check yet).
+            match hook
+                .has_byo_key_stored(oid, pid, &provider_name.as_wire_str())
+                .await
+            {
+                Ok(true) => {
+                    // Key exists; now resolve with plan check.
+                    match hook
+                        .try_resolve_byo(oid, pid, &provider_name.as_wire_str())
+                        .await
+                    {
+                        Ok(Some(byo)) => (byo, true),
+                        Ok(None) => (provider, false), // key gone between checks; use managed
+                        Err(PreFlightError::ByokIneligible) => {
+                            // Key exists but plan was downgraded — fail closed, NO silent fallback.
+                            return failure_record(
+                                run_id,
+                                project_id,
+                                prompt_id,
+                                prompt_name,
+                                provider_name,
+                                model.clone(),
+                                started_at,
+                                ProviderError::new(
+                                    ProviderErrorKind::ProviderUnauthorized,
+                                    "auto_byok_requires_agency_or_enterprise",
+                                ),
+                                request_id,
+                            );
+                        }
+                        Err(e) => {
+                            tracing::error!(
+                                event = "credit_gate.auto_byok_resolution_error",
+                                error = %e,
+                                "auto-mode BYOK resolution failed; run failed closed"
+                            );
+                            return failure_record(
+                                run_id,
+                                project_id,
+                                prompt_id,
+                                prompt_name,
+                                provider_name,
+                                model.clone(),
+                                started_at,
+                                ProviderError::new(
+                                    ProviderErrorKind::NetworkError,
+                                    format!("auto BYOK error: {e}"),
+                                ),
+                                request_id,
+                            );
+                        }
+                    }
+                }
+                Ok(false) => (provider, false), // no BYO key → use managed provider
+                Err(e) => {
+                    tracing::error!(
+                        event = "credit_gate.has_byo_key_error",
+                        error = %e,
+                        "has_byo_key_stored failed in auto mode; run failed closed"
+                    );
+                    return failure_record(
+                        run_id,
+                        project_id,
+                        prompt_id,
+                        prompt_name,
+                        provider_name,
+                        model.clone(),
+                        started_at,
+                        ProviderError::new(
+                            ProviderErrorKind::NetworkError,
+                            format!("auto BYO key check error: {e}"),
+                        ),
+                        request_id,
+                    );
+                }
+            }
+        } else {
+            (provider, false)
+        }
     } else {
         (provider, false)
     };
@@ -428,6 +523,29 @@ async fn execute_single(
                     started_at,
                     request_id,
                 );
+            }
+            Ok(PreFlightDecision::SkipDuplicate) => {
+                // Already debited: return immediately with no provider call and no post_flight.
+                return PromptRunRecord {
+                    id: run_id,
+                    project_id,
+                    prompt_id,
+                    prompt_name,
+                    provider: provider_name,
+                    provider_model_version: validated_model,
+                    provider_region: None,
+                    started_at,
+                    finished_at: Some(Utc::now()),
+                    raw_response: serde_json::json!({}),
+                    request_parameters: serde_json::json!({}),
+                    message_text: None,
+                    status: PromptRunStatus::Failed,
+                    error_kind: Some(ProviderErrorKind::ProviderUnauthorized),
+                    error_message: Some(
+                        "duplicate_debit_ref_id — provider run skipped".to_string(),
+                    ),
+                    request_id,
+                };
             }
             Err(err) => {
                 // Hard hook error — fail closed: do NOT make the provider call.
@@ -886,5 +1004,450 @@ providers:
                 .unwrap()
                 .contains("ogeo login anthropic"));
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Story 60.3 Defect 2 — SkipDuplicate prevents double provider call
+    // -----------------------------------------------------------------------
+
+    use anseo_storage::repositories::credits::DebitReceipt;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingHook {
+        pre_flight_calls: Arc<AtomicUsize>,
+        /// When `true`, the second call returns SkipDuplicate.
+        second_is_dup: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::PreFlightHook for CountingHook {
+        async fn pre_flight(
+            &self,
+            org_id: Uuid,
+            _project_id: Uuid,
+            _ref_id: &str,
+            _provider: &str,
+            _model: &str,
+            _is_byok: bool,
+        ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
+            let n = self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
+            if self.second_is_dup && n >= 1 {
+                Ok(crate::PreFlightDecision::SkipDuplicate)
+            } else {
+                Ok(crate::PreFlightDecision::Proceed(DebitReceipt::zero(
+                    org_id,
+                )))
+            }
+        }
+        async fn on_success(&self, _: Uuid, _: &str) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+        async fn on_provider_error(
+            &self,
+            _: Uuid,
+            _: &str,
+            _: &DebitReceipt,
+        ) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+    }
+
+    const SINGLE_YAML: &str = r#"
+schema_version: '0.1'
+brand:
+  name: Acme
+prompts:
+  - name: p1
+    text: "prompt one"
+providers:
+  - name: openai
+    model: mock-model
+"#;
+
+    #[tokio::test]
+    async fn skip_duplicate_prevents_second_provider_call() {
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let provider_calls = Arc::new(AtomicUsize::new(0));
+
+        let hook = Arc::new(CountingHook {
+            pre_flight_calls: hook_calls.clone(),
+            second_is_dup: true,
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+
+        // Build a counting provider.
+        let counter = provider_calls.clone();
+        let openai = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("first response");
+
+        let mut registry: ProviderRegistry = HashMap::new();
+        registry.insert(ProviderName::Openai, Arc::new(openai));
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        let orch = Orchestrator::new(cfg.clone(), registry.clone()).with_billing_hook(
+            org_id,
+            project_id,
+            hook.clone(),
+        );
+
+        // First run — hook returns Proceed, provider is called.
+        let first = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(
+            first[0].status,
+            PromptRunStatus::Ok,
+            "first run must succeed: {:?}",
+            first[0].error_message
+        );
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1, "hook called once");
+
+        // Build a second orchestrator using same hook (call counter > 1 now).
+        let openai2 = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("should not be used");
+        let mut registry2: ProviderRegistry = HashMap::new();
+        registry2.insert(ProviderName::Openai, Arc::new(openai2));
+
+        let orch2 = Orchestrator::new(cfg, registry2).with_billing_hook(org_id, project_id, hook);
+
+        // Second run — hook returns SkipDuplicate, provider must NOT be called.
+        let second = orch2.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(second.len(), 1);
+        assert_eq!(
+            second[0].status,
+            PromptRunStatus::Failed,
+            "SkipDuplicate must produce a Failed record"
+        );
+        assert!(
+            second[0]
+                .error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("duplicate_debit_ref_id"),
+            "error message must name the reason: {:?}",
+            second[0].error_message
+        );
+        assert_eq!(
+            hook_calls.load(Ordering::SeqCst),
+            2,
+            "hook called exactly twice total"
+        );
+        // The provider's second response is still queued — if it were consumed
+        // the queue would be empty; we can verify by checking the message is not
+        // "should not be used".
+        assert!(
+            second[0].message_text.is_none(),
+            "no provider output on SkipDuplicate run"
+        );
+        // Discard compiler warning for unused variable
+        let _ = counter;
+    }
+
+    // -----------------------------------------------------------------------
+    // Story 60.3 Defect 3 — BYO key resolution in orchestrator
+    // -----------------------------------------------------------------------
+
+    /// A hook that resolves any BYO lookup to `resolved` and tracks whether
+    /// `is_byok = true` was passed to `pre_flight`.
+    struct ByokResolvingHook {
+        resolved: Arc<dyn crate::Provider>,
+        pre_flight_calls: Arc<AtomicUsize>,
+        byok_pre_flight_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::PreFlightHook for ByokResolvingHook {
+        async fn pre_flight(
+            &self,
+            org_id: Uuid,
+            _project_id: Uuid,
+            _ref_id: &str,
+            _provider: &str,
+            _model: &str,
+            is_byok: bool,
+        ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
+            self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
+            if is_byok {
+                self.byok_pre_flight_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(crate::PreFlightDecision::Proceed(DebitReceipt::zero(
+                org_id,
+            )))
+        }
+
+        async fn on_success(&self, _: Uuid, _: &str) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+
+        async fn on_provider_error(
+            &self,
+            _: Uuid,
+            _: &str,
+            _: &DebitReceipt,
+        ) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+
+        async fn try_resolve_byo(
+            &self,
+            _org_id: Uuid,
+            _project_id: Uuid,
+            _provider: &str,
+        ) -> Result<Option<Arc<dyn crate::Provider>>, crate::PreFlightError> {
+            Ok(Some(self.resolved.clone()))
+        }
+
+        async fn has_byo_key_stored(
+            &self,
+            _org_id: Uuid,
+            _project_id: Uuid,
+            _provider: &str,
+        ) -> Result<bool, crate::PreFlightError> {
+            Ok(true)
+        }
+    }
+
+    /// D3b: Orchestrator with `credential_mode = "byo_key"` resolves the BYO
+    /// key, invokes the provider, and passes `is_byok = true` to `pre_flight`
+    /// (simulating 1 QCR debited for ByoKey tier).
+    #[tokio::test]
+    async fn d3b_byo_key_mode_resolves_key_and_debits_byok_tier() {
+        let byo_provider = Arc::new(
+            MockProvider::new(ProviderName::Openai)
+                .accept_model("mock-model")
+                .queue_response("byo-response"),
+        );
+        let pre_flight_calls = Arc::new(AtomicUsize::new(0));
+        let byok_calls = Arc::new(AtomicUsize::new(0));
+
+        let hook = Arc::new(ByokResolvingHook {
+            resolved: byo_provider,
+            pre_flight_calls: pre_flight_calls.clone(),
+            byok_pre_flight_calls: byok_calls.clone(),
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+        // The managed registry has the managed provider — but BYO will override it.
+        let managed = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("managed-response-should-not-be-used");
+        let mut registry: ProviderRegistry = HashMap::new();
+        registry.insert(ProviderName::Openai, Arc::new(managed));
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        let orch = Orchestrator::new(cfg, registry)
+            .with_billing_hook(org_id, project_id, hook)
+            .with_credential_mode("byo_key");
+
+        let records = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].status,
+            PromptRunStatus::Ok,
+            "BYO run must succeed: {:?}",
+            records[0].error_message
+        );
+        assert_eq!(
+            records[0].message_text.as_deref(),
+            Some("byo-response"),
+            "must use the BYO-resolved provider, not managed"
+        );
+
+        assert_eq!(
+            pre_flight_calls.load(Ordering::SeqCst),
+            1,
+            "pre_flight must be called once"
+        );
+        assert_eq!(
+            byok_calls.load(Ordering::SeqCst),
+            1,
+            "pre_flight must be called with is_byok=true (1 QCR ByoKey debit)"
+        );
+    }
+
+    /// D3c: Provider absent from managed registry but BYO mode succeeds.
+    ///
+    /// When `credential_mode = "byo_key"` and the managed registry has NO
+    /// entry for the declared provider, the orchestrator must NOT synthesise a
+    /// failed-unregistered record. Instead it creates a `ByoPlaceholderProvider`
+    /// and resolves the BYO key at `execute_single` time.
+    #[tokio::test]
+    async fn d3c_provider_absent_from_managed_registry_byo_succeeds() {
+        let byo_provider = Arc::new(
+            MockProvider::new(ProviderName::Openai)
+                .accept_model("mock-model")
+                .queue_response("absent-managed-byo-ok"),
+        );
+        let hook = Arc::new(ByokResolvingHook {
+            resolved: byo_provider,
+            pre_flight_calls: Arc::new(AtomicUsize::new(0)),
+            byok_pre_flight_calls: Arc::new(AtomicUsize::new(0)),
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+        // Empty registry — openai is NOT registered as a managed provider.
+        let registry: ProviderRegistry = HashMap::new();
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        let orch = Orchestrator::new(cfg, registry)
+            .with_billing_hook(org_id, project_id, hook)
+            .with_credential_mode("byo_key");
+
+        let records = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].status,
+            PromptRunStatus::Ok,
+            "BYO run must succeed even when managed provider is absent: {:?}",
+            records[0].error_message
+        );
+        assert_eq!(
+            records[0].message_text.as_deref(),
+            Some("absent-managed-byo-ok"),
+            "BYO-resolved provider must be called"
+        );
+    }
+
+    /// D3d: `credential_mode = "auto"` on a downgraded org fails closed.
+    ///
+    /// When a stored BYO key exists (`has_byo_key_stored` returns `true`) but
+    /// `try_resolve_byo` returns `Err(ByokIneligible)` (plan was downgraded),
+    /// the run must fail closed:
+    ///   - 0 provider calls (neither BYO nor managed)
+    ///   - 0 credits debited (`pre_flight` NOT called)
+    ///   - NO silent fallback to managed
+    struct DowngradedOrgHook {
+        has_key_calls: Arc<AtomicUsize>,
+        resolve_calls: Arc<AtomicUsize>,
+        pre_flight_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::PreFlightHook for DowngradedOrgHook {
+        async fn pre_flight(
+            &self,
+            _org_id: Uuid,
+            _project_id: Uuid,
+            _ref_id: &str,
+            _provider: &str,
+            _model: &str,
+            _is_byok: bool,
+        ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
+            self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(crate::PreFlightDecision::Proceed(DebitReceipt::zero(
+                _org_id,
+            )))
+        }
+
+        async fn on_success(&self, _: Uuid, _: &str) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+
+        async fn on_provider_error(
+            &self,
+            _: Uuid,
+            _: &str,
+            _: &DebitReceipt,
+        ) -> Result<(), crate::PreFlightError> {
+            Ok(())
+        }
+
+        async fn try_resolve_byo(
+            &self,
+            _org_id: Uuid,
+            _project_id: Uuid,
+            _provider: &str,
+        ) -> Result<Option<Arc<dyn crate::Provider>>, crate::PreFlightError> {
+            self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+            Err(crate::PreFlightError::ByokIneligible)
+        }
+
+        async fn has_byo_key_stored(
+            &self,
+            _org_id: Uuid,
+            _project_id: Uuid,
+            _provider: &str,
+        ) -> Result<bool, crate::PreFlightError> {
+            self.has_key_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(true) // Key exists in vault, but plan was downgraded
+        }
+    }
+
+    #[tokio::test]
+    async fn d3d_auto_mode_downgraded_org_fails_closed_no_silent_fallback() {
+        let has_key_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let pre_flight_calls = Arc::new(AtomicUsize::new(0));
+
+        let hook = Arc::new(DowngradedOrgHook {
+            has_key_calls: has_key_calls.clone(),
+            resolve_calls: resolve_calls.clone(),
+            pre_flight_calls: pre_flight_calls.clone(),
+        });
+
+        let cfg = Config::from_yaml_str(SINGLE_YAML).unwrap();
+        // Managed provider is registered — but auto mode must NOT fall back to it.
+        let managed = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("managed-fallback-must-not-be-used");
+        let mut registry: ProviderRegistry = HashMap::new();
+        registry.insert(ProviderName::Openai, Arc::new(managed));
+
+        let org_id = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+
+        let orch = Orchestrator::new(cfg, registry)
+            .with_billing_hook(org_id, project_id, hook)
+            .with_credential_mode("auto");
+
+        let records = orch.run_all(OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            records[0].status,
+            PromptRunStatus::Failed,
+            "downgraded org auto-mode run must fail closed"
+        );
+        assert!(
+            records[0]
+                .error_message
+                .as_deref()
+                .unwrap_or("")
+                .contains("auto_byok_requires_agency_or_enterprise"),
+            "error must name the reason: {:?}",
+            records[0].error_message
+        );
+
+        // 0 credits debited: pre_flight must NOT have been called.
+        assert_eq!(
+            pre_flight_calls.load(Ordering::SeqCst),
+            0,
+            "pre_flight (credit debit) must NOT be called when ByokIneligible"
+        );
+
+        // The managed provider response must still be queued (not consumed).
+        assert!(
+            records[0].message_text.is_none(),
+            "managed provider must NOT have been called (no silent fallback)"
+        );
+
+        // has_byo_key_stored and try_resolve_byo were called (auto-mode checks).
+        assert_eq!(
+            has_key_calls.load(Ordering::SeqCst),
+            1,
+            "has_byo_key_stored must be called once in auto mode"
+        );
+        assert_eq!(
+            resolve_calls.load(Ordering::SeqCst),
+            1,
+            "try_resolve_byo must be called once after has_byo_key_stored=true"
+        );
     }
 }

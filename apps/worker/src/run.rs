@@ -690,6 +690,11 @@ pub async fn maybe_run_scheduled_cancellation_downgrade(
 
 /// Story 60.3 — Hourly pending-refund reconciliation sweep (AC7).
 ///
+/// Minimum age of a pending-refund row before the reconciliation sweep will
+/// attempt to refund it. Must exceed the maximum provider call timeout (60s)
+/// by a wide margin to avoid refunding in-flight runs.
+pub const PENDING_REFUND_MIN_AGE_SECS: i64 = 600;
+
 /// Re-issues any compensating refunds that were written to `pending_refunds`
 /// before a provider call but never consumed (crash-recovery). Uses
 /// `RefundTarget` (explicit split, no ledger IDs required) so the sweep works
@@ -734,7 +739,10 @@ pub async fn maybe_run_pending_refund_reconciliation(
     let mut total_refunded = 0u32;
 
     for org_id in org_ids {
-        let pending = match credits.list_pending_refunds(org_id).await {
+        let pending = match credits
+            .list_pending_refunds(org_id, PENDING_REFUND_MIN_AGE_SECS)
+            .await
+        {
             Ok(rows) => rows,
             Err(err) => {
                 tracing::warn!(
