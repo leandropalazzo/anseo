@@ -25,7 +25,9 @@
 //! A recipe's `required_capability` is checked on top of that: when a widget is
 //! bound or copied, when a dashboard is shared, and each time it is rendered.
 //! A share link carries only the capabilities and brands of the widgets present
-//! when it was created, so a widget added later never widens what the link shows.
+//! when it was created. Later edits never widen the brands or capabilities a
+//! link can reach, but a widget added later does appear when it stays inside
+//! those pinned brands and capabilities.
 
 use anseo_analytics::semantic::catalog::Recipe;
 use anseo_analytics::semantic::widget::{
