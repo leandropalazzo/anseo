@@ -9,7 +9,7 @@ roles. Check out the open PR head; do not merge.
 
 ```bash
 python3 -m venv /tmp/dbt-venv
-/tmp/dbt-venv/bin/pip install dbt-postgres psycopg2-binary
+/tmp/dbt-venv/bin/pip install dbt-postgres psycopg2-binary sqlglot
 
 /tmp/dbt-venv/bin/python analytics/internal/scripts/verify_local.py
 ```

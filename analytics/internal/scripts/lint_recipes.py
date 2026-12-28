@@ -14,9 +14,11 @@ import yaml
 try:
     import sqlglot
     from sqlglot import exp as sqlglot_exp
-except ImportError:  # pragma: no cover - dbt venv always bundles sqlglot
-    sqlglot = None
-    sqlglot_exp = None
+except ImportError as exc:
+    raise SystemExit(
+        "ERROR: sqlglot is required for Postgres AST recipe linting "
+        "(install with: pip install sqlglot, or run inside the dbt venv)."
+    ) from exc
 
 # Tight read-only function allowlist enforced on the Postgres AST.
 ALLOWED_AST_FUNCTIONS = set(
@@ -111,8 +113,6 @@ def lint_sql(sql, param_count):
 
 def _ast_lint_errors(sql):
     """Parse SQL with sqlglot's Postgres grammar and enforce read-only AST invariants."""
-    if sqlglot is None:
-        return []
     errors = []
     try:
         statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
@@ -146,8 +146,6 @@ def _ast_lint_errors(sql):
 
 def _ast_external_relations(sql):
     """Extract all non-CTE table relations using sqlglot's Postgres AST (sequential CTE scope)."""
-    if sqlglot is None:
-        return set()
     try:
         statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
     except Exception:
@@ -565,6 +563,7 @@ def self_test():
         "reserved word after dot hides comma join (R6-1)": ("SELECT * FROM analytics_marts.mart_funnel_conversion a JOIN (SELECT true AS where) s ON s.where, public.operators", 0),
         "ts_stat relation-reading function": ("SELECT * FROM ts_stat('SELECT 1')", 0),
         "table_to_xml relation-reading function": ("SELECT table_to_xml('public.operators', true, false, '')", 0),
+        "ast function allowlist rejects to_jsonb (R7-1)": ("SELECT to_jsonb(1)", 0),
     }
     failures = 0
     for sql, count in good:
