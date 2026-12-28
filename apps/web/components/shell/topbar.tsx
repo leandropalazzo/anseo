@@ -127,7 +127,7 @@ function Breadcrumbs({ project, title }: { project: string; title: string }) {
         strokeWidth={ICON_DEFAULTS.strokeWidth}
         className="max-md:hidden text-[color:var(--text-faint)]"
       />
-      <span className="truncatefont-[family-name:var(--font-display)] text-[16px] font-medium tracking-[var(--display-tracking)] text-[color:var(--text)]">
+      <span className="truncate font-[family-name:var(--font-display)] text-[16px] font-medium tracking-[var(--display-tracking)] text-[color:var(--text)]">
         {title}
       </span>
     </div>

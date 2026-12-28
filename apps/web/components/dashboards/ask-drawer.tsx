@@ -289,18 +289,25 @@ export function AskDrawer({
                   />
                 </div>
                 <LineageBadge spec={selection.spec} />
-                <PinControl
-                  key={`${selection.spec.recipe_id}-${selection.spec.provenance.executed_at}`}
-                  spec={selection.spec}
-                  recipe={selection.recipe}
-                  canWrite={canWrite}
-                  onPinned={onPinned}
-                />
               </>
             )}
           </section>
         )}
       </div>
+      {selection?.spec && (
+        <div
+          data-testid="ask-drawer-footer"
+          className="sticky bottom-0 -mx-[16px] mt-[12px] border-t border-[color:var(--border)] bg-[color:var(--bg-elev)] px-[16px] py-[10px]"
+        >
+          <PinControl
+            key={`${selection.spec.recipe_id}-${selection.spec.provenance.executed_at}`}
+            spec={selection.spec}
+            recipe={selection.recipe}
+            canWrite={canWrite}
+            onPinned={onPinned}
+          />
+        </div>
+      )}
     </Dialog>
   );
 }

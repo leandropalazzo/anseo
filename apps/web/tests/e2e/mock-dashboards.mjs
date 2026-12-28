@@ -147,14 +147,17 @@ function shape(r, params) {
     };
   } else if (r.recipe_id === "citation_drop_diagnostics" || BILLING_RECIPES.has(r.recipe_id)) {
     const credits = BILLING_RECIPES.has(r.recipe_id);
-    const points = (base) => [0, 1, 2, 3, 4].map((i) => ({ x: i, date: `2026-05-2${i}`, y: i === 2 && !credits ? null : base + i }));
+    const DAYS = ["2026-05-18", "2026-05-19", "2026-05-20", "2026-05-21", "2026-05-22", "2026-05-23", "2026-05-24"];
+    const CUR = [11, 14, 13, 16, 12, 9, 15];
+    const PREV = [15, 16, 18, 17, 15, 14, 16];
+    const points = (vals) => DAYS.map((date, i) => ({ x: i, date, y: vals[i] }));
     out.x = ["day_offset", "Day of period", "integer"];
     out.y = credits ? ["credits", "Credits", "number"] : ["citations", "Citations", "number"];
     out.series = credits
-      ? [{ id: "consumed", label: "Run Credits consumed", points: points(3) }]
+      ? [{ id: "consumed", label: "Run Credits consumed", points: points([4, 5, 6, 5, 7, 6, 8]) }]
       : [
-          { id: "current", label: "Current period", points: points(5) },
-          { id: "previous", label: "Previous period", points: points(8) },
+          { id: "current", label: "Current period", points: points(CUR) },
+          { id: "previous", label: "Previous period", points: points(PREV) },
         ];
     out.kpi_summary = [kpi(r.metrics[0], credits ? "Run Credits consumed" : "Citations", windowDays * 3, "count", credits ? null : -7)];
     out.table = { columns: ["dimension", "key", "previous", "current", "delta"], rows: [["provider", "openai", 20, 13, -7]] };

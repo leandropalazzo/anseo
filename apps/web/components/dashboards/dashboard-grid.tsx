@@ -20,7 +20,7 @@ import {
 } from "@/lib/dashboards/grid-layout";
 import type { WidgetType } from "@/lib/dashboards/types";
 
-const ROW_PX = 88;
+const ROW_PX = 64;
 const GAP_PX = 16;
 
 export interface GridWidget extends GridItem {

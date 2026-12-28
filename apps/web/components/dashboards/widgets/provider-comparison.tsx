@@ -7,7 +7,7 @@ import {
   type WidgetViewProps,
 } from "@/components/dashboards/widgets/shared";
 
-export function ProviderComparisonWidget({ spec }: WidgetViewProps) {
+export function ProviderComparisonWidget({ spec, compare }: WidgetViewProps) {
   const providers = [
     ...new Set(spec.series.flatMap((s) => s.points.map((p) => String(p.x ?? "")))),
   ].filter(Boolean);
@@ -16,12 +16,38 @@ export function ProviderComparisonWidget({ spec }: WidgetViewProps) {
   const unit = spec.axes.y.type;
   const values = spec.series.flatMap((s) => s.points.map((p) => p.y ?? 0));
   const max = unit === "percent" ? 100 : Math.max(1, ...values);
+  const showLegend = spec.series.length > 1 || compare;
 
   return (
     <figure className="m-0">
       <figcaption className="sr-only">
         {spec.title}: {spec.axes.y.label} for {providers.map(providerLabel).join(", ")}
       </figcaption>
+      {showLegend && (
+        <ul
+          aria-label="Bar series legend"
+          className="m-0 mb-[8px] flex list-none flex-wrap items-center gap-[12px] p-0 text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+        >
+          {spec.series.map((series, idx) => {
+            const primary = series.id === "brand" || series.id === "current" || (idx === 0 && spec.series.length === 1);
+            return (
+              <li key={series.id} className="flex items-center gap-[5px]">
+                <span
+                  aria-hidden
+                  className="inline-block h-[8px] w-[14px] rounded-[2px] bg-[color:var(--accent)]"
+                  style={{ opacity: primary ? 1 : 0.45 }}
+                />
+                <span>{series.label}</span>
+              </li>
+            );
+          })}
+          {compare && !spec.series.some((s) => s.id === "previous") && (
+            <li className="font-[family-name:var(--font-mono)] text-[color:var(--text-faint)]">
+              Current period bars
+            </li>
+          )}
+        </ul>
+      )}
       {providers.map((provider) => (
         <div key={provider} className="mb-[8px]">
           <p className="m-0 flex items-center gap-[6px] font-semibold">

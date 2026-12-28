@@ -65,7 +65,7 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
         aria-label={`${spec.title}: ${spec.chart_type} chart of ${series.map((s) => s.label).join(" and ")}, peak ${formatValue(max)}`}
         viewBox="0 0 100 100"
         preserveAspectRatio="none"
-        className="block h-[140px] w-full border-b border-[color:var(--hairline)]"
+        className="block h-[180px] w-full border-b border-[color:var(--hairline)]"
       >
         {series.map((s, i) =>
           segments(s, x, y).map((points, j) => (
