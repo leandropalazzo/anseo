@@ -1,0 +1,183 @@
+version: 2
+
+models:
+  - name: stg_orgs
+    description: "One row per organization. Real sources organizations (id, created_at, state) and org_entitlements (plan). No names or slugs."
+    meta:
+      dbt_nova: {domain: accounts, grain: organization, availability: available, pii: none}
+    columns:
+      - name: org_id
+        description: Random UUID; pseudonymous organization key.
+        tests: [unique, not_null]
+      - name: created_at
+        tests: [not_null]
+      - name: signup_week
+        description: Monday (UTC) of the signup week.
+        tests: [not_null]
+      - name: signup_month
+        description: First day of the UTC signup month.
+        tests: [not_null]
+      - name: plan_tier
+        description: Current plan from org_entitlements; free when there is no row.
+        tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [free, starter, pro, agency, enterprise]
+      - name: org_state
+        tests:
+          - accepted_values:
+              arguments:
+                values: [unconfigured, trial, active]
+      - name: is_default_org
+        description: The migration-created default organization; excluded from marts.
+
+  - name: stg_users
+    description: "One row per account. Real sources operators (id, created_at, email_verified_at presence, deactivated_at) and operator_org_roles (org_id, role, granted_at)."
+    meta:
+      dbt_nova: {domain: accounts, grain: account, availability: available, pii: none}
+    columns:
+      - name: user_key
+        description: Random UUID; pseudonymous account key.
+        tests: [unique, not_null]
+      - name: first_org_id
+        tests:
+          - relationships:
+              arguments:
+                to: ref('stg_orgs')
+                field: org_id
+
+  - name: stg_scans
+    description: "One row per site audit or prompt run. Real sources audit_runs and prompt_runs. Anonymous free scans are not yet available (nothing records them)."
+    meta:
+      dbt_nova: {domain: usage, grain: scan, availability: available, pii: none}
+    columns:
+      - name: scan_id
+        tests: [unique, not_null]
+      - name: org_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orgs')
+                field: org_id
+      - name: scan_kind
+        tests:
+          - accepted_values:
+              arguments:
+                values: [site_audit, prompt_run]
+
+  - name: stg_run_credit_ledger
+    description: "One row per ledger entry. Real sources credit_ledger, topup_allocations (sku, credits) and org_credit_balances. 4 QCR = 1 credit."
+    meta:
+      dbt_nova: {domain: billing, grain: ledger_entry, availability: available, pii: none}
+    columns:
+      - name: ledger_id
+        tests: [unique, not_null]
+      - name: org_id
+        tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orgs')
+                field: org_id
+      - name: run_key
+        description: Groups the split and refund rows of one run.
+        tests: [not_null]
+      - name: bucket
+        tests:
+          - accepted_values:
+              arguments:
+                values: [monthly, topup]
+      - name: is_refunded_run
+        description: The run was refunded, by provider_error_refund or an expired-top-up topup_expiry row.
+        tests: [not_null]
+      - name: is_trial_funded
+        description: Monthly-bucket row funded by trial credits.
+        tests: [not_null]
+
+  - name: stg_stripe_subscriptions
+    description: "One row per organization entitlement, current state only. Real sources org_entitlements, stripe_payment_dedup, topup_allocations. No customer contact or payment details."
+    meta:
+      dbt_nova:
+        domain: billing
+        grain: organization
+        availability: current_state_only
+        pii: none
+        # Recipes that read staging models directly carry their metadata here.
+        recipes:
+          - recipe_id: stripe_mrr_waterfall
+            version: 1
+            title: MRR waterfall
+            description: "New, expansion, contraction, churn and reactivation movements are not yet available (no subscription history). Returns them as NULL plus a current list-price MRR snapshot."
+            topics: [revenue, mrr, subscriptions]
+            synonyms: [monthly recurring revenue, mrr bridge, churned mrr]
+            parameters:
+              - {name: plan_tier, position: 1, type: string, default: all, allowlist: [all, starter, pro, agency]}
+            output_shape:
+              columns:
+                - {name: movement_order, type: integer}
+                - {name: movement, type: string}
+                - {name: mrr_usd, type: number}
+                - {name: subscription_count, type: integer}
+                - {name: availability_status, type: string}
+            lineage:
+              marts: []
+              staging_models: [stg_stripe_subscriptions]
+              metrics: [ending_mrr_list_price]
+              definitions:
+                - "Ending MRR is the sum of monthly list prices of live paid subscriptions, not invoiced revenue."
+                - "Live excludes suspended and pending_delete dunning, unfinished trials, and cancel-at-period-end subscriptions past their period end. Grace is still live."
+                - "Annual subscriptions are counted at the monthly list price; custom plans are excluded."
+            source_file: recipes/stripe_mrr_waterfall.yml
+          - &agensi_recipe
+            recipe_id: agensi_skill_to_ci_upgrade
+            version: 1
+            title: Agensi skill to Citation Intelligence upgrade
+            description: "Conversion from Agensi skill installs to paid Citation Intelligence plans. NOT YET AVAILABLE: there is no Agensi install source, so every measure is NULL."
+            topics: [funnel, agensi, upgrade]
+            synonyms: [skill to paid, walk to run]
+            parameters:
+              - {name: start_date, position: 1, type: date, default_offset_days: -90}
+              - {name: end_date, position: 2, type: date, default_offset_days: 0}
+            output_shape:
+              columns:
+                - {name: skill_installer_orgs, type: integer}
+                - {name: upgraded_orgs, type: integer}
+                - {name: upgrade_rate, type: number}
+                - {name: availability_status, type: string}
+            lineage:
+              marts: []
+              staging_models: [stg_agensi_installs, stg_stripe_subscriptions]
+              metrics: [upgrade_rate]
+              definitions:
+                - "Upgrade rate is installer organizations now on a paid plan divided by installer organizations."
+            source_file: recipes/agensi_skill_to_ci_upgrade.yml
+    columns:
+      - name: org_id
+        tests:
+          - unique
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_orgs')
+                field: org_id
+      - name: plan
+        tests:
+          - accepted_values:
+              arguments:
+                values: [free, starter, pro, agency, enterprise]
+
+  - name: stg_agensi_installs
+    description: "NOT YET AVAILABLE. No Agensi install table exists, so this model always has zero rows. plugin_installs (Anseo Plugin SDK) is not a substitute."
+    meta:
+      dbt_nova:
+        domain: acquisition
+        grain: install
+        availability: not_yet_available
+        pii: none
+        recipes:
+          - *agensi_recipe
+    columns:
+      - name: install_id
+        tests: [unique, not_null]

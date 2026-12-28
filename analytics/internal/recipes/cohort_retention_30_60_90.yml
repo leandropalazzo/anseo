@@ -1,0 +1,37 @@
+recipe_id: cohort_retention_30_60_90
+version: 1
+title: Cohort retention at 30, 60 and 90 days
+description: Organization retention by signup month.
+topics: [retention, cohorts]
+synonyms: [churn by cohort, day 30 retention, day 90 retention]
+source_availability:
+  - {source: stg_orgs, status: available, reason: organizations}
+  - {source: stg_scans, status: available, reason: audit_runs and prompt_runs}
+  - {source: stg_run_credit_ledger, status: available, reason: credit_ledger}
+parameters:
+  - {name: start_month, position: 1, type: date, default_offset_days: -365}
+  - {name: end_month, position: 2, type: date, default_offset_days: 0}
+date_range: {start: start_month, end: end_month, max_span_days: 731}
+sql: |
+  SELECT cohort_month, period_offset_days, cohort_size, eligible_orgs,
+         retained_orgs, retention_rate, is_mature
+  FROM analytics_marts.mart_retention_cohorts
+  WHERE cohort_month BETWEEN $1 AND $2
+  ORDER BY cohort_month, period_offset_days
+  LIMIT 5000
+output_shape:
+  columns:
+    - {name: cohort_month, type: date}
+    - {name: period_offset_days, type: integer}
+    - {name: cohort_size, type: integer}
+    - {name: eligible_orgs, type: integer}
+    - {name: retained_orgs, type: integer}
+    - {name: retention_rate, type: number}
+    - {name: is_mature, type: boolean}
+lineage:
+  marts: [mart_retention_cohorts]
+  staging_models: [stg_orgs, stg_scans, stg_run_credit_ledger]
+  metrics: [retention_rate]
+  definitions:
+    - Retained at N days means activity in [signup+N, signup+N+30) days.
+    - Only organizations whose whole window has elapsed are eligible.

@@ -1,0 +1,49 @@
+recipe_id: agensi_skill_to_ci_upgrade
+version: 1
+title: Agensi skill to Citation Intelligence upgrade
+description: >
+  Conversion from Agensi skill installs to paid Citation Intelligence plans.
+  NOT YET AVAILABLE: there is no Agensi install source, so every measure is NULL.
+topics: [funnel, agensi, upgrade]
+synonyms: [skill to paid, walk to run]
+source_availability:
+  - {source: stg_agensi_installs, status: not_yet_available, reason: no Agensi install table exists}
+  - {source: stg_stripe_subscriptions, status: current_state_only, reason: paid means currently on a paid plan}
+parameters:
+  - {name: start_date, position: 1, type: date, default_offset_days: -90}
+  - {name: end_date, position: 2, type: date, default_offset_days: 0}
+date_range: {start: start_date, end: end_date, max_span_days: 366}
+sql: |
+  WITH installs AS (
+      SELECT org_id
+      FROM analytics_staging.stg_agensi_installs
+      WHERE installed_at >= $1 AND installed_at < $2 + 1
+      GROUP BY org_id
+  ),
+  paid AS (
+      SELECT org_id
+      FROM analytics_staging.stg_stripe_subscriptions
+      WHERE plan IN ('starter', 'pro', 'agency', 'enterprise')
+  ),
+  totals AS (
+      SELECT count(i.org_id) AS installers, count(p.org_id) AS upgraded
+      FROM installs i
+      LEFT JOIN paid p ON p.org_id = i.org_id
+  )
+  SELECT nullif(installers, 0) AS skill_installer_orgs,
+         CASE WHEN installers > 0 THEN upgraded END AS upgraded_orgs,
+         round(upgraded::numeric / nullif(installers, 0), 4) AS upgrade_rate,
+         'not_yet_available' AS availability_status
+  FROM totals
+output_shape:
+  columns:
+    - {name: skill_installer_orgs, type: integer}
+    - {name: upgraded_orgs, type: integer}
+    - {name: upgrade_rate, type: number}
+    - {name: availability_status, type: string}
+lineage:
+  marts: []
+  staging_models: [stg_agensi_installs, stg_stripe_subscriptions]
+  metrics: [upgrade_rate]
+  definitions:
+    - Upgrade rate is installer organizations now on a paid plan divided by installer organizations.

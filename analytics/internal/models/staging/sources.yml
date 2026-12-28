@@ -1,0 +1,25 @@
+version: 2
+
+sources:
+  - name: analytics_src
+    schema: analytics_src
+    description: >
+      Read-only, PII-stripped views defined in sql/analytics_src_views.sql.
+      dbt never reads operational tables directly.
+    tables:
+      - name: src_orgs
+        description: "Real source: organizations."
+      - name: src_users
+        description: "Real source: operators (account identities) and operator_org_roles."
+      - name: src_scans
+        description: "Real sources: audit_runs and prompt_runs."
+      - name: src_run_credit_ledger
+        description: "Real sources: credit_ledger and topup_allocations."
+      - name: src_org_credit_balances
+        description: "Real source: org_credit_balances."
+      - name: src_stripe_subscriptions
+        description: "Real sources: org_entitlements, stripe_payment_dedup, topup_allocations."
+      - name: src_stripe_events
+        description: "Real source: stripe_events. No org_id, so not joined by any model."
+      - name: src_agensi_installs
+        description: "NOT YET AVAILABLE: no Agensi install table exists. Always zero rows."

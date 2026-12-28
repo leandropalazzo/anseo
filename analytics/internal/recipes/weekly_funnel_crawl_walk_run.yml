@@ -1,0 +1,42 @@
+recipe_id: weekly_funnel_crawl_walk_run
+version: 1
+title: Weekly Crawl, Walk, Run funnel
+description: Weekly signup cohorts with funnel counts and conversion. Walk is not yet available.
+topics: [funnel, growth, conversion]
+synonyms: [crawl walk run, signup to paid, weekly conversion]
+source_availability:
+  - {source: stg_orgs, status: available, reason: organizations}
+  - {source: stg_stripe_subscriptions, status: current_state_only, reason: Run reflects the current plan}
+  - {source: stg_agensi_installs, status: not_yet_available, reason: no Agensi install table so Walk is NULL}
+parameters:
+  - {name: start_date, position: 1, type: date, default_offset_days: -90}
+  - {name: end_date, position: 2, type: date, default_offset_days: 0}
+  - {name: stage, position: 3, type: string, default: all, allowlist: [all, crawl, walk, run]}
+date_range: {start: start_date, end: end_date, max_span_days: 366}
+sql: |
+  SELECT period_start, funnel_stage, stage_order, org_count,
+         conversion_rate_from_previous, conversion_rate_from_crawl,
+         availability_status, availability_reason
+  FROM analytics_marts.mart_funnel_conversion
+  WHERE period_start BETWEEN $1 AND $2
+    AND ($3 = 'all' OR funnel_stage = $3)
+  ORDER BY period_start, stage_order
+  LIMIT 5000
+output_shape:
+  columns:
+    - {name: period_start, type: date}
+    - {name: funnel_stage, type: string}
+    - {name: stage_order, type: integer}
+    - {name: org_count, type: integer}
+    - {name: conversion_rate_from_previous, type: number}
+    - {name: conversion_rate_from_crawl, type: number}
+    - {name: availability_status, type: string}
+    - {name: availability_reason, type: string}
+lineage:
+  marts: [mart_funnel_conversion]
+  staging_models: [stg_orgs, stg_stripe_subscriptions, stg_agensi_installs]
+  metrics: [org_count, conversion_rate_from_crawl, conversion_rate_from_previous]
+  definitions:
+    - Crawl is every non-default organization that signed up in the week (UTC).
+    - Run is an organization currently on a paid plan.
+    - Walk is NULL until an Agensi install source exists.
