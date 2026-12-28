@@ -2343,6 +2343,9 @@ mod tests {
             ("openrouter", "anthropic/claude-haiku-5-5"),
             ("openrouter", "deepseek/deepseek-v4.1-flash"),
             ("openrouter", "mistralai/mistral-large-2411"),
+            ("openrouter", "mistralai/mistral-large"),
+            ("openrouter", "anthropic/claude-haiku-5.5"),
+            ("openrouter", "anthropic/claude-5-5-haiku"),
         ];
         for (provider, model) in cases {
             assert_eq!(
@@ -2366,6 +2369,14 @@ mod tests {
             ("gemini", "gemini-2.0-flash-exp"),
             ("mistral", "mistral-small-latest"),
             ("mistral", "mistral-large-latest"),
+            ("openai", "gpt-6-luna-pro"),
+            ("openrouter", "openai/gpt-6-luna-pro"),
+            ("gemini", "gemini-3.1-flash-lite-image"),
+            ("openrouter", "google/gemini-3.1-flash-lite-image"),
+            ("anthropic", "claude-haiku"),
+            ("gemini", "gemini-flash"),
+            ("openai", "gpt-mini"),
+            ("mistral", "mistral"),
             ("deepseek", "deepseek-v3"),
         ];
         for (provider, model) in cases {
