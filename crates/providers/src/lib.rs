@@ -31,9 +31,11 @@ pub mod plugin;
 pub mod registry;
 
 use async_trait::async_trait;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anseo_core::{ProviderErrorKind, ProviderName, RequestId, Secret};
+use uuid::Uuid;
 
 /// What the orchestrator sends to a provider for a single Prompt Run.
 #[derive(Debug, Clone)]
@@ -155,6 +157,111 @@ pub fn map_reqwest_err(err: reqwest::Error) -> ProviderError {
     }
 }
 
+/// Story 60.3 — decision returned by [`PreFlightHook::pre_flight`].
+pub enum PreFlightDecision {
+    /// Credits debited; the provider call may proceed. Carry the receipt to
+    /// [`PreFlightHook::on_success`] / [`PreFlightHook::on_provider_error`].
+    Proceed(anseo_storage::repositories::credits::DebitReceipt),
+    /// Org has insufficient credits; pause the run, do NOT call the provider.
+    PauseInsufficientCredits,
+    /// Already debited for this ref_id; return immediately with 0 provider
+    /// calls and 0 additional debit. Do NOT call post_flight.
+    SkipDuplicate,
+}
+
+/// Story 60.3 — error from a [`PreFlightHook`] call.
+#[derive(Debug, thiserror::Error)]
+pub enum PreFlightError {
+    #[error("storage error: {0}")]
+    Storage(String),
+    #[error("vault/cipher error: {0}")]
+    Vault(String),
+    /// Plan does not allow BYOK (Free/Starter/Pro). Callers must NOT silently
+    /// fall back to managed execution; they must surface `byok_requires_agency_or_enterprise`.
+    #[error("byok_requires_agency_or_enterprise")]
+    ByokIneligible,
+    /// `credential_mode = "byo_key"` requested but no key is stored for
+    /// (org, project, provider).
+    #[error("no BYO key configured for this provider")]
+    ByokKeyNotFound,
+}
+
+/// Story 60.3 — credit-gate hook wired into [`Orchestrator`] between model
+/// validation and the provider network call.
+///
+/// The concrete implementation (`BillingCreditGate`) lives in `apps/worker`;
+/// this trait keeps the dependency direction clean: providers depends on
+/// storage but NOT on anseo-billing.
+#[async_trait]
+pub trait PreFlightHook: Send + Sync {
+    /// Called BEFORE the provider network call. Atomically debits credits
+    /// (committed transaction) and records a durable pending-refund entry.
+    ///
+    /// `is_byok` is `true` when the run uses a BYO key (drives
+    /// `EngineCreditTier::ByoKey` pricing instead of managed-tier pricing).
+    ///
+    /// Returns `Proceed(receipt)` on success, `PauseInsufficientCredits`
+    /// when the org's balance is exhausted, or `Err` on a hard failure.
+    async fn pre_flight(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        ref_id: &str,
+        provider: &str,
+        model: &str,
+        is_byok: bool,
+    ) -> Result<PreFlightDecision, PreFlightError>;
+
+    /// Called when `credential_mode == "byo_key"` to resolve and decrypt the
+    /// org's stored BYO key for `provider` and return a per-run provider
+    /// override.
+    ///
+    /// - `Ok(Some(provider))` — eligible plan + key found; use this provider.
+    /// - `Ok(None)` — no key stored for (org, project, provider).
+    /// - `Err(ByokIneligible)` — plan does not permit BYOK; caller must NOT
+    ///   fall back to managed.
+    /// - `Err(_)` — storage/vault error.
+    ///
+    /// Default impl returns `Ok(None)` (no BYOK resolution) so existing
+    /// implementors that don't need BYOK continue to compile unchanged.
+    async fn try_resolve_byo(
+        &self,
+        _org_id: Uuid,
+        _project_id: Uuid,
+        _provider: &str,
+    ) -> Result<Option<Arc<dyn crate::Provider>>, PreFlightError> {
+        Ok(None)
+    }
+
+    /// Story 60.3 — check whether a BYO key exists for (org, project, provider)
+    /// WITHOUT performing a plan eligibility check. Used by `"auto"` credential
+    /// mode to decide whether BYO resolution should be attempted.
+    ///
+    /// Default returns `false` (no key) so existing implementors not requiring
+    /// BYOK continue to compile unchanged.
+    async fn has_byo_key_stored(
+        &self,
+        _org_id: Uuid,
+        _project_id: Uuid,
+        _provider: &str,
+    ) -> Result<bool, PreFlightError> {
+        Ok(false)
+    }
+
+    /// Called AFTER a successful provider call. Removes the durable
+    /// pending-refund entry. Failure is non-fatal (logged).
+    async fn on_success(&self, org_id: Uuid, ref_id: &str) -> Result<(), PreFlightError>;
+
+    /// Called AFTER a provider error that warrants a compensating refund.
+    /// Issues the refund and removes the pending-refund entry.
+    async fn on_provider_error(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+        receipt: &anseo_storage::repositories::credits::DebitReceipt,
+    ) -> Result<(), PreFlightError>;
+}
+
 /// Provider abstraction. Each adapter is a thin async wrapper around the
 /// remote API.
 #[async_trait]
@@ -231,6 +338,7 @@ pub use orchestrator::{
     RunSummary,
 };
 pub use plugin::PluginProvider;
+pub use registry::build_byo_provider;
 
 #[cfg(test)]
 mod lib_tests {

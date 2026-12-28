@@ -885,6 +885,16 @@
           "triggered_by": {
             "nullable": true,
             "type": "string"
+          },
+          "credential_mode": {
+            "nullable": true,
+            "type": "string",
+            "enum": [
+              "auto",
+              "managed",
+              "byo_key"
+            ],
+            "description": "`auto` (default, same as omitting this field) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing; fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise only); fails if no key is stored."
           }
         },
         "required": [
@@ -1064,10 +1074,14 @@
         "description": "One externally-executed prompt run submitted for ingestion.",
         "anyOf": [
           {
-            "required": ["raw_response"]
+            "required": [
+              "raw_response"
+            ]
           },
           {
-            "required": ["response_text"]
+            "required": [
+              "response_text"
+            ]
           }
         ],
         "properties": {
@@ -1240,7 +1254,7 @@
       },
       "OperatorEntity": {
         "type": "object",
-        "description": "Story 48.4 \u2014 an entity (claimed brand) as seen by the operator entity-admin surface.",
+        "description": "Story 48.4 — an entity (claimed brand) as seen by the operator entity-admin surface.",
         "required": [
           "domain",
           "display_name",
@@ -1305,7 +1319,7 @@
       },
       "OperatorVerificationAttempt": {
         "type": "object",
-        "description": "Story 48.4 \u2014 one row of an entity's append-only verification attempt history.",
+        "description": "Story 48.4 — one row of an entity's append-only verification attempt history.",
         "required": [
           "id",
           "method",
@@ -1341,7 +1355,7 @@
       },
       "OperatorEntityDetail": {
         "type": "object",
-        "description": "Story 48.4 \u2014 entity detail: the OperatorEntity fields plus its verification_attempts (newest-first).",
+        "description": "Story 48.4 — entity detail: the OperatorEntity fields plus its verification_attempts (newest-first).",
         "required": [
           "domain",
           "verification_attempts"
@@ -1390,7 +1404,7 @@
         }
       },
       "OperatorConsentRecord": {
-        "description": "Story 49.0 \u2014 one row of the OSS-owned benchmark_consent ledger as seen by the Plane-1 operator read.",
+        "description": "Story 49.0 — one row of the OSS-owned benchmark_consent ledger as seen by the Plane-1 operator read.",
         "properties": {
           "actor": {
             "nullable": true,
@@ -1440,7 +1454,7 @@
         "type": "object"
       },
       "OperatorConsentEvent": {
-        "description": "Story 49.0 \u2014 an opt-in/opt-out event projected from benchmark_consent (event + terms_version + timestamp).",
+        "description": "Story 49.0 — an opt-in/opt-out event projected from benchmark_consent (event + terms_version + timestamp).",
         "properties": {
           "created_at": {
             "format": "date-time",
@@ -1482,7 +1496,7 @@
         "type": "object"
       },
       "OperatorBenchmarkGate": {
-        "description": "Story 49.0 (D2) \u2014 the OSS-owned terms-finalize gate (source of truth; read WITHOUT anseo_admin).",
+        "description": "Story 49.0 (D2) — the OSS-owned terms-finalize gate (source of truth; read WITHOUT anseo_admin).",
         "properties": {
           "density_floor": {
             "type": "integer"
@@ -1738,6 +1752,87 @@
           }
         },
         "type": "object"
+      },
+      "RunNowResponse": {
+        "description": "Story 60.3 — outcome of a manual schedule run-now trigger.",
+        "type": "object",
+        "required": ["tick_id", "prompt_run_count", "failed_run_count", "paused_count"],
+        "properties": {
+          "tick_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "prompt_run_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed_run_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "paused_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of runs paused due to insufficient credits."
+          }
+        }
+      },
+      "ScheduleSummary": {
+        "description": "Story 10.4 — a declared schedule with its latest tick metadata.",
+        "type": "object",
+        "required": ["id", "name", "cron", "prompts", "providers", "debounce_minutes", "paused", "created_at", "credential_mode"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "cron": { "type": "string" },
+          "prompts": { "type": "array", "items": { "type": "string" } },
+          "providers": { "type": "array", "items": { "type": "string" } },
+          "debounce_minutes": { "type": "integer", "format": "int32" },
+          "projected_monthly_usd": { "type": "number", "format": "double", "nullable": true },
+          "projection_acknowledged_at": { "type": "string", "format": "date-time", "nullable": true },
+          "paused": { "type": "boolean" },
+          "created_at": { "type": "string", "format": "date-time" },
+          "credential_mode": {
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "description": "Story 60.3 — `auto` (default) uses a BYO key if one is stored, otherwise managed; `managed` forces managed pricing; `byo_key` requires a stored BYO key (Agency/Enterprise only)."
+          },
+          "last_tick_at": { "type": "string", "format": "date-time", "nullable": true },
+          "last_tick_status": { "type": "string", "nullable": true }
+        }
+      },
+      "CreateScheduleRequest": {
+        "description": "Story 10.4 — declare a new schedule.",
+        "type": "object",
+        "required": ["name", "cron", "prompts", "providers"],
+        "properties": {
+          "name": { "type": "string" },
+          "cron": { "type": "string" },
+          "prompts": { "type": "array", "items": { "type": "string" } },
+          "providers": { "type": "array", "items": { "type": "string" } },
+          "debounce_minutes": { "type": "integer", "format": "int32" },
+          "allow_expensive": { "type": "boolean" },
+          "credential_mode": {
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "nullable": true,
+            "description": "Story 60.3 — `auto` | `managed` | `byo_key`. Defaults to `auto` when omitted."
+          }
+        }
+      },
+      "UpdateScheduleRequest": {
+        "description": "Story 10.4 — update a schedule's paused state, projection ack, or credential mode.",
+        "type": "object",
+        "properties": {
+          "paused": { "type": "boolean", "nullable": true },
+          "acknowledge_projection": { "type": "boolean", "nullable": true },
+          "credential_mode": {
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "nullable": true,
+            "description": "Story 60.3 — `auto` | `managed` | `byo_key`. Defaults to `auto` when omitted."
+          }
+        }
       },
       "SetupStatus": {
         "description": "Story 15.1 — best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: \"unknown\"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).",
@@ -2276,26 +2371,65 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["monthly_remaining_qcr", "topup_remaining_qcr", "total_remaining_qcr", "monthly_remaining_credits", "topup_remaining_credits", "total_remaining_credits", "plan", "byok_enabled"],
+                  "required": [
+                    "monthly_remaining_qcr",
+                    "topup_remaining_qcr",
+                    "total_remaining_qcr",
+                    "monthly_remaining_credits",
+                    "topup_remaining_credits",
+                    "total_remaining_credits",
+                    "plan",
+                    "byok_enabled"
+                  ],
                   "properties": {
-                    "monthly_remaining_qcr": { "type": "integer" },
-                    "topup_remaining_qcr": { "type": "integer" },
-                    "total_remaining_qcr": { "type": "integer" },
-                    "monthly_remaining_credits": { "type": "number" },
-                    "topup_remaining_credits": { "type": "number" },
-                    "total_remaining_credits": { "type": "number" },
-                    "monthly_reset_at": { "type": "string", "format": "date-time", "nullable": true },
-                    "plan": { "type": "string" },
-                    "byok_enabled": { "type": "boolean" },
-                    "byo_multiplier": { "type": "integer", "nullable": true },
-                    "auto_topup_sku": { "type": "string", "nullable": true }
+                    "monthly_remaining_qcr": {
+                      "type": "integer"
+                    },
+                    "topup_remaining_qcr": {
+                      "type": "integer"
+                    },
+                    "total_remaining_qcr": {
+                      "type": "integer"
+                    },
+                    "monthly_remaining_credits": {
+                      "type": "number"
+                    },
+                    "topup_remaining_credits": {
+                      "type": "number"
+                    },
+                    "total_remaining_credits": {
+                      "type": "number"
+                    },
+                    "monthly_reset_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "plan": {
+                      "type": "string"
+                    },
+                    "byok_enabled": {
+                      "type": "boolean"
+                    },
+                    "byo_multiplier": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "auto_topup_sku": {
+                      "type": "string",
+                      "nullable": true
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden — org context required." }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden — org context required."
+          }
         }
       }
     },
@@ -2314,13 +2448,33 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["plan", "interval", "success_url", "cancel_url"],
+                "required": [
+                  "plan",
+                  "interval",
+                  "success_url",
+                  "cancel_url"
+                ],
                 "additionalProperties": false,
                 "properties": {
-                  "plan": { "type": "string", "description": "Target plan slug (e.g. 'starter', 'pro', 'agency')." },
-                  "interval": { "type": "string", "enum": ["month", "year"] },
-                  "success_url": { "type": "string", "format": "uri" },
-                  "cancel_url": { "type": "string", "format": "uri" }
+                  "plan": {
+                    "type": "string",
+                    "description": "Target plan slug (e.g. 'starter', 'pro', 'agency')."
+                  },
+                  "interval": {
+                    "type": "string",
+                    "enum": [
+                      "month",
+                      "year"
+                    ]
+                  },
+                  "success_url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "cancel_url": {
+                    "type": "string",
+                    "format": "uri"
+                  }
                 }
               }
             }
@@ -2333,18 +2487,31 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["checkout_url"],
+                  "required": [
+                    "checkout_url"
+                  ],
                   "properties": {
-                    "checkout_url": { "type": "string", "format": "uri" }
+                    "checkout_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden — org context required." },
-          "422": { "description": "Unprocessable — unknown plan or interval." },
-          "503": { "description": "Service Unavailable — billing not configured." }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden — org context required."
+          },
+          "422": {
+            "description": "Unprocessable — unknown plan or interval."
+          },
+          "503": {
+            "description": "Service Unavailable — billing not configured."
+          }
         }
       }
     },
@@ -2363,11 +2530,23 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["pack_sku"],
+                "required": [
+                  "pack_sku"
+                ],
                 "additionalProperties": false,
                 "properties": {
-                  "pack_sku": { "type": "string", "enum": ["boost_750", "growth_2400", "agency_6800"] },
-                  "auto_topup": { "type": "boolean", "nullable": true }
+                  "pack_sku": {
+                    "type": "string",
+                    "enum": [
+                      "boost_750",
+                      "growth_2400",
+                      "agency_6800"
+                    ]
+                  },
+                  "auto_topup": {
+                    "type": "boolean",
+                    "nullable": true
+                  }
                 }
               }
             }
@@ -2380,18 +2559,31 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["checkout_url"],
+                  "required": [
+                    "checkout_url"
+                  ],
                   "properties": {
-                    "checkout_url": { "type": "string", "format": "uri" }
+                    "checkout_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden — org context required." },
-          "422": { "description": "Unprocessable — unknown SKU." },
-          "503": { "description": "Service Unavailable — billing not configured." }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden — org context required."
+          },
+          "422": {
+            "description": "Unprocessable — unknown SKU."
+          },
+          "503": {
+            "description": "Service Unavailable — billing not configured."
+          }
         }
       }
     },
@@ -2423,18 +2615,31 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["portal_url"],
+                  "required": [
+                    "portal_url"
+                  ],
                   "properties": {
-                    "portal_url": { "type": "string", "format": "uri" }
+                    "portal_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
                   }
                 }
               }
             }
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "description": "Forbidden — org context required." },
-          "409": { "description": "Conflict — no Stripe customer associated with this org." },
-          "503": { "description": "Service Unavailable — billing not configured." }
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden — org context required."
+          },
+          "409": {
+            "description": "Conflict — no Stripe customer associated with this org."
+          },
+          "503": {
+            "description": "Service Unavailable — billing not configured."
+          }
         }
       }
     },
@@ -2447,21 +2652,29 @@
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object" }
+              "schema": {
+                "type": "object"
+              }
             }
           }
         },
         "responses": {
-          "200": { "description": "OK — event processed or already seen." },
-          "400": { "description": "Bad Request — missing or invalid Stripe-Signature." },
-          "503": { "description": "Service Unavailable — STRIPE_WEBHOOK_SECRET not configured." }
+          "200": {
+            "description": "OK — event processed or already seen."
+          },
+          "400": {
+            "description": "Bad Request — missing or invalid Stripe-Signature."
+          },
+          "503": {
+            "description": "Service Unavailable — STRIPE_WEBHOOK_SECRET not configured."
+          }
         }
       }
     },
     "/v1/brands/{brand_id}/accuracy": {
       "get": {
         "operationId": "listAccuracyVerdicts",
-        "summary": "Story 34.2 \u2014 stored brand-accuracy verdicts for a brand, newest first (at most 500). Available on every plan; it only reads existing rows and never triggers an evaluation, so an empty list is a normal answer. The brand must be the one the API key is scoped to.",
+        "summary": "Story 34.2 — stored brand-accuracy verdicts for a brand, newest first (at most 500). Available on every plan; it only reads existing rows and never triggers an evaluation, so an empty list is a normal answer. The brand must be the one the API key is scoped to.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -2492,7 +2705,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 the API key is not scoped to this brand.",
+            "description": "Forbidden — the API key is not scoped to this brand.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2527,7 +2740,7 @@
     "/v1/brands/{brand_id}/accuracy/evaluate": {
       "post": {
         "operationId": "evaluateAccuracy",
-        "summary": "Story 34.4 \u2014 entitlement gate for brand-accuracy evaluation. The open-source build has no evaluator and answers 402 so clients get an explicit upgrade prompt instead of a 404.",
+        "summary": "Story 34.4 — entitlement gate for brand-accuracy evaluation. The open-source build has no evaluator and answers 402 so clients get an explicit upgrade prompt instead of a 404.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -2548,7 +2761,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "402": {
-            "description": "Payment Required \u2014 evaluation needs a plan that includes it.",
+            "description": "Payment Required — evaluation needs a plan that includes it.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3047,7 +3260,7 @@
     "/v1/operator/entities": {
       "get": {
         "operationId": "operatorListEntities",
-        "summary": "Story 48.4 \u2014 operator entity-admin: list/search claimed brands. Filters claim_status, verification_method, and a case-insensitive domain substring (filters AND together); limit/offset pagination (default limit 50, max 200). Operator-scoped: gated by the global ANSEO_OPERATOR_API_KEY (X-Anseo-API-Key); tenant project keys are rejected with 403. Reached server-to-server by the anseo-web BFF.",
+        "summary": "Story 48.4 — operator entity-admin: list/search claimed brands. Filters claim_status, verification_method, and a case-insensitive domain substring (filters AND together); limit/offset pagination (default limit 50, max 200). Operator-scoped: gated by the global ANSEO_OPERATOR_API_KEY (X-Anseo-API-Key); tenant project keys are rejected with 403. Reached server-to-server by the anseo-web BFF.",
         "parameters": [
           {
             "name": "claim_status",
@@ -3108,7 +3321,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK \u2014 { entities: OperatorEntity[], limit, offset, count }",
+            "description": "OK — { entities: OperatorEntity[], limit, offset, count }",
             "content": {
               "application/json": {
                 "schema": {
@@ -3121,7 +3334,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 a non-operator (e.g. tenant project) key.",
+            "description": "Forbidden — a non-operator (e.g. tenant project) key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3136,7 +3349,7 @@
     "/v1/operator/entities/{domain}": {
       "get": {
         "operationId": "operatorGetEntity",
-        "summary": "Story 48.4 \u2014 operator entity-admin: one entity by domain plus its full verification_attempts history (newest-first). Operator-scoped (ANSEO_OPERATOR_API_KEY); tenant keys 403.",
+        "summary": "Story 48.4 — operator entity-admin: one entity by domain plus its full verification_attempts history (newest-first). Operator-scoped (ANSEO_OPERATOR_API_KEY); tenant keys 403.",
         "parameters": [
           {
             "name": "domain",
@@ -3149,7 +3362,7 @@
         ],
         "responses": {
           "200": {
-            "description": "OK \u2014 OperatorEntity flattened with verification_attempts[]",
+            "description": "OK — OperatorEntity flattened with verification_attempts[]",
             "content": {
               "application/json": {
                 "schema": {
@@ -3162,7 +3375,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 a non-operator (e.g. tenant project) key.",
+            "description": "Forbidden — a non-operator (e.g. tenant project) key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3187,7 +3400,7 @@
     "/v1/operator/entities/{domain}/revoke": {
       "post": {
         "operationId": "operatorRevokeEntity",
-        "summary": "Story 48.4 \u2014 revoke a claimed entity via the SHARED revoke path (set claim_status=revoked + start 14-day grace period + append revocation ledger row) \u2014 the same path the daily re-verify job uses, not a fork. Actor read from X-Anseo-Operator-Actor / operator body. Operator-scoped; tenant keys 403.",
+        "summary": "Story 48.4 — revoke a claimed entity via the SHARED revoke path (set claim_status=revoked + start 14-day grace period + append revocation ledger row) — the same path the daily re-verify job uses, not a fork. Actor read from X-Anseo-Operator-Actor / operator body. Operator-scoped; tenant keys 403.",
         "parameters": [
           {
             "name": "domain",
@@ -3228,7 +3441,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 a non-operator (e.g. tenant project) key.",
+            "description": "Forbidden — a non-operator (e.g. tenant project) key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3253,7 +3466,7 @@
     "/v1/operator/entities/{domain}/override-verify": {
       "post": {
         "operationId": "operatorOverrideVerify",
-        "summary": "Story 48.4 \u2014 manually mark an entity verified with a REQUIRED recorded reason; verification_method is set to manual_override (distinct from the self-service dns_txt / email_magic_link methods). Empty reason \u2192 400. Operator-scoped; tenant keys 403.",
+        "summary": "Story 48.4 — manually mark an entity verified with a REQUIRED recorded reason; verification_method is set to manual_override (distinct from the self-service dns_txt / email_magic_link methods). Empty reason → 400. Operator-scoped; tenant keys 403.",
         "parameters": [
           {
             "name": "domain",
@@ -3310,7 +3523,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 a non-operator (e.g. tenant project) key.",
+            "description": "Forbidden — a non-operator (e.g. tenant project) key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3335,7 +3548,7 @@
     "/v1/operator/entities/{domain}/retrigger": {
       "post": {
         "operationId": "operatorRetriggerVerification",
-        "summary": "Story 48.4 \u2014 re-issue the 43.2 email magic-link verification (mint a fresh challenge + re-send via the comms SMTP wire). Honest failure: if mail is not configured the call returns 502 (no silent success). Operator-scoped; tenant keys 403.",
+        "summary": "Story 48.4 — re-issue the 43.2 email magic-link verification (mint a fresh challenge + re-send via the comms SMTP wire). Honest failure: if mail is not configured the call returns 502 (no silent success). Operator-scoped; tenant keys 403.",
         "parameters": [
           {
             "name": "domain",
@@ -3382,7 +3595,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 a non-operator (e.g. tenant project) key.",
+            "description": "Forbidden — a non-operator (e.g. tenant project) key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3417,7 +3630,7 @@
     "/v1/operator/entities/{domain}/erase": {
       "post": {
         "operationId": "operatorEraseEntity",
-        "summary": "Story 48.4 \u2014 GDPR erase (two-step, irreversible). A call with no confirm_token returns a short-lived (~5 min) signed HMAC confirm token bound to (domain, actor) and erases NOTHING; a call presenting the matching token transactionally deletes the entity + its verification_attempts + identifiable dispute rows. KEK SAFETY: ProjectKek::destroy (crypto-shred) runs ONLY when the domain maps to EXACTLY ONE project via the identified-contribution linkage; otherwise the response carries kek_destroyed:false with a kek_skip_reason (we never destroy a KEK that could shred unrelated contributors). Operator-scoped; tenant keys 403.",
+        "summary": "Story 48.4 — GDPR erase (two-step, irreversible). A call with no confirm_token returns a short-lived (~5 min) signed HMAC confirm token bound to (domain, actor) and erases NOTHING; a call presenting the matching token transactionally deletes the entity + its verification_attempts + identifiable dispute rows. KEK SAFETY: ProjectKek::destroy (crypto-shred) runs ONLY when the domain maps to EXACTLY ONE project via the identified-contribution linkage; otherwise the response carries kek_destroyed:false with a kek_skip_reason (we never destroy a KEK that could shred unrelated contributors). Operator-scoped; tenant keys 403.",
         "parameters": [
           {
             "name": "domain",
@@ -3468,7 +3681,7 @@
             }
           },
           "403": {
-            "description": "Forbidden \u2014 a non-operator (e.g. tenant project) key.",
+            "description": "Forbidden — a non-operator (e.g. tenant project) key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3573,7 +3786,7 @@
                 }
               }
             },
-            "description": "OK \u2014 { records: OperatorConsentRecord[], limit, offset, count }"
+            "description": "OK — { records: OperatorConsentRecord[], limit, offset, count }"
           },
           "400": {
             "content": {
@@ -3596,10 +3809,10 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D1) \u2014 Plane-1 OSS operator read of the OSS-owned benchmark_consent ledger. Filters: tier (anonymous|brand_visibility), project (id), event (optin|optout), from/to (RFC3339); limit/offset pagination (default 50, max 200). Read-only. Operator-scoped (ANSEO_OPERATOR_API_KEY); tenant keys 403. benchmark-service untouched."
+        "summary": "Story 49.0 (D1) — Plane-1 OSS operator read of the OSS-owned benchmark_consent ledger. Filters: tier (anonymous|brand_visibility), project (id), event (optin|optout), from/to (RFC3339); limit/offset pagination (default 50, max 200). Read-only. Operator-scoped (ANSEO_OPERATOR_API_KEY); tenant keys 403. benchmark-service untouched."
       }
     },
     "/v1/operator/consent/events": {
@@ -3685,7 +3898,7 @@
                 }
               }
             },
-            "description": "OK \u2014 { events: OperatorConsentEvent[], limit, offset, count }"
+            "description": "OK — { events: OperatorConsentEvent[], limit, offset, count }"
           },
           "400": {
             "content": {
@@ -3708,10 +3921,10 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D1) \u2014 opt-in/opt-out event stream projected from the OSS-owned benchmark_consent ledger (event + terms_version + timestamp). Same filters/pagination as consent/records. Read-only. Operator-scoped; tenant keys 403."
+        "summary": "Story 49.0 (D1) — opt-in/opt-out event stream projected from the OSS-owned benchmark_consent ledger (event + terms_version + timestamp). Same filters/pagination as consent/records. Read-only. Operator-scoped; tenant keys 403."
       }
     },
     "/v1/operator/consent/kek-status": {
@@ -3726,7 +3939,7 @@
                 }
               }
             },
-            "description": "OK \u2014 { projects: { project_id, status }[], count }"
+            "description": "OK — { projects: { project_id, status }[], count }"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -3739,10 +3952,10 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D1) \u2014 per-project crypto-shred/KEK status (active|shredded|pending) derived from non-secret signals only (KEK presence in the secret store + OSS-owned identified-contribution count). NEVER returns key material. Read-only. Operator-scoped; tenant keys 403."
+        "summary": "Story 49.0 (D1) — per-project crypto-shred/KEK status (active|shredded|pending) derived from non-secret signals only (KEK presence in the secret store + OSS-owned identified-contribution count). NEVER returns key material. Read-only. Operator-scoped; tenant keys 403."
       }
     },
     "/v1/operator/contributions/density": {
@@ -3768,7 +3981,7 @@
                 }
               }
             },
-            "description": "OK \u2014 { density_floor, window_days, segments: { provider, category, window_days, contributor_count, meets_floor }[], count }"
+            "description": "OK — { density_floor, window_days, segments: { provider, category, window_days, contributor_count, meets_floor }[], count }"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -3781,10 +3994,10 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D1) \u2014 contribution density per (provider \u00d7 category \u00d7 window) feeding the k>=N floor. The density_floor comes from the OSS-owned gate config; meets_floor uses the SAME contributor_count >= floor predicate as the public-benchmark density-floor source of truth (density_check). Read-only. Operator-scoped; tenant keys 403."
+        "summary": "Story 49.0 (D1) — contribution density per (provider × category × window) feeding the k>=N floor. The density_floor comes from the OSS-owned gate config; meets_floor uses the SAME contributor_count >= floor predicate as the public-benchmark density-floor source of truth (density_check). Read-only. Operator-scoped; tenant keys 403."
       }
     },
     "/v1/operator/verification/throughput": {
@@ -3810,7 +4023,7 @@
                 }
               }
             },
-            "description": "OK \u2014 { window_hours, verified, failed, revoked, expired, pending, total }"
+            "description": "OK — { window_hours, verified, failed, revoked, expired, pending, total }"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -3823,16 +4036,16 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D1) \u2014 recent verification completions/failures over the 48.4 verification_attempts substrate (counts by terminal status over a look-back window). Read-only. Operator-scoped; tenant keys 403."
+        "summary": "Story 49.0 (D1) — recent verification completions/failures over the 48.4 verification_attempts substrate (counts by terminal status over a look-back window). Read-only. Operator-scoped; tenant keys 403."
       }
     },
     "/v1/operator/brands/{brand_id}/accuracy": {
       "get": {
         "operationId": "operatorListAccuracyVerdicts",
-        "summary": "Story 34.3 \u2014 the brand-accuracy verdict list for the admin console. Same body as the tenant endpoint, but operator-scoped: gated by the global ANSEO_OPERATOR_API_KEY (X-Anseo-API-Key) and not restricted to one brand; tenant project keys are rejected with 403. Read-only.",
+        "summary": "Story 34.3 — the brand-accuracy verdict list for the admin console. Same body as the tenant endpoint, but operator-scoped: gated by the global ANSEO_OPERATOR_API_KEY (X-Anseo-API-Key) and not restricted to one brand; tenant project keys are rejected with 403. Read-only.",
         "parameters": [
           {
             "name": "brand_id",
@@ -3860,7 +4073,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "403": {
-            "description": "Forbidden \u2014 non-operator key.",
+            "description": "Forbidden — non-operator key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3904,7 +4117,7 @@
                 }
               }
             },
-            "description": "OK \u2014 OperatorBenchmarkGate."
+            "description": "OK — OperatorBenchmarkGate."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -3917,10 +4130,10 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D2) \u2014 read the OSS-owned terms-finalize gate (terms_finalized toggle + active terms_version + density_floor). This is the source of truth: an OSS consumer (CLI optin / ingest) reads it WITHOUT reading anseo_admin (ADR-007). Operator-scoped; tenant keys 403."
+        "summary": "Story 49.0 (D2) — read the OSS-owned terms-finalize gate (terms_finalized toggle + active terms_version + density_floor). This is the source of truth: an OSS consumer (CLI optin / ingest) reads it WITHOUT reading anseo_admin (ADR-007). Operator-scoped; tenant keys 403."
       },
       "put": {
         "operationId": "operatorPutBenchmarkGate",
@@ -3963,7 +4176,7 @@
                 }
               }
             },
-            "description": "OK \u2014 the persisted OperatorBenchmarkGate."
+            "description": "OK — the persisted OperatorBenchmarkGate."
           },
           "400": {
             "content": {
@@ -3986,10 +4199,10 @@
                 }
               }
             },
-            "description": "Forbidden \u2014 non-operator key."
+            "description": "Forbidden — non-operator key."
           }
         },
-        "summary": "Story 49.0 (D2) \u2014 operator-admin write of the terms-finalize gate. The source of truth lives in OSS (crates/storage), not anseo_admin; a subsequent GET reflects the write. Operator-scoped; tenant keys 403."
+        "summary": "Story 49.0 (D2) — operator-admin write of the terms-finalize gate. The source of truth lives in OSS (crates/storage), not anseo_admin; a subsequent GET reflects the write. Operator-scoped; tenant keys 403."
       }
     },
     "/v1/plugins/install": {
@@ -4305,6 +4518,289 @@
           }
         },
         "summary": "Server-Sent Events stream of ARCH-17 lifecycle events for one project."
+      }
+    },
+    "/v1/projects/{project_id}/providers/byo-key": {
+      "delete": {
+        "operationId": "deleteBYOKey",
+        "summary": "Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan. Returns 204 on success, 404 when no key exists for the given provider.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "project",
+                "organization"
+              ],
+              "default": "project",
+              "description": "Key scope to delete: 'project' (default) or 'organization' (org-wide key; requires ORG_UPDATE)"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Key deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Key or project not found"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listBYOKeys",
+        "summary": "Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or Enterprise plan.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "project_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "nullable": true
+                          },
+                          "key_hint": {
+                            "type": "string"
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "updated_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "description": "BYO key metadata list"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          }
+        }
+      },
+      "post": {
+        "operationId": "upsertBYOKey",
+        "summary": "Story 60.3 — Create or rotate a BYO provider API key for a project. Returns 201 on create, 200 on rotate. Requires Agency or Enterprise plan. Fails 503 if ANSEO_PROVIDER_KEY_MASTER_KEY is not configured.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "api_key"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
+                  },
+                  "api_key": {
+                    "type": "string",
+                    "description": "Plaintext API key (8–4096 printable ASCII, no whitespace)"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "project",
+                      "organization"
+                    ],
+                    "description": "Key scope: `project` (default) scopes to this project; `organization` applies org-wide as a default."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "nullable": true
+                    },
+                    "key_hint": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Key rotated (existing key replaced)"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "nullable": true
+                    },
+                    "key_hint": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Key created"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "ANSEO_PROVIDER_KEY_MASTER_KEY not configured"
+          }
+        }
       }
     },
     "/v1/prompt-runs": {

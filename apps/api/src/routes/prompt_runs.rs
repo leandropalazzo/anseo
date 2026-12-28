@@ -18,6 +18,8 @@
 //! `apps/api/src/lib.rs`. The `AuthenticatedProject` extractor enforces
 //! cross-project scoping the same way the SSE route does.
 
+use std::sync::Arc;
+
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -25,6 +27,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::middleware::auth::AuthenticatedProject;
+use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -37,6 +40,10 @@ pub struct CreatePromptRunRequest {
     pub provider: String,
     #[serde(default)]
     pub triggered_by: Option<String>,
+    /// `"auto"` (default) = managed key; `"managed"` = explicit managed;
+    /// `"byo_key"` = use org's BYO key (Agency/Enterprise only).
+    #[serde(default)]
+    pub credential_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +110,7 @@ fn is_supported_provider(s: &str) -> bool {
 async fn create_prompt_run(
     Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
     State(state): State<AppState>,
+    org_context: Option<Extension<OrgContext>>,
     Json(request): Json<CreatePromptRunRequest>,
 ) -> Result<(StatusCode, Json<CreatePromptRunResponse>), (StatusCode, Json<serde_json::Value>)> {
     if let Err(msg) = validate_request(&request) {
@@ -257,7 +265,43 @@ async fn create_prompt_run(
         prompt_names: Some(vec![request.prompt_name.clone()]),
         providers: Some(vec![provider_name]),
     };
-    let orchestrator = anseo_providers::Orchestrator::new((**config).clone(), (**registry).clone());
+    let mut orchestrator =
+        anseo_providers::Orchestrator::new((**config).clone(), (**registry).clone());
+
+    // D3-B: Thread credential_mode so the orchestrator knows whether to invoke
+    // try_resolve_byo and to price the run at ByoKey (1 qcr) vs managed tier.
+    // Omitted (None) normalises to "auto" — both behave identically in the
+    // orchestrator, but explicit normalisation ensures the wire value matches
+    // what the OpenAPI spec documents.
+    let cred_mode = request
+        .credential_mode
+        .as_deref()
+        .unwrap_or("auto")
+        .to_string();
+    orchestrator = orchestrator.with_credential_mode(cred_mode);
+
+    // Story 60.3 — in hosted mode (OrgContext present), debit credits before
+    // the LLM call. If OrgContext is present but no credit gate is wired, fail
+    // closed rather than making un-gated LLM calls.
+    if let Some(Extension(ctx)) = org_context {
+        match state.credit_gate.as_ref() {
+            Some(gate) => {
+                let project_uuid = uuid::Uuid::from_bytes(project_id.0.to_bytes());
+                orchestrator =
+                    orchestrator.with_billing_hook(ctx.org_id, project_uuid, Arc::clone(gate));
+            }
+            None => {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(serde_json::json!({
+                        "error": "credit_gate_unavailable",
+                        "message": "credit gate is required for hosted LLM runs but is not configured",
+                    })),
+                ));
+            }
+        }
+    }
+
     let records = orchestrator.run_all(filter).await;
 
     // The filter narrows to exactly the (prompt_name, provider) cell;
@@ -281,6 +325,19 @@ async fn create_prompt_run(
             })),
         ));
     };
+
+    // Story 60.3 — BYOK ineligibility surfaces as a 403 on the sync API path.
+    // The orchestrator encodes the rejection as a failed record with this exact
+    // error_message so we can convert it to an HTTP status code here.
+    if record.error_message.as_deref() == Some("byok_requires_agency_or_enterprise") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "byok_requires_agency_or_enterprise",
+                "message": "Bring-Your-Own-Key requires an Agency or Enterprise plan",
+            })),
+        ));
+    }
 
     let now = chrono::Utc::now();
     let run_id = record.id;
@@ -370,6 +427,7 @@ mod tests {
             prompt_name: "vector-db".into(),
             provider: "openai".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         assert!(validate_request(&req).is_ok());
     }
@@ -380,6 +438,7 @@ mod tests {
             prompt_name: "  ".into(),
             provider: "openai".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("must not be empty"));
@@ -391,6 +450,7 @@ mod tests {
             prompt_name: "Vector DB".into(),
             provider: "openai".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("slug-safe"));
@@ -402,6 +462,7 @@ mod tests {
             prompt_name: "vector-db".into(),
             provider: "bogus".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("unknown provider"));
@@ -424,6 +485,7 @@ mod tests {
                 prompt_name: "vector-db".into(),
                 provider: p.into(),
                 triggered_by: None,
+                credential_mode: None,
             };
             assert!(
                 validate_request(&req).is_ok(),

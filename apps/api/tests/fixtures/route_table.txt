@@ -9,6 +9,7 @@ DELETE /v1/orgs/:org_id/branding/domain
 DELETE /v1/orgs/:org_id/brands/:brand_id/portal-grants/:operator_id
 DELETE /v1/orgs/:org_id/sso/:connector_id
 DELETE /v1/plugins/:id
+DELETE /v1/projects/:project_id/providers/byo-key
 DELETE /v1/prompts/:id
 DELETE /v1/schedules/:id
 GET /api/citations/summary
@@ -92,6 +93,7 @@ GET /v1/plugins
 GET /v1/projects
 GET /v1/projects/:id
 GET /v1/projects/:project_id/events
+GET /v1/projects/:project_id/providers/byo-key
 GET /v1/prompts
 GET /v1/prompts/kpi-trend
 GET /v1/prompts/run-summary
@@ -164,6 +166,7 @@ POST /v1/plugins/:id/upgrade
 POST /v1/plugins/install
 POST /v1/projects
 POST /v1/projects/:id/archive
+POST /v1/projects/:project_id/providers/byo-key
 POST /v1/prompt-runs
 POST /v1/prompts
 POST /v1/prompts/suggest

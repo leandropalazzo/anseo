@@ -217,6 +217,7 @@ async fn dispatch_tick(pool: &PgPool) -> anseo_worker::dispatch::FanOutReport {
         chrono::Utc::now(),
         DEFAULT_MAX_PROJECT_CONCURRENCY,
         quota,
+        None,
     )
     .await
     .expect("fan_out_dispatch must not error")

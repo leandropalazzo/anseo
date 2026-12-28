@@ -54,6 +54,10 @@ pub struct DispatchContext {
     /// threaded through `fan_out_dispatch` each tick. Story 57.14 replaces
     /// this with `anseo_core::quota::Unlimited` for OSS deployments.
     pub run_quota: Arc<dyn anseo_core::quota::RunQuota>,
+    /// Story 60.3 — optional credit-gate hook. When `Some`, a pre-flight
+    /// debit is committed before each LLM provider call during schedule
+    /// dispatch. `None` means no credit gating (OSS / degraded mode).
+    pub credit_gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
 }
 
 /// Run the worker poll loop until `shutdown` resolves.
@@ -93,6 +97,8 @@ pub async fn run_poll_loop(
     let mut last_topup_expiry: Option<Instant> = None;
     let mut last_monthly_renewal: Option<Instant> = None;
     let mut last_cancellation_downgrade: Option<Instant> = None;
+    // Story 60.3 — pending-refund reconciliation sweep (crash-recovery).
+    let mut last_pending_refund_recon: Option<Instant> = None;
 
     tokio::pin!(shutdown);
 
@@ -115,6 +121,7 @@ pub async fn run_poll_loop(
                 maybe_run_topup_expiry(storage, &mut last_topup_expiry).await;
                 maybe_run_monthly_renewal(storage, &mut last_monthly_renewal).await;
                 maybe_run_scheduled_cancellation_downgrade(storage, &mut last_cancellation_downgrade).await;
+                maybe_run_pending_refund_reconciliation(storage, &mut last_pending_refund_recon).await;
             }
         }
     }
@@ -283,6 +290,7 @@ async fn run_tick(
             chrono::Utc::now(),
             crate::dispatch::DEFAULT_MAX_PROJECT_CONCURRENCY,
             Arc::clone(&ctx.run_quota),
+            ctx.credit_gate.clone(),
         )
         .await
         {
@@ -680,6 +688,119 @@ pub async fn maybe_run_scheduled_cancellation_downgrade(
     }
 }
 
+/// Story 60.3 — Hourly pending-refund reconciliation sweep (AC7).
+///
+/// Minimum age of a pending-refund row before the reconciliation sweep will
+/// attempt to refund it. Must exceed the maximum provider call timeout (60s)
+/// by a wide margin to avoid refunding in-flight runs.
+pub const PENDING_REFUND_MIN_AGE_SECS: i64 = 600;
+
+/// Re-issues any compensating refunds that were written to `pending_refunds`
+/// before a provider call but never consumed (crash-recovery). Uses
+/// `RefundTarget` (explicit split, no ledger IDs required) so the sweep works
+/// even without the original `DebitReceipt`.  Idempotent: `RefundConflict`
+/// (already refunded) is treated as success and the pending row is consumed.
+///
+/// Queries `organizations` without a GUC to list orgs, then sets the GUC per
+/// org via `list_pending_refunds(org_id)` — safe under NOSUPERUSER NOBYPASSRLS.
+pub async fn maybe_run_pending_refund_reconciliation(
+    storage: &Storage,
+    last_run: &mut Option<Instant>,
+) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last_run = Some(Instant::now());
+
+    let pool = storage.pool();
+
+    let org_ids: Vec<Uuid> = match sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.pending_refund_recon_failed",
+                error = %err,
+                "pending-refund reconciliation: failed to query organizations; will retry"
+            );
+            return;
+        }
+    };
+
+    use anseo_storage::repositories::credits::{CreditError, RefundTarget};
+
+    let credits = storage.credits();
+    let mut total_refunded = 0u32;
+
+    for org_id in org_ids {
+        let pending = match credits
+            .list_pending_refunds(org_id, PENDING_REFUND_MIN_AGE_SECS)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(
+                    event = "billing.pending_refund_recon_list_failed",
+                    %org_id,
+                    error = %err,
+                    "pending-refund reconciliation: failed to list pending refunds; skipping org"
+                );
+                continue;
+            }
+        };
+
+        for row in pending {
+            let target = RefundTarget {
+                org_id: row.org_id,
+                monthly_qcr: row.monthly_qcr,
+                topup_qcr: row.topup_qcr,
+                ref_id: row.ref_id.clone(),
+            };
+
+            let refund_result = credits.refund_credits_atomic(org_id, target).await;
+            match refund_result {
+                Ok(()) | Err(CreditError::RefundConflict(_)) => {
+                    // Success or already-refunded (idempotent): consume the pending row.
+                    if let Err(e) = credits.consume_pending_refund(org_id, &row.ref_id).await {
+                        tracing::warn!(
+                            event = "billing.pending_refund_recon_consume_failed",
+                            %org_id,
+                            ref_id = %row.ref_id,
+                            error = %e,
+                            "pending-refund reconciliation: failed to consume row (non-fatal)"
+                        );
+                    } else {
+                        total_refunded += 1;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event = "billing.pending_refund_recon_refund_failed",
+                        %org_id,
+                        ref_id = %row.ref_id,
+                        error = %err,
+                        "pending-refund reconciliation: refund failed; will retry next sweep"
+                    );
+                }
+            }
+        }
+    }
+
+    if total_refunded > 0 {
+        tracing::info!(
+            event = "billing.pending_refund_recon_swept",
+            refunded = total_refunded,
+            "pending-refund reconciliation sweep complete"
+        );
+    }
+}
+
 /// Build the [`DispatchContext`] from the deployment's `anseo.yaml`, the live
 /// provider registry, and the supplied `run_quota`. Returns `None` when the
 /// config is unreadable or the registry can't be built (degraded mode: reaper +
@@ -732,5 +853,6 @@ pub fn load_dispatch_context(
         registry,
         worker_id: format!("anseo-worker-{}", ulid::Ulid::new()),
         run_quota,
+        credit_gate: None,
     })
 }

@@ -3555,3 +3555,147 @@ async fn d12_verify_project_org_fails_closed(pool: PgPool) {
         "D12: missing project must return false (fail closed)"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Story 60.3 PM-fix Defect 1 — pending-refund staleness filter
+// ---------------------------------------------------------------------------
+
+/// Story 60.3 Defect 1: `list_pending_refunds` with a 600 s cutoff must
+/// NOT return rows whose `created_at` is now() (in-flight), but MUST return
+/// rows that are older than the cutoff.
+#[sqlx::test(migrations = "./migrations")]
+async fn story_60_3_d1_pending_refund_staleness_filter(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+    let credits = storage.credits();
+
+    // Grant monthly credits so the balance row exists.
+    credits
+        .grant_monthly_credits(org_id, 1000, chrono::Utc::now(), None)
+        .await
+        .expect("grant monthly credits");
+
+    // Insert a pending_refund row with created_at = now() (simulates an
+    // in-flight LLM run).
+    sqlx::query(
+        "INSERT INTO pending_refunds (org_id, ref_id, monthly_qcr, topup_qcr, created_at) \
+         VALUES ($1, 'ref-fresh', 10, 0, now())",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("insert fresh pending_refund");
+
+    // Insert a pending_refund row that is 15 minutes old (simulates a crashed run).
+    sqlx::query(
+        "INSERT INTO pending_refunds (org_id, ref_id, monthly_qcr, topup_qcr, created_at) \
+         VALUES ($1, 'ref-stale', 10, 0, now() - INTERVAL '15 minutes')",
+    )
+    .bind(org_id)
+    .execute(&pool)
+    .await
+    .expect("insert stale pending_refund");
+
+    // With 600 s cutoff only the stale row is returned.
+    let rows = credits
+        .list_pending_refunds(org_id, 600)
+        .await
+        .expect("list_pending_refunds");
+
+    let ref_ids: Vec<&str> = rows.iter().map(|r| r.ref_id.as_str()).collect();
+    assert!(
+        !ref_ids.contains(&"ref-fresh"),
+        "fresh row must NOT be returned with 600 s cutoff; got {ref_ids:?}"
+    );
+    assert!(
+        ref_ids.contains(&"ref-stale"),
+        "stale (15 min old) row MUST be returned; got {ref_ids:?}"
+    );
+
+    // With 0 s cutoff (all rows match) both rows are returned.
+    let all_rows = credits
+        .list_pending_refunds(org_id, 0)
+        .await
+        .expect("list_pending_refunds(0)");
+    assert_eq!(all_rows.len(), 2, "both rows returned with 0 s cutoff");
+}
+
+// ---------------------------------------------------------------------------
+// Story 60.3 Defect 6 — Enterprise threshold signal deduplication
+// ---------------------------------------------------------------------------
+
+/// Story 60.3 Defect 6: `signal_threshold_once` correctly deduplicates
+/// consecutive threshold signals for Enterprise orgs. The first call returns
+/// `true` (signal was new); subsequent calls for the same period + threshold
+/// return `false` (already fired, deduplication working).
+///
+/// This validates the underlying storage contract that `maybe_signal_thresholds`
+/// relies on for Enterprise orgs that have a custom `monthly_allowance_qcr`.
+#[sqlx::test(migrations = "./migrations")]
+async fn story_60_3_d6_enterprise_threshold_signal_deduplicates(pool: PgPool) {
+    let storage = Storage::from_pool(pool.clone());
+    let org_id = seed_org(&pool).await;
+    let credits = storage.credits();
+
+    // Grant monthly credits so the balance row exists.
+    credits
+        .grant_monthly_credits(org_id, 1000, chrono::Utc::now(), None)
+        .await
+        .expect("grant monthly credits");
+
+    let period = chrono::Utc::now().format("%Y-%m").to_string();
+
+    // First call for 80% → true (new signal).
+    let first_80 = credits
+        .signal_threshold_once(org_id, &period, 80)
+        .await
+        .expect("signal_threshold_once 80 (first)");
+    assert!(
+        first_80,
+        "D6: first 80% signal for a new period must return true"
+    );
+
+    // Second call for 80% (same period) → false (deduplicated).
+    let second_80 = credits
+        .signal_threshold_once(org_id, &period, 80)
+        .await
+        .expect("signal_threshold_once 80 (second)");
+    assert!(
+        !second_80,
+        "D6: repeated 80% signal in same period must return false (deduplicated)"
+    );
+
+    // First call for 100% → true (new signal for different threshold).
+    let first_100 = credits
+        .signal_threshold_once(org_id, &period, 100)
+        .await
+        .expect("signal_threshold_once 100 (first)");
+    assert!(
+        first_100,
+        "D6: first 100% signal for a new period must return true"
+    );
+
+    // Second call for 100% → false (deduplicated).
+    let second_100 = credits
+        .signal_threshold_once(org_id, &period, 100)
+        .await
+        .expect("signal_threshold_once 100 (second)");
+    assert!(
+        !second_100,
+        "D6: repeated 100% signal in same period must return false (deduplicated)"
+    );
+
+    // After clearing the 80% signal, the next call for 80% fires again.
+    credits
+        .clear_threshold_signal(org_id, &period, 80)
+        .await
+        .expect("clear_threshold_signal 80");
+    let after_clear = credits
+        .signal_threshold_once(org_id, &period, 80)
+        .await
+        .expect("signal_threshold_once 80 (after clear)");
+    assert!(
+        after_clear,
+        "D6: after clearing, the 80% signal must fire again"
+    );
+}

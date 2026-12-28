@@ -19,7 +19,7 @@ use std::sync::Arc;
 use anseo_core::telemetry::init_tracing;
 use anseo_scheduler::worker::REAPER_IDLE_SECONDS;
 use anseo_storage::Storage;
-use anseo_worker::dispatch::default_run_quota;
+use anseo_worker::dispatch::{default_run_quota, BillingCreditGate};
 use anseo_worker::run::{load_dispatch_context, run_poll_loop, POLL_INTERVAL_SECONDS};
 use anyhow::Context;
 use tokio::signal;
@@ -54,12 +54,19 @@ async fn main() -> anyhow::Result<()> {
     // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
     // in Unlimited when the OSS binary no longer enforces plan-based caps.
     let run_quota = default_run_quota(Arc::clone(&storage));
-    let dispatch = load_dispatch_context(&config_path, run_quota);
+    let mut dispatch = load_dispatch_context(&config_path, run_quota);
     if dispatch.is_none() {
         tracing::warn!(
             event = "worker.dispatch_disabled",
             "no readable config or provider registry; schedule tick dispatch is inert (reaper + webhooks still run)"
         );
+    }
+
+    // Story 60.3 — wire the billing credit gate into the dispatch context.
+    // `BillingCreditGate` debits credits before each managed LLM provider call
+    // and issues compensating refunds on provider errors.
+    if let Some(ref mut ctx) = dispatch {
+        ctx.credit_gate = Some(Arc::new(BillingCreditGate::new(Arc::clone(&storage))));
     }
 
     run_poll_loop(&storage, dispatch.as_ref(), shutdown_signal()).await
