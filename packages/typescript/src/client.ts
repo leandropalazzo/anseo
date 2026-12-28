@@ -1781,6 +1781,11 @@ export type createDashboardShareLinkResponse404 = {
   status: 404
 }
 
+export type createDashboardShareLinkResponse409 = {
+  data: Error
+  status: 409
+}
+
 export type createDashboardShareLinkResponse422 = {
   data: Error
   status: 422
@@ -1789,7 +1794,7 @@ export type createDashboardShareLinkResponse422 = {
 export type createDashboardShareLinkResponseSuccess = (createDashboardShareLinkResponse201) & {
   headers: Headers;
 };
-export type createDashboardShareLinkResponseError = (createDashboardShareLinkResponse400 | createDashboardShareLinkResponse401 | createDashboardShareLinkResponse403 | createDashboardShareLinkResponse404 | createDashboardShareLinkResponse422) & {
+export type createDashboardShareLinkResponseError = (createDashboardShareLinkResponse400 | createDashboardShareLinkResponse401 | createDashboardShareLinkResponse403 | createDashboardShareLinkResponse404 | createDashboardShareLinkResponse409 | createDashboardShareLinkResponse422) & {
   headers: Headers;
 };
 

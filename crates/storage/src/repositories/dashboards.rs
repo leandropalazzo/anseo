@@ -176,6 +176,8 @@ pub struct NewShareLink<'a> {
     pub pinned_capabilities: &'a [String],
     /// Brands of the widgets present at creation.
     pub pinned_brand_ids: &'a [Uuid],
+    /// Dashboard global filters at creation.
+    pub snapshot_global_filters: &'a Value,
 }
 
 const DASHBOARD_COLUMNS: &str = "id, name, description, template_id, global_filters, is_pinned, \
@@ -668,11 +670,12 @@ impl<'a> DashboardsRepo<'a> {
         &self,
         org_id: Uuid,
         dashboard_id: Uuid,
-    ) -> Result<(Transaction<'static, Postgres>, Vec<WidgetRow>), DashboardError> {
+    ) -> Result<(Transaction<'static, Postgres>, DashboardRow, Vec<WidgetRow>), DashboardError>
+    {
         let mut tx = begin_in_org(self.pool, org_id).await?;
-        fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
+        let dashboard = fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let widgets = fetch_widgets(&mut tx, org_id, dashboard_id).await?;
-        Ok((tx, widgets))
+        Ok((tx, dashboard, widgets))
     }
 
     /// Writes the link inside the transaction from lock_for_share_link.
@@ -687,8 +690,8 @@ impl<'a> DashboardsRepo<'a> {
         let row = sqlx::query_as(&format!(
             "INSERT INTO dashboard_share_links \
              (org_id, dashboard_id, token_hash, expires_at, created_by, \
-              authorized_capabilities, authorized_brand_ids) \
-             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6, $7) \
+              authorized_capabilities, authorized_brand_ids, snapshot_global_filters) \
+             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6, $7, $8) \
              RETURNING {SHARE_COLUMNS}"
         ))
         .bind(org_id)
@@ -698,6 +701,7 @@ impl<'a> DashboardsRepo<'a> {
         .bind(actor)
         .bind(link.pinned_capabilities)
         .bind(link.pinned_brand_ids)
+        .bind(link.snapshot_global_filters)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -750,9 +754,9 @@ impl<'a> DashboardsRepo<'a> {
     pub async fn resolve_share_link(
         &self,
         token_hash: &[u8],
-    ) -> Result<Option<(Uuid, Uuid, Vec<String>, Vec<Uuid>)>, sqlx::Error> {
+    ) -> Result<Option<(Uuid, Uuid, Vec<String>, Vec<Uuid>, Option<Value>)>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT org_id, dashboard_id, authorized_capabilities, authorized_brand_ids FROM resolve_dashboard_share_link($1)",
+            "SELECT org_id, dashboard_id, authorized_capabilities, authorized_brand_ids, snapshot_global_filters FROM resolve_dashboard_share_link($1)",
         )
         .bind(token_hash)
         .fetch_optional(self.pool)

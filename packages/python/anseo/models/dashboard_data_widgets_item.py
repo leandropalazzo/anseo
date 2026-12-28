@@ -31,7 +31,7 @@ class DashboardDataWidgetsItem:
         options (DashboardDataWidgetsItemOptions):
         title (None | str):
         w (int): x + w must not exceed 12.
-        widget (WidgetSpec):
+        widget (None | WidgetSpec):
         widget_id (UUID):
         widget_type (DashboardDataWidgetsItemWidgetType):
         x (int):
@@ -43,7 +43,7 @@ class DashboardDataWidgetsItem:
     options: DashboardDataWidgetsItemOptions
     title: None | str
     w: int
-    widget: WidgetSpec
+    widget: None | WidgetSpec
     widget_id: UUID
     widget_type: DashboardDataWidgetsItemWidgetType
     x: int
@@ -52,6 +52,8 @@ class DashboardDataWidgetsItem:
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.widget_spec import WidgetSpec
+
         h = self.h
 
         options = self.options.to_dict()
@@ -61,7 +63,11 @@ class DashboardDataWidgetsItem:
 
         w = self.w
 
-        widget = self.widget.to_dict()
+        widget: dict[str, Any] | None
+        if isinstance(self.widget, WidgetSpec):
+            widget = self.widget.to_dict()
+        else:
+            widget = self.widget
 
         widget_id = str(self.widget_id)
 
@@ -119,7 +125,20 @@ class DashboardDataWidgetsItem:
 
         w = d.pop("w")
 
-        widget = WidgetSpec.from_dict(d.pop("widget"))
+        def _parse_widget(data: object) -> None | WidgetSpec:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                widget_type_0 = WidgetSpec.from_dict(data)
+
+                return widget_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | WidgetSpec, data)
+
+        widget = _parse_widget(d.pop("widget"))
 
         widget_id = UUID(d.pop("widget_id"))
 

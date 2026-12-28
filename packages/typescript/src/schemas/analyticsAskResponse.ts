@@ -17,9 +17,6 @@ export interface AnalyticsAskResponse {
   lineage: AnalyticsLineage | null;
   status: AnalyticsAskResponseStatus;
   suggested_recipes: AnalyticsAskResponseSuggestedRecipesItem[];
-  /**
-     * Null when no recipe matched.
-     * @nullable
-     */
+  /** Null when no recipe matched. */
   widget: WidgetSpec | null;
 }

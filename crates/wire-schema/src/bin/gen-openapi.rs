@@ -1356,9 +1356,8 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "status": { "type": "string", "enum": ["ok", "no_match"] },
                     "answer": { "type": "string" },
                     "widget": {
-                        "type": "object",
                         "nullable": true,
-                        "allOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
+                        "oneOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
                         "description": "Null when no recipe matched."
                     },
                     "lineage": {
@@ -1562,7 +1561,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     let rendered = |with_id: bool| {
         let mut properties = json!({
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
-            "widget": { "type": "object", "nullable": true, "allOf": [reference("WidgetSpec")] }
+            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec")] }
         });
         if with_id {
             properties["widget_id"] = uuid.clone();
@@ -1856,6 +1855,11 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec["paths"][path][method] = operation;
     }
 
+    spec["paths"]["/v1/dashboards/{id}/share-links"]["post"]["responses"]["409"] = json!({
+        "description": "share_conflict: the dashboard changed while the share link was being created; retry.",
+        "content": content(reference("Error"))
+    });
+
     spec["paths"]["/v1/shared/dashboards/{token}"]["get"] = json!({
         "operationId": "getSharedDashboard",
         "summary": "Public read-only view of a shared dashboard.",
@@ -2041,7 +2045,7 @@ mod tests {
         let answer = &schemas["AnalyticsAskResponse"]["properties"]["widget"];
         assert_eq!(answer["nullable"], true);
         assert_eq!(
-            answer["allOf"][0]["$ref"],
+            answer["oneOf"][0]["$ref"],
             "#/components/schemas/WidgetSpec"
         );
 

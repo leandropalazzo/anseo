@@ -97,14 +97,13 @@
             "type": "array"
           },
           "widget": {
-            "allOf": [
+            "nullable": true,
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/WidgetSpec"
               }
             ],
-            "description": "Null when no recipe matched.",
-            "nullable": true,
-            "type": "object"
+            "description": "Null when no recipe matched."
           }
         },
         "required": [
@@ -715,13 +714,12 @@
                   "type": "integer"
                 },
                 "widget": {
-                  "allOf": [
+                  "nullable": true,
+                  "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
                     }
-                  ],
-                  "nullable": true,
-                  "type": "object"
+                  ]
                 },
                 "widget_id": {
                   "format": "uuid",
@@ -1423,13 +1421,12 @@
                   "type": "integer"
                 },
                 "widget": {
-                  "allOf": [
+                  "nullable": true,
+                  "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
                     }
-                  ],
-                  "nullable": true,
-                  "type": "object"
+                  ]
                 },
                 "widget_type": {
                   "enum": [
@@ -5698,6 +5695,16 @@
               }
             },
             "description": "Unknown or foreign-organization id."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "share_conflict: the dashboard changed while the share link was being created; retry."
           },
           "422": {
             "content": {

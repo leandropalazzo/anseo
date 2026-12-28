@@ -555,7 +555,10 @@ async fn removed_comparisons_leak_no_previous_period_values(pool: PgPool) {
         assert_eq!(status, StatusCode::OK, "{body}");
         let (_, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
         let (_, _, shared) = send(&app, "GET", public, None, false).await;
-        for body in [&data, &shared] {
+        // The shared view keeps the filters captured when the link was created,
+        // so a later compare change applies to the authenticated data only.
+        assert_eq!(shared["compare"]["applied"], "previous_period", "{shared}");
+        for body in [&data] {
             assert_eq!(body["compare"]["applied"], "none");
             let tables = citation_tables(body);
             assert_eq!(tables.len(), 2);
@@ -1087,8 +1090,10 @@ fn assert_withheld(body: &Value, who: &str, shared: bool) {
         .find(|w| w["error"]["code"] == "billing_forbidden")
         .expect("withheld credit widget");
     if shared {
-        assert!(entry.get("title").is_none(), "{who}: title withheld");
-        assert!(entry.get("options").is_none(), "{who}: options withheld");
+        assert_eq!(entry["title"], Value::Null, "{who}: title withheld");
+        assert_eq!(entry["options"], json!({}), "{who}: options withheld");
+        assert!(entry.get("title").is_some(), "{who}: title key present");
+        assert!(entry.get("options").is_some(), "{who}: options key present");
     }
     assert_eq!(entry["widget"], Value::Null, "{who}");
     assert_eq!(
@@ -1217,7 +1222,8 @@ async fn a_share_link_does_not_publish_brands_added_later(pool: PgPool) {
         .iter()
         .find(|w| w["error"]["code"] == "brand_forbidden")
         .expect("brand b withheld");
-    assert!(b.get("title").is_none(), "{shared}");
+    assert_eq!(b["title"], Value::Null, "{shared}");
+    assert_eq!(b["options"], json!({}), "{shared}");
     assert!(!shared.to_string().contains("Brand B"), "{shared}");
     assert!(a["widget"].is_object(), "{shared}");
     assert_eq!(b["widget"], Value::Null, "{shared}");
@@ -1325,4 +1331,75 @@ async fn a_share_link_never_exceeds_its_creators_capabilities(pool: PgPool) {
     .await
     .expect("capabilities");
     assert_eq!(stored, [vec![], vec!["billing:read".to_string()]]);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_share_link_renders_the_global_filters_captured_at_creation(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    sqlx::query("UPDATE projects SET site_url = 'https://docs.example' WHERE id = $1")
+        .bind(brand_uuid())
+        .execute(&pool)
+        .await
+        .expect("site url");
+
+    let dashboard = create(
+        &app,
+        json!({"name": "Filtered", "global_filters": {"domain": "docs.example", "window_days": 7}}),
+    )
+    .await;
+    let (status, link) = call(&app, "POST", &url(&dashboard, "/share-links"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+    let public = link["url"].as_str().expect("url").to_string();
+
+    let snapshot: Option<Value> =
+        sqlx::query_scalar("SELECT snapshot_global_filters FROM dashboard_share_links")
+            .fetch_one(&pool)
+            .await
+            .expect("snapshot");
+    assert_eq!(
+        snapshot.as_ref().and_then(|v| v.get("domain")),
+        Some(&json!("docs.example")),
+        "{snapshot:?}"
+    );
+
+    let (status, body) = call(
+        &app,
+        "PATCH",
+        &url(&dashboard, ""),
+        Some(json!({"name": "Renamed", "global_filters": {"window_days": 30}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, _, shared) = send(&app, "GET", &public, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_eq!(
+        shared["global_filters"]["domain"], "docs.example",
+        "{shared}"
+    );
+    assert_eq!(shared["global_filters"]["window_days"], 7, "{shared}");
+    // Name and description stay live.
+    assert_eq!(shared["name"], "Renamed", "{shared}");
+
+    // A link created before snapshots existed fails closed: the domain is withheld.
+    sqlx::query("UPDATE dashboard_share_links SET snapshot_global_filters = NULL")
+        .execute(&pool)
+        .await
+        .expect("clear snapshot");
+    let (status, body) = call(
+        &app,
+        "PATCH",
+        &url(&dashboard, ""),
+        Some(json!({"global_filters": {"domain": "docs.example", "window_days": 14}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, shared) = send(&app, "GET", &public, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert!(
+        shared["global_filters"].get("domain").is_none(),
+        "legacy link must not fall back to the live domain: {shared}"
+    );
+    assert_eq!(shared["global_filters"]["window_days"], 14, "{shared}");
 }
