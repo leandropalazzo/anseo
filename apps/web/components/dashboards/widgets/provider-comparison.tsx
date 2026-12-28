@@ -45,7 +45,7 @@ export function ProviderComparisonWidget({ spec, compare, compareRequested = com
       {compareRequested && !hasComparison && (
         <p className="m-0 mb-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
           {compareMode === "previous_year"
-            ? "Previous-year comparison is not available yet, so no comparison is shown."
+            ? "Previous-year comparison is unsupported, so no comparison is shown."
             : "Comparison with the previous period isn't available for this widget."}
         </p>
       )}

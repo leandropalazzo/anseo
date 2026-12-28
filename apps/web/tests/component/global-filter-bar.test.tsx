@@ -38,6 +38,27 @@ describe("GlobalFilterBar", () => {
     expect(onChange).toHaveBeenLastCalledWith({ compare: "none" });
   });
 
+  it("does not offer previous-year comparison", () => {
+    setup();
+    const compare = screen.getByLabelText("Compare");
+    const labels = Array.from(compare.querySelectorAll("option")).map((o) => o.textContent);
+    expect(labels).toEqual(["No comparison", "Previous period"]);
+    expect(screen.queryByText(/Previous-year comparison is unsupported/)).toBeNull();
+  });
+
+  it("shows a saved previous-year comparison as unsupported and lets the user switch", () => {
+    const { onChange } = setup({ value: { compare: "previous_year" } });
+    const compare = screen.getByLabelText("Compare") as HTMLSelectElement;
+    expect(compare.value).toBe("previous_year");
+    const unsupported = screen.getByRole("option", { name: "Previous year (unsupported)" });
+    expect(unsupported).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Previous-year comparison is unsupported, so no comparison is shown. Choose No comparison or Previous period.",
+    );
+    fireEvent.change(compare, { target: { value: "previous_period" } });
+    expect(onChange).toHaveBeenLastCalledWith({ compare: "previous_period" });
+  });
+
   it("turns a custom range into a window ending on the end date", () => {
     const { onChange } = setup();
     fireEvent.click(screen.getByRole("button", { name: "Custom" }));

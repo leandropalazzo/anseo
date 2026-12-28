@@ -106,7 +106,7 @@ describe("withheld shared widgets", () => {
     );
     render(<SharedDashboard token="tok" />);
     expect(
-      await screen.findByText("Previous-year comparison is not available yet, so no comparison is shown."),
+      await screen.findByText("Previous-year comparison is unsupported, so no comparison is shown."),
     ).toBeInTheDocument();
     expect(
       screen.queryByText("Comparison with the previous period isn't available for this widget."),
@@ -134,7 +134,7 @@ describe("provider comparison wording", () => {
       />,
     );
     expect(
-      screen.getByText("Previous-year comparison is not available yet, so no comparison is shown."),
+      screen.getByText("Previous-year comparison is unsupported, so no comparison is shown."),
     ).toBeInTheDocument();
   });
 
