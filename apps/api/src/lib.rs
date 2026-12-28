@@ -407,18 +407,35 @@ pub fn router_with(
         .iter()
         .fold(v1_routes, |routes, ext| routes.merge(ext.tenant_routes()));
 
-    let v1_surface = gate_tenant_surface(
-        v1_routes.merge(routes::analytics_agent::byok_router()),
-        &state,
-    )
-    .merge(gate_governed_analytics(&state))
-    .merge(gate_dashboards(&state));
+    let v1_surface = gate_tenant_surface(v1_routes, &state)
+        .merge(
+            gate_tenant_surface(routes::analytics_agent::byok_router(), &state).layer(
+                axum::middleware::from_fn(routes::dashboards::json_unauthorized),
+            ),
+        )
+        .merge(
+            gate_governed_analytics(&state).layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            )),
+        )
+        .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
+            routes::dashboards::json_unauthorized,
+        )));
     // Story 69.1 — the governed analytics API is also served at `/api/v1`,
     // behind the identical layer stack.
     let analytics_alias_surface =
         gate_tenant_surface(routes::analytics_agent::byok_router(), &state)
-            .merge(gate_governed_analytics(&state))
-            .merge(gate_dashboards(&state))
+            .layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            ))
+            .merge(
+                gate_governed_analytics(&state).layer(axum::middleware::from_fn(
+                    routes::dashboards::json_unauthorized,
+                )),
+            )
+            .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            )))
             // Story 69.2 — public share view, authorized by its token alone.
             .merge(routes::dashboards::public_router());
 

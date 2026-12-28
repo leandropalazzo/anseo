@@ -971,3 +971,25 @@ async fn credit_data_needs_billing_read_on_every_analytics_route(pool: PgPool) {
         }
     }
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn analytics_error_bodies_include_error_schema_fields(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(pool.clone(), org, AnalyticsAgentConfig::default());
+    let run = "/v1/analytics/recipes/citation_drop_diagnostics/run";
+    let (status, _, body) = call(&app, "POST", run, Some(json!({"parameters": {}}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_parameters", "{body}");
+    assert!(
+        body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{body}"
+    );
+
+    let (status, _, query) = call(&app, "GET", "/v1/analytics/recipes?limit=nope", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{query}");
+    assert!(query["error"].as_str().is_some(), "{query}");
+    assert!(
+        query["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{query}"
+    );
+}
