@@ -5334,6 +5334,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "413": {
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Create an empty dashboard or one from a starter template."
@@ -5621,6 +5631,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "413": {
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Rename, describe or change the filter preset."
@@ -5919,6 +5939,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "413": {
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Atomically move widgets."
@@ -6225,6 +6255,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "413": {
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Create a read-only expiring link. The token is returned once."
@@ -6525,6 +6565,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "413": {
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Bind a governed recipe as a widget."
@@ -6736,6 +6786,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "413": {
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Change a widget's title, parameters, options or position."

@@ -307,11 +307,17 @@ async fn run_recipe(
     body: Result<Json<RunRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     let Path(recipe_id) = recipe_id.map_err(|_| {
-        error(
+        (
             StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "path parameter is not valid UTF-8",
+            Json(json!({
+                "error": "invalid_parameters",
+                "message": "path parameter is not valid UTF-8",
+                "missing_parameters": [],
+                "unused_parameters": [],
+                "type_mismatches": [],
+            })),
         )
+            .into_response()
     })?;
     require_cap(&state, &caller, caps::ORG_READ).await?;
     let catalog = semantic::catalog().map_err(|e| internal("catalog", e))?;

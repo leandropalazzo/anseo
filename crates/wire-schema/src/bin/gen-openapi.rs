@@ -1946,6 +1946,20 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec["paths"][path][method] = operation;
     }
 
+    for (path, method) in [
+        ("/v1/dashboards", "post"),
+        ("/v1/dashboards/{id}", "patch"),
+        ("/v1/dashboards/{id}/widgets", "post"),
+        ("/v1/dashboards/{id}/widgets/{widget_id}", "patch"),
+        ("/v1/dashboards/{id}/layout", "put"),
+        ("/v1/dashboards/{id}/share-links", "post"),
+    ] {
+        spec["paths"][path][method]["responses"]["413"] = json!({
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": content(reference("Error"))
+        });
+    }
+
     spec["paths"]["/v1/dashboards/{id}/share-links"]["post"]["responses"]["409"] = json!({
         "description": "share_conflict: the dashboard changed while the share link was being created; retry.",
         "content": content(reference("Error"))

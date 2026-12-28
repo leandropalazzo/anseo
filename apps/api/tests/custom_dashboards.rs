@@ -1486,3 +1486,112 @@ async fn invalid_path_parameters_return_documented_json(pool: PgPool) {
     );
     assert_share_headers(&headers);
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn run_recipe_invalid_path_matches_parameter_error_schema(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let (status, _, body) = send(
+        &app,
+        "POST",
+        "/api/v1/analytics/recipes/%FF/run",
+        Some(json!({"parameters": {}})),
+        true,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_parameters", "{body}");
+    assert!(
+        body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{body}"
+    );
+    for field in ["missing_parameters", "unused_parameters", "type_mismatches"] {
+        assert!(body[field].as_array().is_some(), "{field}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn oversized_dashboard_bodies_return_documented_error_json(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let viewer = member_app(&pool, org, "viewer", true).await;
+    let dashboard = create(&owner, json!({"name": "limits"})).await;
+    let huge = "x".repeat(3 * 1024 * 1024);
+    let payload = format!("{{\"name\":\"{huge}\"}}");
+    let routes = [
+        ("POST", "/api/v1/dashboards".to_string()),
+        ("PATCH", url(&dashboard, "")),
+        ("POST", url(&dashboard, "/widgets")),
+        ("PUT", url(&dashboard, "/layout")),
+        ("POST", url(&dashboard, "/share-links")),
+    ];
+    for (method, uri) in routes {
+        let request = Request::builder()
+            .method(method)
+            .uri(&uri)
+            .header("x-anseo-api-key", org_admin::PROJECT_KEY)
+            .header("x-anseo-project", BRAND)
+            .header("content-type", "application/json")
+            .body(Body::from(payload.clone()))
+            .expect("request");
+        let response = owner.clone().oneshot(request).await.expect("infallible");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+        let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        assert_eq!(
+            status,
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "{method} {uri}: {body}"
+        );
+        assert_eq!(body["error"], "payload_too_large", "{body}");
+        assert!(
+            body["message"].as_str().is_some_and(|m| !m.is_empty()),
+            "{body}"
+        );
+    }
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/dashboards")
+        .header("x-anseo-api-key", org_admin::PROJECT_KEY)
+        .header("x-anseo-project", BRAND)
+        .header("content-type", "application/json")
+        .body(Body::from(payload))
+        .expect("request");
+    let response = viewer.oneshot(request).await.expect("infallible");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "auth_forbidden", "{body}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn nul_characters_in_dashboard_text_are_rejected(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let (status, body) = call(
+        &owner,
+        "POST",
+        "/api/v1/dashboards",
+        Some(json!({"name": "a\u{0}b"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_request", "{body}");
+    assert!(
+        body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{body}"
+    );
+
+    let dashboard = create(&owner, json!({"name": "nul"})).await;
+    let (status, body) = call(
+        &owner,
+        "PATCH",
+        &url(&dashboard, ""),
+        Some(json!({"description": "bad\u{0}text"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_request", "{body}");
+}
