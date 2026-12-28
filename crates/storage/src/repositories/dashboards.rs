@@ -661,8 +661,6 @@ impl<'a> DashboardsRepo<'a> {
         Ok((row, widgets))
     }
 
-    /// `permit` sees the widgets under the dashboard lock, which also blocks
-    /// additions until the link is committed; `false` writes nothing.
     /// Locks the dashboard (FOR UPDATE) and returns the open transaction with
     /// its widgets, so the caller can authorize them before the link is written.
     /// Widget additions take the same lock and wait until this commits.
@@ -749,8 +747,8 @@ impl<'a> DashboardsRepo<'a> {
         Ok(done.rows_affected() > 0)
     }
 
-    /// `(org_id, dashboard_id, authorized_capabilities)` of a live link, before
-    /// any organization is known.
+    /// `(org_id, dashboard_id, authorized_capabilities, authorized_brand_ids,
+    /// snapshot_global_filters)` of a live link, before any organization is known.
     pub async fn resolve_share_link(
         &self,
         token_hash: &[u8],

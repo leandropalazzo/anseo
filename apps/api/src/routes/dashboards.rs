@@ -709,11 +709,7 @@ fn permitted_widgets<'a>(
         .filter(|w| may_hold(catalog, w.recipe_id, granted))
 }
 
-/// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
-/// recipe has no data to protect; rendering checks again once it is registered.
-/// `None` when the creator may not see some widget. Otherwise the declared
-/// capabilities required by the widgets present now, limited to those the
-/// creator holds, so a capability-gated widget added later stays withheld.
+/// Brand ids stored on the given widgets, sorted and deduplicated.
 fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
     let mut brands: Vec<Uuid> = widgets
         .iter()
@@ -729,6 +725,9 @@ fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
     brands
 }
 
+/// `None` when the creator may not see some widget. Otherwise the declared
+/// capabilities required by the widgets present now, limited to those the
+/// creator holds, so a capability-gated widget added later stays withheld.
 fn pinned_capabilities(
     catalog: &Catalog,
     widgets: &[WidgetRow],
@@ -754,6 +753,8 @@ fn pinned_capabilities(
     Some(pinned)
 }
 
+/// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
+/// recipe has no data to protect; rendering checks again once it is registered.
 fn may_hold(catalog: &Catalog, recipe_id: &str, granted: &[String]) -> bool {
     catalog
         .recipe(recipe_id)
