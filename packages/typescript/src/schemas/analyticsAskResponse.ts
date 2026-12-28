@@ -13,10 +13,16 @@ export interface AnalyticsAskResponse {
   answer: string;
   credits_charged: AnalyticsAskResponseCreditsCharged;
   fair_use: AnalyticsAskResponseFairUse;
-  /** Null when no recipe matched. */
+  /**
+     * Null when no recipe matched.
+     * @nullable
+     */
   lineage: AnalyticsLineage | null;
   status: AnalyticsAskResponseStatus;
   suggested_recipes: AnalyticsAskResponseSuggestedRecipesItem[];
-  /** Null when no recipe matched. */
+  /**
+     * Null when no recipe matched.
+     * @nullable
+     */
   widget: WidgetSpec | null;
 }

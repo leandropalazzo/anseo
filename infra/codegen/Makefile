@@ -30,11 +30,12 @@ ts:
 	npx -y orval@$(ORVAL_VERSION) --config ./orval.config.cjs
 
 py:
+	python3 ./python_nullable_refs.py $(SPEC) /tmp/anseo-python-openapi.json
 	@echo "Regenerating Python SDK with openapi-python-client@$(OPENAPI_PYTHON_VERSION)…"
 	@if command -v uvx >/dev/null 2>&1; then \
-		uvx openapi-python-client@$(OPENAPI_PYTHON_VERSION) generate --path $(SPEC) --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
+		uvx openapi-python-client@$(OPENAPI_PYTHON_VERSION) generate --path /tmp/anseo-python-openapi.json --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
 	elif command -v openapi-python-client >/dev/null 2>&1; then \
-		openapi-python-client generate --path $(SPEC) --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
+		openapi-python-client generate --path /tmp/anseo-python-openapi.json --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
 	else \
 		echo "warning: neither uvx nor openapi-python-client available; install with: pipx install openapi-python-client==$(OPENAPI_PYTHON_VERSION)"; \
 		exit 1; \

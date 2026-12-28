@@ -75,13 +75,14 @@
             "type": "object"
           },
           "lineage": {
-            "nullable": true,
-            "description": "Null when no recipe matched.",
-            "oneOf": [
+            "allOf": [
               {
                 "$ref": "#/components/schemas/AnalyticsLineage"
               }
-            ]
+            ],
+            "description": "Null when no recipe matched.",
+            "nullable": true,
+            "type": "object"
           },
           "status": {
             "enum": [
@@ -97,13 +98,14 @@
             "type": "array"
           },
           "widget": {
-            "nullable": true,
-            "description": "Null when no recipe matched.",
-            "oneOf": [
+            "allOf": [
               {
                 "$ref": "#/components/schemas/WidgetSpec"
               }
-            ]
+            ],
+            "description": "Null when no recipe matched.",
+            "nullable": true,
+            "type": "object"
           }
         },
         "required": [
@@ -271,6 +273,9 @@
             ],
             "type": "string"
           },
+          "message": {
+            "type": "string"
+          },
           "missing_parameters": {
             "items": {
               "type": "string"
@@ -303,6 +308,7 @@
         },
         "required": [
           "error",
+          "message",
           "missing_parameters",
           "unused_parameters",
           "type_mismatches"
@@ -692,6 +698,9 @@
                       "type": "string"
                     }
                   },
+                  "required": [
+                    "code"
+                  ],
                   "type": "object"
                 },
                 "h": {
@@ -714,12 +723,13 @@
                   "type": "integer"
                 },
                 "widget": {
-                  "nullable": true,
-                  "oneOf": [
+                  "allOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
                     }
-                  ]
+                  ],
+                  "nullable": true,
+                  "type": "object"
                 },
                 "widget_id": {
                   "format": "uuid",
@@ -1399,6 +1409,9 @@
                       "type": "string"
                     }
                   },
+                  "required": [
+                    "code"
+                  ],
                   "type": "object"
                 },
                 "h": {
@@ -1421,12 +1434,13 @@
                   "type": "integer"
                 },
                 "widget": {
-                  "nullable": true,
-                  "oneOf": [
+                  "allOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
                     }
-                  ]
+                  ],
+                  "nullable": true,
+                  "type": "object"
                 },
                 "widget_type": {
                   "enum": [
@@ -2435,6 +2449,16 @@
       },
       "CreatePromptRunRequest": {
         "properties": {
+          "credential_mode": {
+            "description": "`auto` (default, same as omitting this field) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing; fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise only); fails if no key is stored.",
+            "enum": [
+              "auto",
+              "managed",
+              "byo_key"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
           "prompt_name": {
             "description": "Slug-safe prompt identifier declared in anseo.yaml.",
             "type": "string"
@@ -2452,24 +2476,14 @@
             ],
             "type": "string"
           },
+          "request_parameters": {
+            "additionalProperties": true,
+            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one.",
+            "type": "object"
+          },
           "triggered_by": {
             "nullable": true,
             "type": "string"
-          },
-          "request_parameters": {
-            "type": "object",
-            "additionalProperties": true,
-            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one."
-          },
-          "credential_mode": {
-            "nullable": true,
-            "type": "string",
-            "enum": [
-              "auto",
-              "managed",
-              "byo_key"
-            ],
-            "description": "`auto` (default, same as omitting this field) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing; fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise only); fails if no key is stored."
           }
         },
         "required": [
@@ -2828,8 +2842,60 @@
         }
       },
       "OperatorEntity": {
-        "type": "object",
         "description": "Story 48.4 \u2014 an entity (claimed brand) as seen by the operator entity-admin surface.",
+        "properties": {
+          "claim_status": {
+            "enum": [
+              "unclaimed",
+              "pending",
+              "verified",
+              "revoked",
+              "pending_conflict"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "grace_period_start": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "brand",
+              "source",
+              "both"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "verification_method": {
+            "enum": [
+              "dns_txt",
+              "email_magic_link",
+              "manual_override"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "verified_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "required": [
           "domain",
           "display_name",
@@ -2838,63 +2904,35 @@
           "created_at",
           "updated_at"
         ],
-        "properties": {
-          "domain": {
-            "type": "string"
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "brand",
-              "source",
-              "both"
-            ]
-          },
-          "claim_status": {
-            "type": "string",
-            "enum": [
-              "unclaimed",
-              "pending",
-              "verified",
-              "revoked",
-              "pending_conflict"
-            ]
-          },
-          "verified_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "verification_method": {
-            "type": "string",
-            "enum": [
-              "dns_txt",
-              "email_magic_link",
-              "manual_override"
-            ],
-            "nullable": true
-          },
-          "grace_period_start": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
+        "type": "object"
       },
       "OperatorVerificationAttempt": {
-        "type": "object",
         "description": "Story 48.4 \u2014 one row of an entity's append-only verification attempt history.",
+        "properties": {
+          "consumed_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
         "required": [
           "id",
           "method",
@@ -2902,81 +2940,57 @@
           "expires_at",
           "created_at"
         ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "method": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "consumed_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
+        "type": "object"
       },
       "OperatorEntityDetail": {
-        "type": "object",
         "description": "Story 48.4 \u2014 entity detail: the OperatorEntity fields plus its verification_attempts (newest-first).",
-        "required": [
-          "domain",
-          "verification_attempts"
-        ],
         "properties": {
-          "domain": {
+          "claim_status": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "display_name": {
             "type": "string"
           },
+          "domain": {
+            "type": "string"
+          },
+          "grace_period_start": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "role": {
             "type": "string"
           },
-          "claim_status": {
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "verification_attempts": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorVerificationAttempt"
+            },
+            "type": "array"
+          },
+          "verification_method": {
+            "nullable": true,
             "type": "string"
           },
           "verified_at": {
-            "type": "string",
             "format": "date-time",
-            "nullable": true
-          },
-          "verification_method": {
-            "type": "string",
-            "nullable": true
-          },
-          "grace_period_start": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "verification_attempts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/OperatorVerificationAttempt"
-            }
+            "nullable": true,
+            "type": "string"
           }
-        }
+        },
+        "required": [
+          "domain",
+          "verification_attempts"
+        ],
+        "type": "object"
       },
       "OperatorConsentRecord": {
         "description": "Story 49.0 \u2014 one row of the OSS-owned benchmark_consent ledger as seen by the Plane-1 operator read.",
@@ -3143,13 +3157,13 @@
       "SuitePromptSummary": {
         "description": "Story 40.5 \u2014 one canonical GEO benchmark prompt slug exposed for instrumentation parity helpers.",
         "properties": {
+          "description": {
+            "type": "string"
+          },
           "slug": {
             "type": "string"
           },
           "version": {
-            "type": "string"
-          },
-          "description": {
             "type": "string"
           }
         },
@@ -3914,7 +3928,17 @@
                 }
               }
             },
-            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "429": {
             "content": {
@@ -3925,6 +3949,16 @@
               }
             },
             "description": "Per-organization fair-use cap; see Retry-After."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           },
           "502": {
             "content": {
@@ -3945,26 +3979,6 @@
               }
             },
             "description": "`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability check could not be completed."
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "internal_error: the request could not be completed."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL."
@@ -3994,7 +4008,7 @@
                 }
               }
             },
-            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
           },
           "404": {
             "content": {
@@ -4004,7 +4018,7 @@
                 }
               }
             },
-            "description": "Not configured."
+            "description": "Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project."
           },
           "500": {
             "content": {
@@ -4059,7 +4073,17 @@
                 }
               }
             },
-            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "500": {
             "content": {
@@ -4080,16 +4104,6 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
@@ -4144,9 +4158,9 @@
                 }
               }
             },
-            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
           },
-          "503": {
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4154,7 +4168,7 @@
                 }
               }
             },
-            "description": "Key vault unavailable."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "500": {
             "content": {
@@ -4166,7 +4180,7 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "404": {
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -4174,7 +4188,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "Key vault unavailable, or service_unavailable when a capability or plan check could not be completed."
           }
         },
         "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise)."
@@ -4216,7 +4230,7 @@
                 }
               }
             },
-            "description": "Requires an Owner or Admin."
+            "description": "Requires an Owner or Admin, or `brand_forbidden`."
           },
           "404": {
             "content": {
@@ -4226,7 +4240,7 @@
                 }
               }
             },
-            "description": "Not configured."
+            "description": "Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project."
           },
           "500": {
             "content": {
@@ -4280,9 +4294,6 @@
             },
             "description": "Metrics."
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
           "400": {
             "content": {
               "application/json": {
@@ -4293,6 +4304,9 @@
             },
             "description": "Invalid query parameter."
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -4302,6 +4316,16 @@
               }
             },
             "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "500": {
             "content": {
@@ -4322,16 +4346,6 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Governed metric definitions."
@@ -4381,9 +4395,6 @@
             },
             "description": "Ranked recipes."
           },
-          "401": {
-            "$ref": "#/components/responses/Unauthorized"
-          },
           "400": {
             "content": {
               "application/json": {
@@ -4394,6 +4405,9 @@
             },
             "description": "Invalid query parameter."
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
           "403": {
             "content": {
               "application/json": {
@@ -4403,6 +4417,16 @@
               }
             },
             "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
           "500": {
             "content": {
@@ -4423,16 +4447,6 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           }
         },
         "summary": "Search governed Citation Intelligence recipes. Also served under /api/v1."
@@ -4466,8 +4480,28 @@
             },
             "description": "Recipe."
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
           },
           "404": {
             "content": {
@@ -4478,16 +4512,6 @@
               }
             },
             "description": "Unknown recipe, or project_not_found for an unknown or ambiguous X-Anseo-Project."
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Missing capability, or the recipe or brand is not permitted."
           },
           "500": {
             "content": {
@@ -4508,16 +4532,6 @@
               }
             },
             "description": "service_unavailable: a capability or plan check could not be completed."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Invalid path parameter."
           }
         },
         "summary": "One governed recipe with parameter schema and lineage."
@@ -4574,26 +4588,6 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Unknown recipe, brand or domain, or project_not_found for an unknown or ambiguous X-Anseo-Project."
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "description": "Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed."
-          },
           "403": {
             "content": {
               "application/json": {
@@ -4604,6 +4598,16 @@
             },
             "description": "Missing capability, or the recipe or brand is not permitted."
           },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown recipe, brand or domain, or project_not_found for an unknown or ambiguous X-Anseo-Project."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -4613,6 +4617,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed."
           }
         },
         "summary": "Run a governed recipe. No LLM call, no Run Credits."
@@ -4621,73 +4635,73 @@
     "/v1/analytics/funnels": {
       "get": {
         "operationId": "analyticsFunnels",
-        "summary": "Story 47.4 \u2014 operator analytics: contribute funnel step counts + per-step drop-off (start \u2192 step \u2192 complete), verify funnel start/complete/fail counts by method (dns | email) with success rate, and daily badge-embed serves (last 30 d). Read entirely from the aggregate site-event rollups (privacy-safe by construction). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing).",
         "parameters": [
           {
-            "name": "period",
+            "description": "Trailing window for the contribute + verify funnels. Defaults to 7d; any unsupported value clamps to 7d. Badge embeds are always last 30 d.",
             "in": "query",
+            "name": "period",
             "required": false,
             "schema": {
-              "type": "string",
               "enum": [
                 "7d",
                 "30d"
-              ]
-            },
-            "description": "Trailing window for the contribute + verify funnels. Defaults to 7d; any unsupported value clamps to 7d. Badge embeds are always last 30 d."
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object"
                 }
               }
-            }
+            },
+            "description": "OK"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "summary": "Story 47.4 \u2014 operator analytics: contribute funnel step counts + per-step drop-off (start \u2192 step \u2192 complete), verify funnel start/complete/fail counts by method (dns | email) with success rate, and daily badge-embed serves (last 30 d). Read entirely from the aggregate site-event rollups (privacy-safe by construction). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing)."
       }
     },
     "/v1/analytics/site-overview": {
       "get": {
         "operationId": "analyticsSiteOverview",
-        "summary": "Story 47.4 \u2014 operator analytics: public-site overview from the aggregate rollups \u2014 unique sessions per day, top-5 pages, and top-5 referrer domains over the selected window. Privacy-safe (no raw per-visitor rows). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing).",
         "parameters": [
           {
-            "name": "period",
+            "description": "Trailing window. Defaults to 7d; any unsupported value clamps to 7d.",
             "in": "query",
+            "name": "period",
             "required": false,
             "schema": {
-              "type": "string",
               "enum": [
                 "7d",
                 "30d"
-              ]
-            },
-            "description": "Trailing window. Defaults to 7d; any unsupported value clamps to 7d."
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object"
                 }
               }
-            }
+            },
+            "description": "OK"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "summary": "Story 47.4 \u2014 operator analytics: public-site overview from the aggregate rollups \u2014 unique sessions per day, top-5 pages, and top-5 referrer domains over the selected window. Privacy-safe (no raw per-visitor rows). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing)."
       }
     },
     "/v1/audit": {
@@ -5113,16 +5127,6 @@
             },
             "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "content": {
               "application/json": {
@@ -5132,6 +5136,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "The four starter templates."
@@ -5180,16 +5194,6 @@
             },
             "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "content": {
               "application/json": {
@@ -5199,6 +5203,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "List dashboards, pinned first."
@@ -5263,7 +5277,17 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
           },
           "422": {
             "content": {
@@ -5275,16 +5299,6 @@
             },
             "description": "Dashboard or widget limit reached."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "content": {
               "application/json": {
@@ -5295,15 +5309,15 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "413": {
-            "description": "payload_too_large: the request body exceeds the size limit.",
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Create an empty dashboard or one from a starter template."
@@ -5362,17 +5376,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -5383,6 +5387,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Soft delete."
@@ -5446,17 +5460,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -5467,6 +5471,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "A dashboard with its widgets and filter preset."
@@ -5540,17 +5554,17 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
+          "413": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
           },
           "500": {
             "content": {
@@ -5562,15 +5576,15 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "413": {
-            "description": "payload_too_large: the request body exceeds the size limit.",
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Rename, describe or change the filter preset."
@@ -5636,17 +5650,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -5657,6 +5661,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Run every widget through the guarded recipe executor."
@@ -5722,7 +5736,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "422": {
             "content": {
@@ -5734,16 +5748,6 @@
             },
             "description": "Dashboard or widget limit reached."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "content": {
               "application/json": {
@@ -5753,6 +5757,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Deep copy a dashboard and its widgets."
@@ -5828,17 +5842,17 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
+          "413": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
           },
           "500": {
             "content": {
@@ -5850,15 +5864,15 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "413": {
-            "description": "payload_too_large: the request body exceeds the size limit.",
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Atomically move widgets."
@@ -5924,17 +5938,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -5945,6 +5949,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Pin a dashboard."
@@ -6010,17 +6024,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6031,6 +6035,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Share link metadata. Never tokens or hashes."
@@ -6094,7 +6108,7 @@
                 }
               }
             },
-            "description": "Missing capability."
+            "description": "Missing capability, or brand_forbidden when a widget brand is not visible to this operator."
           },
           "404": {
             "content": {
@@ -6104,7 +6118,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "409": {
             "content": {
@@ -6116,15 +6130,15 @@
             },
             "description": "share_conflict: the dashboard changed while the share link was being created; retry."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
+          "413": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
           },
           "500": {
             "content": {
@@ -6136,15 +6150,15 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "413": {
-            "description": "payload_too_large: the request body exceeds the size limit.",
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Create a read-only expiring link. The token is returned once."
@@ -6212,17 +6226,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6233,6 +6237,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Revoke a share link."
@@ -6298,17 +6312,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6319,6 +6323,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Unpin a dashboard."
@@ -6394,7 +6408,17 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
           },
           "422": {
             "content": {
@@ -6406,16 +6430,6 @@
             },
             "description": "Dashboard or widget limit reached."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "content": {
               "application/json": {
@@ -6426,15 +6440,15 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "413": {
-            "description": "payload_too_large: the request body exceeds the size limit.",
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Bind a governed recipe as a widget."
@@ -6502,17 +6516,7 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
-          },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6523,6 +6527,16 @@
               }
             },
             "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
         "summary": "Remove a widget."
@@ -6605,17 +6619,17 @@
                 }
               }
             },
-            "description": "Unknown or foreign-organization id."
+            "description": "dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."
           },
-          "503": {
-            "description": "service_unavailable: a capability or brand check could not be completed.",
+          "413": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
           },
           "500": {
             "content": {
@@ -6627,18 +6641,18 @@
             },
             "description": "internal_error: the request could not be completed."
           },
-          "413": {
-            "description": "payload_too_large: the request body exceeds the size limit.",
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
                 }
               }
-            }
+            },
+            "description": "service_unavailable: a capability or brand check could not be completed."
           }
         },
-        "summary": "Change a widget's title, parameters, options or position."
+        "summary": "Change a widget's title, widget_type, parameters, options or position."
       }
     },
     "/v1/shared/dashboards/{token}": {

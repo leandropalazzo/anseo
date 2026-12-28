@@ -8,5 +8,5 @@ import type { DashboardDataWidgetsItemErrorCode } from './dashboardDataWidgetsIt
  * Present when `widget` is null.
  */
 export type DashboardDataWidgetsItemError = {
-  code?: DashboardDataWidgetsItemErrorCode;
+  code: DashboardDataWidgetsItemErrorCode;
 };

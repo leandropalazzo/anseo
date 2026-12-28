@@ -2392,7 +2392,7 @@ export const getUpdateDashboardWidgetUrl = (id: string,
 
 /**
  * Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.
- * @summary Change a widget's title, parameters, options or position.
+ * @summary Change a widget's title, widget_type, parameters, options or position.
  */
 export const updateDashboardWidget = async (id: string,
     widgetId: string,

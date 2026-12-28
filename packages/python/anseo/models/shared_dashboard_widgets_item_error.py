@@ -9,7 +9,6 @@ from attrs import field as _attrs_field
 from ..models.shared_dashboard_widgets_item_error_code import (
     SharedDashboardWidgetsItemErrorCode,
 )
-from ..types import UNSET, Unset
 
 T = TypeVar("T", bound="SharedDashboardWidgetsItemError")
 
@@ -19,34 +18,29 @@ class SharedDashboardWidgetsItemError:
     """Present when `widget` is null.
 
     Attributes:
-        code (SharedDashboardWidgetsItemErrorCode | Unset):
+        code (SharedDashboardWidgetsItemErrorCode):
     """
 
-    code: SharedDashboardWidgetsItemErrorCode | Unset = UNSET
+    code: SharedDashboardWidgetsItemErrorCode
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        code: str | Unset = UNSET
-        if not isinstance(self.code, Unset):
-            code = self.code.value
+        code = self.code.value
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
-        if code is not UNSET:
-            field_dict["code"] = code
+        field_dict.update(
+            {
+                "code": code,
+            }
+        )
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
-        _code = d.pop("code", UNSET)
-        code: SharedDashboardWidgetsItemErrorCode | Unset
-        if isinstance(_code, Unset):
-            code = UNSET
-        else:
-            code = SharedDashboardWidgetsItemErrorCode(_code)
+        code = SharedDashboardWidgetsItemErrorCode(d.pop("code"))
 
         shared_dashboard_widgets_item_error = cls(
             code=code,

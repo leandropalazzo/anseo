@@ -18,32 +18,32 @@ class OperatorVerificationAttempt:
     """Story 48.4 — one row of an entity's append-only verification attempt history.
 
     Attributes:
+        created_at (datetime.datetime):
+        expires_at (datetime.datetime):
         id (UUID):
         method (str):
         state (str):
-        expires_at (datetime.datetime):
-        created_at (datetime.datetime):
         consumed_at (datetime.datetime | None | Unset):
     """
 
+    created_at: datetime.datetime
+    expires_at: datetime.datetime
     id: UUID
     method: str
     state: str
-    expires_at: datetime.datetime
-    created_at: datetime.datetime
     consumed_at: datetime.datetime | None | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        created_at = self.created_at.isoformat()
+
+        expires_at = self.expires_at.isoformat()
+
         id = str(self.id)
 
         method = self.method
 
         state = self.state
-
-        expires_at = self.expires_at.isoformat()
-
-        created_at = self.created_at.isoformat()
 
         consumed_at: None | str | Unset
         if isinstance(self.consumed_at, Unset):
@@ -57,11 +57,11 @@ class OperatorVerificationAttempt:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "created_at": created_at,
+                "expires_at": expires_at,
                 "id": id,
                 "method": method,
                 "state": state,
-                "expires_at": expires_at,
-                "created_at": created_at,
             }
         )
         if consumed_at is not UNSET:
@@ -72,15 +72,15 @@ class OperatorVerificationAttempt:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
+        created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
+
+        expires_at = datetime.datetime.fromisoformat(d.pop("expires_at"))
+
         id = UUID(d.pop("id"))
 
         method = d.pop("method")
 
         state = d.pop("state")
-
-        expires_at = datetime.datetime.fromisoformat(d.pop("expires_at"))
-
-        created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
 
         def _parse_consumed_at(data: object) -> datetime.datetime | None | Unset:
             if data is None:
@@ -100,11 +100,11 @@ class OperatorVerificationAttempt:
         consumed_at = _parse_consumed_at(d.pop("consumed_at", UNSET))
 
         operator_verification_attempt = cls(
+            created_at=created_at,
+            expires_at=expires_at,
             id=id,
             method=method,
             state=state,
-            expires_at=expires_at,
-            created_at=created_at,
             consumed_at=consumed_at,
         )
 

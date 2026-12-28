@@ -27,6 +27,7 @@ export type DashboardDataWidgetsItem = {
      * @maximum 12
      */
   w: number;
+  /** @nullable */
   widget: WidgetSpec | null;
   widget_id: string;
   widget_type: DashboardDataWidgetsItemWidgetType;

@@ -14,30 +14,30 @@ class SuitePromptSummary:
     """Story 40.5 — one canonical GEO benchmark prompt slug exposed for instrumentation parity helpers.
 
     Attributes:
+        description (str):
         slug (str):
         version (str):
-        description (str):
     """
 
+    description: str
     slug: str
     version: str
-    description: str
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        description = self.description
+
         slug = self.slug
 
         version = self.version
-
-        description = self.description
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "description": description,
                 "slug": slug,
                 "version": version,
-                "description": description,
             }
         )
 
@@ -46,16 +46,16 @@ class SuitePromptSummary:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         d = dict(src_dict)
+        description = d.pop("description")
+
         slug = d.pop("slug")
 
         version = d.pop("version")
 
-        description = d.pop("description")
-
         suite_prompt_summary = cls(
+            description=description,
             slug=slug,
             version=version,
-            description=description,
         )
 
         suite_prompt_summary.additional_properties = d

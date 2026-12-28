@@ -91,9 +91,9 @@ class AuditReport:
             try:
                 if not isinstance(data, dict):
                     raise TypeError()
-                gate_type_1 = GateSummary.from_dict(data)
+                gate_type_0 = GateSummary.from_dict(data)
 
-                return gate_type_1
+                return gate_type_0
             except (TypeError, ValueError, AttributeError, KeyError):
                 pass
             return cast(GateSummary | None | Unset, data)

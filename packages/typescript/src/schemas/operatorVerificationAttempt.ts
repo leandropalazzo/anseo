@@ -7,11 +7,11 @@
  * Story 48.4 — one row of an entity's append-only verification attempt history.
  */
 export interface OperatorVerificationAttempt {
-  id: string;
-  method: string;
-  state: string;
-  expires_at: string;
   /** @nullable */
   consumed_at?: string | null;
   created_at: string;
+  expires_at: string;
+  id: string;
+  method: string;
+  state: string;
 }

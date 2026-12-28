@@ -15,7 +15,8 @@
 //!
 //! Reads require `org:read` (all five roles). Writes require `project:update`:
 //! Owner, Admin and Operator; Billing and Viewer get 403. Capabilities are
-//! enforced inside each handler, before the body or any id is looked at.
+//! enforced inside each handler. A non-UTF-8 path id is rejected with 400
+//! before that check, so it does not become 403.
 //!
 //! A brand-scoped widget stores its `brand_id`, so it renders the same brand
 //! for every reader, including a share link that has no project header. The
