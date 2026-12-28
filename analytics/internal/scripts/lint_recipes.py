@@ -296,7 +296,7 @@ def self_test():
         "sequence function": ("SELECT nextval('s')", 0),
         "config change": ("SELECT set_config('app.org', 'x', false)", 0),
         "undeclared bind": ("SELECT $1, $2", 1),
-        ("nested block comment injection", "SELECT 1 /* /* */ ' */ ; DELETE FROM t --'", 0),
+        "nested block comment injection": ("SELECT 1 /* /* */ ' */ ; DELETE FROM t --'", 0),
     }
     failures = 0
     for sql, count in good:
