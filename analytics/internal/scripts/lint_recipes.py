@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static lint for the governed internal recipes. Needs PyYAML (ships with dbt).
+"""Static lint for the governed internal recipes. Needs PyYAML and sqlglot (both ship with dbt).
 
     python lint_recipes.py              lint recipes/*.yml
     python lint_recipes.py --self-test  prove the SQL rules reject bad input
@@ -563,7 +563,7 @@ def self_test():
         "reserved word after dot hides comma join (R6-1)": ("SELECT * FROM analytics_marts.mart_funnel_conversion a JOIN (SELECT true AS where) s ON s.where, public.operators", 0),
         "ts_stat relation-reading function": ("SELECT * FROM ts_stat('SELECT 1')", 0),
         "table_to_xml relation-reading function": ("SELECT table_to_xml('public.operators', true, false, '')", 0),
-        "ast function allowlist rejects to_jsonb (R7-1)": ("SELECT to_jsonb(1)", 0),
+        "ast function allowlist for to_jsonb (R7-1)": ("SELECT to_jsonb(1)", 0),
     }
     failures = 0
     for sql, count in good:
