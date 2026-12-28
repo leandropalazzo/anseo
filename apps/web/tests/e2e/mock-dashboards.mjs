@@ -554,11 +554,15 @@ function dashboardRoutes(method, parts, data, searchParams) {
         }
       }
       const override = searchParams.get("override");
-      if (override !== null && override !== "true" && override !== "1") {
-        return fail(400, "invalid_global_filters", "override must be true");
+      if (override !== null && !["true", "1", "false", "0"].includes(override)) {
+        return fail(400, "invalid_global_filters", "override must be a boolean");
+      }
+      const disabled = override === "false" || override === "0";
+      if (disabled && [...searchParams.keys()].some((key) => key !== "override")) {
+        return fail(400, "invalid_global_filters", "override=false cannot be combined with filter overrides");
       }
       // A session override replaces the saved set. Omitted keys are cleared.
-      filters = {};
+      if (!disabled) filters = {};
       if (searchParams.has("window_days")) filters.window_days = Number(searchParams.get("window_days"));
       if (searchParams.has("end_date")) filters.end_date = searchParams.get("end_date");
       if (searchParams.has("providers")) filters.providers = searchParams.get("providers").split(",").filter(Boolean);

@@ -614,4 +614,20 @@ test.describe("session filter regressions", () => {
     const stored = await (await request.get("/api/dashboards/" + id)).json();
     expect(stored.global_filters).toEqual({});
   });
+  test("a failed session filter read shows an error instead of loading forever", async ({ page, request }) => {
+    const id = await savedDashboard(request);
+    await page.goto("/app/dashboards/" + id);
+    const original = page.getByRole("region", { name: "Original widget", exact: true });
+    await expect(original.getByTestId("kpi-value")).toHaveText("38%");
+
+    const filters = page.getByRole("region", { name: "Global filters" });
+    await filters.getByLabel("Domain").fill("unknown-domain.example");
+    await filters.getByRole("button", { name: "Apply domain" }).click();
+    await expect(original).toContainText("This widget could not be loaded with the selected filters.");
+    await expect(original.locator('[data-state="loading"]')).toHaveCount(0);
+    await expect(filters.getByRole("alert")).toBeVisible();
+
+    await filters.getByRole("button", { name: "Reset to saved" }).click();
+    await expect(original.getByTestId("kpi-value")).toHaveText("38%");
+  });
 });

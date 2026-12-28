@@ -28,7 +28,7 @@ domain?: string;
  */
 compare?: GetDashboardDataCompare;
 /**
- * Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. Without override, an empty query uses the saved filters. A non-empty set of filter keys also replaces the saved set for this read. Nothing is stored.
+ * Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. With override=false and no filter keys, or with no query, the saved filters are used. A non-empty set of filter keys also replaces the saved set for this read, unless override=false, which is rejected. Nothing is stored.
  */
 override?: boolean;
 };

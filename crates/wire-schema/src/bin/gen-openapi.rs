@@ -1699,14 +1699,23 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h,
             "options": object, "created_at": time, "updated_at": time
         })),
-        "DashboardPermissions": shape(json!({
+        "DashboardPermissions": ({
+            let mut permissions = shape(json!({
             "can_write": { "type": "boolean", "description": "The caller may create and change dashboards." },
             "can_view_billing": { "type": "boolean", "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative." },
             "can_share": { "type": "boolean", "description": "Present on a dashboard: the caller may create a share link for it." },
             "can_duplicate": { "type": "boolean", "description": "Present on a dashboard: the caller may duplicate it." }
-        })),
+        }));
+            // The top-level list permissions describe the caller only.
+            permissions["required"] = json!(["can_view_billing", "can_write"]);
+            permissions
+        }),
         "Dashboard": dashboard,
-        "DashboardSummary": with("widget_count", integer.clone()),
+        "DashboardSummary": ({
+            let mut item = with("widget_count", integer.clone());
+            item["properties"]["permissions"] = reference("DashboardPermissions");
+            item
+        }),
         "DashboardList": shape(json!({
             "dashboards": array(reference("DashboardSummary")),
             "permissions": reference("DashboardPermissions")
@@ -1932,6 +1941,79 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 parameters
                     .push(json!({ "name": name, "in": "path", "required": true, "schema": uuid }));
             }
+        }
+        if operation_id == "getDashboardData" {
+            let filters = json!([
+                {
+                    "name": "window_days",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only override of the saved window. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 366
+                    }
+                },
+                {
+                    "name": "end_date",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only override of the saved end date. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string",
+                        "format": "date"
+                    }
+                },
+                {
+                    "name": "providers",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only comma-separated provider override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string"
+                    }
+                },
+                {
+                    "name": "domain",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only domain override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string"
+                    }
+                },
+                {
+                    "name": "compare",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string",
+                        "enum": [
+                            "previous_period",
+                            "previous_year",
+                            "none"
+                        ]
+                    }
+                },
+                {
+                    "name": "override",
+                    "in": "query",
+                    "required": false,
+                    "description": "Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. With override=false and no filter keys, or with no query, the saved filters are used. A non-empty set of filter keys also replaces the saved set for this read, unless override=false, which is rejected. Nothing is stored.",
+                    "schema": {
+                        "type": "boolean"
+                    }
+                }
+            ]);
+            parameters.extend(
+                filters
+                    .as_array()
+                    .expect("filter parameters")
+                    .iter()
+                    .cloned(),
+            );
         }
         let mut success = json!({ "description": "Success." });
         if !response.is_empty() {

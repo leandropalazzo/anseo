@@ -1881,4 +1881,24 @@ async fn empty_session_override_clears_saved_filters_and_is_not_persisted(pool: 
         bad["message"].as_str().is_some_and(|m| !m.is_empty()),
         "{bad}"
     );
+
+    let (status, disabled) = call(
+        &app,
+        "GET",
+        &format!("{}?override=false", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{disabled}");
+    assert_eq!(disabled["global_filters"]["window_days"], 7, "{disabled}");
+
+    let (status, conflict) = call(
+        &app,
+        "GET",
+        &format!("{}?override=false&window_days=30", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{conflict}");
+    assert_eq!(conflict["error"], "invalid_global_filters", "{conflict}");
 }

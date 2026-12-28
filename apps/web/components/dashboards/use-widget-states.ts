@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type { WidgetState } from "@/components/dashboards/widgets/widget-card";
-import { ApiError, errorMessage, getDashboardData, isWithheld } from "@/lib/api/dashboards";
+import { errorMessage, getDashboardData, isWithheld } from "@/lib/api/dashboards";
 import { filtersEqual, normalizeFilters } from "@/lib/dashboards/filters";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
 
@@ -62,16 +62,19 @@ export function useWidgetStates(
       })
       .catch((e: unknown) => {
         if (!active) return;
-        const message =
-          e instanceof ApiError && (e.status === 400 || e.status === 404)
-            ? errorMessage(e)
-            : null;
-        if (data) setRun({ key, data, states: {}, error: message ?? errorMessage(e) });
+        const message = errorMessage(e);
+        const failed = Object.fromEntries(
+          current.widgets.map((w) => [
+            w.id,
+            isWithheld(saved[w.id]?.error) ? saved[w.id] : { spec: null, error: "filter_failed" },
+          ]),
+        );
+        if (data) setRun({ key, data, states: failed, error: message });
       });
     return () => {
       active = false;
     };
-  }, [key, ready, data]);
+  }, [key, ready, data, saved]);
 
   if (!ready) return { states: {}, filterError: null };
   if (!session) return { states: saved, filterError: null };

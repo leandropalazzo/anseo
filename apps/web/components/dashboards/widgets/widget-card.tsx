@@ -30,6 +30,7 @@ const ERRORS: Readonly<Record<string, string>> = {
   domain_not_found: "The filtered domain was not found.",
   invalid_parameters: "These filters are not valid for this analysis.",
   recipe_timeout: "This analysis took too long. Try a shorter date range.",
+  filter_failed: "This widget could not be loaded with the selected filters.",
 };
 
 const WITHHELD: Readonly<Record<WithheldCode, string>> = {

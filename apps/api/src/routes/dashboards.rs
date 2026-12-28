@@ -1561,15 +1561,22 @@ async fn override_filters(
     };
     let mut value = Map::new();
     let mut explicit = false;
+    let mut disabled = false;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, raw) = pair.split_once('=').unwrap_or((pair, ""));
         let key = percent_decode(key)?;
         let raw = percent_decode(raw)?;
         if key == "override" {
-            if raw != "true" && raw != "1" {
-                return Err(invalid("invalid_global_filters", "override must be true"));
+            match raw.as_str() {
+                "true" | "1" => explicit = true,
+                "false" | "0" => disabled = true,
+                _ => {
+                    return Err(invalid(
+                        "invalid_global_filters",
+                        "override must be a boolean",
+                    ));
+                }
             }
-            explicit = true;
             continue;
         }
         match key.as_str() {
@@ -1597,6 +1604,12 @@ async fn override_filters(
                 ));
             }
         }
+    }
+    if disabled && (explicit || !value.is_empty()) {
+        return Err(invalid(
+            "invalid_global_filters",
+            "override=false cannot be combined with filter overrides",
+        ));
     }
     if value.is_empty() && !explicit {
         return Ok(None);

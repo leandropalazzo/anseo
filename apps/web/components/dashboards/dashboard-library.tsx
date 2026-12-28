@@ -200,7 +200,7 @@ export function DashboardLibrary() {
                     className={BUTTON}
                     disabled={busy || duplicateLocked(d)}
                     aria-label={`Duplicate ${d.name}`}
-                    aria-describedby={shareLocked(d) ? `billing-note-${d.id}` : undefined}
+                    aria-describedby={duplicateLocked(d) ? `billing-note-${d.id}` : undefined}
                     onClick={() => void act(() => duplicateDashboard(d.id))}
                   >
                     Duplicate
