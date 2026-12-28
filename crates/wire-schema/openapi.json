@@ -76,19 +76,12 @@
           },
           "lineage": {
             "nullable": true,
+            "description": "Null when no recipe matched.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/AnalyticsLineage"
-              },
-              {
-                "type": "object",
-                "nullable": true,
-                "enum": [
-                  null
-                ]
               }
-            ],
-            "description": "Null when no recipe matched."
+            ]
           },
           "status": {
             "enum": [
@@ -105,19 +98,12 @@
           },
           "widget": {
             "nullable": true,
+            "description": "Null when no recipe matched.",
             "oneOf": [
               {
                 "$ref": "#/components/schemas/WidgetSpec"
-              },
-              {
-                "type": "object",
-                "nullable": true,
-                "enum": [
-                  null
-                ]
               }
-            ],
-            "description": "Null when no recipe matched."
+            ]
           }
         },
         "required": [
@@ -732,13 +718,6 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
-                    },
-                    {
-                      "type": "object",
-                      "nullable": true,
-                      "enum": [
-                        null
-                      ]
                     }
                   ]
                 },
@@ -1446,13 +1425,6 @@
                   "oneOf": [
                     {
                       "$ref": "#/components/schemas/WidgetSpec"
-                    },
-                    {
-                      "type": "object",
-                      "nullable": true,
-                      "enum": [
-                        null
-                      ]
                     }
                   ]
                 },

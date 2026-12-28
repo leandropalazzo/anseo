@@ -1357,12 +1357,12 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "answer": { "type": "string" },
                     "widget": {
                         "nullable": true,
-                        "oneOf": [{ "$ref": "#/components/schemas/WidgetSpec" }, { "type": "object", "nullable": true, "enum": [null] }],
+                        "oneOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
                         "description": "Null when no recipe matched."
                     },
                     "lineage": {
                         "nullable": true,
-                        "oneOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }, { "type": "object", "nullable": true, "enum": [null] }],
+                        "oneOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }],
                         "description": "Null when no recipe matched."
                     },
                     "credits_charged": { "type": "integer", "enum": [0] },
@@ -1656,7 +1656,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     let rendered = |with_id: bool| {
         let mut properties = json!({
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
-            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec"), json!({"type": "object", "nullable": true, "enum": [null]})] }
+            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec")] }
         });
         if with_id {
             properties["widget_id"] = uuid.clone();

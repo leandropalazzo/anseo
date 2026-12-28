@@ -14,9 +14,9 @@ export interface AnalyticsAskResponse {
   credits_charged: AnalyticsAskResponseCreditsCharged;
   fair_use: AnalyticsAskResponseFairUse;
   /** Null when no recipe matched. */
-  lineage: AnalyticsLineage |  | null;
+  lineage: AnalyticsLineage | null;
   status: AnalyticsAskResponseStatus;
   suggested_recipes: AnalyticsAskResponseSuggestedRecipesItem[];
   /** Null when no recipe matched. */
-  widget: WidgetSpec |  | null;
+  widget: WidgetSpec | null;
 }
