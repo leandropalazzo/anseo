@@ -221,6 +221,7 @@ fn parameter_error(report: PreflightReport) -> Response {
         StatusCode::BAD_REQUEST,
         Json(json!({
             "error": "invalid_parameters",
+            "message": "invalid parameters",
             "missing_parameters": report.missing_parameters,
             "unused_parameters": report.unused_parameters,
             "type_mismatches": report.type_mismatches,
@@ -1387,7 +1388,7 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
         .map(|_| token)
         .ok_or_else(not_found)?;
     let repo = state.storage.dashboards();
-    let (org_id, dashboard_id, granted, brands) = repo
+    let (org_id, dashboard_id, granted, brands, snapshot) = repo
         .resolve_share_link(&Sha256::digest(token.as_bytes()))
         .await
         .map_err(|e| internal("share_resolve", e))?
@@ -1396,7 +1397,21 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
         .get(org_id, dashboard_id)
         .await
         .map_err(storage_error)?;
-    let filters = saved_filters(&dashboard)?;
+    // Render with the filters captured when the link was created. A link
+    // without a snapshot (created before snapshots existed) fails closed:
+    // the domain filter is withheld.
+    let shared_filters = match snapshot {
+        Some(value) => value,
+        None => {
+            let mut live = dashboard.global_filters.clone();
+            if let Some(obj) = live.as_object_mut() {
+                obj.remove("domain");
+            }
+            live
+        }
+    };
+    let filters: GlobalFilters =
+        serde_json::from_value(shared_filters.clone()).map_err(|e| internal("filters", e))?;
     let mut rendered = Vec::with_capacity(widgets.len());
     for w in &widgets {
         let mut out = json!({
@@ -1414,10 +1429,8 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
             }
             Err(code) => {
                 // A withheld widget reveals neither its title nor its options.
-                if let Some(obj) = out.as_object_mut() {
-                    obj.remove("title");
-                    obj.remove("options");
-                }
+                out["title"] = Value::Null;
+                out["options"] = json!({});
                 out["widget"] = Value::Null;
                 out["error"] = json!({ "code": code });
             }
@@ -1427,7 +1440,7 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
     Ok(ok(json!({
         "name": dashboard.name,
         "description": dashboard.description,
-        "global_filters": dashboard.global_filters,
+        "global_filters": shared_filters,
         "compare": compare_json(&filters),
         "widgets": rendered,
     })))
@@ -1501,7 +1514,7 @@ async fn create_share_link(
     let repo = state.storage.dashboards();
     let catalog = catalog()?;
     let mut attempt = 0;
-    let (tx, pinned, brands) = loop {
+    let (tx, pinned, brands, snapshot_filters) = loop {
         attempt += 1;
         let (_, preview) = repo.get(actor.org_id, id).await.map_err(storage_error)?;
         let authorized = widget_brands(&preview);
@@ -1520,7 +1533,7 @@ async fn create_share_link(
         }
         let granted = granted_capabilities(&state, actor.caller).await?;
 
-        let (tx, widgets) = repo
+        let (tx, locked_dashboard, widgets) = repo
             .lock_for_share_link(actor.org_id, id)
             .await
             .map_err(storage_error)?;
@@ -1541,7 +1554,7 @@ async fn create_share_link(
                 "the dashboard includes a widget that needs a capability you lack",
             ));
         };
-        break (tx, pinned, brands);
+        break (tx, pinned, brands, locked_dashboard.global_filters);
     };
 
     let mut bytes = [0u8; TOKEN_BYTES];
@@ -1560,6 +1573,7 @@ async fn create_share_link(
                 ttl_days: days as i32,
                 pinned_capabilities: &pinned,
                 pinned_brand_ids: &brands,
+                snapshot_global_filters: &snapshot_filters,
             },
         )
         .await

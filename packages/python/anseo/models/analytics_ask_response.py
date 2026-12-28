@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -33,7 +33,7 @@ class AnalyticsAskResponse:
         lineage (AnalyticsLineage):
         status (AnalyticsAskResponseStatus):
         suggested_recipes (list[AnalyticsAskResponseSuggestedRecipesItem]):
-        widget (WidgetSpec):
+        widget (None | WidgetSpec): Null when no recipe matched.
     """
 
     answer: str
@@ -42,10 +42,12 @@ class AnalyticsAskResponse:
     lineage: AnalyticsLineage
     status: AnalyticsAskResponseStatus
     suggested_recipes: list[AnalyticsAskResponseSuggestedRecipesItem]
-    widget: WidgetSpec
+    widget: None | WidgetSpec
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.widget_spec import WidgetSpec
+
         answer = self.answer
 
         credits_charged = self.credits_charged.value
@@ -61,7 +63,11 @@ class AnalyticsAskResponse:
             suggested_recipes_item = suggested_recipes_item_data.to_dict()
             suggested_recipes.append(suggested_recipes_item)
 
-        widget = self.widget.to_dict()
+        widget: dict[str, Any] | None
+        if isinstance(self.widget, WidgetSpec):
+            widget = self.widget.to_dict()
+        else:
+            widget = self.widget
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -108,7 +114,20 @@ class AnalyticsAskResponse:
 
             suggested_recipes.append(suggested_recipes_item)
 
-        widget = WidgetSpec.from_dict(d.pop("widget"))
+        def _parse_widget(data: object) -> None | WidgetSpec:
+            if data is None:
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                widget_type_0 = WidgetSpec.from_dict(data)
+
+                return widget_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | WidgetSpec, data)
+
+        widget = _parse_widget(d.pop("widget"))
 
         analytics_ask_response = cls(
             answer=answer,

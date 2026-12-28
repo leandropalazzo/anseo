@@ -27,7 +27,6 @@ export type SharedDashboardWidgetsItem = {
      * @maximum 12
      */
   w: number;
-  /** @nullable */
   widget: WidgetSpec | null;
   widget_type: SharedDashboardWidgetsItemWidgetType;
   /**

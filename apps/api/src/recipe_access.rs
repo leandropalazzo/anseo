@@ -47,6 +47,7 @@ pub async fn granted_capabilities(
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(json!({
                         "error": "service_unavailable",
+                        "message": "role lookup failed",
                         "detail": "role lookup failed"
                     })),
                 )
@@ -61,7 +62,7 @@ pub async fn granted_capabilities(
 pub fn forbidden(detail: &str) -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(json!({"error": "auth_forbidden", "detail": detail})),
+        Json(json!({"error": "auth_forbidden", "message": detail, "detail": detail})),
     )
         .into_response()
 }
