@@ -18,6 +18,7 @@ use anseo_analytics::semantic::{self, RecipeError, RunContext};
 use anseo_core::access::{caps, CallerContext, Decision};
 use anseo_core::Secret;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -229,9 +230,16 @@ pub struct SearchParams {
 async fn search_recipes(
     State(state): State<AppState>,
     caller: Caller,
-    Query(params): Query<SearchParams>,
+    params: Result<Query<SearchParams>, QueryRejection>,
 ) -> Result<Json<Value>, Response> {
     require_cap(&state, &caller, caps::ORG_READ).await?;
+    let Query(params) = params.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "query, topic and limit must match the documented types",
+        )
+    })?;
     semantic::search_recipes(
         params.query.as_deref(),
         params.topic.as_deref(),
@@ -261,9 +269,16 @@ pub struct MetricParams {
 async fn list_metrics(
     State(state): State<AppState>,
     caller: Caller,
-    Query(params): Query<MetricParams>,
+    params: Result<Query<MetricParams>, QueryRejection>,
 ) -> Result<Json<Value>, Response> {
     require_cap(&state, &caller, caps::ORG_READ).await?;
+    let Query(params) = params.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "query must be a string",
+        )
+    })?;
     semantic::list_metrics(params.query.as_deref())
         .map(Json)
         .map_err(|e| internal("catalog", e))
@@ -290,11 +305,17 @@ async fn run_recipe(
         enforce_recipe(&state, caller.as_ref().map(|c| c.0), recipe).await?;
     }
     let Json(request) = body.map_err(|_| {
-        error(
+        (
             StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "expected a JSON object with a `parameters` object",
+            Json(json!({
+                "error": "invalid_parameters",
+                "message": "expected a JSON object with a `parameters` object",
+                "missing_parameters": [],
+                "unused_parameters": [],
+                "type_mismatches": [],
+            })),
         )
+            .into_response()
     })?;
     let default_brand = project_uuid(scope.id());
     let key_project = key.map(|Extension(AuthenticatedProject(p))| project_uuid(p));
@@ -328,6 +349,7 @@ async fn run_recipe(
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "invalid_parameters",
+                "message": "invalid parameters",
                 "missing_parameters": report.missing_parameters,
                 "unused_parameters": report.unused_parameters,
                 "type_mismatches": report.type_mismatches,

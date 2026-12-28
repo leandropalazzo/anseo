@@ -3970,6 +3970,16 @@
               }
             },
             "description": "`analytics_llm_unavailable` or fair-use state unavailable."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL."
@@ -4010,6 +4020,26 @@
               }
             },
             "description": "Not configured."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or plan check could not be completed."
           }
         },
         "summary": "Delete the BYOK endpoint and key (Agency and Enterprise)."
@@ -4045,6 +4075,26 @@
               }
             },
             "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or plan check could not be completed."
           }
         },
         "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
@@ -4110,6 +4160,16 @@
               }
             },
             "description": "Key vault unavailable."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise)."
@@ -4162,6 +4222,26 @@
               }
             },
             "description": "Not configured."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or plan check could not be completed."
           }
         },
         "summary": "Route future questions to the managed default without reading the stored key."
@@ -4197,6 +4277,46 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid query parameter."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability, or the recipe or brand is not permitted."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or plan check could not be completed."
           }
         },
         "summary": "Governed metric definitions."
@@ -4248,6 +4368,46 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid query parameter."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability, or the recipe or brand is not permitted."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or plan check could not be completed."
           }
         },
         "summary": "Search governed Citation Intelligence recipes. Also served under /api/v1."
@@ -4293,6 +4453,36 @@
               }
             },
             "description": "Unknown recipe."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability, or the recipe or brand is not permitted."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or plan check could not be completed."
           }
         },
         "summary": "One governed recipe with parameter schema and lineage."
@@ -4368,6 +4558,26 @@
               }
             },
             "description": "Recipe time limit exceeded."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability, or the recipe or brand is not permitted."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Run a governed recipe. No LLM call, no Run Credits."
@@ -4897,6 +5107,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "The four starter templates."
@@ -4974,6 +5194,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "List dashboards, pinned first."
@@ -5059,6 +5289,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Create an empty dashboard or one from a starter template."
@@ -5138,6 +5378,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Soft delete."
@@ -5222,6 +5472,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "A dashboard with its widgets and filter preset."
@@ -5316,6 +5576,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Rename, describe or change the filter preset."
@@ -5402,6 +5672,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Run every widget through the guarded recipe executor."
@@ -5488,6 +5768,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Deep copy a dashboard and its widgets."
@@ -5584,6 +5874,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Atomically move widgets."
@@ -5670,6 +5970,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Pin a dashboard."
@@ -5756,6 +6066,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Share link metadata. Never tokens or hashes."
@@ -5860,6 +6180,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Create a read-only expiring link. The token is returned once."
@@ -5948,6 +6278,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Revoke a share link."
@@ -6034,6 +6374,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Unpin a dashboard."
@@ -6130,6 +6480,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Bind a governed recipe as a widget."
@@ -6218,6 +6578,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Remove a widget."
@@ -6321,6 +6691,16 @@
                 }
               }
             }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "summary": "Change a widget's title, parameters, options or position."
@@ -6360,6 +6740,16 @@
               }
             },
             "description": "Unknown, expired or revoked link."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
           }
         },
         "security": [],

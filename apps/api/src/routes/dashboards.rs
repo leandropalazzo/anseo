@@ -1635,6 +1635,33 @@ async fn revoke_share_link(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+/// The API-key gate rejects with an empty 401. Dashboard and analytics clients
+/// decode the documented Error schema, so an empty body is replaced here.
+pub async fn json_unauthorized(request: Request<Body>, next: Next) -> Response {
+    let response = next.run(request).await;
+    if response.status() != StatusCode::UNAUTHORIZED {
+        return response;
+    }
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 64 * 1024)
+        .await
+        .unwrap_or_default();
+    if !bytes.is_empty() {
+        return Response::from_parts(parts, Body::from(bytes));
+    }
+    let mut response = (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({"error": "auth_required", "message": "an API key is required"})),
+    )
+        .into_response();
+    for (name, value) in parts.headers.iter() {
+        if name != header::CONTENT_TYPE && name != header::CONTENT_LENGTH {
+            response.headers_mut().insert(name, value.clone());
+        }
+    }
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

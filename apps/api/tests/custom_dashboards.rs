@@ -239,8 +239,10 @@ async fn unauthenticated_requests_are_401() {
             ("DELETE", format!("/dashboards/{any}/share-links/{any}")),
         ] {
             let uri = format!("{prefix}{path}");
-            let (status, _, _) = send(&app, method, &uri, None, false).await;
+            let (status, _, body) = send(&app, method, &uri, None, false).await;
             assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+            assert!(body["error"].as_str().is_some(), "401 body {body}");
+            assert!(body["message"].as_str().is_some(), "401 body {body}");
         }
     }
 }

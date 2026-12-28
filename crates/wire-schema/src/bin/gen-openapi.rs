@@ -1498,6 +1498,74 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             } }
         }),
     );
+    let error_response = |description: &str| {
+        json!({
+            "description": description,
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        })
+    };
+    let add = |spec: &mut serde_json::Value,
+               path: &str,
+               method: &str,
+               status: &str,
+               description: &str| {
+        spec["paths"][path][method]["responses"][status] = error_response(description);
+    };
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(spec, path, method, "400", "Invalid query parameter.");
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/recipes/{recipe_id}", "get"),
+        ("/v1/analytics/recipes/{recipe_id}/run", "post"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "403",
+            "Missing capability, or the recipe or brand is not permitted.",
+        );
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/recipes/{recipe_id}", "get"),
+        ("/v1/analytics/metrics", "get"),
+        ("/v1/analytics/byok", "get"),
+        ("/v1/analytics/byok", "delete"),
+        ("/v1/analytics/byok/use-managed-default", "post"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "503",
+            "service_unavailable: a capability or plan check could not be completed.",
+        );
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/recipes/{recipe_id}", "get"),
+        ("/v1/analytics/recipes/{recipe_id}/run", "post"),
+        ("/v1/analytics/metrics", "get"),
+        ("/v1/analytics/ask", "post"),
+        ("/v1/analytics/byok", "get"),
+        ("/v1/analytics/byok", "post"),
+        ("/v1/analytics/byok", "delete"),
+        ("/v1/analytics/byok/use-managed-default", "post"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "500",
+            "internal_error: the request could not be completed.",
+        );
+    }
     document_api_alias(spec);
 }
 
@@ -1908,6 +1976,31 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "404": { "description": "Unknown, expired or revoked link.", "content": content(reference("Error")) }
         }
     });
+    if let Some(paths) = spec["paths"].as_object_mut() {
+        for (path, item) in paths.iter_mut() {
+            if !path.starts_with("/v1/dashboard") && path != "/v1/shared/dashboards/{token}" {
+                continue;
+            }
+            for operation in item
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|o| o.values_mut())
+            {
+                if let Some(responses) = operation
+                    .get_mut("responses")
+                    .and_then(|r| r.as_object_mut())
+                {
+                    responses.insert(
+                        "500".into(),
+                        json!({
+                            "description": "internal_error: the request could not be completed.",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+                        }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Story 69.1 — every governed analytics route is also mounted under `/api/v1`.
