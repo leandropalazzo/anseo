@@ -217,7 +217,18 @@ fn build_spec() -> serde_json::Value {
                             "type": "string",
                             "enum": ["openai", "anthropic", "gemini", "perplexity", "grok", "mistral", "openrouter", "mock"]
                         },
-                        "triggered_by": { "type": "string", "nullable": true }
+                        "triggered_by": { "type": "string", "nullable": true },
+                        "request_parameters": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one."
+                        },
+                        "credential_mode": {
+                            "nullable": true,
+                            "type": "string",
+                            "enum": ["auto", "managed", "byo_key"],
+                            "description": "`auto` (default, same as omitting this field) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing; fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise only); fails if no key is stored."
+                        }
                     }
                 },
                 "ComparisonsResponse": {
@@ -922,7 +933,15 @@ fn build_spec() -> serde_json::Value {
                             "description": "Validation error",
                             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
                         },
-                        "401": { "$ref": "#/components/responses/Unauthorized" }
+                        "401": { "$ref": "#/components/responses/Unauthorized" },
+                        "403": {
+                            "description": "`frontier_model_requires_byok` (frontier model in managed mode) or `byok_requires_agency_or_enterprise`. No credits are debited.",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+                        },
+                        "422": {
+                            "description": "`unsupported_model`: the model, or web search on this provider, is not supported. No credits are debited and no run is persisted.",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+                        }
                     }
                 }
             },

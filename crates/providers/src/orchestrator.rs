@@ -135,6 +135,9 @@ pub struct Orchestrator {
     pre_flight: Option<Arc<dyn PreFlightHook>>,
     /// Story 60.3 — `"auto"` | `"managed"` | `"byo_key"`. `None` ≡ `"auto"`.
     credential_mode: Option<String>,
+    /// Story 60.4 — request parameters threaded to the billing gate so it can
+    /// detect web search / grounding and upgrade the tier accordingly.
+    request_parameters: serde_json::Value,
 }
 
 impl Orchestrator {
@@ -146,7 +149,16 @@ impl Orchestrator {
             billing_project_id: None,
             pre_flight: None,
             credential_mode: None,
+            request_parameters: serde_json::json!({}),
         }
+    }
+
+    /// Story 60.4 — set the request parameters that will be passed to the
+    /// billing gate so it can detect web search / grounding and upgrade the
+    /// credit tier accordingly.
+    pub fn with_request_parameters(mut self, params: serde_json::Value) -> Self {
+        self.request_parameters = anseo_core::sanitize_request_parameters(&params);
+        self
     }
 
     /// Story 60.3 — set the credential mode for all runs in this orchestrator.
@@ -184,6 +196,8 @@ impl Orchestrator {
         let org_id = self.org_id;
         let billing_project_id = self.billing_project_id;
         let credential_mode = self.credential_mode.clone();
+        // Story 60.4: clone request parameters for all tasks.
+        let request_parameters = self.request_parameters.clone();
 
         let mut handles = Vec::new();
 
@@ -261,6 +275,7 @@ impl Orchestrator {
                     let semaphore = semaphore.clone();
                     let hook = hook.clone();
                     let credential_mode = credential_mode.clone();
+                    let request_parameters = request_parameters.clone();
 
                     handles.push(tokio::spawn(async move {
                         let _permit = semaphore
@@ -281,6 +296,7 @@ impl Orchestrator {
                             hook,
                             credential_mode,
                             is_managed_registered,
+                            request_parameters.clone(),
                         )
                         .await
                     }));
@@ -326,6 +342,8 @@ async fn execute_single(
     // D3-D: true when the managed registry had an entry for this provider.
     // False when only a ByoPlaceholderProvider was inserted.
     is_managed_registered: bool,
+    // Story 60.4 — request parameters passed to the billing gate for search detection.
+    billing_request_params: serde_json::Value,
 ) -> PromptRunRecord {
     let request_id = RequestId::new();
     let started_at = Utc::now();
@@ -513,6 +531,27 @@ async fn execute_single(
         }
     };
 
+    // Story 60.4 — never charge a search tier to an adapter that cannot search.
+    if anseo_core::request_enables_web_search_or_grounding(&billing_request_params)
+        && !provider.supports_web_search()
+    {
+        let message = format!(
+            "unsupported_model: web search is not supported for provider `{}`",
+            provider_name.as_wire_str()
+        );
+        return failure_record(
+            run_id,
+            project_id,
+            prompt_id,
+            prompt_name,
+            provider_name,
+            validated_model,
+            started_at,
+            ProviderError::unsupported_model(message),
+            request_id,
+        );
+    }
+
     // Story 60.3 — pre-flight credit gate. Debit BEFORE the network call.
     // If no hook is installed (CLI path / OSS path), proceed unconditionally.
     let maybe_receipt = if let (Some(hook), Some(oid), Some(pid)) =
@@ -524,9 +563,10 @@ async fn execute_single(
                 oid,
                 pid,
                 &ref_id,
-                &provider_name.as_wire_str(),
+                &provider.billing_provider().as_wire_str(),
                 &validated_model,
                 is_byok,
+                &billing_request_params,
             )
             .await
         {
@@ -540,6 +580,26 @@ async fn execute_single(
                     provider_name,
                     validated_model,
                     started_at,
+                    request_id,
+                );
+            }
+            // Story 60.4 — model rejected before any debit: zero debits, zero provider calls.
+            Ok(PreFlightDecision::RejectedBeforeDebit {
+                error_code,
+                message,
+            }) => {
+                return failure_record(
+                    run_id,
+                    project_id,
+                    prompt_id,
+                    prompt_name,
+                    provider_name,
+                    validated_model,
+                    started_at,
+                    ProviderError::new(
+                        ProviderErrorKind::ProviderUnsupportedModel,
+                        format!("{error_code}: {message}"),
+                    ),
                     request_id,
                 );
             }
@@ -593,7 +653,9 @@ async fn execute_single(
         None
     };
 
-    let request = ProviderRequest::new(prompt_text, &validated_model).with_timeout(timeout);
+    let request = ProviderRequest::new(prompt_text, &validated_model)
+        .with_timeout(timeout)
+        .with_parameters(billing_request_params);
     let request_parameters = request.request_parameters.clone();
 
     let outcome = provider.run(request).await;
@@ -1048,6 +1110,7 @@ providers:
             _provider: &str,
             _model: &str,
             _is_byok: bool,
+            _request_params: &serde_json::Value,
         ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
             let n = self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
             if self.second_is_dup && n >= 1 {
@@ -1188,6 +1251,7 @@ providers:
             _provider: &str,
             _model: &str,
             is_byok: bool,
+            _request_params: &serde_json::Value,
         ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
             self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
             if is_byok {
@@ -1359,6 +1423,7 @@ providers:
             _provider: &str,
             _model: &str,
             _is_byok: bool,
+            _request_params: &serde_json::Value,
         ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
             self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
             Ok(crate::PreFlightDecision::Proceed(DebitReceipt::zero(
@@ -1608,6 +1673,7 @@ providers:
             _provider: &str,
             _model: &str,
             _is_byok: bool,
+            _request_params: &serde_json::Value,
         ) -> Result<crate::PreFlightDecision, crate::PreFlightError> {
             self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
             Ok(crate::PreFlightDecision::Proceed(DebitReceipt::zero(

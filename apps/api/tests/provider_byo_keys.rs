@@ -11,6 +11,7 @@
 #[path = "support/org_admin.rs"]
 mod org_admin;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -1158,4 +1159,442 @@ async fn d3a_schedule_crud_credential_mode(pool: sqlx::PgPool) {
         bad_body["error"], "invalid_credential_mode",
         "error code must be invalid_credential_mode: {bad_body}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Story 60.4 — synchronous model rejection on POST /v1/prompt-runs
+// ---------------------------------------------------------------------------
+
+const SEEDED_QCR: i32 = 500;
+
+/// Counts `run` calls so tests can prove whether a provider was invoked.
+struct CountingProvider {
+    inner: Arc<dyn anseo_providers::Provider>,
+    calls: Arc<AtomicUsize>,
+    /// Parameters of every request that reached `run`.
+    seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+}
+
+fn counting_provider(
+    name: anseo_core::ProviderName,
+    model: &str,
+    calls: &Arc<AtomicUsize>,
+) -> Arc<dyn anseo_providers::Provider> {
+    Arc::new(CountingProvider {
+        inner: Arc::new(
+            anseo_providers::MockProvider::new(name)
+                .accept_model(model)
+                .queue_response("counted response"),
+        ),
+        calls: Arc::clone(calls),
+        seen: Arc::default(),
+    })
+}
+
+#[async_trait::async_trait]
+impl anseo_providers::Provider for CountingProvider {
+    fn name(&self) -> anseo_core::ProviderName {
+        self.inner.name()
+    }
+
+    fn validate_model(&self, model: &str) -> Result<String, anseo_providers::ProviderError> {
+        self.inner.validate_model(model)
+    }
+
+    async fn run(
+        &self,
+        request: anseo_providers::ProviderRequest,
+    ) -> Result<anseo_providers::ProviderResponse, anseo_providers::ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen
+            .lock()
+            .unwrap()
+            .push(request.request_parameters.clone());
+        self.inner.run(request).await
+    }
+}
+
+/// The real `BillingCreditGate`, except that a successfully resolved BYO
+/// provider is swapped for a counting mock so no request leaves the process.
+/// Plan eligibility and key decryption still run in the real gate.
+struct MockByoGate {
+    inner: anseo_api::billing_gate::BillingCreditGate,
+    byo: Arc<dyn anseo_providers::Provider>,
+}
+
+#[async_trait::async_trait]
+impl anseo_providers::PreFlightHook for MockByoGate {
+    async fn pre_flight(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        ref_id: &str,
+        provider: &str,
+        model: &str,
+        is_byok: bool,
+        params: &serde_json::Value,
+    ) -> Result<anseo_providers::PreFlightDecision, anseo_providers::PreFlightError> {
+        self.inner
+            .pre_flight(org_id, project_id, ref_id, provider, model, is_byok, params)
+            .await
+    }
+
+    async fn on_success(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+    ) -> Result<(), anseo_providers::PreFlightError> {
+        self.inner.on_success(org_id, ref_id).await
+    }
+
+    async fn on_provider_error(
+        &self,
+        org_id: Uuid,
+        ref_id: &str,
+        receipt: &anseo_storage::repositories::credits::DebitReceipt,
+    ) -> Result<(), anseo_providers::PreFlightError> {
+        self.inner.on_provider_error(org_id, ref_id, receipt).await
+    }
+
+    async fn try_resolve_byo(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        provider: &str,
+    ) -> Result<Option<Arc<dyn anseo_providers::Provider>>, anseo_providers::PreFlightError> {
+        let resolved = self
+            .inner
+            .try_resolve_byo(org_id, project_id, provider)
+            .await?;
+        Ok(resolved.map(|_| Arc::clone(&self.byo)))
+    }
+
+    async fn has_byo_key_stored(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        provider: &str,
+    ) -> Result<bool, anseo_providers::PreFlightError> {
+        self.inner
+            .has_byo_key_stored(org_id, project_id, provider)
+            .await
+    }
+}
+
+/// Router with one configured (provider, model), a funded credit balance and
+/// a counter shared by the managed and BYO providers.
+async fn model_gate_app(
+    pool: &sqlx::PgPool,
+    plan: &str,
+    provider: &str,
+    model: &str,
+) -> (axum::Router, Uuid, Uuid, Arc<AtomicUsize>) {
+    let (org_id, project_uuid) = seed_org_project_key(pool).await;
+    seed_entitlement(pool, org_id, plan).await;
+    seed_prompt(pool, project_uuid, "test-prompt").await;
+
+    let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            SEEDED_QCR,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("model-gate-grant"),
+        )
+        .await
+        .expect("grant credits");
+
+    let config = anseo_core::Config::from_yaml_str(&format!(
+        r#"
+schema_version: "0.1"
+brand:
+  name: "byok-test-brand"
+prompts:
+  - name: test-prompt
+    text: "test"
+providers:
+  - name: {provider}
+    model: {model}
+"#
+    ))
+    .expect("valid test config");
+
+    let name = anseo_core::ProviderName::parse(provider).expect("known provider");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut registry: anseo_providers::ProviderRegistry = std::collections::HashMap::new();
+    registry.insert(name.clone(), counting_provider(name.clone(), model, &calls));
+    let gate = MockByoGate {
+        inner: anseo_api::billing_gate::BillingCreditGate::new(storage),
+        byo: counting_provider(name, model, &calls),
+    };
+
+    let state = build_state(pool.clone(), project_uuid)
+        .with_config(Some(Arc::new(config)))
+        .with_provider_registry(Some(Arc::new(registry)))
+        .with_credit_gate(Some(Arc::new(gate)))
+        .with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    (router(state), org_id, project_uuid, calls)
+}
+
+async fn post_run(
+    app: axum::Router,
+    provider: &str,
+    mode: &str,
+) -> (StatusCode, serde_json::Value) {
+    oneshot_json(
+        app,
+        "POST",
+        "/v1/prompt-runs",
+        Some(org_admin::PROJECT_KEY),
+        Some(serde_json::json!({
+            "prompt_name": "test-prompt",
+            "provider": provider,
+            "credential_mode": mode,
+        })),
+    )
+    .await
+}
+
+/// (monthly balance, ledger debit rows, prompt_runs rows)
+async fn side_effects(pool: &sqlx::PgPool, org_id: Uuid, project_uuid: Uuid) -> (i32, i64, i64) {
+    let balance = anseo_storage::Storage::from_pool(pool.clone())
+        .credits()
+        .get_balance(org_id)
+        .await
+        .expect("get_balance")
+        .expect("balance row")
+        .monthly_remaining_qcr;
+    let debits = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'debit'",
+    )
+    .bind(org_id)
+    .fetch_one(pool)
+    .await
+    .expect("count debits");
+    let runs = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM prompt_runs r JOIN prompts p ON p.id = r.prompt_id \
+         WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_one(pool)
+    .await
+    .expect("count runs");
+    (balance, debits, runs)
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn managed_frontier_model_returns_403_with_no_side_effects(pool: sqlx::PgPool) {
+    let (app, org_id, project_uuid, calls) =
+        model_gate_app(&pool, "agency", "openai", "gpt-6.3-astra").await;
+
+    let (status, body) = post_run(app, "openai", "managed").await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "frontier_model_requires_byok", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR, 0, 0)
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn managed_openrouter_auto_returns_422_with_no_side_effects(pool: sqlx::PgPool) {
+    let (app, org_id, project_uuid, calls) =
+        model_gate_app(&pool, "agency", "openrouter", "openrouter/auto").await;
+
+    let (status, body) = post_run(app, "openrouter", "managed").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "unsupported_model", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR, 0, 0)
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn agency_byok_frontier_model_succeeds_at_one_qcr(pool: sqlx::PgPool) {
+    let _lock = VAULT_ENV.lock().await;
+    std::env::set_var(MASTER_KEY_ENV, TEST_MASTER_KEY_B64);
+    let (app, org_id, project_uuid, calls) =
+        model_gate_app(&pool, "agency", "openai", "gpt-6.3-astra").await;
+
+    let (key_status, key_body) = oneshot_json(
+        app.clone(),
+        "POST",
+        &format!("/v1/projects/{project_uuid}/providers/byo-key"),
+        Some(org_admin::PROJECT_KEY),
+        Some(serde_json::json!({ "provider": "openai", "api_key": "sk-abcdefghijklmno" })),
+    )
+    .await;
+    assert_eq!(key_status, StatusCode::CREATED, "{key_body}");
+
+    let (status, body) = post_run(app, "openai", "byo_key").await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR - 1, 1, 1)
+    );
+    std::env::remove_var(MASTER_KEY_ENV);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn starter_and_pro_byok_frontier_model_stays_blocked(pool: sqlx::PgPool) {
+    let (app, org_id, project_uuid, calls) =
+        model_gate_app(&pool, "starter", "openai", "gpt-6.3-astra").await;
+
+    for plan in ["starter", "pro"] {
+        seed_entitlement(&pool, org_id, plan).await;
+        let (status, body) = post_run(app.clone(), "openai", "byo_key").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{plan}: {body}");
+        assert_eq!(
+            body["error"], "byok_requires_agency_or_enterprise",
+            "{plan}"
+        );
+    }
+
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR, 0, 0)
+    );
+}
+
+/// D6: a direct adapter's own `validate_model` rejection is a synchronous 422.
+/// The unreachable base URL guarantees nothing leaves the process.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn direct_provider_unknown_model_returns_422_with_no_side_effects(pool: sqlx::PgPool) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let openai = anseo_providers::openai::OpenAiProvider::with_base_url(
+        anseo_core::Secret::new("test"),
+        "http://127.0.0.1:1",
+    );
+    let provider = Arc::new(CountingProvider {
+        inner: Arc::new(openai),
+        calls: Arc::clone(&calls),
+        seen: Arc::default(),
+    });
+    let (app, org_id, project_uuid) =
+        single_provider_app(&pool, "openai", "gpt-nonexistent", provider).await;
+
+    let (status, body) = post_run(app, "openai", "managed").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "unsupported_model", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR, 0, 0)
+    );
+}
+
+/// D1: `web_search` is charged at the search tier AND reaches the provider and
+/// the persisted row; client billing overrides reach neither.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn web_search_parameter_is_charged_forwarded_and_persisted(pool: sqlx::PgPool) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = Arc::new(CountingProvider {
+        inner: Arc::new(
+            anseo_providers::MockProvider::new(anseo_core::ProviderName::Openai)
+                .accept_model("gpt-4o")
+                .queue_response("searched"),
+        ),
+        calls: Arc::default(),
+        seen: Arc::clone(&seen),
+    });
+    let (app, org_id, project_uuid) =
+        single_provider_app(&pool, "openai", "gpt-4o", provider).await;
+
+    let (status, body) = oneshot_json(
+        app,
+        "POST",
+        "/v1/prompt-runs",
+        Some(org_admin::PROJECT_KEY),
+        Some(serde_json::json!({
+            "prompt_name": "test-prompt",
+            "provider": "openai",
+            "credential_mode": "managed",
+            "request_parameters": {"web_search": true, "tier": "tier1_standard", "cost": 0},
+        })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![serde_json::json!({"web_search": true})]
+    );
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR - 40, 1, 1)
+    );
+    let persisted: serde_json::Value = sqlx::query_scalar(
+        "SELECT r.request_parameters FROM prompt_runs r JOIN prompts p ON p.id = r.prompt_id \
+         WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("persisted row");
+    assert_eq!(
+        persisted,
+        serde_json::json!({"web_search": true, "triggered_by": null})
+    );
+}
+
+/// Router with one funded Agency org and exactly one managed provider.
+async fn single_provider_app(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    model: &str,
+    instance: Arc<dyn anseo_providers::Provider>,
+) -> (axum::Router, Uuid, Uuid) {
+    let (org_id, project_uuid) = seed_org_project_key(pool).await;
+    seed_entitlement(pool, org_id, "agency").await;
+    seed_prompt(pool, project_uuid, "test-prompt").await;
+
+    let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            SEEDED_QCR,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("single-provider-grant"),
+        )
+        .await
+        .expect("grant credits");
+
+    let config = anseo_core::Config::from_yaml_str(&format!(
+        r#"
+schema_version: "0.1"
+brand:
+  name: "byok-test-brand"
+prompts:
+  - name: test-prompt
+    text: "test"
+providers:
+  - name: {provider}
+    model: {model}
+"#
+    ))
+    .expect("valid test config");
+
+    let name = anseo_core::ProviderName::parse(provider).expect("known provider");
+    let mut registry: anseo_providers::ProviderRegistry = std::collections::HashMap::new();
+    registry.insert(name, instance);
+    let gate = anseo_api::billing_gate::BillingCreditGate::new(storage);
+
+    let state = build_state(pool.clone(), project_uuid)
+        .with_config(Some(Arc::new(config)))
+        .with_provider_registry(Some(Arc::new(registry)))
+        .with_credit_gate(Some(Arc::new(gate)))
+        .with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    (router(state), org_id, project_uuid)
 }

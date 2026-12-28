@@ -29,6 +29,7 @@ pub mod perplexity;
 pub mod persistence;
 pub mod plugin;
 pub mod registry;
+mod wire;
 
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -141,6 +142,9 @@ impl ProviderError {
 
 /// Map a `reqwest::Error` to the closed Phase 1 taxonomy.
 pub fn map_reqwest_err(err: reqwest::Error) -> ProviderError {
+    // Error messages are persisted and returned to clients, and Gemini carries
+    // the API key in the URL.
+    let err = err.without_url();
     if err.is_timeout() {
         ProviderError::timeout(err.to_string())
     } else if err.is_connect() || err.is_request() {
@@ -167,6 +171,10 @@ pub enum PreFlightDecision {
     /// Already debited for this ref_id; return immediately with 0 provider
     /// calls and 0 additional debit. Do NOT call post_flight.
     SkipDuplicate,
+    /// Story 60.4 — model rejected before any debit or provider call.
+    /// Used for `openrouter/auto`, frontier models without BYOK, and other
+    /// unsupported managed models. Zero debits; zero provider calls.
+    RejectedBeforeDebit { error_code: String, message: String },
 }
 
 /// Story 60.3 — error from a [`PreFlightHook`] call.
@@ -200,8 +208,13 @@ pub trait PreFlightHook: Send + Sync {
     /// `is_byok` is `true` when the run uses a BYO key (drives
     /// `EngineCreditTier::ByoKey` pricing instead of managed-tier pricing).
     ///
+    /// `request_params` are the opaque request parameters from the
+    /// [`ProviderRequest`]. The billing gate uses these to determine whether
+    /// web search or grounding is enabled, upgrading the tier accordingly.
+    ///
     /// Returns `Proceed(receipt)` on success, `PauseInsufficientCredits`
     /// when the org's balance is exhausted, or `Err` on a hard failure.
+    #[allow(clippy::too_many_arguments)]
     async fn pre_flight(
         &self,
         org_id: Uuid,
@@ -210,6 +223,7 @@ pub trait PreFlightHook: Send + Sync {
         provider: &str,
         model: &str,
         is_byok: bool,
+        request_params: &serde_json::Value,
     ) -> Result<PreFlightDecision, PreFlightError>;
 
     /// Called when `credential_mode == "byo_key"` to resolve and decrypt the
@@ -271,9 +285,23 @@ pub trait Provider: Send + Sync {
 
     /// Pre-flight check before the orchestrator builds a [`ProviderRequest`].
     /// Returns the canonical model string the provider expects. Implementations
-    /// must reject unsupported models with [`ProviderErrorKind::ProviderInvalidResponse`]
+    /// must reject unsupported models with [`ProviderErrorKind::ProviderUnsupportedModel`]
     /// so the orchestrator can short-circuit before the network call (FR-9 AC).
     fn validate_model(&self, model: &str) -> Result<String, ProviderError>;
+
+    /// Story 60.4 — whether `run` performs a web search when the request asks
+    /// for one. Adapters that cannot must return `false`, so the orchestrator
+    /// rejects the run instead of charging for a search that never happens.
+    fn supports_web_search(&self) -> bool {
+        true
+    }
+
+    /// Story 60.4 — the identity the billing gate prices. An adapter that
+    /// buys through another vendor returns that vendor, because the model id
+    /// and the cost are that vendor's.
+    fn billing_provider(&self) -> ProviderName {
+        self.name()
+    }
 
     /// Issue a Prompt Run. The future MUST honor `request.timeout`.
     async fn run(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError>;

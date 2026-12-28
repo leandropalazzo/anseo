@@ -24,7 +24,8 @@ use std::sync::Arc;
 
 use anseo_core::{Config, ProjectId, PromptConfig, ProviderConfig, ProviderName};
 use anseo_providers::{
-    Orchestrator, OrchestratorFilter, PreFlightHook, PromptRunStatus, ProviderRegistry,
+    Orchestrator, OrchestratorFilter, PreFlightHook, PromptRunRecord, PromptRunStatus,
+    ProviderRegistry,
 };
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
@@ -481,6 +482,7 @@ async fn run_tick(
         let error_kind = record.error_kind.map(|k| k.as_wire_str().to_string());
         let run_id = record.id;
         let message_text = record.message_text.clone();
+        let raw_response = persisted_raw_response(&record);
         insert_scheduled_run(
             storage.pool(),
             Uuid::from_bytes(run_id.into_ulid().to_bytes()),
@@ -490,7 +492,7 @@ async fn run_tick(
             record.provider_region.as_deref(),
             record.started_at,
             record.finished_at,
-            &record.raw_response,
+            &raw_response,
             &params,
             record.status.as_wire_str(),
             error_kind.as_deref(),
@@ -523,6 +525,25 @@ async fn run_tick(
         }
     }
     Ok((total, failed, paused))
+}
+
+/// The `raw_response` to persist. `prompt_runs` has no error-message column, so
+/// a failed run keeps its reason under `raw_response.error_message`. A provider
+/// body that already has that key, or is not an object, is left unchanged.
+fn persisted_raw_response(record: &PromptRunRecord) -> serde_json::Value {
+    let mut raw = record.raw_response.clone();
+    if record.status == PromptRunStatus::Failed {
+        if let Some(message) = &record.error_message {
+            if raw.is_null() {
+                raw = serde_json::json!({});
+            }
+            if let Some(obj) = raw.as_object_mut() {
+                obj.entry("error_message")
+                    .or_insert_with(|| message.clone().into());
+            }
+        }
+    }
+    raw
 }
 
 /// INSERT one scheduled `prompt_runs` row with its `schedule_tick_id` set.
@@ -695,6 +716,7 @@ mod tests {
             _provider: &str,
             _model: &str,
             is_byok: bool,
+            _request_params: &serde_json::Value,
         ) -> Result<PreFlightDecision, PreFlightError> {
             self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
             if is_byok {

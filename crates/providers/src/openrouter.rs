@@ -20,6 +20,7 @@ use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret, DEFAULT_OPENROUTER_MODEL};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -94,6 +95,10 @@ impl Provider for RoutedOpenRouterProvider {
         let mut response = self.inner.run(request).await?;
         response.provider = self.target.clone();
         Ok(response)
+    }
+
+    fn billing_provider(&self) -> ProviderName {
+        ProviderName::Openrouter
     }
 }
 
@@ -200,21 +205,29 @@ fn is_vendor_slash_model(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
+/// Cap on billable web-plugin results per run.
+const MAX_WEB_RESULTS: u32 = 3;
+
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
+    let mut obj = wire.params;
+    // Perplexity and search-preview upstreams search natively.
+    if wire.search
+        && !wire.model.starts_with("perplexity/")
+        && !wire.model.contains("search-preview")
+    {
+        obj.insert(
+            "plugins".into(),
+            serde_json::json!([{"id": "web", "max_results": MAX_WEB_RESULTS}]),
+        );
+    }
+    obj.insert("model".into(), wire.model.into());
     obj.insert(
         "messages".into(),
         serde_json::json!([{"role": "user", "content": request.prompt_text}]),
     );
-    body
+    serde_json::Value::Object(obj)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {
@@ -240,6 +253,17 @@ fn classify_status(status: u16, body: &str) -> ProviderError {
 mod tests {
     use super::*;
     use anseo_core::ProviderErrorKind;
+
+    #[test]
+    fn synthetic_search_suffix_becomes_web_plugin() {
+        let body = build_chat_body(&ProviderRequest::new("q", "openai/gpt-4o-web_search"));
+        assert_eq!(body["model"], "openai/gpt-4o");
+        assert_eq!(body["max_tokens"], 1024);
+        assert_eq!(
+            body["plugins"],
+            serde_json::json!([{"id": "web", "max_results": 3}])
+        );
+    }
 
     #[test]
     fn validate_model_accepts_vendor_slash_model() {
@@ -275,6 +299,7 @@ mod tests {
         let p = RoutedOpenRouterProvider::new(ProviderName::Gemini, Secret::new("test"))
             .expect("gemini is routable through OpenRouter");
         assert_eq!(p.name(), ProviderName::Gemini);
+        assert_eq!(p.billing_provider(), ProviderName::Openrouter);
         assert_eq!(
             p.validate_model("gemini-1.5-pro").unwrap(),
             "google/gemini-1.5-pro"

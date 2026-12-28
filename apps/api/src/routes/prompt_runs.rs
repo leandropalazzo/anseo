@@ -44,6 +44,11 @@ pub struct CreatePromptRunRequest {
     /// `"byo_key"` = use org's BYO key (Agency/Enterprise only).
     #[serde(default)]
     pub credential_mode: Option<String>,
+    /// Optional provider-specific parameters (e.g. `{"web_search": true}`).
+    /// Threaded to the billing gate so web-search / grounding tiers are
+    /// priced correctly even when the model name does not encode search.
+    #[serde(default)]
+    pub request_parameters: serde_json::Value,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -279,6 +284,9 @@ async fn create_prompt_run(
         .unwrap_or("auto")
         .to_string();
     orchestrator = orchestrator.with_credential_mode(cred_mode);
+    // Story 60.4 — thread request_parameters so the billing gate can detect
+    // web search / grounding and charge the correct tier.
+    orchestrator = orchestrator.with_request_parameters(request.request_parameters.clone());
 
     // Story 60.3 — in hosted mode (OrgContext present), debit credits before
     // the LLM call. If OrgContext is present but no credit gate is wired, fail
@@ -335,6 +343,33 @@ async fn create_prompt_run(
             Json(serde_json::json!({
                 "error": "byok_requires_agency_or_enterprise",
                 "message": "Bring-Your-Own-Key requires an Agency or Enterprise plan",
+            })),
+        ));
+    }
+
+    // Story 60.4 — frontier model and unsupported model rejections surface as
+    // synchronous 4xx on the API path (zero debits, zero provider calls).
+    if let Some(msg) = &record.error_message {
+        if msg.starts_with("frontier_model_requires_byok:") {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": "frontier_model_requires_byok",
+                    "message": msg.trim_start_matches("frontier_model_requires_byok: "),
+                })),
+            ));
+        }
+    }
+    // Covers both the billing gate and `Provider::validate_model`, whose
+    // message carries no `unsupported_model:` prefix. Must follow the frontier
+    // check, which uses the same error kind.
+    if record.error_kind == Some(anseo_core::ProviderErrorKind::ProviderUnsupportedModel) {
+        let msg = record.error_message.as_deref().unwrap_or_default();
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "unsupported_model",
+                "message": msg.trim_start_matches("unsupported_model: "),
             })),
         ));
     }
@@ -428,6 +463,7 @@ mod tests {
             provider: "openai".into(),
             triggered_by: None,
             credential_mode: None,
+            request_parameters: serde_json::Value::Null,
         };
         assert!(validate_request(&req).is_ok());
     }
@@ -439,6 +475,7 @@ mod tests {
             provider: "openai".into(),
             triggered_by: None,
             credential_mode: None,
+            request_parameters: serde_json::Value::Null,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("must not be empty"));
@@ -451,6 +488,7 @@ mod tests {
             provider: "openai".into(),
             triggered_by: None,
             credential_mode: None,
+            request_parameters: serde_json::Value::Null,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("slug-safe"));
@@ -463,6 +501,7 @@ mod tests {
             provider: "bogus".into(),
             triggered_by: None,
             credential_mode: None,
+            request_parameters: serde_json::Value::Null,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("unknown provider"));
@@ -486,6 +525,7 @@ mod tests {
                 provider: p.into(),
                 triggered_by: None,
                 credential_mode: None,
+                request_parameters: serde_json::Value::Null,
             };
             assert!(
                 validate_request(&req).is_ok(),

@@ -160,11 +160,21 @@ pub fn default_run_quota(storage: Arc<Storage>) -> Arc<dyn anseo_core::quota::Ru
 /// Non-LLM tiers (crawl/ingest/audit) have zero cost and bypass the debit.
 pub struct BillingCreditGate {
     storage: Arc<Storage>,
+    /// Story 60.4: when true, frontier models (GPT-6.3 Astra, Claude Fable) are
+    /// permitted in managed mode at 28 cr / 112 qcr. Controlled by
+    /// `ANSEO_ALLOW_MANAGED_FRONTIER_MODELS` env var (default: false).
+    allow_managed_frontier: bool,
 }
 
 impl BillingCreditGate {
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage }
+        let allow_managed_frontier = std::env::var("ANSEO_ALLOW_MANAGED_FRONTIER_MODELS")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false);
+        Self {
+            storage,
+            allow_managed_frontier,
+        }
     }
 }
 
@@ -178,15 +188,41 @@ impl PreFlightHook for BillingCreditGate {
         provider: &str,
         model: &str,
         is_byok: bool,
+        request_params: &serde_json::Value,
     ) -> Result<anseo_providers::PreFlightDecision, anseo_providers::PreFlightError> {
-        use anseo_billing::EngineCreditTier;
+        use anseo_billing::{
+            request_enables_web_search_or_grounding, EngineCreditTier, ManagedRunClassification,
+        };
         use anseo_providers::PreFlightDecision;
         use anseo_storage::repositories::credits::{CreditError, DebitReceipt};
 
+        let search_enabled = request_enables_web_search_or_grounding(request_params);
         let tier = if is_byok {
             EngineCreditTier::ByoKey
         } else {
-            EngineCreditTier::classify_managed(provider, model)
+            match EngineCreditTier::classify_managed_with_search(
+                provider,
+                model,
+                search_enabled,
+                self.allow_managed_frontier,
+            ) {
+                ManagedRunClassification::Charge(t) => t,
+                ManagedRunClassification::RejectFrontierRequiresByok => {
+                    return Ok(PreFlightDecision::RejectedBeforeDebit {
+                        error_code: "frontier_model_requires_byok".to_string(),
+                        message: format!(
+                            "model `{model}` is a frontier model and requires BYOK; \
+                             use credential_mode=byo_key with an Agency or Enterprise plan"
+                        ),
+                    });
+                }
+                ManagedRunClassification::RejectUnsupported(msg) => {
+                    return Ok(PreFlightDecision::RejectedBeforeDebit {
+                        error_code: "unsupported_model".to_string(),
+                        message: msg,
+                    });
+                }
+            }
         };
         let cost_qcr = tier.cost_qcr();
 
