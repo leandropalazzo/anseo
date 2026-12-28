@@ -678,6 +678,21 @@ fn permitted_widgets<'a>(
 /// `None` when the creator may not see some widget. Otherwise the declared
 /// capabilities required by the widgets present now, limited to those the
 /// creator holds, so a capability-gated widget added later stays withheld.
+fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
+    let mut brands: Vec<Uuid> = widgets
+        .iter()
+        .filter_map(|w| {
+            w.params
+                .get("brand_id")
+                .and_then(Value::as_str)
+                .and_then(semantic::params::parse_id)
+        })
+        .collect();
+    brands.sort();
+    brands.dedup();
+    brands
+}
+
 fn pinned_capabilities(
     catalog: &Catalog,
     widgets: &[WidgetRow],
@@ -1365,6 +1380,11 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
                 out["widget"] = json!(spec);
             }
             Err(code) => {
+                // A withheld widget reveals neither its title nor its options.
+                if let Some(obj) = out.as_object_mut() {
+                    obj.remove("title");
+                    obj.remove("options");
+                }
                 out["widget"] = Value::Null;
                 out["error"] = json!({ "code": code });
             }
@@ -1441,44 +1461,54 @@ async fn create_share_link(
             "expires_in_days must be between 1 and 30",
         ));
     }
-    // The dashboard stays locked from here until the link is committed, so the
-    // widgets checked are exactly the widgets the link is pinned to.
+    // Policy lookups need their own pooled connection, so they run before the
+    // dashboard is locked. Under the lock the widgets are re-read; if a brand
+    // appeared that was not authorized, the lock is released and the check
+    // repeats. The pinned sets are those of the widgets held under the lock.
     let repo = state.storage.dashboards();
-    let (tx, widgets) = repo
-        .lock_for_share_link(actor.org_id, id)
-        .await
-        .map_err(storage_error)?;
-    let mut brands: Vec<Uuid> = widgets
-        .iter()
-        .filter_map(|w| {
-            w.params
-                .get("brand_id")
-                .and_then(Value::as_str)
-                .and_then(semantic::params::parse_id)
-        })
-        .collect();
-    brands.sort();
-    brands.dedup();
-    for brand in &brands {
-        match brand_decision(&state, actor.caller, *brand).await {
-            Decision::Allow { .. } => {}
-            Decision::Unavailable => return Err(brand_unavailable()),
-            Decision::Deny { .. } => {
-                return Err(error(
-                    StatusCode::FORBIDDEN,
-                    "brand_forbidden",
-                    "the dashboard includes a brand that is not visible to this operator",
-                ))
+    let catalog = catalog()?;
+    let mut attempt = 0;
+    let (tx, pinned, brands) = loop {
+        attempt += 1;
+        let (_, preview) = repo.get(actor.org_id, id).await.map_err(storage_error)?;
+        let authorized = widget_brands(&preview);
+        for brand in &authorized {
+            match brand_decision(&state, actor.caller, *brand).await {
+                Decision::Allow { .. } => {}
+                Decision::Unavailable => return Err(brand_unavailable()),
+                Decision::Deny { .. } => {
+                    return Err(error(
+                        StatusCode::FORBIDDEN,
+                        "brand_forbidden",
+                        "the dashboard includes a brand that is not visible to this operator",
+                    ))
+                }
             }
         }
-    }
+        let granted = granted_capabilities(&state, actor.caller).await?;
 
-    let granted = granted_capabilities(&state, actor.caller).await?;
-    let catalog = catalog()?;
-    let Some(pinned) = pinned_capabilities(catalog, &widgets, &granted) else {
-        return Err(forbidden(
-            "the dashboard includes a widget that needs a capability you lack",
-        ));
+        let (tx, widgets) = repo
+            .lock_for_share_link(actor.org_id, id)
+            .await
+            .map_err(storage_error)?;
+        let brands = widget_brands(&widgets);
+        if brands.iter().any(|b| !authorized.contains(b)) {
+            drop(tx);
+            if attempt >= 5 {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "share_conflict",
+                    "the dashboard changed while the share link was being created; retry",
+                ));
+            }
+            continue;
+        }
+        let Some(pinned) = pinned_capabilities(catalog, &widgets, &granted) else {
+            return Err(forbidden(
+                "the dashboard includes a widget that needs a capability you lack",
+            ));
+        };
+        break (tx, pinned, brands);
     };
 
     let mut bytes = [0u8; TOKEN_BYTES];

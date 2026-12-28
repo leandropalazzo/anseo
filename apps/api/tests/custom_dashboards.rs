@@ -1079,8 +1079,17 @@ fn credit_entry(body: &Value) -> &Value {
         .expect("credit widget")
 }
 
-fn assert_withheld(body: &Value, who: &str) {
-    let entry = credit_entry(body);
+fn assert_withheld(body: &Value, who: &str, shared: bool) {
+    let entry = body["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .find(|w| w["error"]["code"] == "billing_forbidden")
+        .expect("withheld credit widget");
+    if shared {
+        assert!(entry.get("title").is_none(), "{who}: title withheld");
+        assert!(entry.get("options").is_none(), "{who}: options withheld");
+    }
     assert_eq!(entry["widget"], Value::Null, "{who}");
     assert_eq!(
         entry["error"],
@@ -1145,7 +1154,7 @@ async fn credit_widgets_need_billing_read(pool: PgPool) {
         if allowed {
             assert_rendered(&data, role);
         } else {
-            assert_withheld(&data, role);
+            assert_withheld(&data, role, false);
         }
     }
 
@@ -1206,8 +1215,10 @@ async fn a_share_link_does_not_publish_brands_added_later(pool: PgPool) {
         .expect("brand a");
     let b = widgets
         .iter()
-        .find(|w| w["title"] == "Brand B")
-        .expect("brand b");
+        .find(|w| w["error"]["code"] == "brand_forbidden")
+        .expect("brand b withheld");
+    assert!(b.get("title").is_none(), "{shared}");
+    assert!(!shared.to_string().contains("Brand B"), "{shared}");
     assert!(a["widget"].is_object(), "{shared}");
     assert_eq!(b["widget"], Value::Null, "{shared}");
     assert_eq!(b["error"], json!({"code": "brand_forbidden"}), "{shared}");
@@ -1255,7 +1266,11 @@ async fn an_owner_link_does_not_publish_billing_widgets_added_later(pool: PgPool
     let public = link["url"].as_str().expect("url").to_string();
     let (status, _, shared) = send(&owner, "GET", &public, None, false).await;
     assert_eq!(status, StatusCode::OK, "{shared}");
-    assert_withheld(&shared, "owner link created before the billing widget");
+    assert_withheld(
+        &shared,
+        "owner link created before the billing widget",
+        true,
+    );
     assert!(shared["widgets"][0]["widget"].is_object(), "{shared}");
 
     let stored: Vec<Vec<String>> =
@@ -1296,7 +1311,7 @@ async fn a_share_link_never_exceeds_its_creators_capabilities(pool: PgPool) {
     let public = |link: &Value| link["url"].as_str().expect("url").to_string();
     let (status, _, shared) = send(&owner, "GET", &public(&operators), None, false).await;
     assert_eq!(status, StatusCode::OK, "{shared}");
-    assert_withheld(&shared, "operator link");
+    assert_withheld(&shared, "operator link", true);
     assert!(shared["widgets"][0]["widget"].is_object(), "{shared}");
 
     let (status, _, shared) = send(&owner, "GET", &public(&owners), None, false).await;
