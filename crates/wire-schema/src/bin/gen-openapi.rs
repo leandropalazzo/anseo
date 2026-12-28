@@ -1513,7 +1513,11 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         json!({ "application/json": { "schema": schema } })
     }
     fn request(required: Value, properties: Value) -> Value {
-        json!({ "type": "object", "additionalProperties": false, "required": required, "properties": properties })
+        if required.as_array().is_some_and(|a| a.is_empty()) {
+            json!({ "type": "object", "additionalProperties": false, "properties": properties })
+        } else {
+            json!({ "type": "object", "additionalProperties": false, "required": required, "properties": properties })
+        }
     }
     fn shape(properties: Value) -> Value {
         let required: Vec<String> = properties

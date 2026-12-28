@@ -2,8 +2,8 @@
 //! copies it into org-owned rows, so edits never reach the definition.
 //!
 //! No Story 69.1 recipe provides a share-of-voice time series or apex/www
-//! parity evidence, so the widgets in those positions are titled after the
-//! data they actually show.
+//! parity evidence. Those two widgets keep their specified bindings and render
+//! `source_unavailable` until the recipes are registered.
 
 pub struct TemplateWidget {
     pub recipe_id: &'static str,
@@ -27,6 +27,12 @@ const CITATIONS: &str = "citation_drop_diagnostics";
 const READINESS: &str = "readiness_vs_citation_correlation";
 const DOMAIN_GAPS: &str = "citation_source_domain_gaps";
 const CLAIMS: &str = "claim_fact_check_gaps";
+// Specified by Story 69.2 but not registered in the Story 69.1 catalog.
+const SOV_TREND: &str = "provider_sov_trend";
+const PARITY: &str = "apex_www_parity_evidence";
+
+/// The version stored for a template widget whose recipe is not registered.
+pub const UNREGISTERED_RECIPE_VERSION: u32 = 1;
 
 const fn widget(
     recipe_id: &'static str,
@@ -72,9 +78,9 @@ pub const TEMPLATES: &[Template] = &[
                 (0, 0, 12, 4),
             ),
             widget(
-                CITATIONS,
+                SOV_TREND,
                 "time_series",
-                "Citation Trend",
+                "SoV Trend by Provider",
                 30,
                 (0, 4, 12, 4),
             ),
@@ -102,9 +108,9 @@ pub const TEMPLATES: &[Template] = &[
                 (0, 2, 12, 5),
             ),
             widget(
-                READINESS,
+                PARITY,
                 "citation_matrix",
-                "Readiness Audit Evidence by Domain",
+                "Apex / www Parity Evidence",
                 90,
                 (0, 7, 12, 5),
             ),
@@ -156,12 +162,16 @@ mod tests {
     fn four_templates_with_governed_non_overlapping_widgets() {
         let c = catalog().unwrap();
         assert_eq!(TEMPLATES.len(), 4);
+        let mut unregistered = Vec::new();
         for t in TEMPLATES {
             let mut cells = std::collections::BTreeSet::new();
             for w in t.widgets {
-                let recipe = c.recipe(w.recipe_id).expect("registered recipe");
-                let params = serde_json::json!({"window_days": w.window_days});
-                check_params(c, recipe, &params).expect("valid defaults");
+                if let Some(recipe) = c.recipe(w.recipe_id) {
+                    let params = serde_json::json!({"window_days": w.window_days});
+                    check_params(c, recipe, &params).expect("valid defaults");
+                } else {
+                    unregistered.push((t.template_id, w.recipe_id));
+                }
                 assert!(WIDGET_TYPES.contains(&w.widget_type));
                 let (x, y, width, height) = w.position;
                 assert!(valid_position(x, y, width, height));
@@ -170,5 +180,13 @@ mod tests {
                 }
             }
         }
+        // Any other unregistered binding is a mistake.
+        assert_eq!(
+            unregistered,
+            [
+                ("multi_llm_sov", SOV_TREND),
+                ("technical_readiness_apex_parity", PARITY),
+            ]
+        );
     }
 }

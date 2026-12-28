@@ -87,6 +87,47 @@ pub struct WidgetValues {
     pub options: Value,
 }
 
+/// A partial widget update. `None` leaves a column as the locked row has it.
+#[derive(Debug, Clone, Default)]
+pub struct WidgetPatch {
+    pub widget_type: Option<String>,
+    pub title: Option<Option<String>>,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub w: Option<i32>,
+    pub h: Option<i32>,
+    pub options: Option<Value>,
+    /// `(recipe_version, params)`, which only change together.
+    pub binding: Option<(i32, Value)>,
+}
+
+impl WidgetPatch {
+    fn apply(&self, current: &WidgetRow) -> WidgetValues {
+        let (recipe_version, params) = self
+            .binding
+            .clone()
+            .unwrap_or_else(|| (current.recipe_version, current.params.clone()));
+        WidgetValues {
+            recipe_id: current.recipe_id.clone(),
+            recipe_version,
+            params,
+            widget_type: self
+                .widget_type
+                .clone()
+                .unwrap_or_else(|| current.widget_type.clone()),
+            title: self.title.clone().unwrap_or_else(|| current.title.clone()),
+            x: self.x.unwrap_or(current.x),
+            y: self.y.unwrap_or(current.y),
+            w: self.w.unwrap_or(current.w),
+            h: self.h.unwrap_or(current.h),
+            options: self
+                .options
+                .clone()
+                .unwrap_or_else(|| current.options.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct WidgetPosition {
     pub widget_id: Uuid,
@@ -440,15 +481,19 @@ impl<'a> DashboardsRepo<'a> {
         Ok(())
     }
 
+    /// With `default_y_cap`, `widget.y` is replaced by the first row below the
+    /// other widgets, at most that cap.
     pub async fn add_widget(
         &self,
         org_id: Uuid,
         actor: Option<Uuid>,
         dashboard_id: Uuid,
         widget: &WidgetValues,
+        default_y_cap: Option<i32>,
     ) -> Result<WidgetRow, DashboardError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
-        // The row lock serializes additions, so the cap holds.
+        // The row lock serializes additions, so the cap holds and two widgets
+        // cannot take the same default row.
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM dashboard_widgets WHERE org_id = $1 AND dashboard_id = $2",
@@ -460,24 +505,53 @@ impl<'a> DashboardsRepo<'a> {
         if count >= MAX_WIDGETS_PER_DASHBOARD {
             return Err(DashboardError::WidgetLimit);
         }
-        let row = insert_widget(&mut tx, org_id, dashboard_id, widget).await?;
+        let mut widget = widget.clone();
+        if let Some(cap) = default_y_cap {
+            let bottom: i32 = sqlx::query_scalar(
+                "SELECT COALESCE(max(y + h), 0) FROM dashboard_widgets \
+                 WHERE org_id = $1 AND dashboard_id = $2",
+            )
+            .bind(org_id)
+            .bind(dashboard_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            widget.y = bottom.min(cap);
+        }
+        let row = insert_widget(&mut tx, org_id, dashboard_id, &widget).await?;
         touch(&mut tx, org_id, dashboard_id, actor).await?;
         tx.commit().await?;
         Ok(row)
     }
 
-    /// Replace a widget's mutable columns. The recipe binding itself
-    /// (`recipe_id`) never changes.
-    pub async fn update_widget(
+    /// Apply `patch` to the locked row in one transaction, so a concurrent
+    /// layout or widget write is never overwritten with stale values. `check`
+    /// sees the locked row and the merged result; an error rolls back. The
+    /// recipe binding itself (`recipe_id`) never changes.
+    pub async fn update_widget<E: From<DashboardError>>(
         &self,
         org_id: Uuid,
         actor: Option<Uuid>,
         dashboard_id: Uuid,
         widget_id: Uuid,
-        widget: &WidgetValues,
-    ) -> Result<WidgetRow, DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        patch: &WidgetPatch,
+        check: impl FnOnce(&WidgetRow, &WidgetValues) -> Result<(), E>,
+    ) -> Result<WidgetRow, E> {
+        let db = |e: sqlx::Error| E::from(DashboardError::from(e));
+        let mut tx = begin_in_org(self.pool, org_id).await.map_err(db)?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
+        let current: WidgetRow = sqlx::query_as(&format!(
+            "SELECT {WIDGET_COLUMNS} FROM dashboard_widgets \
+             WHERE org_id = $1 AND dashboard_id = $2 AND id = $3 FOR UPDATE"
+        ))
+        .bind(org_id)
+        .bind(dashboard_id)
+        .bind(widget_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(db)?
+        .ok_or(DashboardError::WidgetNotFound)?;
+        let widget = patch.apply(&current);
+        check(&current, &widget)?;
         let row = sqlx::query_as(&format!(
             "UPDATE dashboard_widgets SET recipe_version = $4, params = $5, widget_type = $6, \
                title = $7, x = $8, y = $9, w = $10, h = $11, options = $12, updated_at = now() \
@@ -496,11 +570,13 @@ impl<'a> DashboardsRepo<'a> {
         .bind(widget.w)
         .bind(widget.h)
         .bind(&widget.options)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(DashboardError::WidgetNotFound)?;
-        touch(&mut tx, org_id, dashboard_id, actor).await?;
-        tx.commit().await?;
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db)?;
+        touch(&mut tx, org_id, dashboard_id, actor)
+            .await
+            .map_err(db)?;
+        tx.commit().await.map_err(db)?;
         Ok(row)
     }
 

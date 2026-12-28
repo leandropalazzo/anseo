@@ -3,10 +3,50 @@
 from .accuracy_verdict import AccuracyVerdict
 from .accuracy_verdict_list import AccuracyVerdictList
 from .accuracy_verdict_severity import AccuracyVerdictSeverity
+from .analytics_ask_request import AnalyticsAskRequest
+from .analytics_ask_response import AnalyticsAskResponse
+from .analytics_ask_response_credits_charged import AnalyticsAskResponseCreditsCharged
+from .analytics_ask_response_fair_use import AnalyticsAskResponseFairUse
+from .analytics_ask_response_status import AnalyticsAskResponseStatus
+from .analytics_ask_response_suggested_recipes_item import (
+    AnalyticsAskResponseSuggestedRecipesItem,
+)
+from .analytics_axis import AnalyticsAxis
+from .analytics_byok_config import AnalyticsByokConfig
+from .analytics_byok_request import AnalyticsByokRequest
+from .analytics_fair_use_error import AnalyticsFairUseError
+from .analytics_fair_use_error_credits_charged import (
+    AnalyticsFairUseErrorCreditsCharged,
+)
+from .analytics_fair_use_error_error import AnalyticsFairUseErrorError
 from .analytics_funnels_period import AnalyticsFunnelsPeriod
 from .analytics_funnels_response_200 import AnalyticsFunnelsResponse200
+from .analytics_kpi import AnalyticsKpi
+from .analytics_lineage import AnalyticsLineage
+from .analytics_lineage_definitions_item import AnalyticsLineageDefinitionsItem
+from .analytics_metric_list_response import AnalyticsMetricListResponse
+from .analytics_metric_list_response_metrics_item import (
+    AnalyticsMetricListResponseMetricsItem,
+)
+from .analytics_parameter_error import AnalyticsParameterError
+from .analytics_parameter_error_error import AnalyticsParameterErrorError
+from .analytics_parameter_error_type_mismatches_item import (
+    AnalyticsParameterErrorTypeMismatchesItem,
+)
+from .analytics_provenance import AnalyticsProvenance
+from .analytics_recipe import AnalyticsRecipe
+from .analytics_recipe_defaults import AnalyticsRecipeDefaults
+from .analytics_recipe_output_shape import AnalyticsRecipeOutputShape
+from .analytics_recipe_parameter_schema import AnalyticsRecipeParameterSchema
+from .analytics_recipe_search_response import AnalyticsRecipeSearchResponse
+from .analytics_recipe_summary import AnalyticsRecipeSummary
+from .analytics_run_request import AnalyticsRunRequest
+from .analytics_run_request_parameters import AnalyticsRunRequestParameters
+from .analytics_series import AnalyticsSeries
+from .analytics_series_points_item import AnalyticsSeriesPointsItem
 from .analytics_site_overview_period import AnalyticsSiteOverviewPeriod
 from .analytics_site_overview_response_200 import AnalyticsSiteOverviewResponse200
+from .analytics_table import AnalyticsTable
 from .audit_finding import AuditFinding
 from .audit_finding_category import AuditFindingCategory
 from .audit_finding_severity import AuditFindingSeverity
@@ -44,16 +84,87 @@ from .crawler_ingest_result import CrawlerIngestResult
 from .crawler_metrics_response import CrawlerMetricsResponse
 from .crawler_path_metric import CrawlerPathMetric
 from .crawler_trend_bucket import CrawlerTrendBucket
+from .create_billing_checkout_body import CreateBillingCheckoutBody
+from .create_billing_checkout_body_interval import CreateBillingCheckoutBodyInterval
+from .create_billing_checkout_response_200 import CreateBillingCheckoutResponse200
+from .create_billing_portal_body import CreateBillingPortalBody
+from .create_billing_portal_response_200 import CreateBillingPortalResponse200
+from .create_credit_pack_checkout_body import CreateCreditPackCheckoutBody
+from .create_credit_pack_checkout_body_pack_sku import (
+    CreateCreditPackCheckoutBodyPackSku,
+)
+from .create_credit_pack_checkout_response_200 import (
+    CreateCreditPackCheckoutResponse200,
+)
 from .create_project_request import CreateProjectRequest
 from .create_project_response import CreateProjectResponse
 from .create_prompt_run_request import CreatePromptRunRequest
+from .create_prompt_run_request_credential_mode import (
+    CreatePromptRunRequestCredentialMode,
+)
 from .create_prompt_run_request_provider import CreatePromptRunRequestProvider
+from .create_prompt_run_request_request_parameters import (
+    CreatePromptRunRequestRequestParameters,
+)
 from .create_prompt_run_response import CreatePromptRunResponse
+from .create_schedule_request import CreateScheduleRequest
+from .create_schedule_request_credential_mode import CreateScheduleRequestCredentialMode
+from .dashboard import Dashboard
+from .dashboard_create_request import DashboardCreateRequest
+from .dashboard_create_request_template_id import DashboardCreateRequestTemplateId
+from .dashboard_data import DashboardData
+from .dashboard_data_compare import DashboardDataCompare
+from .dashboard_data_compare_applied import DashboardDataCompareApplied
+from .dashboard_data_compare_requested import DashboardDataCompareRequested
+from .dashboard_data_widgets_item import DashboardDataWidgetsItem
+from .dashboard_data_widgets_item_error import DashboardDataWidgetsItemError
+from .dashboard_data_widgets_item_error_code import DashboardDataWidgetsItemErrorCode
+from .dashboard_data_widgets_item_options import DashboardDataWidgetsItemOptions
+from .dashboard_data_widgets_item_widget_type import DashboardDataWidgetsItemWidgetType
+from .dashboard_global_filters import DashboardGlobalFilters
+from .dashboard_global_filters_compare import DashboardGlobalFiltersCompare
+from .dashboard_layout_item import DashboardLayoutItem
+from .dashboard_list import DashboardList
+from .dashboard_share_link import DashboardShareLink
+from .dashboard_share_link_created import DashboardShareLinkCreated
+from .dashboard_share_link_list import DashboardShareLinkList
+from .dashboard_share_link_request import DashboardShareLinkRequest
+from .dashboard_summary import DashboardSummary
+from .dashboard_template_list import DashboardTemplateList
+from .dashboard_template_list_templates_item import DashboardTemplateListTemplatesItem
+from .dashboard_template_list_templates_item_widgets_item import (
+    DashboardTemplateListTemplatesItemWidgetsItem,
+)
+from .dashboard_template_list_templates_item_widgets_item_params import (
+    DashboardTemplateListTemplatesItemWidgetsItemParams,
+)
+from .dashboard_template_list_templates_item_widgets_item_widget_type import (
+    DashboardTemplateListTemplatesItemWidgetsItemWidgetType,
+)
+from .dashboard_update_request import DashboardUpdateRequest
+from .dashboard_widget import DashboardWidget
+from .dashboard_widget_create_request import DashboardWidgetCreateRequest
+from .dashboard_widget_create_request_options import DashboardWidgetCreateRequestOptions
+from .dashboard_widget_create_request_params import DashboardWidgetCreateRequestParams
+from .dashboard_widget_create_request_widget_type import (
+    DashboardWidgetCreateRequestWidgetType,
+)
+from .dashboard_widget_options import DashboardWidgetOptions
+from .dashboard_widget_params import DashboardWidgetParams
+from .dashboard_widget_update_request import DashboardWidgetUpdateRequest
+from .dashboard_widget_update_request_options import DashboardWidgetUpdateRequestOptions
+from .dashboard_widget_update_request_params import DashboardWidgetUpdateRequestParams
+from .dashboard_widget_update_request_widget_type import (
+    DashboardWidgetUpdateRequestWidgetType,
+)
+from .dashboard_widget_widget_type import DashboardWidgetWidgetType
+from .delete_byo_key_scope import DeleteBYOKeyScope
 from .error import Error
 from .gate_finding import GateFinding
 from .gate_finding_severity import GateFindingSeverity
 from .gate_summary import GateSummary
 from .generate_recommendations_accepted import GenerateRecommendationsAccepted
+from .get_billing_credits_response_200 import GetBillingCreditsResponse200
 from .grafana_crawler_query import GrafanaCrawlerQuery
 from .grafana_crawler_series import GrafanaCrawlerSeries
 from .ingest_run_response import IngestRunResponse
@@ -62,6 +173,8 @@ from .ingest_site_event_body_properties import IngestSiteEventBodyProperties
 from .install_plugin_body import InstallPluginBody
 from .install_plugin_response_200 import InstallPluginResponse200
 from .kind_adoption import KindAdoption
+from .list_byo_keys_response_200 import ListBYOKeysResponse200
+from .list_byo_keys_response_200_keys_item import ListBYOKeysResponse200KeysItem
 from .list_marketplace_plugins_response_200 import ListMarketplacePluginsResponse200
 from .operator_benchmark_gate import OperatorBenchmarkGate
 from .operator_consent_event import OperatorConsentEvent
@@ -120,6 +233,9 @@ from .recommendation_state import RecommendationState
 from .recommendation_traceability import RecommendationTraceability
 from .run_list_response import RunListResponse
 from .run_list_response_runs_item import RunListResponseRunsItem
+from .run_now_response import RunNowResponse
+from .schedule_summary import ScheduleSummary
+from .schedule_summary_credential_mode import ScheduleSummaryCredentialMode
 from .setup_status import SetupStatus
 from .setup_status_api_keys_item import SetupStatusApiKeysItem
 from .setup_status_clickhouse import SetupStatusClickhouse
@@ -130,7 +246,21 @@ from .setup_status_postgres_state import SetupStatusPostgresState
 from .setup_status_webhook_target import SetupStatusWebhookTarget
 from .setup_status_worker import SetupStatusWorker
 from .setup_status_worker_state import SetupStatusWorkerState
+from .shared_dashboard import SharedDashboard
+from .shared_dashboard_compare import SharedDashboardCompare
+from .shared_dashboard_compare_applied import SharedDashboardCompareApplied
+from .shared_dashboard_compare_requested import SharedDashboardCompareRequested
+from .shared_dashboard_widgets_item import SharedDashboardWidgetsItem
+from .shared_dashboard_widgets_item_error import SharedDashboardWidgetsItemError
+from .shared_dashboard_widgets_item_error_code import (
+    SharedDashboardWidgetsItemErrorCode,
+)
+from .shared_dashboard_widgets_item_options import SharedDashboardWidgetsItemOptions
+from .shared_dashboard_widgets_item_widget_type import (
+    SharedDashboardWidgetsItemWidgetType,
+)
 from .sm_14_metric_response import Sm14MetricResponse
+from .stripe_webhook_global_body import StripeWebhookGlobalBody
 from .suite_prompt_summary import SuitePromptSummary
 from .transition_recommendation_request import TransitionRecommendationRequest
 from .transition_recommendation_request_to import TransitionRecommendationRequestTo
@@ -138,21 +268,69 @@ from .transition_recommendation_response import TransitionRecommendationResponse
 from .transition_recommendation_response_warnings_item import (
     TransitionRecommendationResponseWarningsItem,
 )
+from .update_schedule_request import UpdateScheduleRequest
+from .update_schedule_request_credential_mode import UpdateScheduleRequestCredentialMode
 from .upgrade_plugin_response_200 import UpgradePluginResponse200
 from .upgrade_required import UpgradeRequired
+from .upsert_byo_key_body import UpsertBYOKeyBody
+from .upsert_byo_key_body_scope import UpsertBYOKeyBodyScope
+from .upsert_byo_key_response_200 import UpsertBYOKeyResponse200
+from .upsert_byo_key_response_201 import UpsertBYOKeyResponse201
+from .use_managed_analytics_default_response_200 import (
+    UseManagedAnalyticsDefaultResponse200,
+)
 from .visibility_sentiment_point import VisibilitySentimentPoint
 from .visibility_sentiment_response import VisibilitySentimentResponse
 from .visibility_trend_response import VisibilityTrendResponse
 from .visibility_trend_response_points_item import VisibilityTrendResponsePointsItem
+from .widget_spec import WidgetSpec
+from .widget_spec_axes import WidgetSpecAxes
+from .widget_spec_chart_type import WidgetSpecChartType
+from .widget_spec_freshness import WidgetSpecFreshness
+from .widget_spec_parameters import WidgetSpecParameters
+from .widget_spec_status import WidgetSpecStatus
+from .widget_spec_widget_spec_version import WidgetSpecWidgetSpecVersion
 
 __all__ = (
     "AccuracyVerdict",
     "AccuracyVerdictList",
     "AccuracyVerdictSeverity",
+    "AnalyticsAskRequest",
+    "AnalyticsAskResponse",
+    "AnalyticsAskResponseCreditsCharged",
+    "AnalyticsAskResponseFairUse",
+    "AnalyticsAskResponseStatus",
+    "AnalyticsAskResponseSuggestedRecipesItem",
+    "AnalyticsAxis",
+    "AnalyticsByokConfig",
+    "AnalyticsByokRequest",
+    "AnalyticsFairUseError",
+    "AnalyticsFairUseErrorCreditsCharged",
+    "AnalyticsFairUseErrorError",
     "AnalyticsFunnelsPeriod",
     "AnalyticsFunnelsResponse200",
+    "AnalyticsKpi",
+    "AnalyticsLineage",
+    "AnalyticsLineageDefinitionsItem",
+    "AnalyticsMetricListResponse",
+    "AnalyticsMetricListResponseMetricsItem",
+    "AnalyticsParameterError",
+    "AnalyticsParameterErrorError",
+    "AnalyticsParameterErrorTypeMismatchesItem",
+    "AnalyticsProvenance",
+    "AnalyticsRecipe",
+    "AnalyticsRecipeDefaults",
+    "AnalyticsRecipeOutputShape",
+    "AnalyticsRecipeParameterSchema",
+    "AnalyticsRecipeSearchResponse",
+    "AnalyticsRecipeSummary",
+    "AnalyticsRunRequest",
+    "AnalyticsRunRequestParameters",
+    "AnalyticsSeries",
+    "AnalyticsSeriesPointsItem",
     "AnalyticsSiteOverviewPeriod",
     "AnalyticsSiteOverviewResponse200",
+    "AnalyticsTable",
     "AuditFinding",
     "AuditFindingCategory",
     "AuditFindingSeverity",
@@ -179,6 +357,9 @@ __all__ = (
     "ComparisonsWindow",
     "ContributionStatus",
     "ContributionStatusStatus",
+    "CrawlReferRatio",
+    "CrawlReferReport",
+    "CrawlReferState",
     "CrawlerBotMetric",
     "CrawlerIngestRequest",
     "CrawlerIngestRequestFormat",
@@ -187,19 +368,69 @@ __all__ = (
     "CrawlerMetricsResponse",
     "CrawlerPathMetric",
     "CrawlerTrendBucket",
-    "CrawlReferRatio",
-    "CrawlReferReport",
-    "CrawlReferState",
+    "CreateBillingCheckoutBody",
+    "CreateBillingCheckoutBodyInterval",
+    "CreateBillingCheckoutResponse200",
+    "CreateBillingPortalBody",
+    "CreateBillingPortalResponse200",
+    "CreateCreditPackCheckoutBody",
+    "CreateCreditPackCheckoutBodyPackSku",
+    "CreateCreditPackCheckoutResponse200",
     "CreateProjectRequest",
     "CreateProjectResponse",
     "CreatePromptRunRequest",
+    "CreatePromptRunRequestCredentialMode",
     "CreatePromptRunRequestProvider",
+    "CreatePromptRunRequestRequestParameters",
     "CreatePromptRunResponse",
+    "CreateScheduleRequest",
+    "CreateScheduleRequestCredentialMode",
+    "Dashboard",
+    "DashboardCreateRequest",
+    "DashboardCreateRequestTemplateId",
+    "DashboardData",
+    "DashboardDataCompare",
+    "DashboardDataCompareApplied",
+    "DashboardDataCompareRequested",
+    "DashboardDataWidgetsItem",
+    "DashboardDataWidgetsItemError",
+    "DashboardDataWidgetsItemErrorCode",
+    "DashboardDataWidgetsItemOptions",
+    "DashboardDataWidgetsItemWidgetType",
+    "DashboardGlobalFilters",
+    "DashboardGlobalFiltersCompare",
+    "DashboardLayoutItem",
+    "DashboardList",
+    "DashboardShareLink",
+    "DashboardShareLinkCreated",
+    "DashboardShareLinkList",
+    "DashboardShareLinkRequest",
+    "DashboardSummary",
+    "DashboardTemplateList",
+    "DashboardTemplateListTemplatesItem",
+    "DashboardTemplateListTemplatesItemWidgetsItem",
+    "DashboardTemplateListTemplatesItemWidgetsItemParams",
+    "DashboardTemplateListTemplatesItemWidgetsItemWidgetType",
+    "DashboardUpdateRequest",
+    "DashboardWidget",
+    "DashboardWidgetCreateRequest",
+    "DashboardWidgetCreateRequestOptions",
+    "DashboardWidgetCreateRequestParams",
+    "DashboardWidgetCreateRequestWidgetType",
+    "DashboardWidgetOptions",
+    "DashboardWidgetParams",
+    "DashboardWidgetUpdateRequest",
+    "DashboardWidgetUpdateRequestOptions",
+    "DashboardWidgetUpdateRequestParams",
+    "DashboardWidgetUpdateRequestWidgetType",
+    "DashboardWidgetWidgetType",
+    "DeleteBYOKeyScope",
     "Error",
     "GateFinding",
     "GateFindingSeverity",
     "GateSummary",
     "GenerateRecommendationsAccepted",
+    "GetBillingCreditsResponse200",
     "GrafanaCrawlerQuery",
     "GrafanaCrawlerSeries",
     "IngestRunResponse",
@@ -208,21 +439,23 @@ __all__ = (
     "InstallPluginBody",
     "InstallPluginResponse200",
     "KindAdoption",
+    "ListBYOKeysResponse200",
+    "ListBYOKeysResponse200KeysItem",
     "ListMarketplacePluginsResponse200",
     "OperatorBenchmarkGate",
     "OperatorConsentEvent",
     "OperatorConsentEventEvent",
+    "OperatorConsentEventTier",
     "OperatorConsentEventsEvent",
     "OperatorConsentEventsResponse200",
     "OperatorConsentEventsTier",
-    "OperatorConsentEventTier",
     "OperatorConsentKekStatusResponse200",
     "OperatorConsentRecord",
     "OperatorConsentRecordEvent",
+    "OperatorConsentRecordTier",
     "OperatorConsentRecordsEvent",
     "OperatorConsentRecordsResponse200",
     "OperatorConsentRecordsTier",
-    "OperatorConsentRecordTier",
     "OperatorContributionsDensityResponse200",
     "OperatorEntity",
     "OperatorEntityClaimStatus",
@@ -256,6 +489,9 @@ __all__ = (
     "RecommendationTraceability",
     "RunListResponse",
     "RunListResponseRunsItem",
+    "RunNowResponse",
+    "ScheduleSummary",
+    "ScheduleSummaryCredentialMode",
     "SetupStatus",
     "SetupStatusApiKeysItem",
     "SetupStatusClickhouse",
@@ -266,16 +502,40 @@ __all__ = (
     "SetupStatusWebhookTarget",
     "SetupStatusWorker",
     "SetupStatusWorkerState",
+    "SharedDashboard",
+    "SharedDashboardCompare",
+    "SharedDashboardCompareApplied",
+    "SharedDashboardCompareRequested",
+    "SharedDashboardWidgetsItem",
+    "SharedDashboardWidgetsItemError",
+    "SharedDashboardWidgetsItemErrorCode",
+    "SharedDashboardWidgetsItemOptions",
+    "SharedDashboardWidgetsItemWidgetType",
     "Sm14MetricResponse",
+    "StripeWebhookGlobalBody",
     "SuitePromptSummary",
     "TransitionRecommendationRequest",
     "TransitionRecommendationRequestTo",
     "TransitionRecommendationResponse",
     "TransitionRecommendationResponseWarningsItem",
+    "UpdateScheduleRequest",
+    "UpdateScheduleRequestCredentialMode",
     "UpgradePluginResponse200",
     "UpgradeRequired",
+    "UpsertBYOKeyBody",
+    "UpsertBYOKeyBodyScope",
+    "UpsertBYOKeyResponse200",
+    "UpsertBYOKeyResponse201",
+    "UseManagedAnalyticsDefaultResponse200",
     "VisibilitySentimentPoint",
     "VisibilitySentimentResponse",
     "VisibilityTrendResponse",
     "VisibilityTrendResponsePointsItem",
+    "WidgetSpec",
+    "WidgetSpecAxes",
+    "WidgetSpecChartType",
+    "WidgetSpecFreshness",
+    "WidgetSpecParameters",
+    "WidgetSpecStatus",
+    "WidgetSpecWidgetSpecVersion",
 )

@@ -1,13 +1,22 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..models.create_prompt_run_request_credential_mode import (
+    CreatePromptRunRequestCredentialMode,
+)
 from ..models.create_prompt_run_request_provider import CreatePromptRunRequestProvider
 from ..types import UNSET, Unset
+
+if TYPE_CHECKING:
+    from ..models.create_prompt_run_request_request_parameters import (
+        CreatePromptRunRequestRequestParameters,
+    )
+
 
 T = TypeVar("T", bound="CreatePromptRunRequest")
 
@@ -19,11 +28,23 @@ class CreatePromptRunRequest:
         prompt_name (str): Slug-safe prompt identifier declared in anseo.yaml.
         provider (CreatePromptRunRequestProvider):
         triggered_by (None | str | Unset):
+        request_parameters (CreatePromptRunRequestRequestParameters | Unset): Optional provider parameters. Only numeric
+            temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the
+            web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a
+            google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier
+            and rejected for models without one.
+        credential_mode (CreatePromptRunRequestCredentialMode | Unset): `auto` (default, same as omitting this field)
+            uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing;
+            fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing
+            regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise
+            only); fails if no key is stored.
     """
 
     prompt_name: str
     provider: CreatePromptRunRequestProvider
     triggered_by: None | str | Unset = UNSET
+    request_parameters: CreatePromptRunRequestRequestParameters | Unset = UNSET
+    credential_mode: CreatePromptRunRequestCredentialMode | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -37,6 +58,14 @@ class CreatePromptRunRequest:
         else:
             triggered_by = self.triggered_by
 
+        request_parameters: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.request_parameters, Unset):
+            request_parameters = self.request_parameters.to_dict()
+
+        credential_mode: str | Unset = UNSET
+        if not isinstance(self.credential_mode, Unset):
+            credential_mode = self.credential_mode.value
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -47,11 +76,19 @@ class CreatePromptRunRequest:
         )
         if triggered_by is not UNSET:
             field_dict["triggered_by"] = triggered_by
+        if request_parameters is not UNSET:
+            field_dict["request_parameters"] = request_parameters
+        if credential_mode is not UNSET:
+            field_dict["credential_mode"] = credential_mode
 
         return field_dict
 
     @classmethod
-    def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+    def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
+        from ..models.create_prompt_run_request_request_parameters import (
+            CreatePromptRunRequestRequestParameters,
+        )
+
         d = dict(src_dict)
         prompt_name = d.pop("prompt_name")
 
@@ -66,10 +103,28 @@ class CreatePromptRunRequest:
 
         triggered_by = _parse_triggered_by(d.pop("triggered_by", UNSET))
 
+        _request_parameters = d.pop("request_parameters", UNSET)
+        request_parameters: CreatePromptRunRequestRequestParameters | Unset
+        if isinstance(_request_parameters, Unset):
+            request_parameters = UNSET
+        else:
+            request_parameters = CreatePromptRunRequestRequestParameters.from_dict(
+                _request_parameters
+            )
+
+        _credential_mode = d.pop("credential_mode", UNSET)
+        credential_mode: CreatePromptRunRequestCredentialMode | Unset
+        if isinstance(_credential_mode, Unset):
+            credential_mode = UNSET
+        else:
+            credential_mode = CreatePromptRunRequestCredentialMode(_credential_mode)
+
         create_prompt_run_request = cls(
             prompt_name=prompt_name,
             provider=provider,
             triggered_by=triggered_by,
+            request_parameters=request_parameters,
+            credential_mode=credential_mode,
         )
 
         create_prompt_run_request.additional_properties = d

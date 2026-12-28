@@ -31,8 +31,8 @@ use anseo_analytics::semantic::{
 };
 use anseo_core::access::{caps, CallerContext, Decision};
 use anseo_storage::repositories::dashboards::{
-    DashboardError, DashboardPatch, DashboardRow, NewDashboard, ShareLinkRow, WidgetPosition,
-    WidgetRow, WidgetValues,
+    DashboardError, DashboardPatch, DashboardRow, NewDashboard, ShareLinkRow, WidgetPatch,
+    WidgetPosition, WidgetRow, WidgetValues,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
@@ -602,21 +602,20 @@ async fn create(
 
     let mut widgets = Vec::new();
     for w in template.map_or(&[][..], |t| t.widgets) {
-        let recipe = catalog()?
-            .recipe(w.recipe_id)
-            .ok_or_else(|| internal("template", "unknown recipe"))?;
-        let params = bind_params(
-            &state,
-            &actor,
-            recipe,
-            json!({"window_days": w.window_days}),
-            project_uuid(scope.id()),
-        )
-        .await?;
+        let params = json!({"window_days": w.window_days});
+        // An unregistered recipe is stored as specified and renders
+        // `source_unavailable`; there is nothing to validate it against.
+        let (version, params) = match catalog()?.recipe(w.recipe_id) {
+            Some(recipe) => (
+                recipe.version,
+                bind_params(&state, &actor, recipe, params, project_uuid(scope.id())).await?,
+            ),
+            None => (templates::UNREGISTERED_RECIPE_VERSION, params),
+        };
         let (x, y, width, height) = w.position;
         widgets.push(WidgetValues {
-            recipe_id: recipe.recipe_id.clone(),
-            recipe_version: recipe.version as i32,
+            recipe_id: w.recipe_id.to_string(),
+            recipe_version: version as i32,
             params,
             widget_type: w.widget_type.to_string(),
             title: Some(w.title.to_string()),
@@ -808,17 +807,19 @@ async fn add_widget(
     let options = request.options.unwrap_or_else(|| json!({}));
     check_options(&options)?;
 
-    let (_, existing) = state
+    // Answer 404 before any parameter or brand error.
+    state
         .storage
         .dashboards()
         .get(actor.org_id, id)
         .await
         .map_err(storage_error)?;
-    // An omitted position places the widget under the others.
-    let bottom = existing.iter().map(|w| w.y + w.h).max().unwrap_or(0);
+    // An omitted `y` places the widget under the others; storage picks the row
+    // under the dashboard lock.
+    let default_y_cap = request.y.is_none().then_some(binding::MAX_ROW);
     let (x, y, w, h) = (
         request.x.unwrap_or(0),
-        request.y.unwrap_or_else(|| bottom.min(binding::MAX_ROW)),
+        request.y.unwrap_or(0),
         request.w.unwrap_or(6),
         request.h.unwrap_or(4),
     );
@@ -851,6 +852,7 @@ async fn add_widget(
                 h,
                 options,
             },
+            default_y_cap,
         )
         .await
         .map_err(storage_error)?;
@@ -883,62 +885,101 @@ async fn update_widget(
     let id = parse_id(&id, not_found)?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
     let request: WidgetPatchRequest = parse(&body)?;
-
-    let (_, widgets) = state
-        .storage
-        .dashboards()
-        .get(actor.org_id, id)
-        .await
-        .map_err(storage_error)?;
-    let current = widgets
-        .into_iter()
-        .find(|w| w.id == widget_id)
-        .ok_or_else(widget_not_found)?;
-
-    let mut values = WidgetValues {
-        recipe_id: current.recipe_id,
-        recipe_version: current.recipe_version,
-        params: current.params,
-        widget_type: request.widget_type.unwrap_or(current.widget_type),
-        title: match request.title {
-            None => current.title,
-            Some(title) => check_title(title)?,
-        },
-        x: request.x.unwrap_or(current.x),
-        y: request.y.unwrap_or(current.y),
-        w: request.w.unwrap_or(current.w),
-        h: request.h.unwrap_or(current.h),
-        options: request.options.unwrap_or(current.options),
-    };
-    check_widget_type(&values.widget_type)?;
-    check_position(values.x, values.y, values.w, values.h)?;
-    check_options(&values.options)?;
-
-    if let Some(mut params) = request.params {
-        let recipe = catalog()?
-            .recipe(&values.recipe_id)
-            .ok_or_else(|| invalid("unknown_recipe", "this widget's recipe no longer exists"))?;
-        // New parameters keep the widget's brand unless they name another.
-        let brand = values
-            .params
-            .get("brand_id")
-            .and_then(Value::as_str)
-            .and_then(semantic::params::parse_id)
-            .unwrap_or_else(|| project_uuid(scope.id()));
-        if params.is_null() {
-            params = json!({});
-        }
-        values.params = bind_params(&state, &actor, recipe, params, brand).await?;
-        values.recipe_version = recipe.version as i32;
+    if let Some(widget_type) = &request.widget_type {
+        check_widget_type(widget_type)?;
     }
+    if let Some(options) = &request.options {
+        check_options(options)?;
+    }
+    let mut patch = WidgetPatch {
+        widget_type: request.widget_type,
+        title: request.title.map(check_title).transpose()?,
+        x: request.x,
+        y: request.y,
+        w: request.w,
+        h: request.h,
+        options: request.options,
+        binding: None,
+    };
+    // New parameters keep the widget's brand unless they name another.
+    let keeps_brand = request
+        .params
+        .as_ref()
+        .is_some_and(|p| p.get("brand_id").is_none_or(Value::is_null));
 
-    let widget = state
-        .storage
-        .dashboards()
-        .update_widget(actor.org_id, actor.operator_id, id, widget_id, &values)
-        .await
-        .map_err(storage_error)?;
-    Ok(ok(widget_json(&widget)))
+    loop {
+        // Parameter checks query the database, so they run before the locked
+        // write, which then confirms the brand they relied on.
+        let mut relied_on = None;
+        if let Some(params) = &request.params {
+            let (_, widgets) = state
+                .storage
+                .dashboards()
+                .get(actor.org_id, id)
+                .await
+                .map_err(storage_error)?;
+            let current = widgets
+                .into_iter()
+                .find(|w| w.id == widget_id)
+                .ok_or_else(widget_not_found)?;
+            let recipe = catalog()?.recipe(&current.recipe_id).ok_or_else(|| {
+                invalid("unknown_recipe", "this widget's recipe is not available")
+            })?;
+            let brand = stored_brand(&current);
+            let default_brand = brand.unwrap_or_else(|| project_uuid(scope.id()));
+            let bound = bind_params(&state, &actor, recipe, params.clone(), default_brand).await?;
+            patch.binding = Some((recipe.version as i32, bound));
+            if keeps_brand && recipe.brand_scoped {
+                relied_on = Some(brand);
+            }
+        }
+
+        let written = state
+            .storage
+            .dashboards()
+            .update_widget(
+                actor.org_id,
+                actor.operator_id,
+                id,
+                widget_id,
+                &patch,
+                |current, merged| {
+                    if relied_on.is_some_and(|brand| brand != stored_brand(current)) {
+                        return Err(Rejected::BrandChanged);
+                    }
+                    check_position(merged.x, merged.y, merged.w, merged.h).map_err(Rejected::Reply)
+                },
+            )
+            .await;
+        match written {
+            Ok(widget) => return Ok(ok(widget_json(&widget))),
+            // Another request rebound the widget; validate against it.
+            Err(Rejected::BrandChanged) => continue,
+            Err(Rejected::Reply(response)) => return Err(response),
+            Err(Rejected::Storage(e)) => return Err(storage_error(e)),
+        }
+    }
+}
+
+/// Why a locked widget write was abandoned.
+enum Rejected {
+    Storage(DashboardError),
+    Reply(Response),
+    BrandChanged,
+}
+
+impl From<DashboardError> for Rejected {
+    fn from(e: DashboardError) -> Self {
+        Self::Storage(e)
+    }
+}
+
+fn stored_brand(widget: &WidgetRow) -> Option<Uuid> {
+    widget
+        .params
+        .get("brand_id")
+        .and_then(Value::as_str)
+        .and_then(semantic::params::parse_id)
 }
 
 async fn remove_widget(
@@ -1013,7 +1054,7 @@ async fn layout(
 // Rendering
 // ---------------------------------------------------------------------------
 
-/// A widget whose recipe this deployment no longer has.
+/// A widget whose recipe this deployment does not have.
 fn unavailable_spec(catalog: &Catalog, widget: &WidgetRow) -> WidgetSpec {
     let axis = || Axis {
         field: String::new(),
@@ -1062,7 +1103,36 @@ fn without_comparison(mut spec: WidgetSpec) -> WidgetSpec {
         kpi.delta = None;
     }
     spec.series.retain(|s| s.id != "previous");
+    // The domain-gap table names its columns after competitors, so a competitor
+    // called "delta" must not be mistaken for a comparison.
+    if spec.recipe_id != "citation_source_domain_gaps" {
+        strip_comparison_columns(&mut spec.table);
+    }
     spec
+}
+
+const COMPARISON_COLUMNS: &[&str] = &[
+    "previous",
+    "delta",
+    "previous_value",
+    "previous_period",
+    "delta_pct",
+];
+
+fn strip_comparison_columns(table: &mut Table) {
+    let keep: Vec<bool> = table
+        .columns
+        .iter()
+        .map(|c| !COMPARISON_COLUMNS.contains(&c.as_str()))
+        .collect();
+    for row in &mut table.rows {
+        let mut kept = keep.iter();
+        row.retain(|_| kept.next().copied().unwrap_or(true));
+    }
+    let mut kept = keep.iter();
+    table
+        .columns
+        .retain(|_| kept.next().copied().unwrap_or(true));
 }
 
 /// Run one widget through the guarded executor. `Err` is a per-widget code.
@@ -1242,7 +1312,9 @@ async fn list_templates(State(state): State<AppState>, caller: Caller, key: Key)
                     let (x, y, width, height) = w.position;
                     json!({
                         "recipe_id": w.recipe_id,
-                        "recipe_version": catalog.recipe(w.recipe_id).map(|r| r.version),
+                        "recipe_version": catalog
+                            .recipe(w.recipe_id)
+                            .map_or(templates::UNREGISTERED_RECIPE_VERSION, |r| r.version),
                         "widget_type": w.widget_type,
                         "title": w.title,
                         "params": {"window_days": w.window_days},

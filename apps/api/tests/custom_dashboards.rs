@@ -400,6 +400,251 @@ async fn limits_are_enforced(pool: PgPool) {
     create(&app, json!({"name": "x"})).await;
 }
 
+/// Template widgets whose specified recipes Story 69.1 does not register.
+const UNAVAILABLE_TITLES: [&str; 2] = ["SoV Trend by Provider", "Apex / www Parity Evidence"];
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn unavailable_template_widgets_stay_editable(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    for (template, recipe, days) in [
+        ("multi_llm_sov", "provider_sov_trend", 30),
+        (
+            "technical_readiness_apex_parity",
+            "apex_www_parity_evidence",
+            90,
+        ),
+    ] {
+        let dashboard = create(&app, json!({"template_id": template})).await;
+        let widget = dashboard["widgets"]
+            .as_array()
+            .expect("widgets")
+            .iter()
+            .find(|w| w["recipe_id"] == recipe)
+            .expect("specified widget");
+        assert_eq!(widget["recipe_version"], 1);
+        assert_eq!(widget["params"], json!({"window_days": days}));
+        let widget_url = url(&dashboard, &format!("/widgets/{}", id(widget)));
+
+        let edit = json!({
+            "title": "Kept", "options": {"legend": true},
+            "x": 0, "y": 40, "w": 6, "h": 3,
+        });
+        let (status, patched) = call(&app, "PATCH", &widget_url, Some(edit)).await;
+        assert_eq!(status, StatusCode::OK, "{patched}");
+        assert_eq!(patched["title"], "Kept");
+        assert_eq!(patched["y"], 40);
+
+        for bad in [
+            json!({"sql": "x"}),
+            json!({"options": {"query": "x"}}),
+            json!({"x": 7}),
+            json!({"params": {"window_days": 7}}),
+        ] {
+            let (status, body) = call(&app, "PATCH", &widget_url, Some(bad.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        }
+        let add = json!({"recipe_id": recipe, "widget_type": "kpi"});
+        let (status, body) = call(&app, "POST", &url(&dashboard, "/widgets"), Some(add)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "unknown_recipe");
+
+        let (_, link) = call(&app, "POST", &url(&dashboard, "/share-links"), None).await;
+        let public = link["url"].as_str().expect("url");
+        let (status, _, shared) = send(&app, "GET", public, None, false).await;
+        assert_eq!(status, StatusCode::OK, "{shared}");
+        let spec = &shared["widgets"]
+            .as_array()
+            .expect("widgets")
+            .iter()
+            .find(|w| w["title"] == "Kept")
+            .expect("shared widget")["widget"];
+        assert_eq!(spec["status"], "source_unavailable", "{spec}");
+        assert_eq!(spec["series"], json!([]));
+        assert_eq!(spec["table"]["rows"], json!([]));
+    }
+}
+
+/// One successful run with a brand mention and citations, `days_ago` old.
+async fn seed_run(pool: &PgPool, org: Uuid, prompt: Uuid, days_ago: i32, citations: i32) {
+    let run = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO prompt_runs (id, prompt_id, provider, provider_model_version, started_at, \
+         finished_at, status, org_id) VALUES ($1, $2, 'openai', 'v1', \
+         now() - make_interval(days => $3), now() - make_interval(days => $3), 'ok', $4)",
+    )
+    .bind(run)
+    .bind(prompt)
+    .bind(days_ago)
+    .bind(org)
+    .execute(pool)
+    .await
+    .expect("run");
+    sqlx::query(
+        "INSERT INTO mentions (id, prompt_run_id, entity, char_offset, rank, matched_text, org_id) \
+         VALUES ($1, $2, $3, 0, 1, $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(run)
+    .bind(BRAND)
+    .bind(org)
+    .execute(pool)
+    .await
+    .expect("mention");
+    sqlx::query(
+        "INSERT INTO citations (id, prompt_run_id, domain, frequency, org_id) \
+         VALUES ($1, $2, 'docs.example', $3, $4)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(run)
+    .bind(citations)
+    .bind(org)
+    .execute(pool)
+    .await
+    .expect("citation");
+}
+
+/// The tables of the citation widgets in a `/data` or shared body.
+fn citation_tables(body: &Value) -> Vec<&Value> {
+    body["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .filter(|w| w["widget"]["recipe_id"] == "citation_drop_diagnostics")
+        .map(|w| &w["widget"]["table"])
+        .collect()
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn removed_comparisons_leak_no_previous_period_values(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let prompt = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO prompts (id, project_id, name, text, org_id) \
+         VALUES ($1, $2, 'best-tools', 'best tools?', $3)",
+    )
+    .bind(prompt)
+    .bind(brand_uuid())
+    .bind(org)
+    .execute(&pool)
+    .await
+    .expect("prompt");
+    seed_run(&pool, org, prompt, 2, 3).await;
+    seed_run(&pool, org, prompt, 40, 7919).await;
+
+    let dashboard = create(&app, json!({"template_id": "executive_overview"})).await;
+    let (_, link) = call(&app, "POST", &url(&dashboard, "/share-links"), None).await;
+    let public = link["url"].as_str().expect("url");
+
+    // The control: with the comparison applied the columns are there.
+    let (_, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+    let tables = citation_tables(&data);
+    assert_eq!(tables.len(), 2);
+    for table in tables {
+        assert_eq!(
+            table["columns"],
+            json!(["dimension", "key", "previous", "current", "delta"])
+        );
+        assert!(table["rows"].to_string().contains("7919"), "{table}");
+    }
+
+    for compare in ["none", "previous_year"] {
+        let filters = json!({"global_filters": {"compare": compare}});
+        let (status, body) = call(&app, "PATCH", &url(&dashboard, ""), Some(filters)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+        let (_, _, shared) = send(&app, "GET", public, None, false).await;
+        for body in [&data, &shared] {
+            assert_eq!(body["compare"]["applied"], "none");
+            let tables = citation_tables(body);
+            assert_eq!(tables.len(), 2);
+            for table in tables {
+                assert_eq!(table["columns"], json!(["dimension", "key", "current"]));
+                let rows = table["rows"].as_array().expect("rows");
+                assert!(!rows.is_empty());
+                for row in rows {
+                    assert_eq!(row.as_array().map(Vec::len), Some(3), "{row}");
+                    assert_eq!(row[2], 3, "{row}");
+                }
+            }
+            for widget in body["widgets"].as_array().expect("widgets") {
+                let spec = &widget["widget"];
+                for series in spec["series"].as_array().expect("series") {
+                    assert_ne!(series["id"], "previous");
+                }
+                for kpi in spec["kpi_summary"].as_array().expect("kpis") {
+                    assert_eq!(kpi["delta"], Value::Null, "{kpi}");
+                }
+            }
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn partial_widget_patch_keeps_the_committed_layout(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(&app, json!({"name": "d"})).await;
+    let add = json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi"});
+    let widgets = url(&dashboard, "/widgets");
+    let (first, second) = tokio::join!(
+        call(&app, "POST", &widgets, Some(add.clone())),
+        call(&app, "POST", &widgets, Some(add)),
+    );
+    let mut ys = [first.1["y"].as_i64(), second.1["y"].as_i64()];
+    ys.sort();
+    assert_eq!(ys, [Some(0), Some(4)], "concurrent adds do not overlap");
+
+    let widget = first.1;
+    let widget_url = url(&dashboard, &format!("/widgets/{}", id(&widget)));
+    let layout = json!([{"widget_id": id(&widget), "x": 6, "y": 9, "w": 4, "h": 2}]);
+    let (status, body) = call(&app, "PUT", &url(&dashboard, "/layout"), Some(layout)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, titled) = call(&app, "PATCH", &widget_url, Some(json!({"title": "T"}))).await;
+    assert_eq!(status, StatusCode::OK, "{titled}");
+    let place = |w: &Value| json!([w["x"], w["y"], w["w"], w["h"]]);
+    assert_eq!(place(&titled), json!([6, 9, 4, 2]));
+    assert_eq!(titled["params"], widget["params"]);
+
+    // Partial bounds are judged against the stored x = 6, w = 4.
+    let before = rows(&pool).await;
+    for bad in [json!({"w": 7}), json!({"x": 9})] {
+        let (status, body) = call(&app, "PATCH", &widget_url, Some(bad.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+        assert_eq!(body["error"], "invalid_position");
+    }
+    assert_eq!(rows(&pool).await, before);
+    let (_, wider) = call(&app, "PATCH", &widget_url, Some(json!({"w": 6}))).await;
+    assert_eq!(place(&wider), json!([6, 9, 6, 2]));
+    let (_, moved) = call(&app, "PATCH", &widget_url, Some(json!({"x": 1}))).await;
+    assert_eq!(place(&moved), json!([1, 9, 6, 2]));
+    assert_eq!(moved["title"], "T");
+
+    // Concurrent partial writes to different fields both survive.
+    let (a, b) = tokio::join!(
+        call(&app, "PATCH", &widget_url, Some(json!({"title": "U"}))),
+        call(
+            &app,
+            "PATCH",
+            &widget_url,
+            Some(json!({"params": {"window_days": 14}}))
+        ),
+    );
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+    let (_, reloaded) = call(&app, "GET", &url(&dashboard, ""), None).await;
+    let stored = reloaded["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .find(|w| w["id"] == widget["id"])
+        .expect("widget");
+    assert_eq!(stored["title"], "U");
+    assert_eq!(stored["params"]["window_days"], 14);
+    assert_eq!(place(stored), json!([1, 9, 6, 2]));
+}
+
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn templates_instantiate_and_render(pool: PgPool) {
     let org = seed(&pool).await;
@@ -430,7 +675,15 @@ async fn templates_instantiate_and_render(pool: PgPool) {
         let (status, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
         assert_eq!(status, StatusCode::OK, "{data}");
         for widget in data["widgets"].as_array().expect("data") {
-            assert_eq!(widget["widget"]["status"], "empty", "{widget}");
+            let spec = &widget["widget"];
+            if UNAVAILABLE_TITLES.contains(&widget["title"].as_str().unwrap_or_default()) {
+                assert_eq!(spec["status"], "source_unavailable", "{widget}");
+                assert_eq!(spec["series"], json!([]));
+                assert_eq!(spec["kpi_summary"], json!([]));
+                assert_eq!(spec["table"], json!({"columns": [], "rows": []}));
+            } else {
+                assert_eq!(spec["status"], "empty", "{widget}");
+            }
         }
     }
     let (status, body) = call(
