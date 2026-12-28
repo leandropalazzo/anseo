@@ -525,9 +525,9 @@ async fn ask(
     let answer = agent.answer(question).await.map_err(|e| {
         tracing::warn!(event = "analytics_agent.ask_failed", %org_id, reason = ?e);
         match e {
-            AgentError::Upstream(UpstreamError::Timeout | UpstreamError::Connect) => {
-                llm_unavailable(None)
-            }
+            AgentError::Upstream(
+                UpstreamError::Timeout | UpstreamError::Connect | UpstreamError::Status(502..=504),
+            ) => llm_unavailable(None),
             AgentError::Upstream(UpstreamError::RateLimited {
                 retry_after_seconds,
             }) => llm_unavailable(Some(retry_after_seconds.unwrap_or(DEFAULT_RETRY_AFTER))),

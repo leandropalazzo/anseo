@@ -400,10 +400,7 @@ async fn a_dedicated_tenant_never_reaches_another_endpoint(pool: PgPool) {
     let app = app(pool, org, settings);
 
     let (status, _, body) = ask(&app).await;
-    assert!(
-        status == StatusCode::BAD_GATEWAY || status == StatusCode::SERVICE_UNAVAILABLE,
-        "{status} {body}"
-    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{status} {body}");
     assert_eq!(request_count(&shared).await, 0);
     assert!(request_count(&dedicated).await >= 1);
 }
@@ -905,7 +902,7 @@ async fn a_dedicated_tenant_with_byok_only_uses_its_dedicated_endpoint(pool: PgP
         .mount(&dedicated)
         .await;
     let (status, _, failed) = ask(&app).await;
-    assert_eq!(status, StatusCode::BAD_GATEWAY, "{failed}");
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{failed}");
     assert!(!format!("{body}{failed}").contains(DEDICATED_KEY));
     assert_eq!(request_count(&customer).await, 0);
     assert_eq!(request_count(&managed).await, 0);
