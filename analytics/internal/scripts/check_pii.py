@@ -29,7 +29,7 @@ FORBIDDEN_COLUMNS = set(
 # are caught without listing every spelling.
 FORBIDDEN_COLUMN_PATTERN = re.compile(
     r"e_?mail|passw(or)?d"
-    r"|(^|_)(iban|card|phone|passport|ssn)(_|$)"
+    r"|(^|_)(iban|card|phone|passport|ssn|token|secret|ciphertext)(_|$)"
     r"|_(token|api_?key|secret|ip|ip_address|address|name)$"
     r"|^(apikey|fullname|firstname|lastname|username)$"
 )
@@ -78,6 +78,7 @@ SECRET_PATTERNS = {
     "Groq API key": re.compile(r"(?<![A-Za-z0-9])gs" r"k_[A-Za-z0-9]{20,}"),
     "Anthropic API key": re.compile(r"(?<![A-Za-z0-9])s" r"k-ant-[A-Za-z0-9_-]{20,}"),
     "OpenAI API key": re.compile(r"(?<![A-Za-z0-9])s" r"k-[A-Za-z0-9_-]{20,}"),
+    "Perplexity API key": re.compile(r"(?<![A-Za-z0-9])pp" r"lx-[A-Za-z0-9_-]{20,}"),
     "GitHub token": re.compile(r"(?<![A-Za-z0-9])(gh" r"p_|gh" r"o_|github_" r"pat_)[A-Za-z0-9_]{20,}"),
     "Slack token": re.compile(r"(?<![A-Za-z0-9])xo" r"x[baprs]-[A-Za-z0-9-]{10,}"),
     "webhook secret":re.compile(r"\bwh" r"sec_[A-Za-z0-9]{8,}"),
@@ -212,7 +213,7 @@ def self_test():
     for column in (
         "customer_email user_email billing_email org_name contact_name display_name full_name "
         "first_name last_name session_token provider_api_key client_secret old_password_hash "
-        "source_ip_address payment_card_brand payout_iban"
+        "source_ip_address payment_card_brand payout_iban verify_token_hash secret_ciphertext secret_enc client_secret_ref"
     ).split():
         cases[f"column {column} in model"] = scan_content("models/x.sql", f"select {column} from t")
         cases[f"column {column} in output"] = scan_rows("r", [column], [])
@@ -224,6 +225,7 @@ def self_test():
         "Groq": "gs" + "k_" + body,
         "Anthropic": "s" + "k-ant-" + body,
         "OpenAI": "s" + "k-" + body,
+        "Perplexity": "pp" + "lx-" + body,
         "GitHub classic": "gh" + "p_" + body,
         "GitHub OAuth": "gh" + "o_" + body,
         "GitHub fine-grained": "github_" + "pat_" + body,

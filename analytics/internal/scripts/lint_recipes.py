@@ -63,6 +63,8 @@ def lint_sql(sql, param_count):
         errors.append("backslash or unicode-escaped identifier")
     if "$$" in sql or re.search(r"\$[A-Za-z_]", sql):
         errors.append("dollar quoting")
+    if "/*" in sql or "*/" in sql:
+        errors.append("block comments are not allowed in recipe SQL")
     code = strip_literals_and_comments(sql).lower().strip()
     if "'" in code.replace("''", ""):
         errors.append("unterminated string literal")
@@ -294,6 +296,7 @@ def self_test():
         "sequence function": ("SELECT nextval('s')", 0),
         "config change": ("SELECT set_config('app.org', 'x', false)", 0),
         "undeclared bind": ("SELECT $1, $2", 1),
+        ("nested block comment injection", "SELECT 1 /* /* */ ' */ ; DELETE FROM t --'", 0),
     }
     failures = 0
     for sql, count in good:
