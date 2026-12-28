@@ -1,6 +1,7 @@
 //! Story 60.4 — translate a [`ProviderRequest`] into what goes on the wire.
 
-use serde_json::{Map, Value};
+use serde_json::Map;
+use serde_json::Value;
 
 use crate::ProviderRequest;
 
@@ -14,7 +15,7 @@ pub(crate) struct WireRequest {
     /// Search was asked for by suffix or by request parameters. Each adapter
     /// attaches its own native tool.
     pub search: bool,
-    /// Request parameters minus the search switches and search tools.
+    /// Request parameters minus the search switches and `tools`.
     pub params: Map<String, Value>,
 }
 
@@ -33,12 +34,8 @@ impl WireRequest {
         for key in anseo_core::search::SEARCH_PARAMETER_KEYS {
             params.remove(*key);
         }
-        if let Some(Value::Array(tools)) = params.get_mut("tools") {
-            tools.retain(|tool| !anseo_core::search::is_search_tool(tool));
-            if tools.is_empty() {
-                params.remove("tools");
-            }
-        }
+        // Client tools never reach a vendor.
+        params.remove("tools");
         Self {
             model: base.unwrap_or(&request.model).to_string(),
             search,

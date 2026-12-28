@@ -563,7 +563,7 @@ async fn execute_single(
                 oid,
                 pid,
                 &ref_id,
-                &provider_name.as_wire_str(),
+                &provider.billing_provider().as_wire_str(),
                 &validated_model,
                 is_byok,
                 &billing_request_params,

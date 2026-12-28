@@ -889,7 +889,7 @@
           "request_parameters": {
             "type": "object",
             "additionalProperties": true,
-            "description": "Optional provider parameters. Only temperature, top_p, top_k, max_tokens, seed, stop, presence_penalty, frequency_penalty, web_search, grounding, google_search and tools (search or function tools) are forwarded; other keys are ignored. Enabling search is billed at the search tier."
+            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 4096) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one."
           },
           "credential_mode": {
             "nullable": true,

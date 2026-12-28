@@ -155,12 +155,16 @@ fn build_chat_body(request: &ProviderRequest, wire: WireRequest) -> serde_json::
     serde_json::Value::Object(obj)
 }
 
+/// Cap on billable searches per run.
+const MAX_WEB_SEARCHES: u32 = 2;
+
 fn build_responses_body(request: &ProviderRequest, wire: WireRequest) -> serde_json::Value {
     let mut params = wire.params;
     let mut body = serde_json::json!({
         "model": wire.model,
         "input": request.prompt_text,
         "tools": [{"type": "web_search"}],
+        "max_tool_calls": MAX_WEB_SEARCHES,
     });
     for (from, to) in [
         ("temperature", "temperature"),
@@ -273,6 +277,7 @@ mod tests {
                     "model": "gpt-4o",
                     "input": "q",
                     "tools": [{"type": "web_search"}],
+                    "max_tool_calls": 2,
                 })
             );
         }

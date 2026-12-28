@@ -96,6 +96,10 @@ impl Provider for RoutedOpenRouterProvider {
         response.provider = self.target.clone();
         Ok(response)
     }
+
+    fn billing_provider(&self) -> ProviderName {
+        ProviderName::Openrouter
+    }
 }
 
 #[async_trait]
@@ -201,6 +205,9 @@ fn is_vendor_slash_model(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
 }
 
+/// Cap on billable web-plugin results per run.
+const MAX_WEB_RESULTS: u32 = 3;
+
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
     let wire = WireRequest::new(request);
     let mut obj = wire.params;
@@ -209,7 +216,10 @@ fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
         && !wire.model.starts_with("perplexity/")
         && !wire.model.contains("search-preview")
     {
-        obj.insert("plugins".into(), serde_json::json!([{"id": "web"}]));
+        obj.insert(
+            "plugins".into(),
+            serde_json::json!([{"id": "web", "max_results": MAX_WEB_RESULTS}]),
+        );
     }
     obj.insert("model".into(), wire.model.into());
     obj.insert(
@@ -247,7 +257,10 @@ mod tests {
     fn synthetic_search_suffix_becomes_web_plugin() {
         let body = build_chat_body(&ProviderRequest::new("q", "openai/gpt-4o-web_search"));
         assert_eq!(body["model"], "openai/gpt-4o");
-        assert_eq!(body["plugins"], serde_json::json!([{"id": "web"}]));
+        assert_eq!(
+            body["plugins"],
+            serde_json::json!([{"id": "web", "max_results": 3}])
+        );
     }
 
     #[test]
@@ -284,6 +297,7 @@ mod tests {
         let p = RoutedOpenRouterProvider::new(ProviderName::Gemini, Secret::new("test"))
             .expect("gemini is routable through OpenRouter");
         assert_eq!(p.name(), ProviderName::Gemini);
+        assert_eq!(p.billing_provider(), ProviderName::Openrouter);
         assert_eq!(
             p.validate_model("gemini-1.5-pro").unwrap(),
             "google/gemini-1.5-pro"

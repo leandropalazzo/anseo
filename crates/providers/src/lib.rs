@@ -293,6 +293,13 @@ pub trait Provider: Send + Sync {
         true
     }
 
+    /// Story 60.4 — the identity the billing gate prices. An adapter that
+    /// buys through another vendor returns that vendor, because the model id
+    /// and the cost are that vendor's.
+    fn billing_provider(&self) -> ProviderName {
+        self.name()
+    }
+
     /// Issue a Prompt Run. The future MUST honor `request.timeout`.
     async fn run(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError>;
 }

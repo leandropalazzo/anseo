@@ -120,7 +120,7 @@ impl Provider for AnthropicProvider {
 }
 
 /// Cap on billable searches per run.
-const MAX_WEB_SEARCHES: u32 = 3;
+const MAX_WEB_SEARCHES: u32 = 2;
 
 fn build_messages_body(request: &ProviderRequest) -> serde_json::Value {
     let wire = WireRequest::new(request);
@@ -234,7 +234,7 @@ mod tests {
                     "model": "claude-sonnet-5-6",
                     "max_tokens": 1024,
                     "messages": [{"role": "user", "content": "q"}],
-                    "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+                    "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 2}],
                 })
             );
         }
