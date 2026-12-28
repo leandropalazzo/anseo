@@ -218,9 +218,9 @@ impl AppState {
     }
 
     /// Accept WorkOS access tokens on the tenant surface and select the WorkOS
-    /// provider. Membership and role capabilities are checked per request;
-    /// per-brand grants need a storage-backed policy via
-    /// [`AppState::with_policy`].
+    /// provider. Membership, role capabilities and, for `operator` and
+    /// `viewer`, brand grants are checked per request.
+    /// [`AppState::with_policy`] can narrow them further.
     pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
         self.auth_provider = AuthProvider::Workos;
         self.workos = Some(verifier);

@@ -7,13 +7,13 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anseo_api::boot::db_role_readiness;
+use anseo_api::boot::{build_parts, db_role_readiness, ApiBootConfig};
 use anseo_api::middleware::workos_auth::{is_known_role, role_permits, AccessTokenVerifier};
 use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
-use anseo_core::{project_id_for_name, ProjectId, PromptId};
-use anseo_storage::models::{ProjectRow, PromptRow};
+use anseo_core::{project_id_for_name, ProjectId, PromptId, PromptRunId};
+use anseo_storage::models::{ProjectRow, PromptRow, PromptRunRow};
 use anseo_storage::{tenant, Storage};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -322,10 +322,36 @@ async fn call(
     project: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, String) {
+    let authorization = format!("Bearer {bearer}");
+    let credential = ("authorization", authorization.as_str());
+    send(app, method, uri, credential, project, body).await
+}
+
+/// The same request authenticated with a project API key.
+async fn call_with_key(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    key: &str,
+    project: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, String) {
+    let credential = ("x-anseo-api-key", key);
+    send(app, method, uri, credential, project, body).await
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    credential: (&str, &str),
+    project: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, String) {
     let mut request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("authorization", format!("Bearer {bearer}"))
+        .header(credential.0, credential.1)
         .header("content-type", "application/json");
     if let Some(project) = project {
         request = request.header("x-anseo-project", project);
@@ -513,10 +539,8 @@ async fn restricted_role_blocks_cross_tenant_statements(admin: PgPool) {
     let unscoped = sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM prompts")
         .fetch_all(&pool)
         .await;
-    assert!(
-        unscoped.map(|rows| rows.is_empty()).unwrap_or(true),
-        "no tenant scope, no rows"
-    );
+    let rows = unscoped.expect("an empty app.org reads as unset, not as a bad uuid");
+    assert!(rows.is_empty(), "no tenant scope, no rows");
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT name, text FROM prompts WHERE org_id = $1 OR org_id = $2")
             .bind(a.org)
@@ -765,4 +789,403 @@ async fn legacy_signup_and_sso_stubs_are_gone_only_under_workos(admin: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+/// Another brand in an existing organization.
+async fn add_project(admin: &PgPool, org: Uuid, name: &str) -> ProjectId {
+    let project = project_id_for_name(name);
+    Storage::from_pool(admin.clone())
+        .projects()
+        .insert(&ProjectRow {
+            id: project,
+            name: name.into(),
+            organization_id: None,
+            tenant_id: None,
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE projects SET org_id = $1 WHERE id = $2")
+        .bind(org)
+        .bind(project)
+        .execute(admin)
+        .await
+        .unwrap();
+    project
+}
+
+/// An active API key for the tenant's brand; returns the plaintext.
+async fn api_key(admin: &PgPool, tenant: &Tenant) -> String {
+    let key = anseo_core::api_key::generate();
+    let id = Storage::from_pool(admin.clone())
+        .api_keys()
+        .insert(
+            tenant.project,
+            "test",
+            &key.sha256_hash,
+            &key.display_prefix,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE api_keys SET org_id = $1 WHERE id = $2")
+        .bind(tenant.org)
+        .bind(id)
+        .execute(admin)
+        .await
+        .unwrap();
+    key.plaintext
+}
+
+/// One prompt run under `project`, owned by `org`.
+async fn seed_run(admin: &PgPool, org: Uuid, project: ProjectId, name: &str) -> PromptRunId {
+    let storage = Storage::from_pool(admin.clone());
+    let prompt_id = PromptId::new();
+    let now = chrono::Utc::now();
+    storage
+        .prompts()
+        .insert(&PromptRow {
+            id: prompt_id,
+            project_id: project,
+            name: name.into(),
+            text: "q".into(),
+            tags: vec![],
+            organization_id: None,
+            tenant_id: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    let run = PromptRunId::new();
+    storage
+        .prompt_runs()
+        .insert(&PromptRunRow {
+            id: run,
+            prompt_id,
+            provider: "openai".into(),
+            provider_model_version: "gpt-4o-mini".into(),
+            provider_region: None,
+            started_at: now,
+            finished_at: Some(now),
+            raw_response: json!({"text": "t"}),
+            request_parameters: json!({}),
+            status: "ok".into(),
+            error_kind: None,
+            organization_id: None,
+            tenant_id: None,
+            created_at: now,
+        })
+        .await
+        .unwrap();
+    for table in ["prompts", "prompt_runs"] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET org_id = $1 WHERE org_id <> $1 AND \
+             id IN (SELECT id FROM prompts WHERE project_id = $2 \
+                    UNION SELECT r.id FROM prompt_runs r JOIN prompts p ON p.id = r.prompt_id \
+                    WHERE p.project_id = $2)"
+        ))
+        .bind(org)
+        .bind(project)
+        .execute(admin)
+        .await
+        .unwrap();
+    }
+    run
+}
+
+/// Access tokens (org A) and API keys (org B) take turns on one connection.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn api_keys_and_access_tokens_share_one_restricted_connection(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &b).await;
+    let (_idp, pool, state) = app(&admin).await;
+    let storage = state.storage.clone();
+    let api = router(state);
+    let ta = token("user_a", Some(&a.workos_org), Some("owner"));
+
+    for round in 0..3 {
+        let (status, body) = call(&api, "GET", "/v1/prompts", &ta, Some(&a.brand), None).await;
+        assert_eq!(status, StatusCode::OK, "{round}: {body}");
+        assert!(body.contains("prompt-aaa") && !body.contains("prompt-bbb"));
+        assert_eq!(residual_app_org(&pool).await, "");
+
+        for brand in [Some(b.brand.as_str()), None] {
+            let (status, body) = call_with_key(&api, "GET", "/v1/prompts", &key, brand, None).await;
+            assert_eq!(status, StatusCode::OK, "{round}: {body}");
+            assert!(body.contains("prompt-bbb") && !body.contains("prompt-aaa"));
+            assert_eq!(residual_app_org(&pool).await, "");
+        }
+        let (status, body) =
+            call_with_key(&api, "GET", "/v1/prompts", &key, Some(&a.brand), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    }
+
+    let new_prompt = json!({"name": "from-key", "text": "x"});
+    let (status, body) =
+        call_with_key(&api, "POST", "/v1/prompts", &key, None, Some(new_prompt)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let owner: Uuid = sqlx::query_scalar("SELECT org_id FROM prompts WHERE name = 'from-key'")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(owner, b.org);
+
+    // The detached last-used update runs under the key's tenant too.
+    let mut used = false;
+    for _ in 0..100 {
+        used = sqlx::query_scalar("SELECT last_used_at IS NOT NULL FROM api_keys")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+        if used {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(used, "last_used_at was not recorded");
+
+    // Every policy of the first RLS migration reads the emptied setting as unset.
+    tenant::with_org(b.org, async {
+        sqlx::query("SELECT 1")
+            .execute(storage.tenant_pool())
+            .await
+            .unwrap();
+    })
+    .await;
+    for table in [
+        "projects",
+        "prompts",
+        "prompt_runs",
+        "mentions",
+        "citations",
+        "api_keys",
+        "webhooks",
+        "webhook_deliveries",
+        "notification_targets",
+        "schedules",
+        "schedule_ticks",
+        "recommendations",
+        "audit_runs",
+        "anonymous_contributions",
+        "benchmark_consent",
+        "contributions",
+        "alert_rules",
+        "plugin_installs",
+    ] {
+        let visible: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("{table}: {e}"));
+        assert_eq!(visible, 0, "{table}");
+    }
+
+    sqlx::query("UPDATE api_keys SET revoked_at = now()")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (status, _) = call_with_key(&api, "GET", "/v1/prompts", &key, None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn alert_rules_belong_to_the_selected_project(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let t = token("user_a", Some(&a.workos_org), Some("owner"));
+    let rule = json!({"name": "rule-b", "on": "x > 1", "target": "*", "channels": []});
+
+    let (status, body) = call(
+        &api,
+        "POST",
+        "/v1/alert-rules",
+        &t,
+        Some("brand-second"),
+        Some(rule),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let project: ProjectId =
+        sqlx::query_scalar("SELECT project_id FROM alert_rules WHERE name = 'rule-b'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(project, second);
+
+    let (status, body) = call(&api, "GET", "/v1/alert-rules", &t, Some(&a.brand), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.contains("rule-b"), "{body}");
+    let (status, body) = call(
+        &api,
+        "GET",
+        "/v1/alert-rules",
+        &t,
+        Some("brand-second"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("rule-b"), "{body}");
+
+    let uri = "/v1/alert-rules/rule-b";
+    let mute = Some(json!({"status": "muted"}));
+    let (status, _) = call(&api, "PATCH", uri, &t, Some(&a.brand), mute).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = call(&api, "DELETE", uri, &t, Some(&a.brand), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = call(&api, "DELETE", uri, &t, Some("brand-second"), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn operator_and_viewer_need_a_brand_grant(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let mut ids = Vec::new();
+    for role in ["owner", "admin", "operator", "viewer"] {
+        let id = member(&admin, &format!("user_{role}"), role, &[&a]).await;
+        ids.push(id);
+    }
+    sqlx::query("DELETE FROM brand_grants")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    let grant = |operator: Uuid, project: ProjectId| {
+        let admin = admin.clone();
+        let org = a.org;
+        async move {
+            sqlx::query(
+                "INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)",
+            )
+            .bind(operator)
+            .bind(project)
+            .bind(org)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+
+    // The sole-project fallback needs a grant just as a named brand does.
+    for role in ["operator", "viewer"] {
+        for brand in [Some(a.brand.as_str()), None] {
+            let (status, body) = call(&api, "GET", "/v1/prompts", &tok(role), brand, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role} {brand:?}: {body}");
+        }
+        let (status, _) = call(&api, "GET", "/v1/healthz", &tok(role), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{role}: no brand data");
+    }
+    let write = json!({"name": "ungranted", "text": "x"});
+    let (status, _) = call(
+        &api,
+        "POST",
+        "/v1/prompts",
+        &tok("operator"),
+        Some(&a.brand),
+        Some(write),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let other = add_project(&admin, a.org, "brand-second").await;
+    let own_run = seed_run(&admin, a.org, a.project, "run-own").await;
+    let other_run = seed_run(&admin, a.org, other, "run-other").await;
+
+    for role in ["owner", "admin"] {
+        for brand in [a.brand.as_str(), "brand-second"] {
+            let (status, body) =
+                call(&api, "GET", "/v1/prompts", &tok(role), Some(brand), None).await;
+            assert_eq!(status, StatusCode::OK, "{role} {brand}: {body}");
+        }
+    }
+
+    for (role, id) in [("operator", ids[2]), ("viewer", ids[3])] {
+        grant(id, a.project).await;
+        // Includes the handlers that read the authenticated project.
+        for uri in [
+            "/v1/prompts",
+            "/v1/brands",
+            "/v1/schedules",
+            "/v1/recommendations",
+            "/v1/anomalies",
+        ] {
+            let (status, body) = call(&api, "GET", uri, &tok(role), Some(&a.brand), None).await;
+            assert_eq!(status, StatusCode::OK, "{role} {uri}: {body}");
+        }
+        let (status, _) = call(
+            &api,
+            "GET",
+            "/v1/prompts",
+            &tok(role),
+            Some("brand-second"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
+
+        // A run id does not reach around the grant.
+        for suffix in ["", "/mentions", "/citations", "/provenance", "/responses"] {
+            let uri = format!("/v1/runs/{other_run}{suffix}");
+            let (status, body) = call(&api, "GET", &uri, &tok(role), Some(&a.brand), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role} {uri}: {body}");
+        }
+        let uri = format!("/v1/runs/{own_run}");
+        let (status, body) = call(&api, "GET", &uri, &tok(role), Some(&a.brand), None).await;
+        assert_eq!(status, StatusCode::OK, "{role}: {body}");
+    }
+}
+
+/// The server boots as a role that has neither DDL rights nor a row-security
+/// bypass, once the migrations have been applied by another.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn server_boots_under_the_restricted_role(admin: PgPool) {
+    restricted_pool(&admin).await.close().await;
+    admin
+        .execute("REVOKE CREATE ON SCHEMA public FROM PUBLIC")
+        .await
+        .unwrap();
+    let storage = Storage::from_pool(admin.clone());
+    let project = add_project(
+        &admin,
+        sqlx::query_scalar("SELECT default_org_id()")
+            .fetch_one(&admin)
+            .await
+            .unwrap(),
+        "brand-boot",
+    )
+    .await;
+    let key = anseo_core::api_key::generate();
+    storage
+        .api_keys()
+        .insert(project, "boot", &key.sha256_hash, &key.display_prefix)
+        .await
+        .unwrap();
+
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let (server, _) = url
+        .split('?')
+        .next()
+        .unwrap()
+        .rsplit_once('/')
+        .expect("database url");
+    let options = admin.connect_options();
+    let database = options.get_database().expect("test database");
+
+    // A public bind is accepted only if the key is visible to the boot reads.
+    let parts = build_parts(ApiBootConfig {
+        database_url: format!("{server}/{database}?options[role]={APP_ROLE}"),
+        bind_addr: "0.0.0.0:0".into(),
+        config_path: "/nonexistent/anseo.yaml".into(),
+        serve_info: None,
+    })
+    .await
+    .expect("boot under the restricted role");
+    assert_eq!(parts.state.project_id, project);
+    assert_eq!(parts.state.readiness_failure, None);
 }

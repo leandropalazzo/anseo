@@ -23,15 +23,36 @@ SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_use
 In production mode (`ANSEO_AUTH_PROVIDER=workos` or `ANSEO_ENV=production`) a
 role with either flag makes `/healthz` answer 503.
 
-**Do not point `DATABASE_URL` at a restricted role until these are resolved.**
-Story 66.1 does not solve them:
+Use two roles. Migrations run under the **migration role**, which has DDL
+rights. The API's runtime `DATABASE_URL` uses a **`NOSUPERUSER NOBYPASSRLS`
+role**.
 
-- API-key lookup reads `api_keys`, which is under row security, before any
-  organization is known. Under a restricted role, keys outside the role's
-  default organization stop authenticating.
-- Boot runs migrations and reads `projects` and `api_keys`. Migrations need a
-  role with DDL rights, and the boot reads need an organization context
-  (for example `ALTER ROLE <role> SET app.org = '<default-org-uuid>'`).
+```sql
+CREATE ROLE anseo_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '<secret>';
+GRANT USAGE ON SCHEMA public TO anseo_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anseo_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anseo_app;
+-- Run as the migration role, so tables added later are granted too.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anseo_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO anseo_app;
+```
+
+On each release, apply the migrations before starting the new API:
+
+```bash
+sqlx migrate run --source crates/storage/migrations --database-url "$MIGRATION_DATABASE_URL"
+```
+
+The API skips its boot-time migration when the database already holds exactly
+the migrations built into it. Otherwise it tries to apply them and, under the
+runtime role, fails to start. Boot reads and seeds run in the `default`
+organization, so keep the deployment's configured project there.
+
+Not covered by Story 66.1; resolve these before relying on them under the
+runtime role:
+
 - Public benchmark reads must not query tenant tables directly (`anseo#142`).
 - The worker must set `app.org` inside its transactions before it can run
   under the same role.
@@ -116,6 +137,10 @@ routes. The new columns are nullable and can stay.
 
 A signed-in user can read runs, citations, visibility, comparisons, anomalies,
 analytics, brands, schedules and recommendations; manage prompts and alert
-rules; and change a recommendation's state, as their role allows. Every other
+rules (of the selected project); and change a recommendation's state, as their role allows. Every other
 route answers 403 to an access token, including project management, running
 prompts, schedule changes, recommendation generation and setup.
+
+`owner` and `admin` reach every brand of their organization. `operator` and
+`viewer` reach only brands they hold a `brand_grants` row for, so create those
+grants before switching; without one, every brand-data request answers 403.

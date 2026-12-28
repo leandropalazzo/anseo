@@ -92,6 +92,8 @@ jobs:
         run: cargo fmt --all --check
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: cargo clippy (anseo-api, WorkOS feature)
+        run: cargo clippy -p anseo-api --features workos --all-targets -- -D warnings
 
   # Full integration suite + Story-38.0 leak-guard contract (OSS builds green
   # standalone; no premium crate reachable from the OSS graph).
@@ -142,6 +144,8 @@ jobs:
         run: cargo test --locked -p anseo-wire-schema --test parity_contract
       - name: cargo test --workspace
         run: cargo test --workspace --locked
+      - name: WorkOS adapter tests (anseo-api, WorkOS feature)
+        run: cargo test --locked -p anseo-api --features workos --test workos_auth
 
   # ---------------------------------------------------------------------------
   # rust-managed-pg — Story 37.4 AC4: the DUAL-BACKEND gate.

@@ -22,6 +22,7 @@
 
 use anseo_core::{Config, ProjectId, PromptConfig, ProviderConfig, ProviderName};
 use anseo_providers::{Orchestrator, OrchestratorFilter, PromptRunStatus, ProviderRegistry};
+use anseo_storage::tenant::TenantPool;
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -88,7 +89,7 @@ pub async fn discover_due_schedules_scoped(
         "#,
     )
     .bind(project_id)
-    .fetch_all(pool)
+    .fetch_all(TenantPool::from(pool))
     .await?;
 
     let mut due = Vec::new();
@@ -237,7 +238,7 @@ pub async fn run_schedule_now(
     )
     .bind(schedule_id)
     .bind(project_id)
-    .fetch_optional(pool)
+    .fetch_optional(TenantPool::from(pool))
     .await?
     else {
         return Ok(None);
@@ -491,7 +492,7 @@ async fn insert_scheduled_run(
     .bind(error_kind)
     .bind(schedule_tick_id)
     .bind(created_at)
-    .execute(pool)
+    .execute(TenantPool::from(pool))
     .await?;
     Ok(())
 }
@@ -513,7 +514,7 @@ async fn mark_tick(
     .bind(tick_id)
     .bind(status)
     .bind(error_message)
-    .execute(pool)
+    .execute(TenantPool::from(pool))
     .await?;
     Ok(())
 }

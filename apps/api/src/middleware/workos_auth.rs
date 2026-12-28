@@ -5,18 +5,25 @@
 //! a WorkOS verifier configured, a `Bearer` token is verified, mapped to an
 //! Anseo operator, organization and role, limited to the routes in
 //! [`route_capability`], and run inside a transaction-local tenant scope.
+//! `operator` and `viewer` additionally need a brand grant for the project a
+//! request reads or changes.
+
+use std::str::FromStr;
 
 use anseo_core::access::{caps, CallerContext, Decision};
+use anseo_core::{ProjectId, PromptRunId};
 use async_trait::async_trait;
 use axum::body::Body;
-use axum::extract::{MatchedPath, Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
 use axum::http::{header::AUTHORIZATION, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
-use crate::middleware::auth::require_api_key;
+use crate::extractors::project::{not_found_body, project_header_value};
+use crate::extractors::resolve_project;
+use crate::middleware::auth::{require_api_key, AuthenticatedProject};
 use crate::middleware::authz::CallerRoleSlug;
 use crate::AppState;
 
@@ -343,6 +350,114 @@ fn has_api_key(request: &Request<Body>) -> bool {
         .any(|h| request.headers().contains_key(*h))
 }
 
+/// Roles that see only the brands granted to them. `owner` and `admin` see
+/// every brand of the organization.
+fn needs_brand_grant(role: &str) -> bool {
+    matches!(role, "operator" | "viewer")
+}
+
+async fn require_brand_grant(
+    state: &AppState,
+    identity: &Identity,
+    project_id: ProjectId,
+) -> Result<(), Response> {
+    let Some(operator_id) = identity.ctx.operator_id else {
+        return Ok(());
+    };
+    match state
+        .storage
+        .identity()
+        .has_brand_grant(identity.ctx.org_id, operator_id, project_id)
+        .await
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(Rejection::Forbidden("you have no access to this brand").into_response()),
+        Err(e) => Err(unavailable(e).into_response()),
+    }
+}
+
+/// The project of the run a `/v1/runs/:id…` request addresses. Those handlers
+/// read by run id alone, so the selected project does not bound them. `None`
+/// for other routes and for a run this organization cannot see.
+async fn addressed_run_project(
+    state: &AppState,
+    request: Request<Body>,
+) -> Result<(Request<Body>, Option<ProjectId>), Response> {
+    let is_run_route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|p| p.as_str().starts_with("/v1/runs/:id"));
+    if !is_run_route {
+        return Ok((request, None));
+    }
+    let (mut parts, body) = request.into_parts();
+    let params = RawPathParams::from_request_parts(&mut parts, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let run_id = params
+        .iter()
+        .find(|(name, _)| *name == "id")
+        .and_then(|(_, id)| PromptRunId::from_str(id).ok());
+    let request = Request::from_parts(parts, body);
+    // A malformed id is refused by the handler, which reads nothing for it.
+    let Some(run_id) = run_id else {
+        return Ok((request, None));
+    };
+    let Some(run) = state
+        .storage
+        .prompt_runs()
+        .get(run_id)
+        .await
+        .map_err(|e| unavailable(e).into_response())?
+    else {
+        return Ok((request, None));
+    };
+    let prompt = state
+        .storage
+        .prompts()
+        .get(run.prompt_id)
+        .await
+        .map_err(|e| unavailable(e).into_response())?
+        .ok_or_else(|| Rejection::Forbidden("you have no access to this brand").into_response())?;
+    Ok((request, Some(prompt.project_id)))
+}
+
+/// Resolve the project the request targets, enforce brand grants on it, and
+/// hand it to the handlers that read [`AuthenticatedProject`]. Must run inside
+/// the caller's tenant scope.
+async fn authorize_project(
+    state: &AppState,
+    identity: &Identity,
+    request: Request<Body>,
+) -> Result<Request<Body>, Response> {
+    let restricted = needs_brand_grant(&identity.role_slug);
+    let header = project_header_value(request.headers());
+    let mut request = match resolve_project(&state.storage, None, header.as_deref()).await {
+        Ok(scope) => {
+            if restricted {
+                require_brand_grant(state, identity, scope.id).await?;
+            }
+            let mut request = request;
+            request
+                .extensions_mut()
+                .insert(AuthenticatedProject(scope.id));
+            request
+        }
+        // `project_header_guard` answers the same. A restricted role stops
+        // here so that no request reaches a handler without a grant check.
+        Err(_) if restricted => return Err(not_found_body()),
+        Err(_) => request,
+    };
+    if restricted {
+        let (returned, run_project) = addressed_run_project(state, request).await?;
+        request = returned;
+        if let Some(project_id) = run_project {
+            require_brand_grant(state, identity, project_id).await?;
+        }
+    }
+    Ok(request)
+}
+
 /// Authentication for the tenant `/v1` surface.
 pub async fn require_tenant_auth(
     State(state): State<AppState>,
@@ -394,9 +509,19 @@ pub async fn require_tenant_auth(
         }
     }
 
-    request.extensions_mut().insert(identity.ctx);
-    request
-        .extensions_mut()
-        .insert(CallerRoleSlug(identity.role_slug));
-    anseo_storage::tenant::with_org(org_id, next.run(request)).await
+    anseo_storage::tenant::with_org(org_id, async move {
+        // Membership-only routes read no brand data.
+        if capability.is_some() {
+            request = match authorize_project(&state, &identity, request).await {
+                Ok(request) => request,
+                Err(response) => return response,
+            };
+        }
+        request.extensions_mut().insert(identity.ctx);
+        request
+            .extensions_mut()
+            .insert(CallerRoleSlug(identity.role_slug));
+        next.run(request).await
+    })
+    .await
 }

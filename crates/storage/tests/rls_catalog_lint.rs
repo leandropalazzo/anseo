@@ -90,9 +90,8 @@ async fn rls_status(pool: &PgPool, table: &str) -> Option<RlsStatus> {
 /// All public-schema base tables (views excluded) that carry an `org_id`
 /// column or any column whose name ends in `_org_id` (e.g. `target_org_id`).
 ///
-/// Only `uuid` columns count: every tenant reference to `organizations(id)` is
-/// a `UUID`, while a `TEXT` column such as `organizations.workos_org_id` holds
-/// an external identity provider's identifier and scopes no rows.
+/// The one exception is `organizations.workos_org_id`: the root table's own
+/// identifier at the external identity provider, which scopes no rows.
 async fn org_scoped_tables(pool: &PgPool) -> Vec<String> {
     sqlx::query(
         "SELECT DISTINCT c.table_name::text AS table_name \
@@ -102,7 +101,7 @@ async fn org_scoped_tables(pool: &PgPool) -> Vec<String> {
          WHERE c.table_schema = 'public' \
            AND t.table_type = 'BASE TABLE' \
            AND (c.column_name = 'org_id' OR c.column_name ~ '_org_id$') \
-           AND c.data_type = 'uuid' \
+           AND NOT (c.table_name = 'organizations' AND c.column_name = 'workos_org_id') \
          ORDER BY table_name",
     )
     .fetch_all(pool)

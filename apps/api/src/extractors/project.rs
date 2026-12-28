@@ -38,7 +38,7 @@ use anseo_core::{project_id_for_name, ProjectId as CoreProjectId};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{request::Parts, HeaderName, StatusCode};
+use axum::http::{header::HeaderMap, request::Parts, HeaderName, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -171,10 +171,19 @@ fn legacy_project_header_name() -> HeaderName {
     HeaderName::from_static("x-opengeo-project")
 }
 
+/// The project named by the request, if any.
+pub(crate) fn project_header_value(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(project_header_name())
+        .or_else(|| headers.get(legacy_project_header_name()))
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned)
+}
+
 /// 404 body for an unresolved project. Keeps the historical `project_not_found`
 /// error shape (`error` + `error_kind`) so existing SDK consumers' error
 /// handling is unchanged; only the status moves from 403 to 404 per ADR-004.
-fn not_found_body() -> Response {
+pub(crate) fn not_found_body() -> Response {
     (
         StatusCode::NOT_FOUND,
         Json(json!({
@@ -208,14 +217,7 @@ pub async fn project_header_guard(
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    let header_name = project_header_name();
-    let legacy_header = legacy_project_header_name();
-    let header_value = request
-        .headers()
-        .get(&header_name)
-        .or_else(|| request.headers().get(&legacy_header))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_owned);
+    let header_value = project_header_value(request.headers());
 
     match resolve_project(&state.storage, None, header_value.as_deref()).await {
         Ok(scope) => {

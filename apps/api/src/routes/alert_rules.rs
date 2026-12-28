@@ -20,6 +20,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::extractors::ProjectScope;
 use crate::AppState;
 use anseo_storage::repositories::alert_rules::{AlertRuleRecord, AlertRulesRepo};
 
@@ -105,10 +106,11 @@ fn fires_for_rule(_name: &str) -> i64 {
 // ---------------------------------------------------------------------------
 
 async fn list_alert_rules(
+    project: ProjectScope,
     State(state): State<AppState>,
 ) -> ApiResult<Json<ListAlertRulesResponse>> {
     let repo = AlertRulesRepo::new(state.storage.tenant_pool());
-    let rows = repo.list().await.map_err(|e| {
+    let rows = repo.list(project.id()).await.map_err(|e| {
         tracing::error!(error = %e, route = "alert_rules", "list failed");
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -127,6 +129,7 @@ async fn list_alert_rules(
 }
 
 async fn create_alert_rule(
+    project: ProjectScope,
     State(state): State<AppState>,
     Json(body): Json<CreateAlertRuleBody>,
 ) -> ApiResult<Json<AlertRuleResponse>> {
@@ -139,7 +142,13 @@ async fn create_alert_rule(
     }
     let repo = AlertRulesRepo::new(state.storage.tenant_pool());
     let r = repo
-        .create(&body.name, &body.on, &body.target, &body.channels)
+        .create(
+            project.id(),
+            &body.name,
+            &body.on,
+            &body.target,
+            &body.channels,
+        )
         .await
         .map_err(|e| {
             tracing::error!(error = %e, route = "alert_rules", "create failed");
@@ -154,6 +163,7 @@ async fn create_alert_rule(
 }
 
 async fn patch_alert_rule(
+    project: ProjectScope,
     State(state): State<AppState>,
     Path(name): Path<String>,
     Json(body): Json<PatchAlertRuleBody>,
@@ -166,14 +176,17 @@ async fn patch_alert_rule(
         ));
     }
     let repo = AlertRulesRepo::new(state.storage.tenant_pool());
-    let updated = repo.set_status(&name, &body.status).await.map_err(|e| {
-        tracing::error!(error = %e, route = "alert_rules", "patch failed");
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "internal_error",
-            "alert-rule update failed",
-        )
-    })?;
+    let updated = repo
+        .set_status(project.id(), &name, &body.status)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, route = "alert_rules", "patch failed");
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "alert-rule update failed",
+            )
+        })?;
     let r = updated.ok_or_else(|| {
         err(
             StatusCode::NOT_FOUND,
@@ -186,11 +199,12 @@ async fn patch_alert_rule(
 }
 
 async fn delete_alert_rule(
+    project: ProjectScope,
     State(state): State<AppState>,
     Path(name): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let repo = AlertRulesRepo::new(state.storage.tenant_pool());
-    let affected = repo.delete(&name).await.map_err(|e| {
+    let affected = repo.delete(project.id(), &name).await.map_err(|e| {
         tracing::error!(error = %e, route = "alert_rules", "delete failed");
         err(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -216,13 +230,13 @@ async fn delete_alert_rule(
 mod tests {
     use anseo_storage::repositories::alert_rules::AlertRulesRepo;
     use sqlx::PgPool;
-    use uuid::Uuid;
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
     async fn create_list_patch_delete_round_trip(pool: PgPool) {
         // A default project is required for the project-scoped insert.
+        let project = anseo_core::project_id_for_name("default");
         sqlx::query("INSERT INTO projects (id, name) VALUES ($1, $2)")
-            .bind(Uuid::new_v4())
+            .bind(project)
             .bind("default")
             .execute(&pool)
             .await
@@ -233,6 +247,7 @@ mod tests {
         // create
         let created = repo
             .create(
+                project,
                 "latency-spike",
                 "p95_latency_ms > 2000",
                 "*",
@@ -247,22 +262,22 @@ mod tests {
         assert_eq!(created.status, "armed");
 
         // list
-        let listed = repo.list().await.unwrap();
+        let listed = repo.list(project).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].name, "latency-spike");
 
         // patch -> mute
         let muted = repo
-            .set_status("latency-spike", "muted")
+            .set_status(project, "latency-spike", "muted")
             .await
             .unwrap()
             .expect("rule should exist");
         assert_eq!(muted.status, "muted");
 
         // delete
-        let affected = repo.delete("latency-spike").await.unwrap();
+        let affected = repo.delete(project, "latency-spike").await.unwrap();
         assert_eq!(affected, 1);
-        let after = repo.list().await.unwrap();
+        let after = repo.list(project).await.unwrap();
         assert!(after.is_empty());
     }
 }

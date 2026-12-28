@@ -202,7 +202,7 @@ async fn list_for_brand(state: &AppState, brand_id: Uuid) -> Result<VerdictsResp
     let pool = state.storage.pool();
     let org_id: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
         .bind(brand_id)
-        .fetch_optional(pool)
+        .fetch_optional(state.storage.tenant_pool())
         .await
         .map_err(|e| storage_error(brand_id, &e))?;
     let Some(org_id) = org_id else {

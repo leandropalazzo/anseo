@@ -5,6 +5,7 @@
 //! Borrows `&PgPool` like the sibling repos (`PromptRepo`, `ProjectRepo`).
 
 use crate::tenant::TenantPool;
+use anseo_core::ids::ProjectId;
 use sqlx::types::Json;
 use uuid::Uuid;
 
@@ -29,29 +30,30 @@ impl<'a> AlertRulesRepo<'a> {
         Self { pool: pool.into() }
     }
 
-    pub async fn list(&self) -> Result<Vec<AlertRuleRecord>, sqlx::Error> {
+    pub async fn list(&self, project_id: ProjectId) -> Result<Vec<AlertRuleRecord>, sqlx::Error> {
         sqlx::query_as::<_, AlertRuleRecord>(
             "SELECT id, name, condition, target, channels, status, created_at \
-             FROM alert_rules ORDER BY created_at DESC",
+             FROM alert_rules WHERE project_id = $1 ORDER BY created_at DESC",
         )
+        .bind(project_id)
         .fetch_all(self.pool)
         .await
     }
 
     pub async fn create(
         &self,
+        project_id: ProjectId,
         name: &str,
         condition: &str,
         target: &str,
         channels: &[String],
     ) -> Result<AlertRuleRecord, sqlx::Error> {
-        // Project-scoped via the single configured project (Phase 2 is
-        // single-project; mirrors how the schedules surface scopes writes).
         sqlx::query_as::<_, AlertRuleRecord>(
             "INSERT INTO alert_rules (project_id, name, condition, target, channels) \
-             VALUES ((SELECT id FROM projects ORDER BY created_at LIMIT 1), $1, $2, $3, $4) \
+             VALUES ($1, $2, $3, $4, $5) \
              RETURNING id, name, condition, target, channels, status, created_at",
         )
+        .bind(project_id)
         .bind(name)
         .bind(condition)
         .bind(target)
@@ -62,21 +64,24 @@ impl<'a> AlertRulesRepo<'a> {
 
     pub async fn set_status(
         &self,
+        project_id: ProjectId,
         name: &str,
         status: &str,
     ) -> Result<Option<AlertRuleRecord>, sqlx::Error> {
         sqlx::query_as::<_, AlertRuleRecord>(
-            "UPDATE alert_rules SET status = $2 WHERE name = $1 \
+            "UPDATE alert_rules SET status = $3 WHERE project_id = $1 AND name = $2 \
              RETURNING id, name, condition, target, channels, status, created_at",
         )
+        .bind(project_id)
         .bind(name)
         .bind(status)
         .fetch_optional(self.pool)
         .await
     }
 
-    pub async fn delete(&self, name: &str) -> Result<u64, sqlx::Error> {
-        let res = sqlx::query("DELETE FROM alert_rules WHERE name = $1")
+    pub async fn delete(&self, project_id: ProjectId, name: &str) -> Result<u64, sqlx::Error> {
+        let res = sqlx::query("DELETE FROM alert_rules WHERE project_id = $1 AND name = $2")
+            .bind(project_id)
             .bind(name)
             .execute(self.pool)
             .await?;

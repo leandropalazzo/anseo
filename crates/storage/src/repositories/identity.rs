@@ -90,6 +90,28 @@ impl<'a> IdentityRepo<'a> {
         Ok(found)
     }
 
+    /// True when the operator holds a grant for the project (brand) in the
+    /// organization. Read on every request, so revocation is immediate.
+    pub async fn has_brand_grant(
+        &self,
+        org_id: Uuid,
+        operator_id: Uuid,
+        project_id: ProjectId,
+    ) -> Result<bool, Error> {
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
+        let granted: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM brand_grants \
+             WHERE org_id = $1 AND operator_id = $2 AND project_id = $3)",
+        )
+        .bind(org_id)
+        .bind(operator_id)
+        .bind(project_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(granted)
+    }
+
     pub async fn current_db_role(&self) -> Result<DbRole, Error> {
         Ok(sqlx::query_as(
             "SELECT rolname::text AS rolname, rolsuper, rolbypassrls \
