@@ -1,0 +1,58 @@
+name: anseo_internal_analytics
+version: "1.0.0"
+config-version: 2
+profile: anseo_internal_analytics
+
+model-paths: ["models"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  anseo_internal_analytics:
+    staging:
+      +materialized: view
+      +schema: staging
+    marts:
+      +materialized: table
+      +schema: marts
+
+# Assumptions used by the marts. Every value is copied from this repository at
+# base SHA e2a10ba3; none is a measured actual. No revenue or AI cost is stored
+# in the operational database, so unit economics are MODELLED from these.
+vars:
+  # Reporting clock. null = current_timestamp. Local verification pins it.
+  as_of_ts: null
+  gm_floor: 0.80
+
+  # Monthly list price in US cents (crates/billing/src/lib.rs, Plan::monthly_price_cents).
+  # Enterprise is custom priced, so it is deliberately absent.
+  plan_list_price_cents:
+    free: 0
+    starter: 4900
+    pro: 14900
+    agency: 39900
+
+  # Net USD per consumed credit: list price minus Stripe 2.9% + $0.30 and
+  # Stripe Tax 0.5%, divided by credits granted (billing margin fixtures).
+  # "free" covers trial credits, which earn no revenue.
+  plan_net_usd_per_credit:
+    free: 0
+    starter: 0.047034        # 47.034 / 1000
+    pro: 0.0341985714286     # 143.634 / 4200
+    agency: 0.03081072       # 385.134 / 12500
+  pack_net_usd_per_credit:
+    boost_750: 0.0318             # 23.85 / 750
+    growth_2400: 0.0300625        # 72.15 / 2400
+    agency_6800: 0.0283676470588  # 192.90 / 6800
+
+  # AI COGS in USD per engine run. Only tiers with a figure recorded in the repo
+  # are listed; any other tier is reported as cogs_not_recorded, never guessed.
+  cogs_usd_per_run:
+    non_llm: 0
+    byo_key: 0                    # the customer pays the provider
+    gemini_flash_direct: 0.00973  # worst case at 2027 price (Finance audit note)
+    tier3_premium_search: 0.01686 # worst legacy tier-3 model at 500 in / 1024 out
+    frontier_managed: 0.15        # ASSUMED budget, not a vendor figure
+  # Extra or replacement rates, merged over cogs_usd_per_run (Finance input).
+  cogs_usd_per_run_overrides: {}

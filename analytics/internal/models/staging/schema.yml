@@ -1,0 +1,97 @@
+version: 2
+
+models:
+  - name: stg_orgs
+    description: "One row per organization. Real source organizations (id, created_at, state). No names or slugs."
+    meta:
+      dbt_nova: {domain: accounts, grain: organization, availability: available, pii: none}
+    columns:
+      - name: org_id
+        description: Random UUID; pseudonymous organization key.
+        tests: [unique, not_null]
+      - name: created_at
+        tests: [not_null]
+      - name: org_state
+        tests:
+          - accepted_values:
+              values: [unconfigured, trial, active]
+      - name: is_default_org
+        description: The migration-created default organization; excluded from marts.
+
+  - name: stg_users
+    description: "One row per account. Real sources operators (id, created_at, email_verified_at presence, deactivated_at) and operator_org_roles (org_id, role, granted_at)."
+    meta:
+      dbt_nova: {domain: accounts, grain: account, availability: available, pii: none}
+    columns:
+      - name: user_key
+        description: Random UUID; pseudonymous account key.
+        tests: [unique, not_null]
+      - name: first_org_id
+        tests:
+          - relationships:
+              to: ref('stg_orgs')
+              field: org_id
+
+  - name: stg_scans
+    description: "One row per site audit or prompt run. Real sources audit_runs and prompt_runs. Anonymous free scans are not yet available (nothing records them)."
+    meta:
+      dbt_nova: {domain: usage, grain: scan, availability: available, pii: none}
+    columns:
+      - name: scan_id
+        tests: [unique, not_null]
+      - name: org_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_orgs')
+              field: org_id
+      - name: scan_kind
+        tests:
+          - accepted_values:
+              values: [site_audit, prompt_run]
+
+  - name: stg_run_credit_ledger
+    description: "One row per ledger entry. Real sources credit_ledger, topup_allocations (sku) and org_credit_balances. 4 QCR = 1 credit."
+    meta:
+      dbt_nova: {domain: billing, grain: ledger_entry, availability: available, pii: none}
+    columns:
+      - name: ledger_id
+        tests: [unique, not_null]
+      - name: org_id
+        tests:
+          - not_null
+          - relationships:
+              to: ref('stg_orgs')
+              field: org_id
+      - name: run_key
+        description: Groups the split and refund rows of one run.
+        tests: [not_null]
+      - name: bucket
+        tests:
+          - accepted_values:
+              values: [monthly, topup]
+
+  - name: stg_stripe_subscriptions
+    description: "One row per organization entitlement, current state only. Real sources org_entitlements, stripe_payment_dedup, topup_allocations. No customer contact or payment details."
+    meta:
+      dbt_nova: {domain: billing, grain: organization, availability: current_state_only, pii: none, recipes: [stripe_mrr_waterfall, agensi_skill_to_ci_upgrade]}
+    columns:
+      - name: org_id
+        tests:
+          - unique
+          - not_null
+          - relationships:
+              to: ref('stg_orgs')
+              field: org_id
+      - name: plan
+        tests:
+          - accepted_values:
+              values: [free, starter, pro, agency, enterprise]
+
+  - name: stg_agensi_installs
+    description: "NOT YET AVAILABLE. No Agensi install table exists, so this model always has zero rows. plugin_installs (Anseo Plugin SDK) is not a substitute."
+    meta:
+      dbt_nova: {domain: acquisition, grain: install, availability: not_yet_available, pii: none, recipes: [agensi_skill_to_ci_upgrade]}
+    columns:
+      - name: install_id
+        tests: [unique, not_null]

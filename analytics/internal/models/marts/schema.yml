@@ -1,0 +1,116 @@
+version: 2
+
+models:
+  - name: mart_funnel_conversion
+    description: >
+      Crawl (Free) to Walk (Agensi Skills) to Run (Citation Intelligence
+      Packages) funnel. Grain: signup week (UTC, Monday) x funnel stage.
+    meta:
+      grain: period_start x funnel_stage
+      lineage: [organizations, org_entitlements, stg_orgs, stg_stripe_subscriptions]
+      freshness: "Rebuilt on each dbt run; the as_of column is the reporting clock. Run reflects current plan."
+      dbt_nova:
+        domain: growth
+        grain: period_start x funnel_stage
+        recipes: [weekly_funnel_crawl_walk_run]
+        metrics:
+          - name: org_count
+            definition: "Organizations in the signup week that reached the stage. Crawl: signed up. Walk: not yet available (NULL). Run: currently on a paid plan."
+          - name: conversion_rate_from_crawl
+            definition: "Stage org_count divided by the week's Crawl org_count."
+          - name: conversion_rate_from_previous
+            definition: "Stage divided by the preceding stage. NULL while Walk is unavailable."
+    columns:
+      - name: funnel_key
+        tests: [unique, not_null]
+      - name: period_start
+        tests: [not_null]
+      - name: funnel_stage
+        tests:
+          - not_null
+          - accepted_values:
+              values: [crawl, walk, run]
+      - name: stage_order
+        tests: [not_null]
+      - name: availability_status
+        tests:
+          - not_null
+          - accepted_values:
+              values: [available, not_yet_available]
+
+  - name: mart_retention_cohorts
+    description: "Organization retention at 30, 60 and 90 days. Grain: signup month (UTC) x period offset."
+    meta:
+      grain: cohort_month x period_offset_days
+      lineage: [organizations, audit_runs, prompt_runs, credit_ledger, stg_orgs, stg_scans, stg_run_credit_ledger]
+      freshness: "Rebuilt on each dbt run; eligibility is evaluated at as_of."
+      dbt_nova:
+        domain: retention
+        grain: cohort_month x period_offset_days
+        recipes: [cohort_retention_30_60_90]
+        metrics:
+          - name: retention_rate
+            definition: "Retained orgs divided by eligible orgs. Retained at N means a successful scan, prompt run or credit debit in [signup+N, signup+N+30) days. Eligible once that window has elapsed. NULL when nobody is eligible."
+    columns:
+      - name: cohort_key
+        tests: [unique, not_null]
+      - name: cohort_month
+        tests: [not_null]
+      - name: period_offset_days
+        tests:
+          - not_null
+          - accepted_values:
+              values: [30, 60, 90]
+              quote: false
+      - name: cohort_size
+        tests: [not_null]
+      - name: eligible_orgs
+        tests: [not_null]
+
+  - name: mart_unit_economics_gm
+    description: >
+      MODELLED gross margin from list prices and recorded per-run cost rates,
+      not accounting actuals. Grain: debit month x current plan tier x engine
+      tier. The ledger cannot be joined to a provider model id, so engine tier
+      is the model dimension.
+    meta:
+      grain: period_month x plan_tier x engine_tier
+      lineage: [credit_ledger, topup_allocations, org_entitlements, stg_run_credit_ledger, stg_stripe_subscriptions]
+      freshness: "Rebuilt on each dbt run; plan_tier is the organization's current plan."
+      dbt_nova:
+        domain: unit_economics
+        grain: period_month x plan_tier x engine_tier
+        recipes: [gross_margin_by_tier_and_model]
+        metrics:
+          - name: revenue_usd
+            definition: "Credits consumed net of refunds times list net revenue per credit (plan rate, or pack rate for pack-funded credits). NULL if any rate is unknown."
+          - name: ai_cogs_usd
+            definition: "Runs times the recorded per-run cost for the engine tier. NULL when the repo records no rate."
+          - name: gross_margin_pct
+            definition: "(revenue_usd - ai_cogs_usd) / revenue_usd, as a fraction. NULL when revenue is zero or unknown."
+          - name: below_gm_floor
+            definition: "True when gross margin is under the 0.80 floor, or cost is incurred with zero revenue. NULL when it cannot be determined."
+    columns:
+      - name: economics_key
+        tests: [unique, not_null]
+      - name: period_month
+        tests: [not_null]
+      - name: plan_tier
+        tests:
+          - not_null
+          - accepted_values:
+              values: [free, starter, pro, agency, enterprise]
+      - name: engine_tier
+        tests:
+          - not_null
+          - accepted_values:
+              values: [non_llm, byo_key, tier1_standard, tier2_fast_search, tier3_premium_search,
+                       claim_fact_check_addon, gemini_flash_direct, gemini_flash_grounding,
+                       sonnet_web_search, gpt4o_web_search, frontier_managed, unrecorded]
+      - name: run_count
+        tests: [not_null]
+      - name: economics_status
+        tests:
+          - not_null
+          - accepted_values:
+              values: [computed, revenue_not_recorded, cogs_not_recorded, zero_revenue]

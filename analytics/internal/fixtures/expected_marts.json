@@ -1,0 +1,38 @@
+{
+  "_label": "SYNTHETIC expected results for seed_synthetic_analytics_src.sql, computed by hand",
+  "dbt_vars": {
+    "as_of_ts": "2026-12-28T00:00:00Z",
+    "cogs_usd_per_run_overrides": {"tier2_fast_search": 0.02}
+  },
+  "staging_row_counts": {
+    "stg_orgs": 6,
+    "stg_users": 3,
+    "stg_scans": 5,
+    "stg_run_credit_ledger": 11,
+    "stg_stripe_subscriptions": 3,
+    "stg_agensi_installs": 0
+  },
+  "mart_funnel_conversion": [
+    {"period_start": "2026-08-03", "funnel_stage": "crawl", "stage_order": 1, "org_count": 3, "conversion_rate_from_previous": null, "conversion_rate_from_crawl": 1.0, "availability_status": "available"},
+    {"period_start": "2026-08-03", "funnel_stage": "walk", "stage_order": 2, "org_count": null, "conversion_rate_from_previous": null, "conversion_rate_from_crawl": null, "availability_status": "not_yet_available"},
+    {"period_start": "2026-08-03", "funnel_stage": "run", "stage_order": 3, "org_count": 2, "conversion_rate_from_previous": null, "conversion_rate_from_crawl": 0.6667, "availability_status": "available"},
+    {"period_start": "2026-10-05", "funnel_stage": "crawl", "stage_order": 1, "org_count": 2, "conversion_rate_from_previous": null, "conversion_rate_from_crawl": 1.0, "availability_status": "available"},
+    {"period_start": "2026-10-05", "funnel_stage": "walk", "stage_order": 2, "org_count": null, "conversion_rate_from_previous": null, "conversion_rate_from_crawl": null, "availability_status": "not_yet_available"},
+    {"period_start": "2026-10-05", "funnel_stage": "run", "stage_order": 3, "org_count": 1, "conversion_rate_from_previous": null, "conversion_rate_from_crawl": 0.5, "availability_status": "available"}
+  ],
+  "mart_retention_cohorts": [
+    {"cohort_month": "2026-08-01", "period_offset_days": 30, "cohort_size": 3, "eligible_orgs": 3, "retained_orgs": 3, "retention_rate": 1.0, "is_mature": true},
+    {"cohort_month": "2026-08-01", "period_offset_days": 60, "cohort_size": 3, "eligible_orgs": 3, "retained_orgs": 2, "retention_rate": 0.6667, "is_mature": true},
+    {"cohort_month": "2026-08-01", "period_offset_days": 90, "cohort_size": 3, "eligible_orgs": 3, "retained_orgs": 1, "retention_rate": 0.3333, "is_mature": true},
+    {"cohort_month": "2026-10-01", "period_offset_days": 30, "cohort_size": 2, "eligible_orgs": 2, "retained_orgs": 1, "retention_rate": 0.5, "is_mature": true},
+    {"cohort_month": "2026-10-01", "period_offset_days": 60, "cohort_size": 2, "eligible_orgs": 0, "retained_orgs": null, "retention_rate": null, "is_mature": false},
+    {"cohort_month": "2026-10-01", "period_offset_days": 90, "cohort_size": 2, "eligible_orgs": 0, "retained_orgs": null, "retention_rate": null, "is_mature": false}
+  ],
+  "mart_unit_economics_gm": [
+    {"period_month": "2026-09-01", "plan_tier": "free", "engine_tier": "tier3_premium_search", "run_count": 1, "credits_consumed": 4.0, "revenue_usd": 0.0, "ai_cogs_usd": 0.01686, "gross_margin_usd": -0.01686, "gross_margin_pct": null, "below_gm_floor": true, "economics_status": "zero_revenue"},
+    {"period_month": "2026-09-01", "plan_tier": "pro", "engine_tier": "tier2_fast_search", "run_count": 1, "credits_consumed": 2.0, "revenue_usd": 0.068397, "ai_cogs_usd": 0.02, "gross_margin_usd": 0.048397, "gross_margin_pct": 0.7076, "below_gm_floor": true, "economics_status": "computed"},
+    {"period_month": "2026-09-01", "plan_tier": "starter", "engine_tier": "tier3_premium_search", "run_count": 2, "credits_consumed": 8.0, "revenue_usd": 0.376272, "ai_cogs_usd": 0.03372, "gross_margin_usd": 0.342552, "gross_margin_pct": 0.9104, "below_gm_floor": false, "economics_status": "computed"},
+    {"period_month": "2026-11-01", "plan_tier": "agency", "engine_tier": "frontier_managed", "run_count": 1, "credits_consumed": 28.0, "revenue_usd": 0.838269, "ai_cogs_usd": 0.15, "gross_margin_usd": 0.688269, "gross_margin_pct": 0.8211, "below_gm_floor": false, "economics_status": "computed"},
+    {"period_month": "2026-11-01", "plan_tier": "agency", "engine_tier": "tier1_standard", "run_count": 1, "credits_consumed": 1.0, "revenue_usd": 0.030811, "ai_cogs_usd": null, "gross_margin_usd": null, "gross_margin_pct": null, "below_gm_floor": null, "economics_status": "cogs_not_recorded"}
+  ]
+}

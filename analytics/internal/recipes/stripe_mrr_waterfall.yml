@@ -1,0 +1,52 @@
+recipe_id: stripe_mrr_waterfall
+version: 1
+title: MRR waterfall
+description: >
+  New, expansion, contraction, churn and reactivation movements are not yet
+  available (no subscription history). Returns them as NULL plus a current
+  list-price MRR snapshot.
+topics: [revenue, mrr, subscriptions]
+synonyms: [monthly recurring revenue, mrr bridge, churned mrr]
+source_availability:
+  - {source: subscription_history, status: not_yet_available, reason: org_entitlements is current state only}
+  - {source: stg_stripe_subscriptions, status: current_state_only, reason: list price of live subscriptions}
+parameters:
+  - {name: plan_tier, position: 1, type: string, default: all, allowlist: [all, starter, pro, agency]}
+sql: |
+  WITH movements(movement_order, movement) AS (
+      VALUES (1, 'new'), (2, 'expansion'), (3, 'contraction'), (4, 'churn'), (5, 'reactivation')
+  ),
+  live AS (
+      SELECT list_price_monthly_cents AS cents
+      FROM analytics_staging.stg_stripe_subscriptions
+      WHERE plan <> 'free'
+        AND has_stripe_subscription
+        AND list_price_monthly_cents IS NOT NULL
+        AND ($1 = 'all' OR plan = $1)
+  )
+  SELECT movement_order, movement,
+         NULL::numeric AS mrr_usd,
+         NULL::bigint AS subscription_count,
+         'not_yet_available' AS availability_status
+  FROM movements
+  UNION ALL
+  SELECT 6, 'ending_mrr_list_price',
+         round(sum(cents) / 100.0, 2),
+         count(*),
+         'current_state_only'
+  FROM live
+  ORDER BY movement_order
+output_shape:
+  columns:
+    - {name: movement_order, type: integer}
+    - {name: movement, type: string}
+    - {name: mrr_usd, type: number}
+    - {name: subscription_count, type: integer}
+    - {name: availability_status, type: string}
+lineage:
+  marts: []
+  staging_models: [stg_stripe_subscriptions]
+  metrics: [ending_mrr_list_price]
+  definitions:
+    - Ending MRR is the sum of monthly list prices of live paid subscriptions, not invoiced revenue.
+    - Annual subscriptions are counted at the monthly list price; custom plans are excluded.
