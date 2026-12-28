@@ -221,6 +221,7 @@ fn parameter_error(report: PreflightReport) -> Response {
         StatusCode::BAD_REQUEST,
         Json(json!({
             "error": "invalid_parameters",
+            "message": "invalid parameters",
             "missing_parameters": report.missing_parameters,
             "unused_parameters": report.unused_parameters,
             "type_mismatches": report.type_mismatches,

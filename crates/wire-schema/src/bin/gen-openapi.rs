@@ -1860,6 +1860,30 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         "content": content(reference("Error"))
     });
 
+    for (path, item) in spec["paths"].as_object_mut().into_iter().flatten() {
+        if !path.starts_with("/v1/dashboard") {
+            continue;
+        }
+        for operation in item
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+        {
+            if let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(|r| r.as_object_mut())
+            {
+                responses.insert(
+                    "503".into(),
+                    json!({
+                        "description": "service_unavailable: a capability or brand check could not be completed.",
+                        "content": content(reference("Error"))
+                    }),
+                );
+            }
+        }
+    }
+
     spec["paths"]["/v1/shared/dashboards/{token}"]["get"] = json!({
         "operationId": "getSharedDashboard",
         "summary": "Public read-only view of a shared dashboard.",

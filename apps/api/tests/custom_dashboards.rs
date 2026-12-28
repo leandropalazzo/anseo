@@ -1403,3 +1403,61 @@ async fn a_share_link_renders_the_global_filters_captured_at_creation(pool: PgPo
     );
     assert_eq!(shared["global_filters"]["window_days"], 14, "{shared}");
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn dashboard_error_bodies_include_every_error_schema_field(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", true).await;
+    let viewer = member_app(&pool, org, "viewer", true).await;
+    let dashboard = create(&owner, json!({"name": "errors"})).await;
+
+    let (status, bad) = call(
+        &owner,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi", "params": {"window_days": 999}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    assert_eq!(bad["error"], "invalid_parameters", "{bad}");
+    assert!(
+        bad["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{bad}"
+    );
+
+    let (status, denied) = call(
+        &operator,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(credit_widget()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(denied["error"], "auth_forbidden", "{denied}");
+    assert!(
+        denied["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{denied}"
+    );
+    assert!(denied["detail"].as_str().is_some(), "{denied}");
+
+    let (status, viewer_denied) = call(
+        &viewer,
+        "POST",
+        "/api/v1/dashboards",
+        Some(json!({"name": "no"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{viewer_denied}");
+    assert_eq!(viewer_denied["error"], "auth_forbidden", "{viewer_denied}");
+    assert!(
+        viewer_denied["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty()),
+        "{viewer_denied}"
+    );
+    assert!(
+        viewer_denied["detail"].as_str().is_some(),
+        "{viewer_denied}"
+    );
+}

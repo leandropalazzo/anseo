@@ -101,6 +101,7 @@ fn forbidden_response(detail: &str) -> Response {
         StatusCode::FORBIDDEN,
         Json(json!({
             "error": "auth_forbidden",
+            "message": detail,
             "detail": detail
         })),
     )
@@ -112,6 +113,7 @@ fn service_unavailable_response(detail: &str) -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         Json(json!({
             "error": "service_unavailable",
+            "message": detail,
             "detail": detail
         })),
     )

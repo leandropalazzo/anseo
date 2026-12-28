@@ -4862,6 +4862,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "The four starter templates."
@@ -4929,6 +4939,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "List dashboards, pinned first."
@@ -5004,6 +5024,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Create an empty dashboard or one from a starter template."
@@ -5073,6 +5103,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Soft delete."
@@ -5147,6 +5187,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "A dashboard with its widgets and filter preset."
@@ -5231,6 +5281,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Rename, describe or change the filter preset."
@@ -5307,6 +5367,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Run every widget through the guarded recipe executor."
@@ -5383,6 +5453,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Deep copy a dashboard and its widgets."
@@ -5469,6 +5549,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Atomically move widgets."
@@ -5545,6 +5635,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Pin a dashboard."
@@ -5621,6 +5721,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Share link metadata. Never tokens or hashes."
@@ -5715,6 +5825,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Create a read-only expiring link. The token is returned once."
@@ -5793,6 +5913,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Revoke a share link."
@@ -5869,6 +5999,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Unpin a dashboard."
@@ -5955,6 +6095,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Bind a governed recipe as a widget."
@@ -6033,6 +6183,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Remove a widget."
@@ -6126,6 +6286,16 @@
               }
             },
             "description": "Dashboard or widget limit reached."
+          },
+          "503": {
+            "description": "service_unavailable: a capability or brand check could not be completed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "summary": "Change a widget's title, parameters, options or position."
