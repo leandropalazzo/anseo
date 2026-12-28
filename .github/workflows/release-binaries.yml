@@ -81,6 +81,7 @@ jobs:
 
       - name: Build anseo CLI and anseo-mcp
         run: |
+          rustup target add ${{ matrix.target }}
           cargo build --release --locked -p anseo-cli --bin anseo --target ${{ matrix.target }}
           cargo build --release --locked -p anseo-mcp --bin anseo-mcp --target ${{ matrix.target }}
 
