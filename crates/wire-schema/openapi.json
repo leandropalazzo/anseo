@@ -886,6 +886,11 @@
             "nullable": true,
             "type": "string"
           },
+          "request_parameters": {
+            "type": "object",
+            "additionalProperties": true,
+            "description": "Optional provider parameters. Only temperature, top_p, top_k, max_tokens, seed, stop, presence_penalty, frequency_penalty, web_search, grounding, google_search and tools (search or function tools) are forwarded; other keys are ignored. Enabling search is billed at the search tier."
+          },
           "credential_mode": {
             "nullable": true,
             "type": "string",
@@ -4844,6 +4849,26 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`frontier_model_requires_byok` (frontier model in managed mode) or `byok_requires_agency_or_enterprise`. No credits are debited."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`unsupported_model`: the model, or web search on this provider, is not supported. No credits are debited and no run is persisted."
           }
         },
         "summary": "Dispatch a one-shot prompt run for an already-declared Prompt and Provider."

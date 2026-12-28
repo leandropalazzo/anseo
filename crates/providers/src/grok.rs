@@ -8,6 +8,7 @@ use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret, DEFAULT_GROK_MODEL};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -41,6 +42,10 @@ impl GrokProvider {
 impl Provider for GrokProvider {
     fn name(&self) -> ProviderName {
         ProviderName::Grok
+    }
+
+    fn supports_web_search(&self) -> bool {
+        false
     }
 
     fn validate_model(&self, model: &str) -> Result<String, ProviderError> {
@@ -102,20 +107,15 @@ impl Provider for GrokProvider {
 }
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    let wire = WireRequest::new(request);
+    let mut obj = wire.params;
+    obj.remove("top_k");
+    obj.insert("model".into(), wire.model.into());
     obj.insert(
         "messages".into(),
         serde_json::json!([{"role": "user", "content": request.prompt_text}]),
     );
-    body
+    serde_json::Value::Object(obj)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {

@@ -6,35 +6,25 @@
 //! a `citations` array we surface in `raw_response` for the citation
 //! extractor downstream.
 //!
-//! # Perplexity Endpoint Verification — 30 December 2026 Pre-Launch Audit
+//! # Perplexity endpoint status (checked 2026-12-28)
 //!
-//! **Endpoint used by this adapter:** `POST {base_url}/chat/completions`
-//! **Auth:** `Authorization: Bearer <key>`
+//! **Endpoint used by this adapter:** `POST {base_url}/chat/completions`,
+//! `Authorization: Bearer <key>`.
 //!
-//! **Official documentation status (checked 2026-12-28):**
-//! - Perplexity's Sonar Chat Completions API (`POST /chat/completions` at
-//!   `api.perplexity.ai`) was officially deprecated on 2026-09-27.
-//! - The current documented API is the **Sonar API** (`POST /v1/chat/completions`
-//!   at `api.perplexity.ai`), documented at <https://docs.perplexity.ai/api-reference/chat-completions>.
-//! - The `/chat/completions` path at `api.perplexity.ai` auto-reformulates to the
-//!   new Sonar Agent API as a gradual rollout. Synchronous requests remain supported;
-//!   asynchronous requests are no longer supported.
-//! - The `citations` array continues to be returned in the response body for Sonar models.
-//! - Cost structure: same per-call pricing regardless of endpoint path after reformulation.
+//! Sonar Chat Completions support ended on 2026-09-27. Synchronous requests
+//! are currently reformulated to the Agent API by Perplexity; this adapter
+//! still depends on that behaviour and has not been migrated.
 //!
-//! **Verdict (2026-12-28):** The `/chat/completions` path at `api.perplexity.ai`
-//! **remains functional** as of the audit date. The auto-reformulation is transparent
-//! to this adapter. Citations are preserved in `raw_response`.
-//!
-//! **Action item if migration is needed:** Replace the endpoint path with
-//! `/v1/chat/completions` and update the mock-server tests in this file.
-//! Record as a launch blocker if breaking changes are discovered before the
-//! 30 December 2026 audit.
+//! Official documentation:
+//! - <https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview>
+//! - <https://docs.perplexity.ai/api-reference/legacy/sonar-post>
+//! - <https://docs.perplexity.ai/docs/getting-started/pricing>
 
 use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret, DEFAULT_PERPLEXITY_MODEL};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -135,22 +125,17 @@ impl Provider for PerplexityProvider {
 }
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    // Sonar always searches, so there is no search tool to attach.
+    let wire = WireRequest::new(request);
+    let mut obj = wire.params;
+    obj.insert("model".into(), wire.model.into());
     obj.insert(
         "messages".into(),
         serde_json::json!([
             {"role": "user", "content": request.prompt_text}
         ]),
     );
-    body
+    serde_json::Value::Object(obj)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {

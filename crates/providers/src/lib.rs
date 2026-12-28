@@ -29,6 +29,7 @@ pub mod perplexity;
 pub mod persistence;
 pub mod plugin;
 pub mod registry;
+mod wire;
 
 use async_trait::async_trait;
 use std::sync::Arc;
@@ -281,9 +282,16 @@ pub trait Provider: Send + Sync {
 
     /// Pre-flight check before the orchestrator builds a [`ProviderRequest`].
     /// Returns the canonical model string the provider expects. Implementations
-    /// must reject unsupported models with [`ProviderErrorKind::ProviderInvalidResponse`]
+    /// must reject unsupported models with [`ProviderErrorKind::ProviderUnsupportedModel`]
     /// so the orchestrator can short-circuit before the network call (FR-9 AC).
     fn validate_model(&self, model: &str) -> Result<String, ProviderError>;
+
+    /// Story 60.4 — whether `run` performs a web search when the request asks
+    /// for one. Adapters that cannot must return `false`, so the orchestrator
+    /// rejects the run instead of charging for a search that never happens.
+    fn supports_web_search(&self) -> bool {
+        true
+    }
 
     /// Issue a Prompt Run. The future MUST honor `request.timeout`.
     async fn run(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError>;

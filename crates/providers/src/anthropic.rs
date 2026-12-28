@@ -7,6 +7,7 @@ use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -60,7 +61,7 @@ impl Provider for AnthropicProvider {
         if SUPPORTED_MODELS.contains(&model) {
             Ok(model.to_string())
         } else {
-            Err(ProviderError::invalid_response(format!(
+            Err(ProviderError::unsupported_model(format!(
                 "unsupported Anthropic model `{model}` (supported: {})",
                 SUPPORTED_MODELS.join(", ")
             )))
@@ -118,16 +119,34 @@ impl Provider for AnthropicProvider {
     }
 }
 
+/// Cap on billable searches per run.
+const MAX_WEB_SEARCHES: u32 = 3;
+
 fn build_messages_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    let wire = WireRequest::new(request);
+    let mut obj = wire.params;
+    // The Messages API rejects these OpenAI-style fields.
+    for key in ["seed", "presence_penalty", "frequency_penalty"] {
+        obj.remove(key);
+    }
+    if let Some(stop) = obj.remove("stop") {
+        let stop = match stop {
+            serde_json::Value::String(s) => serde_json::json!([s]),
+            other => other,
+        };
+        obj.insert("stop_sequences".into(), stop);
+    }
+    if wire.search {
+        let tools = obj.entry("tools").or_insert_with(|| serde_json::json!([]));
+        if let Some(tools) = tools.as_array_mut() {
+            tools.push(serde_json::json!({
+                "type": "web_search_20250305",
+                "name": "web_search",
+                "max_uses": MAX_WEB_SEARCHES,
+            }));
+        }
+    }
+    obj.insert("model".into(), wire.model.into());
     obj.entry("max_tokens")
         .or_insert(serde_json::Value::from(1024));
     obj.insert(
@@ -136,7 +155,7 @@ fn build_messages_body(request: &ProviderRequest) -> serde_json::Value {
             {"role": "user", "content": request.prompt_text}
         ]),
     );
-    body
+    serde_json::Value::Object(obj)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {
@@ -187,7 +206,38 @@ mod tests {
     fn validate_model_rejects_unknown() {
         let p = AnthropicProvider::new(Secret::new("test"));
         let err = p.validate_model("claude-99").unwrap_err();
-        assert_eq!(err.kind, ProviderErrorKind::ProviderInvalidResponse);
+        assert_eq!(err.kind, ProviderErrorKind::ProviderUnsupportedModel);
+    }
+
+    #[tokio::test]
+    async fn web_search_sends_base_model_and_server_tool() {
+        for (model, params) in [
+            ("claude-sonnet-5-6-web_search", serde_json::json!({})),
+            ("claude-sonnet-5-6", serde_json::json!({"web_search": true})),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::path("/v1/messages"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"content": [{"type": "text", "text": "ok"}]}),
+                ))
+                .mount(&server)
+                .await;
+            AnthropicProvider::with_base_url(Secret::new("test"), server.uri())
+                .run(ProviderRequest::new("q", model).with_parameters(params))
+                .await
+                .expect("run");
+            let sent = server.received_requests().await.expect("recorded");
+            let body: serde_json::Value = sent[0].body_json().expect("json body");
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "model": "claude-sonnet-5-6",
+                    "max_tokens": 1024,
+                    "messages": [{"role": "user", "content": "q"}],
+                    "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+                })
+            );
+        }
     }
 
     #[test]

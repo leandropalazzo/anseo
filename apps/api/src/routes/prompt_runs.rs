@@ -359,15 +359,19 @@ async fn create_prompt_run(
                 })),
             ));
         }
-        if msg.starts_with("unsupported_model:") {
-            return Err((
-                StatusCode::UNPROCESSABLE_ENTITY,
-                Json(serde_json::json!({
-                    "error": "unsupported_model",
-                    "message": msg.trim_start_matches("unsupported_model: "),
-                })),
-            ));
-        }
+    }
+    // Covers both the billing gate and `Provider::validate_model`, whose
+    // message carries no `unsupported_model:` prefix. Must follow the frontier
+    // check, which uses the same error kind.
+    if record.error_kind == Some(anseo_core::ProviderErrorKind::ProviderUnsupportedModel) {
+        let msg = record.error_message.as_deref().unwrap_or_default();
+        return Err((
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "error": "unsupported_model",
+                "message": msg.trim_start_matches("unsupported_model: "),
+            })),
+        ));
     }
 
     let now = chrono::Utc::now();

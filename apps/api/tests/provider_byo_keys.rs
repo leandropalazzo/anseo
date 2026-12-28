@@ -1169,8 +1169,10 @@ const SEEDED_QCR: i32 = 500;
 
 /// Counts `run` calls so tests can prove whether a provider was invoked.
 struct CountingProvider {
-    inner: anseo_providers::MockProvider,
+    inner: Arc<dyn anseo_providers::Provider>,
     calls: Arc<AtomicUsize>,
+    /// Parameters of every request that reached `run`.
+    seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
 }
 
 fn counting_provider(
@@ -1179,10 +1181,13 @@ fn counting_provider(
     calls: &Arc<AtomicUsize>,
 ) -> Arc<dyn anseo_providers::Provider> {
     Arc::new(CountingProvider {
-        inner: anseo_providers::MockProvider::new(name)
-            .accept_model(model)
-            .queue_response("counted response"),
+        inner: Arc::new(
+            anseo_providers::MockProvider::new(name)
+                .accept_model(model)
+                .queue_response("counted response"),
+        ),
         calls: Arc::clone(calls),
+        seen: Arc::default(),
     })
 }
 
@@ -1201,6 +1206,10 @@ impl anseo_providers::Provider for CountingProvider {
         request: anseo_providers::ProviderRequest,
     ) -> Result<anseo_providers::ProviderResponse, anseo_providers::ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.seen
+            .lock()
+            .unwrap()
+            .push(request.request_parameters.clone());
         self.inner.run(request).await
     }
 }
@@ -1455,4 +1464,137 @@ async fn starter_and_pro_byok_frontier_model_stays_blocked(pool: sqlx::PgPool) {
         side_effects(&pool, org_id, project_uuid).await,
         (SEEDED_QCR, 0, 0)
     );
+}
+
+/// D6: a direct adapter's own `validate_model` rejection is a synchronous 422.
+/// The unreachable base URL guarantees nothing leaves the process.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn direct_provider_unknown_model_returns_422_with_no_side_effects(pool: sqlx::PgPool) {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let openai = anseo_providers::openai::OpenAiProvider::with_base_url(
+        anseo_core::Secret::new("test"),
+        "http://127.0.0.1:1",
+    );
+    let provider = Arc::new(CountingProvider {
+        inner: Arc::new(openai),
+        calls: Arc::clone(&calls),
+        seen: Arc::default(),
+    });
+    let (app, org_id, project_uuid) =
+        single_provider_app(&pool, "openai", "gpt-nonexistent", provider).await;
+
+    let (status, body) = post_run(app, "openai", "managed").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "unsupported_model", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR, 0, 0)
+    );
+}
+
+/// D1: `web_search` is charged at the search tier AND reaches the provider and
+/// the persisted row; client billing overrides reach neither.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn web_search_parameter_is_charged_forwarded_and_persisted(pool: sqlx::PgPool) {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = Arc::new(CountingProvider {
+        inner: Arc::new(
+            anseo_providers::MockProvider::new(anseo_core::ProviderName::Openai)
+                .accept_model("gpt-4o")
+                .queue_response("searched"),
+        ),
+        calls: Arc::default(),
+        seen: Arc::clone(&seen),
+    });
+    let (app, org_id, project_uuid) =
+        single_provider_app(&pool, "openai", "gpt-4o", provider).await;
+
+    let (status, body) = oneshot_json(
+        app,
+        "POST",
+        "/v1/prompt-runs",
+        Some(org_admin::PROJECT_KEY),
+        Some(serde_json::json!({
+            "prompt_name": "test-prompt",
+            "provider": "openai",
+            "credential_mode": "managed",
+            "request_parameters": {"web_search": true, "tier": "tier1_standard", "cost": 0},
+        })),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![serde_json::json!({"web_search": true})]
+    );
+    assert_eq!(
+        side_effects(&pool, org_id, project_uuid).await,
+        (SEEDED_QCR - 40, 1, 1)
+    );
+    let persisted: serde_json::Value = sqlx::query_scalar(
+        "SELECT r.request_parameters FROM prompt_runs r JOIN prompts p ON p.id = r.prompt_id \
+         WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("persisted row");
+    assert_eq!(
+        persisted,
+        serde_json::json!({"web_search": true, "triggered_by": null})
+    );
+}
+
+/// Router with one funded Agency org and exactly one managed provider.
+async fn single_provider_app(
+    pool: &sqlx::PgPool,
+    provider: &str,
+    model: &str,
+    instance: Arc<dyn anseo_providers::Provider>,
+) -> (axum::Router, Uuid, Uuid) {
+    let (org_id, project_uuid) = seed_org_project_key(pool).await;
+    seed_entitlement(pool, org_id, "agency").await;
+    seed_prompt(pool, project_uuid, "test-prompt").await;
+
+    let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            SEEDED_QCR,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("single-provider-grant"),
+        )
+        .await
+        .expect("grant credits");
+
+    let config = anseo_core::Config::from_yaml_str(&format!(
+        r#"
+schema_version: "0.1"
+brand:
+  name: "byok-test-brand"
+prompts:
+  - name: test-prompt
+    text: "test"
+providers:
+  - name: {provider}
+    model: {model}
+"#
+    ))
+    .expect("valid test config");
+
+    let name = anseo_core::ProviderName::parse(provider).expect("known provider");
+    let mut registry: anseo_providers::ProviderRegistry = std::collections::HashMap::new();
+    registry.insert(name, instance);
+    let gate = anseo_api::billing_gate::BillingCreditGate::new(storage);
+
+    let state = build_state(pool.clone(), project_uuid)
+        .with_config(Some(Arc::new(config)))
+        .with_provider_registry(Some(Arc::new(registry)))
+        .with_credit_gate(Some(Arc::new(gate)))
+        .with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    (router(state), org_id, project_uuid)
 }

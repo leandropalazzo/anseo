@@ -10,6 +10,7 @@ use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret, DEFAULT_GEMINI_MODEL};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -73,7 +74,7 @@ impl Provider for GeminiProvider {
         let url = format!(
             "{}/v1beta/models/{}:generateContent?key={}",
             self.http.base_url(),
-            request.model,
+            WireRequest::new(&request).model,
             percent_encode_key(self.http.api_key().expose()),
         );
         let body = build_generate_body(&request);
@@ -121,20 +122,57 @@ impl Provider for GeminiProvider {
 }
 
 fn build_generate_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "contents".into(),
-        serde_json::json!([
+    let wire = WireRequest::new(request);
+    let mut params = wire.params;
+    let mut body = serde_json::json!({
+        "contents": [
             {
                 "role": "user",
                 "parts": [{"text": request.prompt_text}]
             }
-        ]),
-    );
+        ]
+    });
+
+    // `generateContent` rejects unknown top-level fields, so sampling
+    // parameters go under `generationConfig`.
+    let mut config = serde_json::Map::new();
+    for (from, to) in [
+        ("temperature", "temperature"),
+        ("top_p", "topP"),
+        ("top_k", "topK"),
+        ("max_tokens", "maxOutputTokens"),
+        ("seed", "seed"),
+        ("stop", "stopSequences"),
+        ("presence_penalty", "presencePenalty"),
+        ("frequency_penalty", "frequencyPenalty"),
+    ] {
+        if let Some(value) = params.remove(from) {
+            let value = match value {
+                serde_json::Value::String(s) if from == "stop" => serde_json::json!([s]),
+                other => other,
+            };
+            config.insert(to.into(), value);
+        }
+    }
+    if !config.is_empty() {
+        body["generationConfig"] = config.into();
+    }
+
+    let mut tools = match params.remove("tools") {
+        Some(serde_json::Value::Array(tools)) => tools,
+        _ => Vec::new(),
+    };
+    if wire.search {
+        // Gemini 1.5 uses the older retrieval tool name.
+        tools.push(if wire.model.starts_with("gemini-1.5") {
+            serde_json::json!({"google_search_retrieval": {}})
+        } else {
+            serde_json::json!({"google_search": {}})
+        });
+    }
+    if !tools.is_empty() {
+        body["tools"] = tools.into();
+    }
     body
 }
 
@@ -211,6 +249,52 @@ mod tests {
         let err = p.validate_model("gemini-99").unwrap_err();
         assert_eq!(err.kind, ProviderErrorKind::ProviderUnsupportedModel);
         assert!(err.message.contains("gemini-99"));
+    }
+
+    #[tokio::test]
+    async fn grounding_sends_base_model_and_google_search_tool() {
+        for (model, base, params) in [
+            (
+                "gemini-3.1-flash-lite-grounding",
+                "gemini-3.1-flash-lite",
+                serde_json::json!({}),
+            ),
+            (
+                "gemini-3.8-flash-grounding",
+                "gemini-3.8-flash",
+                serde_json::json!({}),
+            ),
+            (
+                "gemini-3.8-flash",
+                "gemini-3.8-flash",
+                serde_json::json!({"web_search": true}),
+            ),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}),
+                ))
+                .mount(&server)
+                .await;
+            GeminiProvider::with_base_url(Secret::new("test"), server.uri())
+                .run(ProviderRequest::new("q", model).with_parameters(params))
+                .await
+                .expect("run");
+            let sent = server.received_requests().await.expect("recorded");
+            assert_eq!(
+                sent[0].url.path(),
+                format!("/v1beta/models/{base}:generateContent")
+            );
+            let body: serde_json::Value = sent[0].body_json().expect("json body");
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "contents": [{"role": "user", "parts": [{"text": "q"}]}],
+                    "tools": [{"google_search": {}}],
+                })
+            );
+        }
     }
 
     #[test]

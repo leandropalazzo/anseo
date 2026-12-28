@@ -157,7 +157,7 @@ impl Orchestrator {
     /// billing gate so it can detect web search / grounding and upgrade the
     /// credit tier accordingly.
     pub fn with_request_parameters(mut self, params: serde_json::Value) -> Self {
-        self.request_parameters = params;
+        self.request_parameters = anseo_core::sanitize_request_parameters(&params);
         self
     }
 
@@ -531,6 +531,27 @@ async fn execute_single(
         }
     };
 
+    // Story 60.4 — never charge a search tier to an adapter that cannot search.
+    if anseo_core::request_enables_web_search_or_grounding(&billing_request_params)
+        && !provider.supports_web_search()
+    {
+        let message = format!(
+            "unsupported_model: web search is not supported for provider `{}`",
+            provider_name.as_wire_str()
+        );
+        return failure_record(
+            run_id,
+            project_id,
+            prompt_id,
+            prompt_name,
+            provider_name,
+            validated_model,
+            started_at,
+            ProviderError::unsupported_model(message),
+            request_id,
+        );
+    }
+
     // Story 60.3 — pre-flight credit gate. Debit BEFORE the network call.
     // If no hook is installed (CLI path / OSS path), proceed unconditionally.
     let maybe_receipt = if let (Some(hook), Some(oid), Some(pid)) =
@@ -632,7 +653,9 @@ async fn execute_single(
         None
     };
 
-    let request = ProviderRequest::new(prompt_text, &validated_model).with_timeout(timeout);
+    let request = ProviderRequest::new(prompt_text, &validated_model)
+        .with_timeout(timeout)
+        .with_parameters(billing_request_params);
     let request_parameters = request.request_parameters.clone();
 
     let outcome = provider.run(request).await;

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anseo_core::{ProviderName, Secret};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -27,6 +28,8 @@ pub const SUPPORTED_MODELS: &[&str] = &[
     "gpt-6-3-astra",
     "gpt-4o",
     "gpt-4o-web_search",
+    "gpt-4o-search-preview",
+    "gpt-4o-search-preview-2025-03-11",
     // Legacy models (backward compatibility)
     "gpt-4o-2024-08-06",
     "gpt-4o-mini-2024-07-18",
@@ -60,7 +63,7 @@ impl Provider for OpenAiProvider {
         if SUPPORTED_MODELS.contains(&model) {
             Ok(model.to_string())
         } else {
-            Err(ProviderError::invalid_response(format!(
+            Err(ProviderError::unsupported_model(format!(
                 "unsupported OpenAI model `{model}` (supported: {})",
                 SUPPORTED_MODELS.join(", ")
             )))
@@ -69,8 +72,16 @@ impl Provider for OpenAiProvider {
 
     async fn run(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
         self.http.validate_endpoint(&ProviderName::Openai)?;
-        let url = format!("{}/v1/chat/completions", self.http.base_url());
-        let body = build_chat_body(&request);
+        // Chat Completions has no `web_search` tool; it lives on the Responses
+        // API. `*-search-preview` models search natively on Chat Completions.
+        let wire = WireRequest::new(&request);
+        let use_responses = wire.search && !wire.model.contains("search-preview");
+        let (path, body) = if use_responses {
+            ("/v1/responses", build_responses_body(&request, wire))
+        } else {
+            ("/v1/chat/completions", build_chat_body(&request, wire))
+        };
+        let url = format!("{}{path}", self.http.base_url());
 
         let response = self
             .http
@@ -95,9 +106,17 @@ impl Provider for OpenAiProvider {
             ProviderError::invalid_response(format!("non-JSON OpenAI response: {e}"))
         })?;
 
-        let message_text = extract_message_text(&raw).ok_or_else(|| {
-            ProviderError::invalid_response("OpenAI response missing choices[0].message.content")
-        })?;
+        let message_text = if use_responses {
+            extract_responses_text(&raw).ok_or_else(|| {
+                ProviderError::invalid_response("OpenAI response missing output[].content[].text")
+            })?
+        } else {
+            extract_message_text(&raw).ok_or_else(|| {
+                ProviderError::invalid_response(
+                    "OpenAI response missing choices[0].message.content",
+                )
+            })?
+        };
 
         let model = raw
             .get("model")
@@ -115,26 +134,58 @@ impl Provider for OpenAiProvider {
     }
 }
 
-fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
+fn build_chat_body(request: &ProviderRequest, wire: WireRequest) -> serde_json::Value {
     // Start from the user's request_parameters (temperature, top_p, etc) and
     // overlay model + messages so the orchestrator can't accidentally pass a
     // conflicting `model` field.
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    let mut obj = wire.params;
+    obj.remove("top_k");
+    if wire.model.contains("search-preview") {
+        // Search-preview models reject sampling parameters.
+        obj.remove("temperature");
+        obj.remove("top_p");
+    }
+    obj.insert("model".into(), wire.model.into());
     obj.insert(
         "messages".into(),
         serde_json::json!([
             {"role": "user", "content": request.prompt_text}
         ]),
     );
+    serde_json::Value::Object(obj)
+}
+
+fn build_responses_body(request: &ProviderRequest, wire: WireRequest) -> serde_json::Value {
+    let mut params = wire.params;
+    let mut body = serde_json::json!({
+        "model": wire.model,
+        "input": request.prompt_text,
+        "tools": [{"type": "web_search"}],
+    });
+    for (from, to) in [
+        ("temperature", "temperature"),
+        ("top_p", "top_p"),
+        ("max_tokens", "max_output_tokens"),
+    ] {
+        if let Some(value) = params.remove(from) {
+            body[to] = value;
+        }
+    }
     body
+}
+
+fn extract_responses_text(raw: &serde_json::Value) -> Option<String> {
+    let text = raw
+        .get("output")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| item.get("content")?.as_array())
+        .flatten()
+        .filter(|part| part.get("type").and_then(|v| v.as_str()) == Some("output_text"))
+        .filter_map(|part| part.get("text")?.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!text.is_empty()).then_some(text)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {
@@ -181,8 +232,58 @@ mod tests {
     fn validate_model_rejects_unknown() {
         let p = OpenAiProvider::new(Secret::new("test"));
         let err = p.validate_model("gpt-77").unwrap_err();
-        assert_eq!(err.kind, ProviderErrorKind::ProviderInvalidResponse);
+        assert_eq!(err.kind, ProviderErrorKind::ProviderUnsupportedModel);
         assert!(err.message.contains("gpt-77"));
+    }
+
+    /// Run one request against a wiremock server; return (path, body).
+    async fn send(model: &str, params: serde_json::Value) -> (String, serde_json::Value) {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "choices": [{"message": {"content": "ok"}}],
+                    "output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+                })),
+            )
+            .mount(&server)
+            .await;
+        OpenAiProvider::with_base_url(Secret::new("test"), server.uri())
+            .run(ProviderRequest::new("q", model).with_parameters(params))
+            .await
+            .expect("run");
+        let sent = server.received_requests().await.expect("recorded");
+        (
+            sent[0].url.path().to_string(),
+            sent[0].body_json().expect("json body"),
+        )
+    }
+
+    #[tokio::test]
+    async fn web_search_uses_responses_api_with_base_model() {
+        for (model, params) in [
+            ("gpt-4o-web_search", serde_json::json!({})),
+            ("gpt-4o", serde_json::json!({"web_search": true})),
+        ] {
+            let (path, body) = send(model, params).await;
+            assert_eq!(path, "/v1/responses");
+            assert_eq!(
+                body,
+                serde_json::json!({
+                    "model": "gpt-4o",
+                    "input": "q",
+                    "tools": [{"type": "web_search"}],
+                })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn search_preview_is_a_real_model_on_chat_completions() {
+        let (path, body) = send("gpt-4o-search-preview", serde_json::json!({})).await;
+        assert_eq!(path, "/v1/chat/completions");
+        assert_eq!(body["model"], "gpt-4o-search-preview");
+        assert!(body.get("tools").is_none());
     }
 
     #[test]
