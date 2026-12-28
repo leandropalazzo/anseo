@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "search_recipes.input",
+  "type": "object",
+  "properties": {
+    "query": { "type": "string", "description": "Question or keywords to rank recipes by." },
+    "topic": { "type": "string", "description": "Restrict to one topic." },
+    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
+  },
+  "additionalProperties": false
+}

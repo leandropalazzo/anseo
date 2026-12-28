@@ -1,0 +1,224 @@
+# Citation Intelligence Analysis Recipes (Story 69.1).
+#
+# `templates[].binds` lists, in order, the server-side values bound to $1, $2 …
+# Nothing from a caller or a model is ever interpolated into SQL.
+# `sources` lists every table.column read; a missing one yields
+# `source_unavailable`.
+
+recipes:
+  - recipe_id: citation_drop_diagnostics
+    version: 1
+    title: Citation drop diagnostics
+    description: >-
+      Why citations dropped in a period versus the equal-length previous period,
+      broken down by provider, prompt and cited domain. Days are UTC.
+    topics: [citations, diagnostics, trends]
+    synonyms: [citation drop, citations fell, lost citations, why did my citations drop, citation decline]
+    output_shape: Line chart of daily citations (current vs previous period) with a breakdown table and KPI deltas.
+    chart_type: line
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: true, min: 1, max: 366, description: Length in days of each of the two compared periods.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive) of the current period. Defaults to today.}
+      - {name: providers, type: provider_list, required: false, description: Restrict to these providers.}
+    metrics: [citation_count, successful_run_count, brand_mention_presence_rate]
+    sources:
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompt_runs.prompt_id
+      - prompt_runs.provider
+      - prompt_runs.provider_identity
+      - prompt_runs.status
+      - prompt_runs.started_at
+      - prompt_runs.finished_at
+      - prompts.project_id
+      - prompts.name
+      - citations.prompt_run_id
+      - citations.domain
+      - citations.frequency
+      - mentions.prompt_run_id
+      - mentions.entity
+      - projects.name
+    templates:
+      - {id: daily, binds: [org_id, project_id, previous_from, from, to, providers]}
+      - {id: breakdown, binds: [org_id, project_id, previous_from, from, to, providers]}
+      - {id: presence, binds: [org_id, project_id, previous_from, from, to, providers]}
+    freshness: {template: runs_freshness, binds: [org_id, project_id], rule: last completed run}
+
+  - recipe_id: provider_sov_comparison
+    version: 1
+    title: Share of voice by provider
+    description: >-
+      Share of voice by AI provider for the brand against its competitors, with
+      the change from the equal-length previous period.
+    topics: [share of voice, providers, competitors]
+    synonyms: [sov, share of voice across providers, compare providers, multi llm, competitor visibility]
+    output_shape: Grouped bar chart of share of voice by provider with a KPI summary and table.
+    chart_type: bar
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: false, default: 30, min: 1, max: 366, description: Length of the period in days.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+      - {name: providers, type: provider_list, required: false, description: Restrict to these providers.}
+    metrics: [share_of_voice, successful_run_count]
+    sources:
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompt_runs.prompt_id
+      - prompt_runs.provider
+      - prompt_runs.provider_identity
+      - prompt_runs.status
+      - prompt_runs.started_at
+      - prompt_runs.finished_at
+      - prompts.project_id
+      - mentions.prompt_run_id
+      - mentions.entity
+      - projects.name
+    templates:
+      - {id: sov, binds: [org_id, project_id, previous_from, from, to, providers]}
+    freshness: {template: runs_freshness, binds: [org_id, project_id], rule: last completed run}
+
+  - recipe_id: readiness_vs_citation_correlation
+    version: 1
+    title: Readiness versus citation rate
+    description: >-
+      Relationship between technical readiness (latest audit score) and citation
+      rate across audited domains.
+    topics: [readiness, audit, correlation]
+    synonyms: [technical readiness, audit score, does readiness affect citations, scatter]
+    output_shape: Scatter of readiness score against citation rate per audited domain.
+    chart_type: scatter
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: false, default: 90, min: 1, max: 366, description: Length of the period in days.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+      - {name: domain, type: domain, required: false, description: Restrict to one of the organization's audited domains.}
+    metrics: [readiness_score, domain_citation_rate, readiness_citation_correlation]
+    sources:
+      - audit_runs.id
+      - audit_runs.org_id
+      - audit_runs.project_id
+      - audit_runs.target
+      - audit_runs.overall_score
+      - audit_runs.created_at
+      - citations.prompt_run_id
+      - citations.domain
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompt_runs.status
+      - prompt_runs.started_at
+      - prompts.project_id
+    templates:
+      - {id: readiness, binds: [org_id, project_id, from, to, domain]}
+    freshness: {template: audit_freshness, binds: [org_id, project_id], rule: last audit and last completed run}
+
+  - recipe_id: credit_burn_and_margin_forecast
+    version: 1
+    title: Run Credit burn and margin forecast
+    description: >-
+      Run Credit consumption over time, daily burn rate, projected exhaustion and
+      projected credit margin at the next monthly reset for the organization.
+    topics: [credits, billing, forecast]
+    synonyms: [credit burn, run credits, margin, when will credits run out, cost, usage forecast]
+    output_shape: Area chart of daily Run Credit consumption with KPI summary and a per-engine-tier table.
+    chart_type: area
+    brand_scoped: false
+    parameters:
+      - {name: window_days, type: integer, required: false, default: 30, min: 1, max: 366, description: Days of consumption used for the burn rate.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+    metrics: [run_credits_consumed, run_credit_burn_rate, run_credits_remaining, run_credit_days_to_exhaustion, run_credit_margin_at_reset]
+    sources:
+      - credit_ledger.org_id
+      - credit_ledger.delta_qcr
+      - credit_ledger.reason
+      - credit_ledger.engine_tier
+      - credit_ledger.created_at
+      - org_credit_balances.org_id
+      - org_credit_balances.monthly_remaining_qcr
+      - org_credit_balances.topup_remaining_qcr
+      - org_credit_balances.monthly_reset_at
+      - org_credit_balances.updated_at
+    templates:
+      - {id: ledger, binds: [org_id, from, to]}
+      - {id: balance, binds: [org_id]}
+    freshness: {template: credit_freshness, binds: [org_id], rule: latest ledger entry or balance update}
+
+  - recipe_id: claim_fact_check_gaps
+    version: 1
+    title: Claim fact-check gaps
+    description: >-
+      Claims made by AI providers that contradict or lack support from the
+      brand's ground-truth facts.
+    topics: [claims, accuracy, facts]
+    synonyms: [fact check, wrong claims, hallucination, contradictions, unsupported claims, what are llms saying wrong]
+    output_shape: List of contradicted and unsupported claims with a KPI summary.
+    chart_type: list
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: false, default: 30, min: 1, max: 366, description: Length of the period in days.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+    metrics: [brand_claim_count, claim_gap_count, claim_gap_rate]
+    sources:
+      - extracted_claims.id
+      - extracted_claims.prompt_run_id
+      - extracted_claims.entity
+      - extracted_claims.claim_text
+      - extracted_claims.organization_id
+      - extracted_claims.tenant_id
+      - extracted_claims.created_at
+      - brand_ground_truth_facts.project_id
+      - brand_ground_truth_facts.entity
+      - brand_ground_truth_facts.fact_key
+      - brand_ground_truth_facts.fact_value
+      - brand_ground_truth_facts.valid_from
+      - brand_ground_truth_facts.valid_to
+      - brand_ground_truth_facts.organization_id
+      - brand_ground_truth_facts.tenant_id
+      - accuracy_verdicts.claim_id
+      - accuracy_verdicts.status
+      - accuracy_verdicts.org_id
+      - accuracy_verdicts.evaluated_at
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompts.project_id
+    templates:
+      - {id: claims, binds: [org_id, project_id, from, to]}
+    freshness: {template: runs_freshness, binds: [org_id, project_id], rule: last completed run}
+
+  - recipe_id: citation_source_domain_gaps
+    version: 1
+    title: Citation source domain gaps
+    description: Domains AI providers cite alongside competitors but never alongside the brand.
+    topics: [citations, domains, competitors]
+    synonyms: [source gaps, domains cited for competitors, where are competitors cited, outreach targets]
+    output_shape: Matrix table of gap domains by competitor with a KPI summary.
+    chart_type: table
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: false, default: 30, min: 1, max: 366, description: Length of the period in days.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+      - {name: providers, type: provider_list, required: false, description: Restrict to these providers.}
+      - {name: limit, type: integer, required: false, default: 25, min: 1, max: 100, description: Maximum gap domains returned.}
+    metrics: [competitor_only_domain_count, competitor_domain_citations]
+    sources:
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompt_runs.provider
+      - prompt_runs.status
+      - prompt_runs.started_at
+      - prompts.project_id
+      - citations.prompt_run_id
+      - citations.domain
+      - citations.frequency
+      - mentions.prompt_run_id
+      - mentions.entity
+      - projects.name
+    templates:
+      - {id: coverage, binds: [org_id, project_id, from, to, providers]}
+      - {id: gaps, binds: [org_id, project_id, from, to, providers]}
+    freshness: {template: runs_freshness, binds: [org_id, project_id], rule: last completed run}

@@ -260,6 +260,11 @@ impl Storage {
         repositories::oidc_sso::OidcSsoRepo::new(&self.pool)
     }
 
+    /// Story 69.1 — Analytics Agent fair-use counters and BYOK endpoint.
+    pub fn analytics_agent(&self) -> repositories::analytics_agent::AnalyticsAgentRepo<'_> {
+        repositories::analytics_agent::AnalyticsAgentRepo::new(&self.pool)
+    }
+
     /// Story 60.3 — Encrypted BYO provider API key vault.  Keys are AES-256-GCM
     /// encrypted at rest; the master key is sourced from `ANSEO_PROVIDER_KEY_MASTER_KEY`.
     pub fn org_provider_keys(&self) -> repositories::org_provider_keys::OrgProviderKeysRepo<'_> {

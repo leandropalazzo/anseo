@@ -169,7 +169,7 @@ fn authz_err(r: axum::response::Response) -> (StatusCode, Json<serde_json::Value
 /// Apply due subscription lifecycle helpers (cancellation / renewal) and
 /// then read the org's current plan.  Returns `Err(403)` for
 /// Free/Starter/Pro, `Ok(Plan)` for Agency/Enterprise.
-async fn require_byok_plan(
+pub(crate) async fn require_byok_plan(
     state: &AppState,
     org_id: Uuid,
 ) -> Result<Plan, (StatusCode, Json<serde_json::Value>)> {

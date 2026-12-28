@@ -94,18 +94,21 @@ impl AccessPolicy for StoragePolicy {
         };
 
         // Verify the brand belongs to the caller's org.
-        let project_org_id: Option<Uuid> =
-            match sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
-                .bind(brand_id)
-                .fetch_optional(self.storage.pool())
-                .await
-            {
-                Ok(v) => v,
-                Err(e) => {
-                    tracing::error!(error = %e, "project org lookup failed");
-                    return Decision::Unavailable;
-                }
-            };
+        let project_org_id: Option<Uuid> = match sqlx::query_scalar(
+            // Same ownership rule as the storage layer: the hosted binding
+            // when present, otherwise the row-level-security column.
+            "SELECT COALESCE(organization_id, org_id) FROM projects WHERE id = $1",
+        )
+        .bind(brand_id)
+        .fetch_optional(self.storage.pool())
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::error!(error = %e, "project org lookup failed");
+                return Decision::Unavailable;
+            }
+        };
 
         if project_org_id != Some(ctx.org_id) {
             return Decision::Deny {

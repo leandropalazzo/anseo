@@ -26,7 +26,7 @@ fn main() {
 }
 
 fn build_spec() -> serde_json::Value {
-    json!({
+    let mut spec = json!({
         "openapi": "3.0.3",
         "info": {
             "title": "OpenGEO Public REST API",
@@ -1138,6 +1138,400 @@ fn build_spec() -> serde_json::Value {
                 }
             }
         }
+    });
+    add_governed_analytics(&mut spec);
+    spec
+}
+
+/// Story 69.1 — governed Citation Intelligence analytics. Kept apart from the
+/// literal above so the macro stays within its recursion limit.
+fn add_governed_analytics(spec: &mut serde_json::Value) {
+    fn merge(target: &mut serde_json::Value, extra: serde_json::Value) {
+        if let (Some(target), serde_json::Value::Object(extra)) = (target.as_object_mut(), extra) {
+            target.extend(extra);
+        }
+    }
+    fn response(description: &str, schema: &str) -> serde_json::Value {
+        json!({
+            "description": description,
+            "content": { "application/json": { "schema": {
+                "$ref": format!("#/components/schemas/{schema}")
+            } } }
+        })
+    }
+    let error = |description: &str| response(description, "Error");
+    let unauthorized = json!({ "$ref": "#/components/responses/Unauthorized" });
+    let project = json!({ "$ref": "#/components/parameters/ProjectHeader" });
+    let recipe_id = json!({ "name": "recipe_id", "in": "path", "required": true, "schema": { "type": "string" } });
+    let query = |name: &str, kind: &str| json!({ "name": name, "in": "query", "required": false, "schema": { "type": kind } });
+    let byok_forbidden = error("`byok_requires_agency_or_enterprise`, or a missing capability.");
+
+    merge(
+        &mut spec["components"]["schemas"],
+        json!({
+            "AnalyticsRecipeSummary": {
+                "type": "object",
+                "required": ["recipe_id", "version", "title", "description", "matched_topics"],
+                "properties": {
+                    "recipe_id": { "type": "string" },
+                    "version": { "type": "integer" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "matched_topics": { "type": "array", "items": { "type": "string" } }
+                }
+            },
+            "AnalyticsRecipeSearchResponse": {
+                "type": "object",
+                "required": ["catalog_version", "recipes"],
+                "properties": {
+                    "catalog_version": { "type": "string" },
+                    "recipes": { "type": "array", "items": { "$ref": "#/components/schemas/AnalyticsRecipeSummary" } }
+                }
+            },
+            "AnalyticsLineage": {
+                "type": "object",
+                "required": ["metrics", "sources", "definitions"],
+                "properties": {
+                    "metrics": { "type": "array", "items": { "type": "string" } },
+                    "sources": { "type": "array", "items": { "type": "string" } },
+                    "definitions": { "type": "array", "items": {
+                        "type": "object",
+                        "required": ["metric_id", "version", "definition", "grain"],
+                        "properties": {
+                            "metric_id": { "type": "string" },
+                            "version": { "type": "integer" },
+                            "definition": { "type": "string" },
+                            "grain": { "type": "string" }
+                        }
+                    } }
+                }
+            },
+            "AnalyticsRecipe": {
+                "type": "object",
+                "required": ["catalog_version", "recipe_id", "version", "title", "description", "parameter_schema", "defaults", "output_shape", "lineage", "freshness_rule"],
+                "properties": {
+                    "catalog_version": { "type": "string" },
+                    "recipe_id": { "type": "string" },
+                    "version": { "type": "integer" },
+                    "title": { "type": "string" },
+                    "description": { "type": "string" },
+                    "parameter_schema": { "type": "object" },
+                    "defaults": { "type": "object" },
+                    "output_shape": { "type": "object" },
+                    "lineage": { "$ref": "#/components/schemas/AnalyticsLineage" },
+                    "freshness_rule": { "type": "string" }
+                }
+            },
+            "AnalyticsMetricListResponse": {
+                "type": "object",
+                "required": ["catalog_version", "metrics"],
+                "properties": {
+                    "catalog_version": { "type": "string" },
+                    "metrics": { "type": "array", "items": { "type": "object" } }
+                }
+            },
+            "AnalyticsRunRequest": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "parameters": { "type": "object" } }
+            },
+            "AnalyticsParameterError": {
+                "type": "object",
+                "required": ["error", "missing_parameters", "unused_parameters", "type_mismatches"],
+                "properties": {
+                    "error": { "type": "string", "enum": ["invalid_parameters"] },
+                    "missing_parameters": { "type": "array", "items": { "type": "string" } },
+                    "unused_parameters": { "type": "array", "items": { "type": "string" } },
+                    "type_mismatches": { "type": "array", "items": {
+                        "type": "object",
+                        "properties": {
+                            "parameter": { "type": "string" },
+                            "expected": { "type": "string" },
+                            "message": { "type": "string" }
+                        }
+                    } }
+                }
+            },
+            "AnalyticsAxis": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["field", "label", "type"],
+                "properties": {
+                    "field": { "type": "string" },
+                    "label": { "type": "string" },
+                    "type": { "type": "string" }
+                }
+            },
+            "AnalyticsSeries": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "label", "points"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "points": { "type": "array", "items": { "type": "object" } }
+                }
+            },
+            "AnalyticsKpi": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["metric_id", "label", "value", "unit", "delta"],
+                "properties": {
+                    "metric_id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "value": { "type": "number", "nullable": true },
+                    "unit": { "type": "string" },
+                    "delta": { "type": "number", "nullable": true }
+                }
+            },
+            "AnalyticsTable": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["columns", "rows"],
+                "properties": {
+                    "columns": { "type": "array", "items": { "type": "string" } },
+                    "rows": { "type": "array", "items": { "type": "array", "items": {} } }
+                }
+            },
+            "AnalyticsProvenance": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sql_hashes", "row_count", "truncated", "executed_at"],
+                "properties": {
+                    "sql_hashes": { "type": "array", "items": { "type": "string" } },
+                    "row_count": { "type": "integer", "minimum": 0 },
+                    "truncated": { "type": "boolean" },
+                    "executed_at": { "type": "string", "format": "date-time" }
+                }
+            },
+            "WidgetSpec": {
+                "type": "object",
+                "required": ["widget_spec_version", "recipe_id", "recipe_version", "catalog_version", "title", "chart_type", "axes", "series", "kpi_summary", "table", "lineage", "freshness", "parameters", "provenance", "status"],
+                "properties": {
+                    "widget_spec_version": { "type": "integer", "enum": [1] },
+                    "recipe_id": { "type": "string" },
+                    "recipe_version": { "type": "integer" },
+                    "catalog_version": { "type": "string" },
+                    "title": { "type": "string" },
+                    "chart_type": { "type": "string", "enum": ["bar", "line", "area", "kpi", "table", "scatter", "list"] },
+                    "axes": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["x", "y"],
+                        "properties": {
+                            "x": { "$ref": "#/components/schemas/AnalyticsAxis" },
+                            "y": { "$ref": "#/components/schemas/AnalyticsAxis" }
+                        }
+                    },
+                    "series": { "type": "array", "items": { "$ref": "#/components/schemas/AnalyticsSeries" } },
+                    "kpi_summary": { "type": "array", "items": { "$ref": "#/components/schemas/AnalyticsKpi" } },
+                    "table": { "$ref": "#/components/schemas/AnalyticsTable" },
+                    "lineage": { "$ref": "#/components/schemas/AnalyticsLineage" },
+                    "freshness": {
+                        "type": "object",
+                        "required": ["as_of", "rule"],
+                        "properties": {
+                            "as_of": { "type": "string", "format": "date-time", "nullable": true },
+                            "rule": { "type": "string" }
+                        }
+                    },
+                    "parameters": { "type": "object" },
+                    "provenance": { "$ref": "#/components/schemas/AnalyticsProvenance" },
+                    "status": { "type": "string", "enum": ["ok", "empty", "source_unavailable"] },
+                    "message": { "type": "string" }
+                }
+            },
+            "AnalyticsAskRequest": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["question"],
+                "properties": { "question": { "type": "string", "minLength": 1, "maxLength": 2000 } }
+            },
+            "AnalyticsAskResponse": {
+                "type": "object",
+                "required": ["status", "answer", "widget", "lineage", "credits_charged", "fair_use", "suggested_recipes"],
+                "properties": {
+                    "status": { "type": "string", "enum": ["ok", "no_match"] },
+                    "answer": { "type": "string" },
+                    "widget": {
+                        "type": "object",
+                        "nullable": true,
+                        "allOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
+                        "description": "Null when no recipe matched."
+                    },
+                    "lineage": {
+                        "type": "object",
+                        "nullable": true,
+                        "allOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }]
+                    },
+                    "credits_charged": { "type": "integer", "enum": [0] },
+                    "fair_use": {
+                        "type": "object",
+                        "properties": {
+                            "limit": { "type": "integer" },
+                            "remaining": { "type": "integer" },
+                            "reset_at": { "type": "string", "format": "date-time" },
+                            "daily_limit": { "type": "integer" },
+                            "daily_remaining": { "type": "integer" },
+                            "daily_reset_at": { "type": "string", "format": "date-time" }
+                        }
+                    },
+                    "suggested_recipes": { "type": "array", "items": { "type": "object" } }
+                }
+            },
+            "AnalyticsFairUseError": {
+                "type": "object",
+                "required": ["error", "message", "retry_after_seconds", "credits_charged"],
+                "properties": {
+                    "error": { "type": "string", "enum": ["analytics_fair_use_limit_exceeded"] },
+                    "message": { "type": "string" },
+                    "retry_after_seconds": { "type": "integer" },
+                    "credits_charged": { "type": "integer", "enum": [0] }
+                }
+            },
+            "AnalyticsByokRequest": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["base_url", "api_key", "model"],
+                "properties": {
+                    "base_url": { "type": "string", "description": "Public https URL ending in /v1." },
+                    "api_key": { "type": "string", "format": "password", "writeOnly": true },
+                    "model": { "type": "string" }
+                }
+            },
+            "AnalyticsByokConfig": {
+                "type": "object",
+                "required": ["configured"],
+                "properties": {
+                    "configured": { "type": "boolean" },
+                    "base_url": { "type": "string" },
+                    "model": { "type": "string" },
+                    "key_hint": { "type": "string", "nullable": true },
+                    "use_managed_default": { "type": "boolean" },
+                    "updated_at": { "type": "string", "format": "date-time" }
+                }
+            }
+        }),
+    );
+
+    merge(
+        &mut spec["paths"],
+        json!({
+            "/v1/analytics/recipes": { "get": {
+                "operationId": "searchAnalyticsRecipes",
+                "summary": "Search governed Citation Intelligence recipes.",
+                "parameters": [project, query("query", "string"), query("topic", "string"), query("limit", "integer")],
+                "responses": { "200": response("Ranked recipes.", "AnalyticsRecipeSearchResponse"), "401": unauthorized }
+            } },
+            "/v1/analytics/recipes/{recipe_id}": { "get": {
+                "operationId": "getAnalyticsRecipe",
+                "summary": "One governed recipe with parameter schema and lineage.",
+                "parameters": [project, recipe_id],
+                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe.") }
+            } },
+            "/v1/analytics/recipes/{recipe_id}/run": { "post": {
+                "operationId": "runAnalyticsRecipe",
+                "summary": "Run a governed recipe. No LLM call, no Run Credits.",
+                "parameters": [project, recipe_id],
+                "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsRunRequest" } } } },
+                "responses": {
+                    "200": response("Pin-ready widget.", "WidgetSpec"),
+                    "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
+                    "401": unauthorized,
+                    "404": error("Unknown recipe, brand or domain."),
+                    "503": error("Recipe time limit exceeded.")
+                }
+            } },
+            "/v1/analytics/metrics": { "get": {
+                "operationId": "listAnalyticsMetrics",
+                "summary": "Governed metric definitions.",
+                "parameters": [project, query("query", "string")],
+                "responses": { "200": response("Metrics.", "AnalyticsMetricListResponse"), "401": unauthorized }
+            } },
+            "/v1/analytics/ask": { "post": {
+                "operationId": "askAnalytics",
+                "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL.",
+                "parameters": [project],
+                "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsAskRequest" } } } },
+                "responses": {
+                    "200": response("Answer.", "AnalyticsAskResponse"),
+                    "400": error("Invalid question."),
+                    "401": unauthorized,
+                    "403": byok_forbidden,
+                    "429": response("Per-organization fair-use cap; see Retry-After.", "AnalyticsFairUseError"),
+                    "502": error("`analytics_llm_error`: unusable model response."),
+                    "503": error("`analytics_llm_unavailable` or fair-use state unavailable.")
+                }
+            } },
+            "/v1/analytics/byok": {
+                "get": {
+                    "operationId": "getAnalyticsByok",
+                    "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key.",
+                    "parameters": [project],
+                    "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "401": unauthorized, "403": byok_forbidden }
+                },
+                "post": {
+                    "operationId": "putAnalyticsByok",
+                    "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise).",
+                    "parameters": [project],
+                    "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsByokRequest" } } } },
+                    "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "400": error("Invalid endpoint, model or key."), "401": unauthorized, "403": byok_forbidden, "503": error("Key vault unavailable.") }
+                },
+                "delete": {
+                    "operationId": "deleteAnalyticsByok",
+                    "summary": "Delete the BYOK endpoint and key (Agency and Enterprise).",
+                    "parameters": [project],
+                    "responses": { "204": { "description": "Deleted." }, "401": unauthorized, "403": byok_forbidden, "404": error("Not configured.") }
+                }
+            },
+            "/v1/analytics/byok/use-managed-default": { "post": {
+                "operationId": "useManagedAnalyticsDefault",
+                "summary": "Route future questions to the managed default without reading the stored key.",
+                "parameters": [project],
+                "responses": {
+                    "200": { "description": "Switched.", "content": { "application/json": { "schema": { "type": "object", "properties": { "use_managed_default": { "type": "boolean" } } } } } },
+                    "401": unauthorized,
+                    "403": error("Requires an Owner or Admin."),
+                    "404": error("Not configured.")
+                }
+            } }
+        }),
+    );
+    document_api_alias(spec);
+}
+
+/// Story 69.1 — every governed analytics route is also mounted under `/api/v1`.
+fn document_api_alias(spec: &mut serde_json::Value) {
+    let Some(paths) = spec["paths"].as_object_mut() else {
+        return;
+    };
+    for (path, item) in paths.iter_mut() {
+        if !is_governed_analytics_path(path) {
+            continue;
+        }
+        let note =
+            format!("Also served at `/api{path}` with identical authentication and schemas.");
+        for operation in item
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+        {
+            operation["description"] = serde_json::Value::String(note.clone());
+        }
+    }
+}
+
+fn is_governed_analytics_path(path: &str) -> bool {
+    [
+        "/v1/analytics/recipes",
+        "/v1/analytics/metrics",
+        "/v1/analytics/ask",
+        "/v1/analytics/byok",
+    ]
+    .iter()
+    .any(|prefix| {
+        path.strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
     })
 }
 
@@ -1216,6 +1610,84 @@ mod tests {
             );
             assert_eq!(get["parameters"][0]["name"], "period");
         }
+    }
+
+    #[test]
+    fn spec_includes_governed_analytics_paths() {
+        let spec = build_spec();
+        for (path, method) in [
+            ("/v1/analytics/recipes", "get"),
+            ("/v1/analytics/recipes/{recipe_id}", "get"),
+            ("/v1/analytics/recipes/{recipe_id}/run", "post"),
+            ("/v1/analytics/metrics", "get"),
+            ("/v1/analytics/ask", "post"),
+            ("/v1/analytics/byok", "get"),
+            ("/v1/analytics/byok", "post"),
+            ("/v1/analytics/byok", "delete"),
+            ("/v1/analytics/byok/use-managed-default", "post"),
+        ] {
+            assert!(
+                spec["paths"][path][method]["operationId"].is_string(),
+                "spec missing {method} {path}"
+            );
+        }
+        // Every schema reference resolves.
+        let serialized = serde_json::to_string(&spec).unwrap();
+        for reference in serialized.split("#/components/schemas/").skip(1) {
+            let name = reference.split('"').next().unwrap_or_default();
+            assert!(
+                spec["components"]["schemas"][name].is_object(),
+                "unresolved schema {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn widget_spec_is_typed_and_the_api_alias_is_documented() {
+        let spec = build_spec();
+        let schemas = &spec["components"]["schemas"];
+        let widget = &schemas["WidgetSpec"]["properties"];
+        for (field, name) in [
+            ("table", "AnalyticsTable"),
+            ("provenance", "AnalyticsProvenance"),
+        ] {
+            assert_eq!(
+                widget[field]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+        }
+        for (field, name) in [
+            ("series", "AnalyticsSeries"),
+            ("kpi_summary", "AnalyticsKpi"),
+        ] {
+            assert_eq!(
+                widget[field]["items"]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+        }
+        assert_eq!(
+            widget["axes"]["properties"]["x"]["$ref"],
+            "#/components/schemas/AnalyticsAxis"
+        );
+        let answer = &schemas["AnalyticsAskResponse"]["properties"]["widget"];
+        assert_eq!(answer["nullable"], true);
+        assert_eq!(
+            answer["allOf"][0]["$ref"],
+            "#/components/schemas/WidgetSpec"
+        );
+
+        let mut documented = 0;
+        for (path, item) in spec["paths"].as_object().unwrap() {
+            if !is_governed_analytics_path(path) {
+                continue;
+            }
+            for operation in item.as_object().unwrap().values() {
+                let note = operation["description"].as_str().unwrap_or_default();
+                assert!(note.contains(&format!("`/api{path}`")), "{path}");
+                documented += 1;
+            }
+        }
+        assert_eq!(documented, 9);
     }
 
     #[test]

@@ -5,6 +5,7 @@ DELETE /v1/account/mfa
 DELETE /v1/account/sessions/:session_id
 DELETE /v1/admin/orgs/:org_id/impersonate/:grant_id
 DELETE /v1/alert-rules/:name
+DELETE /v1/analytics/byok
 DELETE /v1/orgs/:org_id/branding/domain
 DELETE /v1/orgs/:org_id/brands/:brand_id/portal-grants/:operator_id
 DELETE /v1/orgs/:org_id/sso/:connector_id
@@ -33,9 +34,13 @@ GET /v1/admin/orgs/:org_id/dsar/:request_id/export
 GET /v1/admin/orgs/:org_id/impersonate
 GET /v1/admin/orgs/:org_id/offboard
 GET /v1/alert-rules
+GET /v1/analytics/byok
 GET /v1/analytics/citation-graph
 GET /v1/analytics/funnels
 GET /v1/analytics/heatmap
+GET /v1/analytics/metrics
+GET /v1/analytics/recipes
+GET /v1/analytics/recipes/:recipe_id
 GET /v1/analytics/site-overview
 GET /v1/analytics/volatility
 GET /v1/anomalies
@@ -134,6 +139,10 @@ POST /v1/admin/orgs/:org_id/offboard
 POST /v1/admin/orgs/:org_id/offboard/complete
 POST /v1/admin/orgs/:org_id/offboard/shred
 POST /v1/alert-rules
+POST /v1/analytics/ask
+POST /v1/analytics/byok
+POST /v1/analytics/byok/use-managed-default
+POST /v1/analytics/recipes/:recipe_id/run
 POST /v1/audit
 POST /v1/auth/signup
 POST /v1/auth/verify-email
@@ -183,8 +192,8 @@ POST /v1/setup/webhook/test
 POST /v1/site-events
 POST /v1/verification/check
 POST /v1/verification/start
-POST /v1/webhooks/stripe
 POST /v1/verify/:token
+POST /v1/webhooks/stripe
 PUT /v1/operator/config/benchmark-gate
 PUT /v1/orgs/:org_id/branding
 PUT /v1/orgs/:org_id/branding/domain

@@ -48,6 +48,7 @@ ulid = { workspace = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 hex = { workspace = true }
 async-trait = "0.1"
+thiserror = { workspace = true }
 subtle = { workspace = true }
 hmac = { workspace = true }
 sha2 = { workspace = true }
@@ -57,6 +58,7 @@ hickory-resolver = "0.24"
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 tempfile = { workspace = true }
+wiremock = "0.6"
 
 [features]
 default = []

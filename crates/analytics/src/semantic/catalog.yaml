@@ -1,0 +1,280 @@
+# Citation Intelligence governed semantic catalog (Story 69.1).
+#
+# Embedded at compile time and validated fail-closed by `catalog.rs`. Every
+# metric carries a plain-English definition, lineage and a freshness rule.
+# `changelog` versions must increase strictly and end at `version`.
+
+entities:
+  - entity_id: brand
+    description: A tracked brand (one project) owned by the organization.
+    lineage: [projects.id, projects.name, projects.site_url]
+  - entity_id: domain
+    description: A web domain, either owned by the brand or cited by an AI provider.
+    lineage: [citations.domain, audit_runs.target]
+  - entity_id: provider
+    description: An AI answer provider (and upstream model identity for aggregators).
+    lineage: [prompt_runs.provider, prompt_runs.provider_identity]
+  - entity_id: prompt
+    description: A tracked prompt belonging to a brand.
+    lineage: [prompts.id, prompts.name]
+  - entity_id: run
+    description: One execution of a prompt against a provider.
+    lineage: [prompt_runs.id, prompt_runs.status, prompt_runs.started_at]
+
+dimensions:
+  - dimension_id: brand
+    type: id
+    description: The brand the recipe is scoped to.
+    value_source: projects owned by the caller's organization
+    lineage: [projects.id, projects.organization_id, projects.org_id]
+  - dimension_id: provider
+    type: enum
+    description: AI provider that produced a run.
+    allowed_values: [openai, anthropic, gemini, perplexity, grok, mistral, openrouter]
+    lineage: [prompt_runs.provider]
+  - dimension_id: prompt
+    type: string
+    description: Tracked prompt name.
+    value_source: names of the prompts of the brand
+    lineage: [prompts.name]
+  - dimension_id: cited_domain
+    type: string
+    description: Domain cited in an AI answer.
+    value_source: domains cited in runs of the brand's prompts
+    lineage: [citations.domain]
+  - dimension_id: day
+    type: date
+    description: UTC calendar day.
+    value_source: UTC calendar days inside the requested window
+    lineage: [prompt_runs.started_at]
+  - dimension_id: competitor
+    type: string
+    description: Configured competitor mentioned in an AI answer.
+    value_source: entities other than the brand mentioned in runs of the brand's prompts
+    lineage: [mentions.entity]
+  - dimension_id: claim_support
+    type: enum
+    description: How a claim compares with brand ground truth.
+    allowed_values: [supported, contradicted, unsupported]
+    lineage: [extracted_claims.claim_text, brand_ground_truth_facts.fact_value]
+  - dimension_id: engine_tier
+    type: string
+    description: Run Credit engine tier of a debit.
+    value_source: engine tiers recorded in the organization's credit ledger
+    lineage: [credit_ledger.engine_tier]
+  - dimension_id: audit_domain
+    type: string
+    description: Domain of a technical readiness audit target.
+    value_source: domains of the brand's technical audit targets
+    lineage: [audit_runs.target]
+
+metrics:
+  - metric_id: successful_run_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Successful runs
+    definition: Number of prompt runs with status ok in the window.
+    unit: runs
+    aggregation: count
+    grain: org x brand x provider x day
+    dimensions: [brand, provider, prompt, day]
+    lineage: [prompt_runs.id, prompt_runs.status, prompt_runs.started_at]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: citation_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Citations
+    definition: Sum of citation frequency across successful runs of the brand's prompts in the window (all cited domains).
+    unit: citations
+    aggregation: sum
+    grain: org x brand x provider x prompt x cited_domain x day
+    dimensions: [brand, provider, prompt, cited_domain, day]
+    lineage: [citations.frequency, citations.domain, citations.prompt_run_id, prompt_runs.status]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: brand_mention_presence_rate
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Brand presence rate
+    definition: Share of successful runs whose answer mentions the brand.
+    unit: percent
+    aggregation: ratio
+    grain: org x brand x day
+    dimensions: [brand, day]
+    lineage: [mentions.entity, mentions.prompt_run_id, prompt_runs.status]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: share_of_voice
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Share of voice
+    definition: Runs mentioning an entity divided by the sum of runs mentioning each tracked entity (brand and competitors), per provider or overall.
+    unit: percent
+    aggregation: ratio
+    grain: org x brand x provider
+    dimensions: [brand, provider, competitor]
+    lineage: [mentions.entity, mentions.prompt_run_id, prompt_runs.provider_identity, projects.name]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: readiness_score
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Technical readiness score
+    definition: Overall score (0 to 100) of the latest technical audit of a domain within the window.
+    unit: score
+    aggregation: latest
+    grain: org x brand x audit_domain
+    dimensions: [brand, audit_domain]
+    lineage: [audit_runs.overall_score, audit_runs.target, audit_runs.created_at]
+    freshness: As of the last audit in the window.
+    owner: citation-intelligence
+  - metric_id: domain_citation_rate
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Domain citation rate
+    definition: Share of successful runs in the window that cite the domain (a leading www. is ignored).
+    unit: percent
+    aggregation: ratio
+    grain: org x brand x audit_domain
+    dimensions: [brand, audit_domain]
+    lineage: [citations.domain, citations.prompt_run_id, prompt_runs.status]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: readiness_citation_correlation
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Readiness to citation correlation
+    definition: Pearson correlation between readiness score and domain citation rate across audited domains. Undefined with fewer than two domains or zero variance.
+    unit: coefficient
+    aggregation: correlation
+    grain: org x brand
+    dimensions: [brand]
+    lineage: [audit_runs.overall_score, citations.domain]
+    freshness: As of the last audit in the window.
+    owner: citation-intelligence
+  - metric_id: run_credits_consumed
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Run Credits consumed
+    definition: Net Run Credits debited in the window (debits minus provider error refunds); one Run Credit is four quarter-credit ledger units.
+    unit: credits
+    aggregation: sum
+    grain: org x engine_tier x day
+    dimensions: [engine_tier, day]
+    lineage: [credit_ledger.delta_qcr, credit_ledger.reason, credit_ledger.created_at]
+    freshness: As of the latest ledger entry.
+    owner: finance
+  - metric_id: run_credit_burn_rate
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Daily burn rate
+    definition: Run Credits consumed in the window divided by the number of days in the window.
+    unit: credits_per_day
+    aggregation: ratio
+    grain: org
+    dimensions: [day]
+    lineage: [credit_ledger.delta_qcr]
+    freshness: As of the latest ledger entry.
+    owner: finance
+  - metric_id: run_credits_remaining
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Run Credits remaining
+    definition: Current monthly plus top-up balance. The balance is current, not historical, even when an earlier window is requested.
+    unit: credits
+    aggregation: latest
+    grain: org
+    dimensions: []
+    lineage: [org_credit_balances.monthly_remaining_qcr, org_credit_balances.topup_remaining_qcr]
+    freshness: As of the last balance update.
+    owner: finance
+  - metric_id: run_credit_days_to_exhaustion
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Days to exhaustion
+    definition: Current remaining Run Credits divided by the daily burn rate of the window. Undefined when nothing was consumed.
+    unit: days
+    aggregation: ratio
+    grain: org
+    dimensions: []
+    lineage: [org_credit_balances.monthly_remaining_qcr, org_credit_balances.topup_remaining_qcr, credit_ledger.delta_qcr]
+    freshness: As of the last balance update.
+    owner: finance
+  - metric_id: run_credit_margin_at_reset
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Projected credit margin at reset
+    definition: Current remaining Run Credits minus daily burn rate times the whole days between the window end and the monthly reset. Negative means a projected shortfall. Monetary provider cost is not recorded in the ledger and is not estimated.
+    unit: credits
+    aggregation: projection
+    grain: org
+    dimensions: []
+    lineage: [org_credit_balances.monthly_reset_at, org_credit_balances.monthly_remaining_qcr, org_credit_balances.topup_remaining_qcr, credit_ledger.delta_qcr]
+    freshness: As of the last balance update.
+    owner: finance
+  - metric_id: brand_claim_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Extracted claims
+    definition: Claims about the brand extracted from answers in the window.
+    unit: claims
+    aggregation: count
+    grain: org x brand x claim_support
+    dimensions: [brand, claim_support, provider]
+    lineage: [extracted_claims.id, extracted_claims.created_at]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: claim_gap_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Claim gaps
+    definition: >-
+      Claims that are contradicted or unsupported. A stored accuracy verdict
+      decides when one exists. Otherwise a claim is supported when it contains
+      the value of a ground-truth fact valid at the claim time, contradicted
+      when it names a fact key without its value, and unsupported otherwise.
+      This lexical rule is a screen for review, not a truth judgement.
+    unit: claims
+    aggregation: count
+    grain: org x brand x claim_support
+    dimensions: [brand, claim_support, provider]
+    lineage: [extracted_claims.claim_text, brand_ground_truth_facts.fact_key, brand_ground_truth_facts.fact_value, accuracy_verdicts.status]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: claim_gap_rate
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Claim gap rate
+    definition: Claim gaps divided by extracted claims.
+    unit: percent
+    aggregation: ratio
+    grain: org x brand
+    dimensions: [brand]
+    lineage: [extracted_claims.id, brand_ground_truth_facts.fact_value]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: competitor_only_domain_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Competitor-only domains
+    definition: Domains cited in runs that mention a competitor and never cited in a run that mentions the brand, within the window.
+    unit: domains
+    aggregation: count_distinct
+    grain: org x brand
+    dimensions: [brand, cited_domain, competitor]
+    lineage: [citations.domain, mentions.entity, projects.name]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: competitor_domain_citations
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Competitor citations on gap domains
+    definition: Citation frequency per competitor on gap domains, summed over competitor and run pairs (a run naming two competitors counts for both).
+    unit: citations
+    aggregation: sum
+    grain: org x brand x cited_domain x competitor
+    dimensions: [brand, cited_domain, competitor]
+    lineage: [citations.frequency, citations.domain, mentions.entity]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence

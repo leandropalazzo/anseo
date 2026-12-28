@@ -1,0 +1,125 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "WidgetSpec",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "widget_spec_version", "recipe_id", "recipe_version", "catalog_version", "title",
+    "chart_type", "axes", "series", "kpi_summary", "table", "lineage", "freshness",
+    "parameters", "provenance", "status"
+  ],
+  "properties": {
+    "widget_spec_version": { "const": 1 },
+    "recipe_id": {
+      "enum": [
+        "citation_drop_diagnostics", "provider_sov_comparison", "readiness_vs_citation_correlation",
+        "credit_burn_and_margin_forecast", "claim_fact_check_gaps", "citation_source_domain_gaps"
+      ]
+    },
+    "recipe_version": { "type": "integer", "minimum": 1 },
+    "catalog_version": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "title": { "type": "string", "minLength": 1 },
+    "chart_type": { "enum": ["bar", "line", "area", "kpi", "table", "scatter", "list"] },
+    "axes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": { "x": { "$ref": "#/definitions/axis" }, "y": { "$ref": "#/definitions/axis" } }
+    },
+    "series": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "points"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "points": { "type": "array", "items": { "type": "object" } }
+        }
+      }
+    },
+    "kpi_summary": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["metric_id", "label", "value", "unit", "delta"],
+        "properties": {
+          "metric_id": { "type": "string" },
+          "label": { "type": "string" },
+          "value": { "type": ["number", "null"] },
+          "unit": { "type": "string" },
+          "delta": { "type": ["number", "null"] }
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["columns", "rows"],
+      "properties": {
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "rows": { "type": "array", "items": { "type": "array" } }
+      }
+    },
+    "lineage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metrics", "sources", "definitions"],
+      "properties": {
+        "metrics": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "sources": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "definitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["metric_id", "version", "definition", "grain"],
+            "properties": {
+              "metric_id": { "type": "string" },
+              "version": { "type": "integer" },
+              "definition": { "type": "string" },
+              "grain": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "freshness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["as_of", "rule"],
+      "properties": {
+        "as_of": { "type": ["string", "null"], "format": "date-time" },
+        "rule": { "type": "string" }
+      }
+    },
+    "parameters": { "type": "object" },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sql_hashes", "row_count", "truncated", "executed_at"],
+      "properties": {
+        "sql_hashes": { "type": "array", "items": { "type": "string", "pattern": "^[0-9a-f]{64}$" } },
+        "row_count": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" },
+        "executed_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "status": { "enum": ["ok", "empty", "source_unavailable"] },
+    "message": { "type": "string" }
+  },
+  "definitions": {
+    "axis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["field", "label", "type"],
+      "properties": {
+        "field": { "type": "string" },
+        "label": { "type": "string" },
+        "type": { "type": "string" }
+      }
+    }
+  }
+}
