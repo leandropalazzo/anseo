@@ -172,8 +172,6 @@ pub struct ShareLinkRow {
 pub struct NewShareLink<'a> {
     pub token_hash: &'a [u8],
     pub ttl_days: i32,
-    /// What the creator may see; the link never renders more.
-    pub authorized_capabilities: &'a [String],
 }
 
 const DASHBOARD_COLUMNS: &str = "id, name, description, template_id, global_filters, is_pinned, \
@@ -665,13 +663,13 @@ impl<'a> DashboardsRepo<'a> {
         actor: Option<Uuid>,
         dashboard_id: Uuid,
         link: &NewShareLink<'_>,
-        permit: impl FnOnce(&[WidgetRow]) -> bool,
+        permit: impl FnOnce(&[WidgetRow]) -> Option<Vec<String>>,
     ) -> Result<ShareLinkRow, DashboardError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
-        if !permit(&fetch_widgets(&mut tx, org_id, dashboard_id).await?) {
+        let Some(pinned) = permit(&fetch_widgets(&mut tx, org_id, dashboard_id).await?) else {
             return Err(DashboardError::CapabilityForbidden);
-        }
+        };
         let row = sqlx::query_as(&format!(
             "INSERT INTO dashboard_share_links \
              (org_id, dashboard_id, token_hash, expires_at, created_by, \
@@ -684,7 +682,7 @@ impl<'a> DashboardsRepo<'a> {
         .bind(link.token_hash)
         .bind(link.ttl_days)
         .bind(actor)
-        .bind(link.authorized_capabilities)
+        .bind(&pinned)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;

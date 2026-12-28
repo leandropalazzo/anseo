@@ -1155,6 +1155,42 @@ async fn credit_widgets_need_billing_read(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_owner_link_does_not_publish_billing_widgets_added_later(pool: PgPool) {
+    let org = seed(&pool).await;
+    seed_credits(&pool, org).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+
+    let dashboard = create(&owner, json!({"name": "visibility"})).await;
+    let widget = json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi"});
+    let (status, body) = call(&owner, "POST", &url(&dashboard, "/widgets"), Some(widget)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, link) = call(&owner, "POST", &url(&dashboard, "/share-links"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+
+    let (status, body) = call(
+        &owner,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(credit_widget()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let public = link["url"].as_str().expect("url").to_string();
+    let (status, _, shared) = send(&owner, "GET", &public, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_withheld(&shared, "owner link created before the billing widget");
+    assert!(shared["widgets"][0]["widget"].is_object(), "{shared}");
+
+    let stored: Vec<Vec<String>> =
+        sqlx::query_scalar("SELECT authorized_capabilities FROM dashboard_share_links")
+            .fetch_all(&pool)
+            .await
+            .expect("capabilities");
+    assert_eq!(stored, [Vec::<String>::new()]);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn a_share_link_never_exceeds_its_creators_capabilities(pool: PgPool) {
     let org = seed(&pool).await;
     seed_credits(&pool, org).await;

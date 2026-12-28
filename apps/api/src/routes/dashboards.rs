@@ -675,6 +675,34 @@ fn permitted_widgets<'a>(
 
 /// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
 /// recipe has no data to protect; rendering checks again once it is registered.
+/// `None` when the creator may not see some widget. Otherwise the declared
+/// capabilities required by the widgets present now, limited to those the
+/// creator holds, so a capability-gated widget added later stays withheld.
+fn pinned_capabilities(
+    catalog: &Catalog,
+    widgets: &[WidgetRow],
+    granted: &[String],
+) -> Option<Vec<String>> {
+    if !widgets
+        .iter()
+        .all(|w| may_hold(catalog, &w.recipe_id, granted))
+    {
+        return None;
+    }
+    let mut pinned: Vec<String> = widgets
+        .iter()
+        .filter_map(|w| catalog.recipe(&w.recipe_id))
+        .filter_map(|r| match r.gate() {
+            semantic::Gate::Requires { declared, .. } => Some(declared.to_string()),
+            _ => None,
+        })
+        .filter(|c| granted.contains(c))
+        .collect();
+    pinned.sort();
+    pinned.dedup();
+    Some(pinned)
+}
+
 fn may_hold(catalog: &Catalog, recipe_id: &str, granted: &[String]) -> bool {
     catalog
         .recipe(recipe_id)
@@ -1440,13 +1468,8 @@ async fn create_share_link(
             &NewShareLink {
                 token_hash: &Sha256::digest(token.as_bytes()),
                 ttl_days: days as i32,
-                authorized_capabilities: &granted,
             },
-            |widgets| {
-                widgets
-                    .iter()
-                    .all(|w| may_hold(catalog, &w.recipe_id, &granted))
-            },
+            |widgets| pinned_capabilities(catalog, widgets, &granted),
         )
         .await
         .map_err(storage_error)?;
