@@ -97,7 +97,7 @@ describe("billing share and duplicate", () => {
       return json(200, {
         ...BOARD,
         widgets: [billingWidget],
-        permissions: { can_write: true, can_view_billing: false },
+        permissions: { can_write: true, can_view_billing: false, can_share: false, can_duplicate: false },
       });
     });
     render(<DashboardWorkspace dashboardId="d1" />);
@@ -111,14 +111,14 @@ describe("billing share and duplicate", () => {
       if (path === "/api/dashboard-templates") return json(200, { templates: [] });
       if (path === "/api/dashboards") {
         return json(200, {
-          dashboards: [{ ...BOARD, widget_count: 1 }],
-          permissions: { can_write: true, can_view_billing: false },
+          dashboards: [{ ...BOARD, widget_count: 1, permissions: { can_write: true, can_view_billing: false, can_share: false, can_duplicate: false } }],
+          permissions: { can_write: true, can_view_billing: false, can_share: false, can_duplicate: false },
         });
       }
       return json(200, {
         ...BOARD,
         widgets: [billingWidget],
-        permissions: { can_write: true, can_view_billing: false },
+        permissions: { can_write: true, can_view_billing: false, can_share: false, can_duplicate: false },
       });
     });
     render(<DashboardLibrary />);

@@ -8,4 +8,8 @@ export interface DashboardPermissions {
   can_view_billing: boolean;
   /** The caller may create and change dashboards. */
   can_write: boolean;
+  /** Present on a dashboard: the caller may create a share link for it. */
+  can_share?: boolean;
+  /** Present on a dashboard: the caller may duplicate it. */
+  can_duplicate?: boolean;
 }

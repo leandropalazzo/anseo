@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
-import { BILLING_RECIPE, BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
+import { BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
 import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
 import {
@@ -24,8 +24,8 @@ import {
   deleteDashboard,
   duplicateDashboard,
   errorMessage,
-  getDashboard,
   listDashboards,
+  parsePermissions,
   listTemplates,
   setDashboardPinned,
 } from "@/lib/api/dashboards";
@@ -45,9 +45,6 @@ export function DashboardLibrary() {
   const [dashboards, setDashboards] = useState<DashboardSummary[] | null>(null);
   const [templates, setTemplates] = useState<DashboardTemplate[]>([]);
   const [writable, setWritable] = useState(false);
-  const [canViewBilling, setCanViewBilling] = useState(false);
-  /** Dashboard ids that contain a billing widget. Only loaded when the caller cannot view billing. */
-  const [billingIds, setBillingIds] = useState<ReadonlySet<string> | null>(null);
   const [editing, setEditing] = useState<DashboardSummary | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -66,22 +63,7 @@ export function DashboardLibrary() {
         .then((out) => {
           setDashboards(out.dashboards);
           setWritable(out.permissions.can_write);
-          setCanViewBilling(out.permissions.can_view_billing);
           setLoadError(null);
-          if (out.permissions.can_write && !out.permissions.can_view_billing) {
-            void Promise.all(
-              out.dashboards.map(async (d) => {
-                try {
-                  const full = await getDashboard(d.id);
-                  return full.widgets.some((w) => w.recipe_id === BILLING_RECIPE) ? d.id : null;
-                } catch {
-                  return d.id;
-                }
-              }),
-            ).then((ids) => setBillingIds(new Set(ids.filter((id): id is string => id !== null))));
-          } else {
-            setBillingIds(new Set());
-          }
         })
         .catch((e: unknown) => setLoadError(errorMessage(e))),
     [],
@@ -96,8 +78,14 @@ export function DashboardLibrary() {
 
   // Read-only until the server says otherwise, and again if a load fails.
   const canWrite = dashboards !== null && !loadError && writable;
-  const billingLocked = (id: string) =>
-    canWrite && !canViewBilling && (billingIds === null || billingIds.has(id));
+  const shareLocked = (d: DashboardSummary) => {
+    const permissions = parsePermissions(d.permissions);
+    return canWrite && permissions.can_write && permissions.can_share !== true;
+  };
+  const duplicateLocked = (d: DashboardSummary) => {
+    const permissions = parsePermissions(d.permissions);
+    return canWrite && permissions.can_write && permissions.can_duplicate !== true;
+  };
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -194,7 +182,7 @@ export function DashboardLibrary() {
                 </Link>
               </h3>
               {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
-              {canWrite && billingLocked(d.id) && (
+              {canWrite && (shareLocked(d) || duplicateLocked(d)) && (
                 <p id={`billing-note-${d.id}`} role="status" className="m-0 text-[color:var(--text-muted)]">
                   {BILLING_SHARE_NOTE}
                 </p>
@@ -210,9 +198,9 @@ export function DashboardLibrary() {
                   <button
                     type="button"
                     className={BUTTON}
-                    disabled={busy || billingLocked(d.id)}
+                    disabled={busy || duplicateLocked(d)}
                     aria-label={`Duplicate ${d.name}`}
-                    aria-describedby={billingLocked(d.id) ? `billing-note-${d.id}` : undefined}
+                    aria-describedby={shareLocked(d) ? `billing-note-${d.id}` : undefined}
                     onClick={() => void act(() => duplicateDashboard(d.id))}
                   >
                     Duplicate
@@ -220,9 +208,9 @@ export function DashboardLibrary() {
                   <button
                     type="button"
                     className={BUTTON}
-                    disabled={billingLocked(d.id)}
+                    disabled={shareLocked(d)}
                     aria-label={`Share ${d.name}`}
-                    aria-describedby={billingLocked(d.id) ? `billing-note-${d.id}` : undefined}
+                    aria-describedby={shareLocked(d) ? `billing-note-${d.id}` : undefined}
                     onClick={() => setSharing(d.id)}
                   >
                     Share

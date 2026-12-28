@@ -1,3 +1,4 @@
+import datetime
 from http import HTTPStatus
 from typing import Any
 from urllib.parse import quote
@@ -9,23 +10,51 @@ from ... import errors
 from ...client import AuthenticatedClient, Client
 from ...models.dashboard_data import DashboardData
 from ...models.error import Error
+from ...models.get_dashboard_data_compare import GetDashboardDataCompare
 from ...types import UNSET, Response, Unset
 
 
 def _get_kwargs(
     id: UUID,
     *,
+    window_days: int | Unset = UNSET,
+    end_date: datetime.date | Unset = UNSET,
+    providers: str | Unset = UNSET,
+    domain: str | Unset = UNSET,
+    compare: GetDashboardDataCompare | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
     if not isinstance(x_anseo_project, Unset):
         headers["X-Anseo-Project"] = x_anseo_project
 
+    params: dict[str, Any] = {}
+
+    params["window_days"] = window_days
+
+    json_end_date: str | Unset = UNSET
+    if not isinstance(end_date, Unset):
+        json_end_date = end_date.isoformat()
+    params["end_date"] = json_end_date
+
+    params["providers"] = providers
+
+    params["domain"] = domain
+
+    json_compare: str | Unset = UNSET
+    if not isinstance(compare, Unset):
+        json_compare = compare.value
+
+    params["compare"] = json_compare
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
+
     _kwargs: dict[str, Any] = {
         "method": "get",
         "url": "/v1/dashboards/{id}/data".format(
             id=quote(str(id), safe=""),
         ),
+        "params": params,
     }
 
     _kwargs["headers"] = headers
@@ -96,6 +125,11 @@ def sync_detailed(
     id: UUID,
     *,
     client: AuthenticatedClient | Client,
+    window_days: int | Unset = UNSET,
+    end_date: datetime.date | Unset = UNSET,
+    providers: str | Unset = UNSET,
+    domain: str | Unset = UNSET,
+    compare: GetDashboardDataCompare | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[DashboardData | Error]:
     """Run every widget through the guarded recipe executor.
@@ -104,6 +138,11 @@ def sync_detailed(
 
     Args:
         id (UUID):
+        window_days (int | Unset):
+        end_date (datetime.date | Unset):
+        providers (str | Unset):
+        domain (str | Unset):
+        compare (GetDashboardDataCompare | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -116,6 +155,11 @@ def sync_detailed(
 
     kwargs = _get_kwargs(
         id=id,
+        window_days=window_days,
+        end_date=end_date,
+        providers=providers,
+        domain=domain,
+        compare=compare,
         x_anseo_project=x_anseo_project,
     )
 
@@ -130,6 +174,11 @@ def sync(
     id: UUID,
     *,
     client: AuthenticatedClient | Client,
+    window_days: int | Unset = UNSET,
+    end_date: datetime.date | Unset = UNSET,
+    providers: str | Unset = UNSET,
+    domain: str | Unset = UNSET,
+    compare: GetDashboardDataCompare | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> DashboardData | Error | None:
     """Run every widget through the guarded recipe executor.
@@ -138,6 +187,11 @@ def sync(
 
     Args:
         id (UUID):
+        window_days (int | Unset):
+        end_date (datetime.date | Unset):
+        providers (str | Unset):
+        domain (str | Unset):
+        compare (GetDashboardDataCompare | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -151,6 +205,11 @@ def sync(
     return sync_detailed(
         id=id,
         client=client,
+        window_days=window_days,
+        end_date=end_date,
+        providers=providers,
+        domain=domain,
+        compare=compare,
         x_anseo_project=x_anseo_project,
     ).parsed
 
@@ -159,6 +218,11 @@ async def asyncio_detailed(
     id: UUID,
     *,
     client: AuthenticatedClient | Client,
+    window_days: int | Unset = UNSET,
+    end_date: datetime.date | Unset = UNSET,
+    providers: str | Unset = UNSET,
+    domain: str | Unset = UNSET,
+    compare: GetDashboardDataCompare | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[DashboardData | Error]:
     """Run every widget through the guarded recipe executor.
@@ -167,6 +231,11 @@ async def asyncio_detailed(
 
     Args:
         id (UUID):
+        window_days (int | Unset):
+        end_date (datetime.date | Unset):
+        providers (str | Unset):
+        domain (str | Unset):
+        compare (GetDashboardDataCompare | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -179,6 +248,11 @@ async def asyncio_detailed(
 
     kwargs = _get_kwargs(
         id=id,
+        window_days=window_days,
+        end_date=end_date,
+        providers=providers,
+        domain=domain,
+        compare=compare,
         x_anseo_project=x_anseo_project,
     )
 
@@ -191,6 +265,11 @@ async def asyncio(
     id: UUID,
     *,
     client: AuthenticatedClient | Client,
+    window_days: int | Unset = UNSET,
+    end_date: datetime.date | Unset = UNSET,
+    providers: str | Unset = UNSET,
+    domain: str | Unset = UNSET,
+    compare: GetDashboardDataCompare | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> DashboardData | Error | None:
     """Run every widget through the guarded recipe executor.
@@ -199,6 +278,11 @@ async def asyncio(
 
     Args:
         id (UUID):
+        window_days (int | Unset):
+        end_date (datetime.date | Unset):
+        providers (str | Unset):
+        domain (str | Unset):
+        compare (GetDashboardDataCompare | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -213,6 +297,11 @@ async def asyncio(
         await asyncio_detailed(
             id=id,
             client=client,
+            window_days=window_days,
+            end_date=end_date,
+            providers=providers,
+            domain=domain,
+            compare=compare,
             x_anseo_project=x_anseo_project,
         )
     ).parsed

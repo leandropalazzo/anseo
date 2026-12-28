@@ -456,16 +456,11 @@ test("without owners, admins, and billing members, billing data is withheld and 
   await expect(items(page)).toHaveCount(2);
 
   await page.goto("/app/dashboards");
-  await page.getByRole("button", { name: `Duplicate ${name}` }).click();
-  await expect(page.getByRole("alert").filter({ hasText: denial })).toBeVisible();
+  await expect(page.getByRole("button", { name: `Duplicate ${name}` })).toBeDisabled();
   await expect(card(page, `${name} (copy)`)).toHaveCount(0);
 
-  await page.getByRole("button", { name: `Share ${name}` }).click();
-  const share = page.getByTestId("share-dialog");
-  await share.getByRole("button", { name: "Create share link" }).click();
-  await expect(share.getByRole("alert")).toHaveText(denial);
-  await expect(share.getByTestId("share-url")).toHaveCount(0);
-  await share.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("button", { name: `Share ${name}` })).toBeDisabled();
+  await expect(card(page, name).getByText("Share and Duplicate are unavailable because this dashboard includes billing analytics")).toBeVisible();
 
   await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
   const drawer = page.getByTestId("ask-drawer");

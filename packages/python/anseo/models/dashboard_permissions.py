@@ -6,6 +6,8 @@ from typing import Any, Self, TypeVar
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 T = TypeVar("T", bound="DashboardPermissions")
 
 
@@ -16,16 +18,24 @@ class DashboardPermissions:
         can_view_billing (bool): The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays
             authoritative.
         can_write (bool): The caller may create and change dashboards.
+        can_share (bool | Unset): Present on a dashboard: the caller may create a share link for it.
+        can_duplicate (bool | Unset): Present on a dashboard: the caller may duplicate it.
     """
 
     can_view_billing: bool
     can_write: bool
+    can_share: bool | Unset = UNSET
+    can_duplicate: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         can_view_billing = self.can_view_billing
 
         can_write = self.can_write
+
+        can_share = self.can_share
+
+        can_duplicate = self.can_duplicate
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -35,6 +45,10 @@ class DashboardPermissions:
                 "can_write": can_write,
             }
         )
+        if can_share is not UNSET:
+            field_dict["can_share"] = can_share
+        if can_duplicate is not UNSET:
+            field_dict["can_duplicate"] = can_duplicate
 
         return field_dict
 
@@ -45,9 +59,15 @@ class DashboardPermissions:
 
         can_write = d.pop("can_write")
 
+        can_share = d.pop("can_share", UNSET)
+
+        can_duplicate = d.pop("can_duplicate", UNSET)
+
         dashboard_permissions = cls(
             can_view_billing=can_view_billing,
             can_write=can_write,
+            can_share=can_share,
+            can_duplicate=can_duplicate,
         )
 
         dashboard_permissions.additional_properties = d

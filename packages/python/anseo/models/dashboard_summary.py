@@ -8,8 +8,11 @@ from uuid import UUID
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
 
+from ..types import UNSET, Unset
+
 if TYPE_CHECKING:
     from ..models.dashboard_global_filters import DashboardGlobalFilters
+    from ..models.dashboard_permissions import DashboardPermissions
 
 
 T = TypeVar("T", bound="DashboardSummary")
@@ -31,6 +34,7 @@ class DashboardSummary:
         updated_at (datetime.datetime):
         updated_by (None | UUID):
         widget_count (int):
+        permissions (DashboardPermissions | Unset):
     """
 
     created_at: datetime.datetime
@@ -45,6 +49,7 @@ class DashboardSummary:
     updated_at: datetime.datetime
     updated_by: None | UUID
     widget_count: int
+    permissions: DashboardPermissions | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,6 +91,10 @@ class DashboardSummary:
 
         widget_count = self.widget_count
 
+        permissions: dict[str, Any] | Unset = UNSET
+        if not isinstance(self.permissions, Unset):
+            permissions = self.permissions.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -104,12 +113,15 @@ class DashboardSummary:
                 "widget_count": widget_count,
             }
         )
+        if permissions is not UNSET:
+            field_dict["permissions"] = permissions
 
         return field_dict
 
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.dashboard_global_filters import DashboardGlobalFilters
+        from ..models.dashboard_permissions import DashboardPermissions
 
         d = dict(src_dict)
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
@@ -185,6 +197,13 @@ class DashboardSummary:
 
         widget_count = d.pop("widget_count")
 
+        _permissions = d.pop("permissions", UNSET)
+        permissions: DashboardPermissions | Unset
+        if isinstance(_permissions, Unset):
+            permissions = UNSET
+        else:
+            permissions = DashboardPermissions.from_dict(_permissions)
+
         dashboard_summary = cls(
             created_at=created_at,
             created_by=created_by,
@@ -198,6 +217,7 @@ class DashboardSummary:
             updated_at=updated_at,
             updated_by=updated_by,
             widget_count=widget_count,
+            permissions=permissions,
         )
 
         dashboard_summary.additional_properties = d

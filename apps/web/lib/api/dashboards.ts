@@ -49,6 +49,8 @@ export function parsePermissions(value: unknown): DashboardPermissions {
   return {
     can_write: record.can_write === true,
     can_view_billing: record.can_view_billing === true,
+    can_share: record.can_share === true,
+    can_duplicate: record.can_duplicate === true,
   };
 }
 
@@ -152,8 +154,18 @@ export const listTemplates = async (): Promise<DashboardTemplate[]> =>
 export const getDashboard = (dashboardId: string) =>
   request<Dashboard>("GET", dashboardPath(dashboardId));
 
-export const getDashboardData = (dashboardId: string) =>
-  request<DashboardDataResponse>("GET", `${dashboardPath(dashboardId)}/data`);
+export const getDashboardData = (dashboardId: string, filters?: GlobalFilters) => {
+  const query = new URLSearchParams();
+  if (filters) {
+    if (filters.window_days !== undefined) query.set("window_days", String(filters.window_days));
+    if (filters.end_date) query.set("end_date", filters.end_date);
+    if (filters.providers?.length) query.set("providers", filters.providers.join(","));
+    if (filters.domain) query.set("domain", filters.domain);
+    if (filters.compare) query.set("compare", filters.compare);
+  }
+  const suffix = query.size > 0 ? "?" + query.toString() : "";
+  return request<DashboardDataResponse>("GET", dashboardPath(dashboardId) + "/data" + suffix);
+};
 
 export const createDashboard = (body: {
   name?: string;

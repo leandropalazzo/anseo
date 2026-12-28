@@ -15,14 +15,12 @@ const PRIMARY_METRIC: Readonly<Record<string, string>> = {
   citation_source_domain_gaps: "competitor_only_domain_count",
 };
 
-/** A KPI named by the widget title wins, then the recipe's primary metric. */
+/** The recipe's primary metric wins. The title is only a fallback for recipes without a mapping. */
 export function headlineKpi(spec: WidgetSpec, title = ""): Kpi | undefined {
+  const primary = spec.kpi_summary.find((k) => k.metric_id === PRIMARY_METRIC[spec.recipe_id]);
+  if (primary) return primary;
   const needle = title.toLowerCase();
-  return (
-    spec.kpi_summary.find((k) => needle.includes(k.label.toLowerCase())) ??
-    spec.kpi_summary.find((k) => k.metric_id === PRIMARY_METRIC[spec.recipe_id]) ??
-    spec.kpi_summary[0]
-  );
+  return spec.kpi_summary.find((k) => needle.includes(k.label.toLowerCase())) ?? spec.kpi_summary[0];
 }
 
 export function KpiStatWidget({ spec, compare, title }: WidgetViewProps) {

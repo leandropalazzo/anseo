@@ -29,7 +29,7 @@ import {
   updateDashboard,
 } from "@/lib/api/dashboards";
 import { normalizeFilters } from "@/lib/dashboards/filters";
-import { BILLING_RECIPE, BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
+import { BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
 import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
 
@@ -90,14 +90,10 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   // Read-only until the server says otherwise, and again if a load fails.
   const canWrite =
     dashboard !== null && loadError === null && parsePermissions(dashboard.permissions).can_write;
-  const canViewBilling =
-    dashboard !== null && parsePermissions(dashboard.permissions).can_view_billing;
-  // Sharing pins the creator's capabilities. A writer who cannot see billing
-  // analytics is refused when the dashboard contains a billing widget.
+  // The server decides whether this dashboard can be shared, from the widget
+  // capabilities and the caller's grants. Anything but true stays disabled.
   const billingLocked =
-    canWrite &&
-    !canViewBilling &&
-    (dashboard?.widgets.some((widget) => widget.recipe_id === BILLING_RECIPE) ?? false);
+    canWrite && dashboard !== null && parsePermissions(dashboard.permissions).can_share !== true;
   const compare = (filters.compare ?? "previous_period") === "previous_period";
 
   const changeLayout = (items: GridItem[]) => {

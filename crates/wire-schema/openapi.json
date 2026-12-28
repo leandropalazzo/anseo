@@ -876,6 +876,14 @@
           "can_write": {
             "description": "The caller may create and change dashboards.",
             "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may create a share link for it."
+          },
+          "can_duplicate": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may duplicate it."
           }
         },
         "required": [
@@ -1044,6 +1052,9 @@
           },
           "widget_count": {
             "type": "integer"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardPermissions"
           }
         },
         "required": [
@@ -5606,6 +5617,59 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "name": "window_days",
+            "in": "query",
+            "required": false,
+            "description": "Session-only override of the saved window. Not stored.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 366
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "description": "Session-only override of the saved end date. Not stored.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "providers",
+            "in": "query",
+            "required": false,
+            "description": "Session-only comma-separated provider override. Not stored.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "description": "Session-only domain override. Not stored.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "description": "Session-only comparison override. Not stored.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "previous_period",
+                "previous_year",
+                "none"
+              ]
             }
           }
         ],

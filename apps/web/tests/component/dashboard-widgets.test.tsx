@@ -126,9 +126,10 @@ describe("KPI headline", () => {
     expect(screen.getByRole("group", { name: `${title} content` })).toHaveTextContent("Average citation rate47.5%");
   });
 
-  it("follows a metric the title names", () => {
+  it("keeps the recipe metric when the title names another KPI", () => {
     kpiCard("Readiness correlation");
-    expect(screen.getByTestId("kpi-value")).toHaveTextContent("0.62");
+    expect(screen.getByTestId("kpi-value")).toHaveTextContent("80");
+    expect(screen.getByTestId("kpi-label")).toHaveTextContent("Average readiness");
   });
 
   it("does not repeat the title as a subtitle", () => {

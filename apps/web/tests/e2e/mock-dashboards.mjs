@@ -388,7 +388,12 @@ const DENIED = {
 
 const isViewer = (d) => d.name.includes("__viewer__");
 const lacksBilling = (d) => isViewer(d) || d.name.includes("__no_billing__");
-const permissionsFor = (d) => ({ can_write: !isViewer(d), can_view_billing: !lacksBilling(d) });
+const permissionsFor = (d) => {
+  const can_write = !isViewer(d);
+  const can_view_billing = !lacksBilling(d);
+  const allowed = can_write && (can_view_billing || !hasBillingWidget(d));
+  return { can_write, can_view_billing, can_share: allowed, can_duplicate: allowed };
+};
 /** A dashboard as the API returns it. */
 const view = (d) => (d.name.includes("__no_permissions__") ? d : { ...d, permissions: permissionsFor(d) });
 const hasBillingWidget = (d) => d.widgets.some((w) => BILLING_RECIPES.has(w.recipe_id));
@@ -469,14 +474,18 @@ const linkJson = ({ token, dashboard_id, ...link }) => {
   return { ...link, active: !link.revoked_at && Date.parse(link.expires_at) > Date.now() };
 };
 
-function dashboardRoutes(method, parts, data) {
+function dashboardRoutes(method, parts, data, searchParams) {
   const [root, id, action, childId] = parts;
   if (root === "dashboard-templates") return reply(200, { templates: TEMPLATES });
 
   if (!id) {
     if (method === "GET") {
       return reply(200, {
-        dashboards: [...dashboards.values()].map((d) => ({ ...summary(d), widget_count: d.widgets.length })),
+        dashboards: [...dashboards.values()].map((d) => ({
+          ...summary(d),
+          widget_count: d.widgets.length,
+          ...(d.name.includes("__no_permissions__") ? {} : { permissions: permissionsFor(d) }),
+        })),
         permissions: { can_write: true, can_view_billing: true },
       });
     }
@@ -537,10 +546,25 @@ function dashboardRoutes(method, parts, data) {
     return reply(200, view(dashboard));
   }
   if (action === "data") {
+    const filters = { ...dashboard.global_filters };
+    if (searchParams && [...searchParams.keys()].length > 0) {
+      for (const key of searchParams.keys()) {
+        if (!["window_days", "end_date", "providers", "domain", "compare"].includes(key)) {
+          return fail(400, "invalid_global_filters", "unknown filter or wrong type");
+        }
+      }
+      if (searchParams.has("window_days")) filters.window_days = Number(searchParams.get("window_days"));
+      if (searchParams.has("end_date")) filters.end_date = searchParams.get("end_date");
+      if (searchParams.has("providers")) filters.providers = searchParams.get("providers").split(",").filter(Boolean);
+      if (searchParams.has("domain")) filters.domain = searchParams.get("domain");
+      if (searchParams.has("compare")) filters.compare = searchParams.get("compare");
+      const error = checkFilters(filters);
+      if (error) return error;
+    }
     return reply(200, {
       dashboard_id: id,
-      global_filters: dashboard.global_filters,
-      compare: compareState(dashboard.global_filters),
+      global_filters: filters,
+      compare: compareState(filters),
       widgets: dashboard.widgets.map((w) => ({
         widget_id: w.id,
         widget_type: w.widget_type,
@@ -552,7 +576,7 @@ function dashboardRoutes(method, parts, data) {
         options: w.options,
         ...(lacksBilling(dashboard) && BILLING_RECIPES.has(w.recipe_id)
           ? { widget: null, error: { code: "billing_forbidden" } }
-          : { widget: renderWidget(w, dashboard.global_filters) }),
+          : { widget: renderWidget(w, filters) }),
       })),
     });
   }
@@ -755,5 +779,5 @@ export function handleDashboards({ method, pathname, searchParams, headers, body
   }
   if (analytics) return analyticsRoutes(method, parts, data, searchParams, headers);
 
-  return dashboardRoutes(method, parts, data);
+  return dashboardRoutes(method, parts, data, searchParams);
 }

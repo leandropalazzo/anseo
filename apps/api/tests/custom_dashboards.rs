@@ -1345,7 +1345,21 @@ async fn read_permissions(app: &Router, dashboard: &Value, who: &str) -> Value {
     assert_eq!(status, StatusCode::OK, "{who}: {list}");
     let (status, one) = call(app, "GET", &url(dashboard, ""), None).await;
     assert_eq!(status, StatusCode::OK, "{who}: {one}");
-    assert_eq!(list["permissions"], one["permissions"], "{who}");
+    let listed = list["dashboards"]
+        .as_array()
+        .expect("dashboards")
+        .iter()
+        .find(|d| d["id"] == dashboard["id"])
+        .expect("listed dashboard");
+    assert_eq!(listed["permissions"], one["permissions"], "{who}");
+    assert_eq!(
+        list["permissions"]["can_write"], one["permissions"]["can_write"],
+        "{who}"
+    );
+    assert_eq!(
+        list["permissions"]["can_view_billing"], one["permissions"]["can_view_billing"],
+        "{who}"
+    );
     one["permissions"].clone()
 }
 
@@ -1365,7 +1379,7 @@ async fn reads_report_the_callers_permissions(pool: PgPool) {
         let app = member_app(&pool, org, role, false).await;
         assert_eq!(
             read_permissions(&app, &dashboard, role).await,
-            json!({"can_write": can_write, "can_view_billing": can_view_billing}),
+            json!({"can_write": can_write, "can_view_billing": can_view_billing, "can_share": can_write, "can_duplicate": can_write}),
             "{role}"
         );
     }
@@ -1408,7 +1422,7 @@ async fn unknown_permissions_are_reported_as_false(pool: PgPool) {
     );
     assert_eq!(
         read_permissions(&app, &dashboard, "unavailable").await,
-        json!({"can_write": false, "can_view_billing": false})
+        json!({"can_write": false, "can_view_billing": false, "can_share": false, "can_duplicate": false})
     );
 }
 
@@ -1419,7 +1433,7 @@ async fn self_host_api_key_holds_every_permission(pool: PgPool) {
     let dashboard = create(&app, json!({"name": "d"})).await;
     assert_eq!(
         read_permissions(&app, &dashboard, "api key").await,
-        json!({"can_write": true, "can_view_billing": true})
+        json!({"can_write": true, "can_view_billing": true, "can_share": true, "can_duplicate": true})
     );
 }
 
@@ -1550,4 +1564,99 @@ async fn dashboard_error_bodies_include_every_error_schema_field(pool: PgPool) {
         viewer_denied["detail"].as_str().is_some(),
         "{viewer_denied}"
     );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn share_and_duplicate_flags_follow_widget_capabilities(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", true).await;
+    let dashboard = create(&owner, json!({"name": "credits"})).await;
+    let (status, widget) = call(
+        &owner,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(credit_widget()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{widget}");
+
+    let owner_permissions = read_permissions(&owner, &dashboard, "owner").await;
+    assert_eq!(owner_permissions["can_share"], true, "{owner_permissions}");
+    assert_eq!(
+        owner_permissions["can_duplicate"], true,
+        "{owner_permissions}"
+    );
+
+    let operator_permissions = read_permissions(&operator, &dashboard, "operator").await;
+    assert_eq!(
+        operator_permissions["can_write"], true,
+        "{operator_permissions}"
+    );
+    assert_eq!(
+        operator_permissions["can_view_billing"], false,
+        "{operator_permissions}"
+    );
+    assert_eq!(
+        operator_permissions["can_share"], false,
+        "{operator_permissions}"
+    );
+    assert_eq!(
+        operator_permissions["can_duplicate"], false,
+        "{operator_permissions}"
+    );
+
+    let (status, denied) = call(
+        &operator,
+        "POST",
+        &url(&dashboard, "/share-links"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    let (status, denied) = call(&operator, "POST", &url(&dashboard, "/duplicate"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn data_filter_override_is_validated_and_not_persisted(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(
+        &app,
+        json!({"name": "filters", "global_filters": {"window_days": 30}}),
+    )
+    .await;
+
+    let (status, data) = call(
+        &app,
+        "GET",
+        &format!("{}?window_days=7", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["global_filters"]["window_days"], 7, "{data}");
+
+    let (status, saved) = call(&app, "GET", &url(&dashboard, ""), None).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["global_filters"]["window_days"], 30, "{saved}");
+
+    let (status, bad) = call(
+        &app,
+        "GET",
+        &format!("{}?window_days=999", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    let (status, unknown) = call(
+        &app,
+        "GET",
+        &format!("{}?surprise=1", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown}");
 }

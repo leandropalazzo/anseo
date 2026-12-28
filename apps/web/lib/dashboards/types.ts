@@ -245,12 +245,15 @@ export interface DashboardBase {
 
 export interface DashboardSummary extends DashboardBase {
   widget_count: number;
+  permissions?: DashboardPermissions;
 }
 
 /** What the caller may do, as derived by the server. */
 export interface DashboardPermissions {
   can_write: boolean;
   can_view_billing: boolean;
+  can_share?: boolean;
+  can_duplicate?: boolean;
 }
 
 export interface Dashboard extends DashboardBase {

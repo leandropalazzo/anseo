@@ -166,6 +166,7 @@ from .gate_finding_severity import GateFindingSeverity
 from .gate_summary import GateSummary
 from .generate_recommendations_accepted import GenerateRecommendationsAccepted
 from .get_billing_credits_response_200 import GetBillingCreditsResponse200
+from .get_dashboard_data_compare import GetDashboardDataCompare
 from .grafana_crawler_query import GrafanaCrawlerQuery
 from .grafana_crawler_series import GrafanaCrawlerSeries
 from .ingest_run_response import IngestRunResponse
@@ -433,6 +434,7 @@ __all__ = (
     "GateSummary",
     "GenerateRecommendationsAccepted",
     "GetBillingCreditsResponse200",
+    "GetDashboardDataCompare",
     "GrafanaCrawlerQuery",
     "GrafanaCrawlerSeries",
     "IngestRunResponse",

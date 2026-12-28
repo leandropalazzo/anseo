@@ -152,6 +152,8 @@ export * from './gateFindingSeverity';
 export * from './gateSummary';
 export * from './generateRecommendationsAccepted';
 export * from './getBillingCredits200';
+export * from './getDashboardDataCompare';
+export * from './getDashboardDataParams';
 export * from './grafanaCrawlerQuery';
 export * from './grafanaCrawlerSeries';
 export * from './ingestRunRequest';
