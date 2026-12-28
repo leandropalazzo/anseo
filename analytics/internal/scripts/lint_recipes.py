@@ -11,6 +11,20 @@ from pathlib import Path
 
 import yaml
 
+try:
+    import sqlglot
+    from sqlglot import exp as sqlglot_exp
+except ImportError:  # pragma: no cover - dbt venv always bundles sqlglot
+    sqlglot = None
+    sqlglot_exp = None
+
+# Tight read-only function allowlist enforced on the Postgres AST.
+ALLOWED_AST_FUNCTIONS = set(
+    "abs and avg bool_and bool_or case cast ceil ceiling coalesce count "
+    "date_part date_trunc extract floor greatest if least lower max min "
+    "not nullif or round sum to_char upper".split()
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 
 EXPECTED_IDS = {
@@ -37,7 +51,7 @@ FORBIDDEN_WORDS = (
 FORBIDDEN_FUNCTIONS = re.compile(
     r"\b(pg_\w+|set_config|nextval|setval|currval|lastval|random|setseed|"
     r"gen_random_uuid|clock_timestamp|timeofday|txid_current|dblink\w*|lo_\w+|"
-    r"query_to_xml\w*|resolve_org_by_stripe_customer)\s*\("
+    r"query_to_xml\w*|table_to_xml\w*|ts_stat|resolve_org_by_stripe_customer)\s*\("
 )
 INTERPOLATION = re.compile(r"\{\{|\{%|\{\w*\}|\$\{|%s|%\(|(?<![:\w]):[A-Za-z_'\"]")
 
@@ -91,7 +105,92 @@ def lint_sql(sql, param_count):
     binds = {int(n) for n in re.findall(r"\$(\d+)", code)}
     if binds != set(range(1, param_count + 1)):
         errors.append(f"bind parameters {sorted(binds)} do not match {param_count} declared")
+    errors += _ast_lint_errors(sql)
     return errors
+
+
+def _ast_lint_errors(sql):
+    """Parse SQL with sqlglot's Postgres grammar and enforce read-only AST invariants."""
+    if sqlglot is None:
+        return []
+    errors = []
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
+    except Exception as exc:
+        return [f"SQL failed Postgres AST parse: {exc}"]
+    if len(statements) != 1:
+        return [f"expected exactly 1 SQL statement, parsed {len(statements)}"]
+    root = statements[0]
+    allowed_roots = (sqlglot_exp.Select, sqlglot_exp.Union, sqlglot_exp.Intersect, sqlglot_exp.Except)
+    if not isinstance(root, allowed_roots):
+        errors.append(f"root statement must be SELECT/set-op, got {type(root).__name__}")
+    forbidden_nodes = (
+        sqlglot_exp.Insert, sqlglot_exp.Update, sqlglot_exp.Delete, sqlglot_exp.Create,
+        sqlglot_exp.Drop, sqlglot_exp.Alter, sqlglot_exp.Merge, sqlglot_exp.Command,
+        sqlglot_exp.Copy, sqlglot_exp.Grant, sqlglot_exp.Set, sqlglot_exp.Transaction,
+        sqlglot_exp.Lock, sqlglot_exp.Into, sqlglot_exp.TableSample, sqlglot_exp.Lateral,
+    )
+    for node in root.walk():
+        if isinstance(node, forbidden_nodes):
+            errors.append(f"forbidden AST node: {type(node).__name__}")
+        elif isinstance(node, sqlglot_exp.Anonymous):
+            fn = node.name.lower()
+            if fn not in ALLOWED_AST_FUNCTIONS:
+                errors.append(f"disallowed SQL function: {fn}")
+        elif isinstance(node, sqlglot_exp.Func):
+            fn = (node.sql_name() or "").lower()
+            if fn and fn not in ALLOWED_AST_FUNCTIONS:
+                errors.append(f"disallowed SQL function: {fn}")
+    return errors
+
+
+def _ast_external_relations(sql):
+    """Extract all non-CTE table relations using sqlglot's Postgres AST (sequential CTE scope)."""
+    if sqlglot is None:
+        return set()
+    try:
+        statements = [s for s in sqlglot.parse(sql, read="postgres") if s is not None]
+    except Exception:
+        return set()
+    if len(statements) != 1:
+        return set()
+    root = statements[0]
+    defined = set()
+    used = set()
+
+    def tbl_name(tbl):
+        parts = [p.lower() for p in (tbl.catalog, tbl.db, tbl.name) if p]
+        return ".".join(parts)
+
+    with_clause = root.args.get("with_")
+    cte_nodes = list(with_clause.expressions) if with_clause else []
+    cte_ids = set()
+    for cte in cte_nodes:
+        cte_ids.add(id(cte))
+        body = cte.this
+        if body is not None:
+            for tbl in body.find_all(sqlglot_exp.Table):
+                name = tbl_name(tbl)
+                if name and name not in defined:
+                    used.add(name)
+        alias = cte.alias_or_name.lower()
+        if alias:
+            defined.add(alias)
+    for tbl in root.find_all(sqlglot_exp.Table):
+        # Skip tables inside CTE definitions (already checked against their sequential scope)
+        anc = tbl.parent
+        inside_cte = False
+        while anc is not None:
+            if id(anc) in cte_ids:
+                inside_cte = True
+                break
+            anc = anc.parent
+        if inside_cte:
+            continue
+        name = tbl_name(tbl)
+        if name and name not in defined:
+            used.add(name)
+    return used
 
 
 def tokens(sql):
@@ -152,7 +251,14 @@ def relations(sql):
     for index, token in enumerate(stream[:end]):
         if token not in (("word", "from"), ("word", "join"), ("word", "table")):
             continue
-        if index and stream[index - 1] == ("word", "distinct"):
+        if (
+            index >= 2
+            and stream[index - 1] == ("word", "distinct")
+            and (
+                stream[index - 2] == ("word", "is")
+                or (index >= 3 and stream[index - 2] == ("word", "not") and stream[index - 3] == ("word", "is"))
+            )
+        ):
             continue
         i = item(index + 1)
         while True:
@@ -180,7 +286,14 @@ def has_comma_join(sql):
     for idx, tok in enumerate(stream):
         if tok != ("word", "from"):
             continue
-        if idx and stream[idx - 1] == ("word", "distinct"):
+        if (
+            idx >= 2
+            and stream[idx - 1] == ("word", "distinct")
+            and (
+                stream[idx - 2] == ("word", "is")
+                or (idx >= 3 and stream[idx - 2] == ("word", "not") and stream[idx - 3] == ("word", "is"))
+            )
+        ):
             continue
         depth = 0
         j = idx + 1
@@ -196,7 +309,9 @@ def has_comma_join(sql):
                 if t_kind == "punct" and t_val == ",":
                     return True
                 if t_kind == "word" and t_val in FROM_END_WORDS:
-                    break
+                    prev = stream[j - 1] if j > 0 else ("punct", "")
+                    if prev not in (("punct", "."), ("word", "as")):
+                        break
             j += 1
     return False
 
@@ -236,7 +351,14 @@ def _relations_in_tokens(stream):
     for index, token in enumerate(s[:end]):
         if token not in (("word", "from"), ("word", "join"), ("word", "table")):
             continue
-        if index and s[index - 1] == ("word", "distinct"):
+        if (
+            index >= 2
+            and s[index - 1] == ("word", "distinct")
+            and (
+                s[index - 2] == ("word", "is")
+                or (index >= 3 and s[index - 2] == ("word", "not") and s[index - 3] == ("word", "is"))
+            )
+        ):
             continue
         i = item(index + 1)
         while True:
@@ -297,6 +419,7 @@ def external_relations(sql):
                 continue
             break
     used |= _relations_in_tokens(stream[i:]) - defined
+    used |= _ast_external_relations(sql)
     return used
 
 
@@ -439,6 +562,9 @@ def self_test():
         "comma join after JOIN ON (R5-2)": ("SELECT * FROM analytics_marts.mart_funnel_conversion a JOIN analytics_marts.mart_funnel_conversion b ON true, public.operators", 0),
         "tablesample comma join (R5-2)": ("SELECT * FROM analytics_marts.mart_funnel_conversion TABLESAMPLE SYSTEM (100), public.operators", 0),
         "non-ascii emoji alias": ("SELECT * FROM analytics_marts.mart_funnel_conversion a😀", 0),
+        "reserved word after dot hides comma join (R6-1)": ("SELECT * FROM analytics_marts.mart_funnel_conversion a JOIN (SELECT true AS where) s ON s.where, public.operators", 0),
+        "ts_stat relation-reading function": ("SELECT * FROM ts_stat('SELECT 1')", 0),
+        "table_to_xml relation-reading function": ("SELECT table_to_xml('public.operators', true, false, '')", 0),
     }
     failures = 0
     for sql, count in good:
@@ -464,6 +590,8 @@ def self_test():
         f"SELECT * FROM {mart} UNION ALL TABLE public.operators",
         f"SELECT * FROM {mart}, ONLY operators",
         "WITH operators AS (SELECT * FROM operators) SELECT * FROM operators",
+        f"SELECT * FROM {mart} a JOIN (SELECT true AS where) s ON s.where, public.operators",
+        "SELECT a.id AS distinct FROM public.operators a",
     ]
     accepted = [
         f"SELECT * FROM {mart} a JOIN {mart} b ON a.funnel_key = b.funnel_key",
