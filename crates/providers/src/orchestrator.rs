@@ -133,6 +133,8 @@ pub struct Orchestrator {
     org_id: Option<Uuid>,
     billing_project_id: Option<Uuid>,
     pre_flight: Option<Arc<dyn PreFlightHook>>,
+    /// Story 60.3 — `"auto"` | `"managed"` | `"byo_key"`. `None` ≡ `"auto"`.
+    credential_mode: Option<String>,
 }
 
 impl Orchestrator {
@@ -143,7 +145,16 @@ impl Orchestrator {
             org_id: None,
             billing_project_id: None,
             pre_flight: None,
+            credential_mode: None,
         }
+    }
+
+    /// Story 60.3 — set the credential mode for all runs in this orchestrator.
+    /// `"auto"` (default) uses managed keys; `"byo_key"` resolves the org's
+    /// stored BYO key via [`PreFlightHook::try_resolve_byo`].
+    pub fn with_credential_mode(mut self, mode: impl Into<String>) -> Self {
+        self.credential_mode = Some(mode.into());
+        self
     }
 
     /// Story 60.3 — attach a pre-flight credit-gate hook. When supplied, the
@@ -172,6 +183,7 @@ impl Orchestrator {
         let hook = self.pre_flight.clone();
         let org_id = self.org_id;
         let billing_project_id = self.billing_project_id;
+        let credential_mode = self.credential_mode.clone();
 
         let mut handles = Vec::new();
 
@@ -231,6 +243,7 @@ impl Orchestrator {
                     let timeout = Duration::from_secs(provider_cfg.timeout_seconds.max(1));
                     let semaphore = semaphore.clone();
                     let hook = hook.clone();
+                    let credential_mode = credential_mode.clone();
 
                     handles.push(tokio::spawn(async move {
                         let _permit = semaphore
@@ -249,6 +262,7 @@ impl Orchestrator {
                             org_id,
                             billing_project_id,
                             hook,
+                            credential_mode,
                         )
                         .await
                     }));
@@ -289,10 +303,84 @@ async fn execute_single(
     org_id: Option<Uuid>,
     billing_project_id: Option<Uuid>,
     hook: Option<Arc<dyn PreFlightHook>>,
+    // Story 60.3 — "auto" | "managed" | "byo_key"; None ≡ "auto".
+    credential_mode: Option<String>,
 ) -> PromptRunRecord {
     let request_id = RequestId::new();
     let started_at = Utc::now();
     let run_id = PromptRunId::new();
+
+    // Story 60.3 — BYOK provider resolution. Must run BEFORE validate_model so
+    // the per-run provider can be used for validation.  NO silent fallback to
+    // managed on any error path.
+    let (provider, is_byok) = if credential_mode.as_deref() == Some("byo_key") {
+        if let (Some(hook), Some(oid), Some(pid)) = (&hook, org_id, billing_project_id) {
+            use crate::PreFlightError;
+            match hook
+                .try_resolve_byo(oid, pid, &provider_name.as_wire_str())
+                .await
+            {
+                Ok(Some(byo)) => (byo, true),
+                Ok(None) => {
+                    return failure_record(
+                        run_id,
+                        project_id,
+                        prompt_id,
+                        prompt_name,
+                        provider_name,
+                        model.clone(),
+                        started_at,
+                        ProviderError::new(
+                            ProviderErrorKind::ProviderUnauthorized,
+                            "no BYO key configured for this provider",
+                        ),
+                        request_id,
+                    );
+                }
+                Err(PreFlightError::ByokIneligible) => {
+                    return failure_record(
+                        run_id,
+                        project_id,
+                        prompt_id,
+                        prompt_name,
+                        provider_name,
+                        model.clone(),
+                        started_at,
+                        ProviderError::new(
+                            ProviderErrorKind::ProviderUnauthorized,
+                            "byok_requires_agency_or_enterprise",
+                        ),
+                        request_id,
+                    );
+                }
+                Err(e) => {
+                    tracing::error!(
+                        event = "credit_gate.byok_resolution_error",
+                        error = %e,
+                        "BYOK resolution failed; run failed closed"
+                    );
+                    return failure_record(
+                        run_id,
+                        project_id,
+                        prompt_id,
+                        prompt_name,
+                        provider_name,
+                        model.clone(),
+                        started_at,
+                        ProviderError::new(
+                            ProviderErrorKind::NetworkError,
+                            format!("BYOK resolution error: {e}"),
+                        ),
+                        request_id,
+                    );
+                }
+            }
+        } else {
+            (provider, false)
+        }
+    } else {
+        (provider, false)
+    };
 
     let validated_model = match provider.validate_model(&model) {
         Ok(m) => m,
@@ -324,6 +412,7 @@ async fn execute_single(
                 &ref_id,
                 &provider_name.as_wire_str(),
                 &validated_model,
+                is_byok,
             )
             .await
         {

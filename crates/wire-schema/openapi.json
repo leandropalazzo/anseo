@@ -885,6 +885,12 @@
           "triggered_by": {
             "nullable": true,
             "type": "string"
+          },
+          "credential_mode": {
+            "nullable": true,
+            "type": "string",
+            "enum": ["auto", "managed", "byo_key"],
+            "description": "`auto` (default) uses a managed key; `managed` forces managed pricing; `byo_key` uses the org's stored BYO key (Agency/Enterprise only)."
           }
         },
         "required": [
@@ -4320,25 +4326,17 @@
               "format": "uuid",
               "type": "string"
             }
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": ["provider"],
-                "properties": {
-                  "provider": {
-                    "type": "string",
-                    "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
-                  }
-                }
-              }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
             }
           }
-        },
+        ],
         "responses": {
           "204": {
             "description": "Key deleted"
@@ -4394,9 +4392,10 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "id": { "type": "string", "format": "uuid" },
                           "provider": { "type": "string" },
+                          "project_id": { "type": "string", "format": "uuid", "nullable": true },
                           "key_hint": { "type": "string" },
-                          "project_scoped": { "type": "boolean" },
                           "created_at": { "type": "string", "format": "date-time" },
                           "updated_at": { "type": "string", "format": "date-time" }
                         }
@@ -4443,15 +4442,20 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "required": ["provider", "key"],
+                "required": ["provider", "api_key"],
                 "properties": {
                   "provider": {
                     "type": "string",
                     "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
                   },
-                  "key": {
+                  "api_key": {
                     "type": "string",
                     "description": "Plaintext API key (8–4096 printable ASCII, no whitespace)"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": ["project", "org"],
+                    "description": "Key scope: `project` (default) scopes to this project; `org` applies org-wide as a default."
                   }
                 }
               }
@@ -4465,9 +4469,11 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "id": { "type": "string", "format": "uuid" },
                     "provider": { "type": "string" },
+                    "project_id": { "type": "string", "format": "uuid", "nullable": true },
                     "key_hint": { "type": "string" },
-                    "created": { "type": "boolean" },
+                    "created_at": { "type": "string", "format": "date-time" },
                     "updated_at": { "type": "string", "format": "date-time" }
                   }
                 }
@@ -4481,9 +4487,11 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "id": { "type": "string", "format": "uuid" },
                     "provider": { "type": "string" },
+                    "project_id": { "type": "string", "format": "uuid", "nullable": true },
                     "key_hint": { "type": "string" },
-                    "created": { "type": "boolean" },
+                    "created_at": { "type": "string", "format": "date-time" },
                     "updated_at": { "type": "string", "format": "date-time" }
                   }
                 }

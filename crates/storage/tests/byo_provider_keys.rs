@@ -193,8 +193,36 @@ async fn decrypt_for_run_returns_none_when_no_key(pool: PgPool) {
 }
 
 // ---------------------------------------------------------------------------
-// RLS isolation: org A cannot read org B's key
+// RLS isolation: org A cannot read, insert, update, or delete org B's keys
+// under a real NOSUPERUSER NOBYPASSRLS role (D9 / AC1 / AC8)
 // ---------------------------------------------------------------------------
+
+/// Creates (or reuses) the `anseo_rls_test_byo` role with NOSUPERUSER NOBYPASSRLS,
+/// grants minimal DML on `org_provider_keys` and SELECT on lookup tables,
+/// then grants the role to the current session user so SET LOCAL ROLE works.
+async fn setup_rls_test_role(pool: &PgPool) {
+    // Create role — ignore "already exists" from concurrent runners.
+    let _ = sqlx::query("CREATE ROLE anseo_rls_test_byo NOSUPERUSER NOBYPASSRLS NOLOGIN NOINHERIT")
+        .execute(pool)
+        .await;
+
+    // Grant minimal DML on the vault table and read access on FK targets.
+    sqlx::query("GRANT SELECT, INSERT, UPDATE, DELETE ON org_provider_keys TO anseo_rls_test_byo")
+        .execute(pool)
+        .await
+        .expect("grant org_provider_keys DML");
+
+    sqlx::query("GRANT SELECT ON projects, organizations TO anseo_rls_test_byo")
+        .execute(pool)
+        .await
+        .expect("grant projects/organizations SELECT");
+
+    // Allow the session user to assume this role (required for non-superuser callers).
+    sqlx::query("GRANT anseo_rls_test_byo TO CURRENT_USER")
+        .execute(pool)
+        .await
+        .expect("grant role to current_user");
+}
 
 #[sqlx::test(migrations = "./migrations")]
 async fn rls_isolation_org_a_cannot_read_org_b_keys(pool: PgPool) {
@@ -205,10 +233,10 @@ async fn rls_isolation_org_a_cannot_read_org_b_keys(pool: PgPool) {
     let proj_a = seed_project(&pool, org_a).await;
     let proj_b = seed_project(&pool, org_b).await;
 
+    // Seed a key for org B using the superuser pool.
     let storage = Storage::from_pool(pool.clone());
     let repo = OrgProviderKeysRepo::new(storage.pool());
 
-    // Seed a key for org B.
     repo.upsert(
         org_b,
         Some(proj_b),
@@ -218,22 +246,148 @@ async fn rls_isolation_org_a_cannot_read_org_b_keys(pool: PgPool) {
     .await
     .expect("upsert org B key");
 
-    // Listing for org A's project must return zero keys (not org B's key).
+    // Set up the restricted role.
+    setup_rls_test_role(&pool).await;
+
+    // Verify the role has the required security attributes.
+    let (rolsuper, rolbypassrls): (bool, bool) = sqlx::query_as(
+        "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'anseo_rls_test_byo'",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("pg_roles lookup for anseo_rls_test_byo");
+
+    assert!(
+        !rolsuper,
+        "anseo_rls_test_byo must not be superuser (rolsuper=true)"
+    );
+    assert!(
+        !rolbypassrls,
+        "anseo_rls_test_byo must not bypass RLS (rolbypassrls=true)"
+    );
+
+    // ---- SELECT isolation: org A context must see ZERO of org B's keys ----
+    {
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL ROLE anseo_rls_test_byo")
+            .execute(&mut *tx)
+            .await
+            .expect("SET LOCAL ROLE");
+        sqlx::query("SELECT set_config('app.org', $1, true)")
+            .bind(org_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("set app.org to org_a");
+        let count: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM org_provider_keys WHERE org_id = $1")
+                .bind(org_b)
+                .fetch_one(&mut *tx)
+                .await
+                .expect("SELECT count under restricted role + org A context");
+        tx.rollback().await.ok();
+        assert_eq!(
+            count, 0,
+            "org A context must see ZERO of org B's keys (SELECT)"
+        );
+    }
+
+    // ---- UPDATE isolation: update with org A context must affect 0 rows of org B ----
+    {
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL ROLE anseo_rls_test_byo")
+            .execute(&mut *tx)
+            .await
+            .expect("SET LOCAL ROLE");
+        sqlx::query("SELECT set_config('app.org', $1, true)")
+            .bind(org_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("set app.org to org_a");
+        let rows_affected: u64 =
+            sqlx::query("UPDATE org_provider_keys SET key_hint = 'XXXX' WHERE org_id = $1")
+                .bind(org_b)
+                .execute(&mut *tx)
+                .await
+                .expect("UPDATE under restricted role + org A context")
+                .rows_affected();
+        tx.rollback().await.ok();
+        assert_eq!(
+            rows_affected, 0,
+            "org A context must UPDATE 0 of org B's rows"
+        );
+    }
+
+    // ---- DELETE isolation: delete with org A context must affect 0 rows of org B ----
+    {
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL ROLE anseo_rls_test_byo")
+            .execute(&mut *tx)
+            .await
+            .expect("SET LOCAL ROLE");
+        sqlx::query("SELECT set_config('app.org', $1, true)")
+            .bind(org_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("set app.org to org_a");
+        let rows_affected: u64 = sqlx::query("DELETE FROM org_provider_keys WHERE org_id = $1")
+            .bind(org_b)
+            .execute(&mut *tx)
+            .await
+            .expect("DELETE under restricted role + org A context")
+            .rows_affected();
+        tx.rollback().await.ok();
+        assert_eq!(
+            rows_affected, 0,
+            "org A context must DELETE 0 of org B's rows"
+        );
+    }
+
+    // ---- INSERT isolation: INSERT for org B under org A context must be blocked by CHECK ----
+    {
+        let mut tx = pool.begin().await.expect("begin tx");
+        sqlx::query("SET LOCAL ROLE anseo_rls_test_byo")
+            .execute(&mut *tx)
+            .await
+            .expect("SET LOCAL ROLE");
+        sqlx::query("SELECT set_config('app.org', $1, true)")
+            .bind(org_a.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("set app.org to org_a");
+        let insert_result = sqlx::query(
+            "INSERT INTO org_provider_keys \
+             (org_id, project_id, provider, ciphertext, nonce, key_hint) \
+             VALUES ($1, $2, 'openai', '\\x00112233445566778899aabbccddeeff'::bytea, \
+                     '\\x000000000000000000000000'::bytea, 'test')",
+        )
+        .bind(org_b)
+        .bind(proj_b)
+        .execute(&mut *tx)
+        .await;
+        tx.rollback().await.ok();
+        assert!(
+            insert_result.is_err(),
+            "INSERT for org B under org A context must be rejected by RLS CHECK policy"
+        );
+    }
+
+    // ---- Repo-level isolation check ----
+    // Using the OrgProviderKeysRepo (which sets app.org via begin_in_org), org A
+    // must see zero keys even when the superuser pool is used.
     let keys_for_a = repo
         .list_for_project(org_a, proj_a)
         .await
-        .expect("list for org A");
+        .expect("list for org A via repo");
     assert!(
         keys_for_a.is_empty(),
-        "org A must not see org B's keys: {keys_for_a:?}"
+        "org A must not see org B's keys via repo: {keys_for_a:?}"
     );
 
-    // decrypt_for_run for org A must return None.
     let dec = repo
         .decrypt_for_run(org_a, proj_a, "anthropic")
         .await
-        .expect("decrypt for org A");
-    assert!(dec.is_none(), "org A must not decrypt org B's key");
+        .expect("decrypt for org A via repo");
+    assert!(dec.is_none(), "org A must not decrypt org B's key via repo");
 }
 
 // ---------------------------------------------------------------------------

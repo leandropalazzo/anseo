@@ -31,6 +31,7 @@ pub mod plugin;
 pub mod registry;
 
 use async_trait::async_trait;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anseo_core::{ProviderErrorKind, ProviderName, RequestId, Secret};
@@ -172,6 +173,14 @@ pub enum PreFlightError {
     Storage(String),
     #[error("vault/cipher error: {0}")]
     Vault(String),
+    /// Plan does not allow BYOK (Free/Starter/Pro). Callers must NOT silently
+    /// fall back to managed execution; they must surface `byok_requires_agency_or_enterprise`.
+    #[error("byok_requires_agency_or_enterprise")]
+    ByokIneligible,
+    /// `credential_mode = "byo_key"` requested but no key is stored for
+    /// (org, project, provider).
+    #[error("no BYO key configured for this provider")]
+    ByokKeyNotFound,
 }
 
 /// Story 60.3 — credit-gate hook wired into [`Orchestrator`] between model
@@ -185,6 +194,9 @@ pub trait PreFlightHook: Send + Sync {
     /// Called BEFORE the provider network call. Atomically debits credits
     /// (committed transaction) and records a durable pending-refund entry.
     ///
+    /// `is_byok` is `true` when the run uses a BYO key (drives
+    /// `EngineCreditTier::ByoKey` pricing instead of managed-tier pricing).
+    ///
     /// Returns `Proceed(receipt)` on success, `PauseInsufficientCredits`
     /// when the org's balance is exhausted, or `Err` on a hard failure.
     async fn pre_flight(
@@ -194,7 +206,29 @@ pub trait PreFlightHook: Send + Sync {
         ref_id: &str,
         provider: &str,
         model: &str,
+        is_byok: bool,
     ) -> Result<PreFlightDecision, PreFlightError>;
+
+    /// Called when `credential_mode == "byo_key"` to resolve and decrypt the
+    /// org's stored BYO key for `provider` and return a per-run provider
+    /// override.
+    ///
+    /// - `Ok(Some(provider))` — eligible plan + key found; use this provider.
+    /// - `Ok(None)` — no key stored for (org, project, provider).
+    /// - `Err(ByokIneligible)` — plan does not permit BYOK; caller must NOT
+    ///   fall back to managed.
+    /// - `Err(_)` — storage/vault error.
+    ///
+    /// Default impl returns `Ok(None)` (no BYOK resolution) so existing
+    /// implementors that don't need BYOK continue to compile unchanged.
+    async fn try_resolve_byo(
+        &self,
+        _org_id: Uuid,
+        _project_id: Uuid,
+        _provider: &str,
+    ) -> Result<Option<Arc<dyn crate::Provider>>, PreFlightError> {
+        Ok(None)
+    }
 
     /// Called AFTER a successful provider call. Removes the durable
     /// pending-refund entry. Failure is non-fatal (logged).

@@ -85,6 +85,7 @@ impl PreFlightHook for PauseGate {
         _ref_id: &str,
         _provider: &str,
         _model: &str,
+        _is_byok: bool,
     ) -> Result<PreFlightDecision, PreFlightError> {
         Ok(PreFlightDecision::PauseInsufficientCredits)
     }

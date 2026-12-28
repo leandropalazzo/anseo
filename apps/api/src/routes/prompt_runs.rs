@@ -40,6 +40,10 @@ pub struct CreatePromptRunRequest {
     pub provider: String,
     #[serde(default)]
     pub triggered_by: Option<String>,
+    /// `"auto"` (default) = managed key; `"managed"` = explicit managed;
+    /// `"byo_key"` = use org's BYO key (Agency/Enterprise only).
+    #[serde(default)]
+    pub credential_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -264,6 +268,12 @@ async fn create_prompt_run(
     let mut orchestrator =
         anseo_providers::Orchestrator::new((**config).clone(), (**registry).clone());
 
+    // Thread credential_mode so the orchestrator knows whether to invoke
+    // try_resolve_byo and to price the run at ByoKey (1 qcr) vs managed tier.
+    if let Some(ref mode) = request.credential_mode {
+        orchestrator = orchestrator.with_credential_mode(mode.clone());
+    }
+
     // Story 60.3 — in hosted mode (OrgContext present), debit credits before
     // the LLM call. If OrgContext is present but no credit gate is wired, fail
     // closed rather than making un-gated LLM calls.
@@ -309,6 +319,19 @@ async fn create_prompt_run(
             })),
         ));
     };
+
+    // Story 60.3 — BYOK ineligibility surfaces as a 403 on the sync API path.
+    // The orchestrator encodes the rejection as a failed record with this exact
+    // error_message so we can convert it to an HTTP status code here.
+    if record.error_message.as_deref() == Some("byok_requires_agency_or_enterprise") {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "byok_requires_agency_or_enterprise",
+                "message": "Bring-Your-Own-Key requires an Agency or Enterprise plan",
+            })),
+        ));
+    }
 
     let now = chrono::Utc::now();
     let run_id = record.id;
@@ -398,6 +421,7 @@ mod tests {
             prompt_name: "vector-db".into(),
             provider: "openai".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         assert!(validate_request(&req).is_ok());
     }
@@ -408,6 +432,7 @@ mod tests {
             prompt_name: "  ".into(),
             provider: "openai".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("must not be empty"));
@@ -419,6 +444,7 @@ mod tests {
             prompt_name: "Vector DB".into(),
             provider: "openai".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("slug-safe"));
@@ -430,6 +456,7 @@ mod tests {
             prompt_name: "vector-db".into(),
             provider: "bogus".into(),
             triggered_by: None,
+            credential_mode: None,
         };
         let err = validate_request(&req).unwrap_err();
         assert!(err.contains("unknown provider"));
@@ -452,6 +479,7 @@ mod tests {
                 prompt_name: "vector-db".into(),
                 provider: p.into(),
                 triggered_by: None,
+                credential_mode: None,
             };
             assert!(
                 validate_request(&req).is_ok(),

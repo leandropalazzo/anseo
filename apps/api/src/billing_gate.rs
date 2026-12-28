@@ -32,8 +32,13 @@ impl PreFlightHook for BillingCreditGate {
         ref_id: &str,
         provider: &str,
         model: &str,
+        is_byok: bool,
     ) -> Result<PreFlightDecision, PreFlightError> {
-        let tier = EngineCreditTier::classify_managed(provider, model);
+        let tier = if is_byok {
+            EngineCreditTier::ByoKey
+        } else {
+            EngineCreditTier::classify_managed(provider, model)
+        };
         let cost_qcr = tier.cost_qcr();
 
         // Non-LLM operations (crawl, ingest, audit) are free — skip the debit.
@@ -106,6 +111,62 @@ impl PreFlightHook for BillingCreditGate {
                 Ok(())
             }
         }
+    }
+
+    async fn try_resolve_byo(
+        &self,
+        org_id: Uuid,
+        project_id: Uuid,
+        provider: &str,
+    ) -> Result<Option<std::sync::Arc<dyn anseo_providers::Provider>>, PreFlightError> {
+        // 1. Apply due subscription lifecycle helpers before reading the plan.
+        let pool = self.storage.pool();
+        if let Ok(mut tx) = pool.begin().await {
+            let billing = anseo_storage::repositories::billing::BillingRepo::new(pool);
+            let _ = billing.expire_due_topups_in_tx(&mut tx, org_id).await;
+            let _ = billing
+                .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+                .await;
+            let _ = tx.commit().await;
+        }
+
+        // 2. Reload the current plan.
+        let plan: Plan = self
+            .storage
+            .org_entitlements()
+            .get(org_id)
+            .await
+            .map_err(|e| PreFlightError::Storage(e.to_string()))?
+            .and_then(|e| e.plan.parse().ok())
+            .unwrap_or(Plan::Free);
+
+        // 3. BYOK eligibility — NO silent fallback to managed.
+        if !plan.allows_byok() {
+            return Err(PreFlightError::ByokIneligible);
+        }
+
+        // 4. Resolve the ProviderName.
+        let Some(provider_name) = anseo_core::ProviderName::parse(provider) else {
+            return Ok(None);
+        };
+
+        // 5. Decrypt the BYO key (project-scoped first, then org-wide default).
+        let maybe_secret = self
+            .storage
+            .org_provider_keys()
+            .decrypt_for_run(org_id, project_id, provider)
+            .await
+            .map_err(|e| PreFlightError::Vault(e.to_string()))?;
+
+        let Some(secret) = maybe_secret else {
+            return Ok(None);
+        };
+
+        // 6. Build a per-run provider from the BYO key.
+        Ok(anseo_providers::registry::build_byo_provider(
+            &provider_name,
+            secret,
+        ))
     }
 }
 

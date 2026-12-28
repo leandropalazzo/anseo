@@ -295,21 +295,6 @@ impl<'a> OrgProviderKeysRepo<'a> {
     // Utility
     // -----------------------------------------------------------------------
 
-    /// Returns `true` if `project_id` exists and belongs to `org_id`.
-    pub async fn project_belongs_to_org(
-        &self,
-        project_id: Uuid,
-        org_id: Uuid,
-    ) -> Result<bool, OrgProviderKeyError> {
-        let row: Option<(Option<Uuid>,)> =
-            sqlx::query_as("SELECT organization_id FROM projects WHERE id=$1")
-                .bind(project_id)
-                .fetch_optional(self.pool)
-                .await?;
-
-        Ok(matches!(row, Some((Some(oid),)) if oid == org_id))
-    }
-
     /// Returns `true` if any key exists for the given (org, project_or_org_wide, provider).
     pub async fn has_key(
         &self,

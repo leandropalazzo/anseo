@@ -13,7 +13,7 @@
 use anseo_billing::Plan;
 use anseo_core::access::caps;
 use anseo_core::Secret;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -21,16 +21,13 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::middleware::authz::RequiredCapability;
+use crate::middleware::authz::{enforce_capability, RequiredCapability};
 use crate::middleware::org_guc::OrgContext;
 use crate::AppState;
 
 const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 
-/// OpenRouter vendor prefixes that map to OpenGEO's first-class providers — the
-/// only ones an operator can also configure standalone with a direct API key.
-/// The catalog has 300+ models; narrowing to these keeps the create-schedule
-/// dropdown to the vendors that matter for cross-provider consistency.
+/// OpenRouter vendor prefixes that map to OpenGEO's first-class providers.
 const FIRST_CLASS_VENDORS: &[&str] = &[
     "openai/",
     "anthropic/",
@@ -71,44 +68,69 @@ struct UpstreamResponse {
 // BYO key vault (Story 60.3)
 // ---------------------------------------------------------------------------
 
-/// Mounts the three BYO key CRUD routes under `/v1/projects/:project_id/providers/byo-key`.
-/// All three methods require `ORG_UPDATE` capability (checked by the global `check_authz`
-/// middleware) PLUS the plan gate inside each handler (Agency/Enterprise only).
+/// Mounts the three BYO key CRUD routes with per-verb capabilities.
 pub fn byo_key_router() -> Router<AppState> {
     Router::new()
         .route(
             "/projects/:project_id/providers/byo-key",
             axum::routing::post(upsert_byo_key)
-                .get(list_byo_keys)
-                .delete(delete_byo_key),
+                .route_layer(Extension(RequiredCapability(caps::API_KEY_CREATE))),
         )
-        .route_layer(Extension(RequiredCapability(caps::ORG_UPDATE)))
+        .route(
+            "/projects/:project_id/providers/byo-key",
+            get(list_byo_keys).route_layer(Extension(RequiredCapability(caps::API_KEY_LIST))),
+        )
+        .route(
+            "/projects/:project_id/providers/byo-key",
+            axum::routing::delete(delete_byo_key)
+                .route_layer(Extension(RequiredCapability(caps::API_KEY_REVOKE))),
+        )
 }
 
-#[derive(Debug, Deserialize)]
+/// POST body — `api_key` is never logged or printed; uses manual Debug.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpsertBYOKeyRequest {
     pub provider: String,
-    pub key: String,
+    pub api_key: String,
+    pub scope: Option<String>,
 }
 
+impl std::fmt::Debug for UpsertBYOKeyRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpsertBYOKeyRequest")
+            .field("provider", &self.provider)
+            .field("api_key", &"[REDACTED]")
+            .field("scope", &self.scope)
+            .finish()
+    }
+}
+
+/// Query parameters for DELETE.
 #[derive(Debug, Deserialize)]
-pub struct DeleteBYOKeyRequest {
+pub struct DeleteByoKeyParams {
     pub provider: String,
+    pub scope: Option<String>,
 }
 
+/// Response for POST (201 on create, 200 on rotate).
 #[derive(Debug, Serialize)]
 pub struct UpsertBYOKeyResponse {
+    pub id: Uuid,
     pub provider: String,
+    pub project_id: Option<Uuid>,
     pub key_hint: String,
-    pub created: bool,
+    pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
 
+/// One entry in the GET `{"keys":[...]}` list.
 #[derive(Debug, Serialize)]
 pub struct ByoKeyEntry {
+    pub id: Uuid,
     pub provider: String,
+    pub project_id: Option<Uuid>,
     pub key_hint: String,
-    pub project_scoped: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -138,12 +160,30 @@ fn internal_err(msg: String) -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-/// Verify that the calling org has an Agency or Enterprise plan.
-/// Returns 403 `byok_requires_agency_or_enterprise` for Free/Starter/Pro.
+fn authz_err(r: axum::response::Response) -> (StatusCode, Json<serde_json::Value>) {
+    let status = r.status();
+    (status, Json(serde_json::json!({"error": "auth_forbidden"})))
+}
+
+/// Apply due subscription lifecycle helpers (cancellation / renewal) and
+/// then read the org's current plan.  Returns `Err(403)` for
+/// Free/Starter/Pro, `Ok(Plan)` for Agency/Enterprise.
 async fn require_byok_plan(
     state: &AppState,
     org_id: Uuid,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Plan, (StatusCode, Json<serde_json::Value>)> {
+    // Lazily apply due subscription transitions so an expired Agency sub is
+    // downgraded before we read the plan (Story 60.2 lifecycle helpers).
+    let pool = state.storage.pool();
+    if let Ok(mut tx) = pool.begin().await {
+        let billing = anseo_storage::repositories::billing::BillingRepo::new(pool);
+        let _ = billing.expire_due_topups_in_tx(&mut tx, org_id).await;
+        let _ = billing
+            .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+            .await;
+        let _ = tx.commit().await;
+    }
+
     let entitlement = state
         .storage
         .org_entitlements()
@@ -159,23 +199,40 @@ async fn require_byok_plan(
     if !plan.allows_byok() {
         return Err(byok_forbidden());
     }
-    Ok(())
+    Ok(plan)
 }
 
-/// POST /v1/projects/:project_id/providers/byo-key — upsert (create or rotate) a BYO key.
-async fn upsert_byo_key(
-    Path(project_id): Path<Uuid>,
-    State(state): State<AppState>,
-    org_context: Option<Extension<OrgContext>>,
-    Json(request): Json<UpsertBYOKeyRequest>,
-) -> Result<(StatusCode, Json<UpsertBYOKeyResponse>), (StatusCode, Json<serde_json::Value>)> {
-    let ctx = org_context.ok_or_else(byok_forbidden)?.0;
-    require_byok_plan(&state, ctx.org_id).await?;
+/// Resolve `scope` string → `Option<Uuid>` for the project path parameter.
+/// Returns `None` for org-wide scope, `Some(project_id)` for project scope.
+/// Returns `Err(400)` for unknown scope values.
+fn resolve_scope(
+    scope: Option<&str>,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, (StatusCode, Json<serde_json::Value>)> {
+    match scope.unwrap_or("project") {
+        "project" => Ok(Some(project_id)),
+        "organization" => Ok(None),
+        other => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_scope",
+                "message": format!("unknown scope `{other}`; must be `project` or `organization`"),
+            })),
+        )),
+    }
+}
 
+/// Verify project belongs to the org via `BillingRepo::verify_project_org`.
+/// Returns `Err(404)` for unknown or cross-tenant projects.
+async fn verify_project(
+    state: &AppState,
+    project_id: Uuid,
+    org_id: Uuid,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     let belongs = state
         .storage
-        .org_provider_keys()
-        .project_belongs_to_org(project_id, ctx.org_id)
+        .billing()
+        .verify_project_org(project_id, org_id)
         .await
         .map_err(|e| internal_err(e.to_string()))?;
 
@@ -187,6 +244,39 @@ async fn upsert_byo_key(
                 "message": "project not found or does not belong to this org",
             })),
         ));
+    }
+    Ok(())
+}
+
+/// POST /v1/projects/:project_id/providers/byo-key — upsert (create or rotate) a BYO key.
+async fn upsert_byo_key(
+    Path(project_id): Path<Uuid>,
+    State(state): State<AppState>,
+    org_context: Option<Extension<OrgContext>>,
+    Json(request): Json<UpsertBYOKeyRequest>,
+) -> Result<(StatusCode, Json<UpsertBYOKeyResponse>), (StatusCode, Json<serde_json::Value>)> {
+    let ctx = org_context.ok_or_else(byok_forbidden)?.0;
+
+    // Enforce POST-specific capability.
+    enforce_capability(&state, Some(ctx), caps::API_KEY_CREATE)
+        .await
+        .map_err(authz_err)?;
+
+    require_byok_plan(&state, ctx.org_id).await?;
+
+    // Resolve scope → project_id_for_vault.
+    let resolved_project_id = resolve_scope(request.scope.as_deref(), project_id)?;
+
+    // When creating an org-wide key, also require ORG_UPDATE.
+    if resolved_project_id.is_none() {
+        enforce_capability(&state, Some(ctx), caps::ORG_UPDATE)
+            .await
+            .map_err(authz_err)?;
+    }
+
+    // For project-scoped keys, verify the project belongs to this org.
+    if let Some(pid) = resolved_project_id {
+        verify_project(&state, pid, ctx.org_id).await?;
     }
 
     // Fail closed if master key is missing or invalid.
@@ -201,18 +291,18 @@ async fn upsert_byo_key(
         ));
     }
 
-    let secret = Secret::new(request.key);
+    let secret = Secret::new(request.api_key);
     let (row, created) = state
         .storage
         .org_provider_keys()
-        .upsert(ctx.org_id, Some(project_id), &request.provider, &secret)
+        .upsert(ctx.org_id, resolved_project_id, &request.provider, &secret)
         .await
         .map_err(|e| {
             use anseo_storage::repositories::org_provider_keys::OrgProviderKeyError;
             match &e {
                 OrgProviderKeyError::InvalidProvider(_) | OrgProviderKeyError::InvalidKeyFormat => {
                     (
-                        StatusCode::UNPROCESSABLE_ENTITY,
+                        StatusCode::BAD_REQUEST,
                         Json(serde_json::json!({
                             "error": "validation_failed",
                             "message": e.to_string(),
@@ -231,9 +321,11 @@ async fn upsert_byo_key(
     Ok((
         status,
         Json(UpsertBYOKeyResponse {
+            id: row.id,
             provider: row.provider,
+            project_id: row.project_id,
             key_hint: row.key_hint,
-            created,
+            created_at: row.created_at,
             updated_at: row.updated_at,
         }),
     ))
@@ -246,24 +338,13 @@ async fn list_byo_keys(
     org_context: Option<Extension<OrgContext>>,
 ) -> Result<Json<ListByoKeysResponse>, (StatusCode, Json<serde_json::Value>)> {
     let ctx = org_context.ok_or_else(byok_forbidden)?.0;
-    require_byok_plan(&state, ctx.org_id).await?;
 
-    let belongs = state
-        .storage
-        .org_provider_keys()
-        .project_belongs_to_org(project_id, ctx.org_id)
+    enforce_capability(&state, Some(ctx), caps::API_KEY_LIST)
         .await
-        .map_err(|e| internal_err(e.to_string()))?;
+        .map_err(authz_err)?;
 
-    if !belongs {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "error": "project_not_found",
-                "message": "project not found or does not belong to this org",
-            })),
-        ));
-    }
+    require_byok_plan(&state, ctx.org_id).await?;
+    verify_project(&state, project_id, ctx.org_id).await?;
 
     let rows = state
         .storage
@@ -275,9 +356,10 @@ async fn list_byo_keys(
     let keys = rows
         .into_iter()
         .map(|r| ByoKeyEntry {
+            id: r.id,
             provider: r.provider,
+            project_id: r.project_id,
             key_hint: r.key_hint,
-            project_scoped: r.project_id.is_some(),
             created_at: r.created_at,
             updated_at: r.updated_at,
         })
@@ -291,38 +373,41 @@ async fn delete_byo_key(
     Path(project_id): Path<Uuid>,
     State(state): State<AppState>,
     org_context: Option<Extension<OrgContext>>,
-    Json(request): Json<DeleteBYOKeyRequest>,
+    Query(params): Query<DeleteByoKeyParams>,
 ) -> Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
     let ctx = org_context.ok_or_else(byok_forbidden)?.0;
+
+    enforce_capability(&state, Some(ctx), caps::API_KEY_REVOKE)
+        .await
+        .map_err(authz_err)?;
+
     require_byok_plan(&state, ctx.org_id).await?;
 
-    let belongs = state
-        .storage
-        .org_provider_keys()
-        .project_belongs_to_org(project_id, ctx.org_id)
-        .await
-        .map_err(|e| internal_err(e.to_string()))?;
+    // Resolve scope.
+    let resolved_project_id = resolve_scope(params.scope.as_deref(), project_id)?;
 
-    if !belongs {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({
-                "error": "project_not_found",
-                "message": "project not found or does not belong to this org",
-            })),
-        ));
+    // When deleting an org-wide key, also require ORG_UPDATE.
+    if resolved_project_id.is_none() {
+        enforce_capability(&state, Some(ctx), caps::ORG_UPDATE)
+            .await
+            .map_err(authz_err)?;
+    }
+
+    // For project-scoped deletes, verify the project belongs to this org.
+    if let Some(pid) = resolved_project_id {
+        verify_project(&state, pid, ctx.org_id).await?;
     }
 
     let deleted = state
         .storage
         .org_provider_keys()
-        .delete(ctx.org_id, Some(project_id), &request.provider)
+        .delete(ctx.org_id, resolved_project_id, &params.provider)
         .await
         .map_err(|e| {
             use anseo_storage::repositories::org_provider_keys::OrgProviderKeyError;
             match &e {
                 OrgProviderKeyError::InvalidProvider(_) => (
-                    StatusCode::UNPROCESSABLE_ENTITY,
+                    StatusCode::BAD_REQUEST,
                     Json(serde_json::json!({
                         "error": "validation_failed",
                         "message": e.to_string(),
