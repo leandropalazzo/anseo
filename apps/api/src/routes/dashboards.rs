@@ -40,6 +40,7 @@ use anseo_storage::repositories::dashboards::{
     WidgetPatch, WidgetPosition, WidgetRow, WidgetValues,
 };
 use axum::body::{Body, Bytes};
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Extension, Path, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
@@ -729,8 +730,10 @@ async fn read_one(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, READ).await?;
     let id = parse_id(&id, not_found)?;
     let dashboard = state
@@ -755,9 +758,11 @@ async fn update(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let request: UpdateRequest = parse(&body)?;
@@ -782,8 +787,10 @@ async fn remove(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     state
@@ -799,8 +806,10 @@ async fn duplicate(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let granted = granted_capabilities(&state, actor.caller).await?;
@@ -834,8 +843,10 @@ async fn pin(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     set_pinned(state, caller, key, id, true).await
 }
 
@@ -843,8 +854,10 @@ async fn unpin(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     set_pinned(state, caller, key, id, false).await
 }
 
@@ -872,9 +885,11 @@ async fn add_widget(
     caller: Caller,
     key: Key,
     scope: ProjectScope,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let request: WidgetRequest = parse(&body)?;
@@ -963,9 +978,11 @@ async fn update_widget(
     caller: Caller,
     key: Key,
     scope: ProjectScope,
-    Path((id, widget_id)): Path<(String, String)>,
+    ids: Result<Path<(String, String)>, PathRejection>,
     body: Bytes,
 ) -> Reply {
+    let Path((id, widget_id)) =
+        ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
@@ -1071,8 +1088,10 @@ async fn remove_widget(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path((id, widget_id)): Path<(String, String)>,
+    ids: Result<Path<(String, String)>, PathRejection>,
 ) -> Reply {
+    let Path((id, widget_id)) =
+        ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
@@ -1099,9 +1118,11 @@ async fn layout(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let request: Vec<PositionRequest> = parse(&body)?;
@@ -1300,8 +1321,10 @@ async fn data(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, READ).await?;
     let id = parse_id(&id, not_found)?;
     let (dashboard, widgets) = state
@@ -1347,7 +1370,11 @@ async fn data(
     })))
 }
 
-async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Reply {
+async fn shared(
+    State(state): State<AppState>,
+    token: Result<Path<String>, PathRejection>,
+) -> Reply {
+    let Path(token) = token.map_err(|_| not_found())?;
     let token = URL_SAFE_NO_PAD
         .decode(&token)
         .ok()
@@ -1457,9 +1484,11 @@ async fn create_share_link(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
     body: Bytes,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let request: ShareRequest = if body.is_empty() {
@@ -1559,8 +1588,10 @@ async fn list_share_links(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path(id): Path<String>,
+    id: Result<Path<String>, PathRejection>,
 ) -> Reply {
+    let Path(id) =
+        id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, READ).await?;
     let id = parse_id(&id, not_found)?;
     let links = state
@@ -1578,8 +1609,10 @@ async fn revoke_share_link(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
-    Path((id, link_id)): Path<(String, String)>,
+    ids: Result<Path<(String, String)>, PathRejection>,
 ) -> Reply {
+    let Path((id, link_id)) =
+        ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
     let missing = || {

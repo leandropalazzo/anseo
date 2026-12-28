@@ -1566,6 +1566,29 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             "internal_error: the request could not be completed.",
         );
     }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/metrics", "get"),
+        ("/v1/analytics/ask", "post"),
+        ("/v1/analytics/byok", "get"),
+        ("/v1/analytics/byok", "post"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "404",
+            "project_not_found: unknown or ambiguous X-Anseo-Project.",
+        );
+    }
+    add(
+        spec,
+        "/v1/analytics/recipes/{recipe_id}",
+        "get",
+        "400",
+        "Invalid path parameter.",
+    );
+
     document_api_alias(spec);
 }
 
