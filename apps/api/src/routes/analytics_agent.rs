@@ -34,6 +34,7 @@ use crate::analytics_agent::{ssrf, LlmEndpoint};
 use crate::extractors::ProjectScope;
 use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
+use crate::recipe_access::{enforce_recipe, forbidden, granted_capabilities};
 use crate::AppState;
 
 const MAX_QUESTION_CHARS: usize = 2_000;
@@ -284,6 +285,10 @@ async fn run_recipe(
     body: Result<Json<RunRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     require_cap(&state, &caller, caps::ORG_READ).await?;
+    let catalog = semantic::catalog().map_err(|e| internal("catalog", e))?;
+    if let Some(recipe) = catalog.recipe(&recipe_id) {
+        enforce_recipe(&state, caller.as_ref().map(|c| c.0), recipe).await?;
+    }
     let Json(request) = body.map_err(|_| {
         error(
             StatusCode::BAD_REQUEST,
@@ -506,6 +511,7 @@ async fn ask(
     }
 
     let ctx = caller.map(|c| c.0);
+    let granted = granted_capabilities(&state, ctx).await?;
     let visibility_state = state.clone();
     let visible = move |brand: Uuid| -> Pin<Box<dyn Future<Output = bool> + Send>> {
         let state = visibility_state.clone();
@@ -520,6 +526,7 @@ async fn ask(
             default_brand,
         },
         brand_visible: &visible,
+        granted,
         secrets: vec![llm_key],
     };
     let answer = agent.answer(question).await.map_err(|e| {
@@ -536,6 +543,9 @@ async fn ask(
                 "analytics_llm_error",
                 "the language model returned an unusable response",
             ),
+            AgentError::RecipeForbidden => {
+                forbidden("the answer needs data this operator is not permitted to read")
+            }
             AgentError::RecipeUnavailable => error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "recipe_unavailable",

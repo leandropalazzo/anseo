@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
-pub use catalog::{catalog, Catalog, CatalogError, Metric, ParamType, Recipe};
+pub use catalog::{
+    catalog, recipe_capabilities, Catalog, CatalogError, Gate, Metric, ParamType, Recipe,
+};
 pub use engine::{
     guarded_transaction, run_recipe, run_recipe_at, EngineConfig, RecipeError, RunContext,
     RunOutcome,
@@ -162,6 +164,7 @@ pub fn get_recipe(recipe_id: &str) -> Result<Option<Value>, CatalogError> {
                 .collect::<Vec<_>>(),
         },
         "freshness_rule": recipe.freshness.rule,
+        "required_capability": recipe.required_capability,
     })))
 }
 

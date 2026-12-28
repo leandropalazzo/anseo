@@ -7,6 +7,7 @@ export type DashboardDataWidgetsItemErrorCode = typeof DashboardDataWidgetsItemE
 
 
 export const DashboardDataWidgetsItemErrorCode = {
+  billing_forbidden: 'billing_forbidden',
   brand_forbidden: 'brand_forbidden',
   brand_not_found: 'brand_not_found',
   domain_not_found: 'domain_not_found',

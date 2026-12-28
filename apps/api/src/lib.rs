@@ -10,6 +10,7 @@ pub mod dashboards;
 pub mod extension;
 pub mod extractors;
 pub mod middleware;
+pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
 

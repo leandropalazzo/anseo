@@ -604,8 +604,14 @@ const BRAND_RECIPE: &str = "provider_sov_comparison";
 async fn viewer_and_billing_can_call_the_governed_analytics_routes(pool: PgPool) {
     let org = seed(&pool).await;
     for (role, brand_grant) in [("viewer", true), ("viewer", false), ("billing", false)] {
-        let server = recipe_server(CREDIT_RECIPE).await;
-        let app = member_app(&pool, org, role, brand_grant, config(&server)).await;
+        let app = member_app(
+            &pool,
+            org,
+            role,
+            brand_grant,
+            AnalyticsAgentConfig::default(),
+        )
+        .await;
         let who = format!("{role} grant={brand_grant}");
 
         for prefix in ["/v1", "/api/v1"] {
@@ -617,20 +623,7 @@ async fn viewer_and_billing_can_call_the_governed_analytics_routes(pool: PgPool)
                 let (status, _, body) = call(&app, "GET", &format!("{prefix}{path}"), None).await;
                 assert_eq!(status, StatusCode::OK, "{who} {prefix}{path}: {body}");
             }
-            let (status, _, body) = call(
-                &app,
-                "POST",
-                &format!("{prefix}/analytics/recipes/{CREDIT_RECIPE}/run"),
-                Some(json!({"parameters": {}})),
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK, "{who} {prefix}: {body}");
-            assert_eq!(body["recipe_id"], CREDIT_RECIPE);
         }
-
-        let (status, _, body) = ask(&app).await;
-        assert_eq!(status, StatusCode::OK, "{who}: {body}");
-        assert_eq!(body["widget"]["recipe_id"], CREDIT_RECIPE, "{who}");
 
         // Brand data still follows the brand-grant policy.
         let run = format!("/v1/analytics/recipes/{BRAND_RECIPE}/run");
@@ -920,4 +913,61 @@ async fn a_dedicated_tenant_with_byok_only_uses_its_dedicated_endpoint(pool: PgP
     assert!(!format!("{body}{failed}").contains(DEDICATED_KEY));
     assert_eq!(request_count(&customer).await, 0);
     assert_eq!(request_count(&managed).await, 0);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn credit_data_needs_billing_read_on_every_analytics_route(pool: PgPool) {
+    let org = seed(&pool).await;
+    for (role, allowed) in [
+        ("owner", true),
+        ("admin", true),
+        ("billing", true),
+        ("operator", false),
+        ("viewer", false),
+    ] {
+        // A brand grant must not matter: the data is organization-wide.
+        let server = recipe_server(CREDIT_RECIPE).await;
+        let app = member_app(&pool, org, role, true, config(&server)).await;
+        let expected = if allowed {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+
+        let (status, _, body) = call(
+            &app,
+            "GET",
+            &format!("/v1/analytics/recipes/{CREDIT_RECIPE}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{role}: {body}");
+        assert_eq!(body["required_capability"], "billing:read");
+
+        for prefix in ["/v1", "/api/v1"] {
+            let (status, _, body) = call(
+                &app,
+                "POST",
+                &format!("{prefix}/analytics/recipes/{CREDIT_RECIPE}/run"),
+                Some(json!({"parameters": {}})),
+            )
+            .await;
+            assert_eq!(status, expected, "{role} {prefix}: {body}");
+            if allowed {
+                assert_eq!(body["recipe_id"], CREDIT_RECIPE);
+            } else {
+                assert_eq!(body["error"], "auth_forbidden", "{role}");
+            }
+        }
+
+        let (status, _, body) = ask(&app).await;
+        assert_eq!(status, expected, "{role}: {body}");
+        if allowed {
+            assert_eq!(body["widget"]["recipe_id"], CREDIT_RECIPE, "{role}");
+        } else {
+            assert_eq!(body["error"], "auth_forbidden", "{role}");
+            assert!(body.get("widget").is_none(), "{role}: {body}");
+            assert_eq!(request_count(&server).await, 1, "{role}: nothing was run");
+        }
+    }
 }

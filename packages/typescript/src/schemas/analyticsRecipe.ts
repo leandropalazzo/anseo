@@ -16,6 +16,8 @@ export interface AnalyticsRecipe {
   output_shape: AnalyticsRecipeOutputShape;
   parameter_schema: AnalyticsRecipeParameterSchema;
   recipe_id: string;
+  /** @nullable */
+  required_capability?: string | null;
   title: string;
   version: number;
 }

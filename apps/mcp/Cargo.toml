@@ -40,6 +40,9 @@ anseo-plugin-manifest = { path = "../../crates/plugin-manifest" }
 # `anseo-cli` is included so the CLI `resolve_project_id` function can be
 # driven in-process as the third surface without spawning a binary.
 anseo-api = { path = "../api" }
+# Story 69.2 — role checks on `run_recipe` run against the real access policy.
+anseo-authz = { path = "../../crates/authz" }
+async-trait = "0.1"
 anseo-cli = { path = "../cli" }
 anseo-storage = { path = "../../crates/storage" }
 anseo-scheduler = { path = "../../crates/scheduler" }

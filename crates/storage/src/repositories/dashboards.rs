@@ -31,6 +31,8 @@ pub enum DashboardError {
     DashboardLimit,
     #[error("widget limit reached")]
     WidgetLimit,
+    #[error("a widget needs a capability the caller lacks")]
+    CapabilityForbidden,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -163,6 +165,15 @@ pub struct ShareLinkRow {
     pub created_by: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub active: bool,
+}
+
+/// What a new share link stores.
+#[derive(Debug, Clone, Copy)]
+pub struct NewShareLink<'a> {
+    pub token_hash: &'a [u8],
+    pub ttl_days: i32,
+    /// What the creator may see; the link never renders more.
+    pub authorized_capabilities: &'a [String],
 }
 
 const DASHBOARD_COLUMNS: &str = "id, name, description, template_id, global_filters, is_pinned, \
@@ -360,18 +371,23 @@ impl<'a> DashboardsRepo<'a> {
     }
 
     /// Deep copy of the dashboard, its widgets and filter preset. The copy is
-    /// unpinned and has no share links.
+    /// unpinned and has no share links. `permit` sees the widgets being copied
+    /// under the source lock; `false` writes nothing.
     pub async fn duplicate(
         &self,
         org_id: Uuid,
         actor: Option<Uuid>,
         id: Uuid,
+        permit: impl FnOnce(&[WidgetRow]) -> bool,
     ) -> Result<(DashboardRow, Vec<WidgetRow>), DashboardError> {
         const SUFFIX: &str = " (copy)";
         let mut tx = begin_in_org(self.pool, org_id).await?;
         let source = fetch_dashboard(&mut tx, org_id, id, true).await?;
         reserve_dashboard_slot(&mut tx, org_id).await?;
         let widgets = fetch_widgets(&mut tx, org_id, id).await?;
+        if !permit(&widgets) {
+            return Err(DashboardError::CapabilityForbidden);
+        }
         let stem: String = source.name.chars().take(120 - SUFFIX.len()).collect();
         let new = NewDashboard {
             name: format!("{}{SUFFIX}", stem.trim_end()),
@@ -641,27 +657,34 @@ impl<'a> DashboardsRepo<'a> {
         Ok((row, widgets))
     }
 
+    /// `permit` sees the widgets under the dashboard lock, which also blocks
+    /// additions until the link is committed; `false` writes nothing.
     pub async fn create_share_link(
         &self,
         org_id: Uuid,
         actor: Option<Uuid>,
         dashboard_id: Uuid,
-        token_hash: &[u8],
-        ttl_days: i32,
+        link: &NewShareLink<'_>,
+        permit: impl FnOnce(&[WidgetRow]) -> bool,
     ) -> Result<ShareLinkRow, DashboardError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
+        if !permit(&fetch_widgets(&mut tx, org_id, dashboard_id).await?) {
+            return Err(DashboardError::CapabilityForbidden);
+        }
         let row = sqlx::query_as(&format!(
             "INSERT INTO dashboard_share_links \
-             (org_id, dashboard_id, token_hash, expires_at, created_by) \
-             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5) \
+             (org_id, dashboard_id, token_hash, expires_at, created_by, \
+              authorized_capabilities) \
+             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6) \
              RETURNING {SHARE_COLUMNS}"
         ))
         .bind(org_id)
         .bind(dashboard_id)
-        .bind(token_hash)
-        .bind(ttl_days)
+        .bind(link.token_hash)
+        .bind(link.ttl_days)
         .bind(actor)
+        .bind(link.authorized_capabilities)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -709,15 +732,18 @@ impl<'a> DashboardsRepo<'a> {
         Ok(done.rows_affected() > 0)
     }
 
-    /// `(org_id, dashboard_id)` of a live link, before any organization is
-    /// known.
+    /// `(org_id, dashboard_id, authorized_capabilities)` of a live link, before
+    /// any organization is known.
     pub async fn resolve_share_link(
         &self,
         token_hash: &[u8],
-    ) -> Result<Option<(Uuid, Uuid)>, sqlx::Error> {
-        sqlx::query_as("SELECT org_id, dashboard_id FROM resolve_dashboard_share_link($1)")
-            .bind(token_hash)
-            .fetch_optional(self.pool)
-            .await
+    ) -> Result<Option<(Uuid, Uuid, Vec<String>)>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT org_id, dashboard_id, authorized_capabilities \
+             FROM resolve_dashboard_share_link($1)",
+        )
+        .bind(token_hash)
+        .fetch_optional(self.pool)
+        .await
     }
 }

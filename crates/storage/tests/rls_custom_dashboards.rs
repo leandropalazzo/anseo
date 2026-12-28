@@ -193,15 +193,35 @@ async fn share_links_resolve_under_forced_rls(pool: PgPool) {
     let b = seed_org(&pool, 2).await;
     let mut conn = restricted(&pool).await;
 
-    async fn resolve(conn: &mut PgConnection, hash: &[u8]) -> Option<(Uuid, Uuid)> {
-        sqlx::query_as("SELECT org_id, dashboard_id FROM resolve_dashboard_share_link($1)")
-            .bind(hash)
-            .fetch_optional(conn)
-            .await
-            .expect("resolve")
+    type Resolved = (Uuid, Uuid, Vec<String>);
+    async fn resolve(conn: &mut PgConnection, hash: &[u8]) -> Option<Resolved> {
+        sqlx::query_as(
+            "SELECT org_id, dashboard_id, authorized_capabilities \
+             FROM resolve_dashboard_share_link($1)",
+        )
+        .bind(hash)
+        .fetch_optional(conn)
+        .await
+        .expect("resolve")
     }
 
-    assert_eq!(resolve(&mut conn, &b.hash).await, Some((b.id, b.dashboard)));
+    // A link made without capabilities holds none; stored ones come back.
+    assert_eq!(
+        resolve(&mut conn, &b.hash).await,
+        Some((b.id, b.dashboard, vec![]))
+    );
+    sqlx::query(
+        "UPDATE dashboard_share_links SET authorized_capabilities = '{billing:read}' \
+         WHERE org_id = $1",
+    )
+    .bind(b.id)
+    .execute(&pool)
+    .await
+    .expect("capabilities");
+    assert_eq!(
+        resolve(&mut conn, &b.hash).await,
+        Some((b.id, b.dashboard, vec!["billing:read".to_string()]))
+    );
     assert_eq!(resolve(&mut conn, &[9; 32]).await, None);
 
     // It leaves the caller's scope exactly as it found it.

@@ -1040,3 +1040,162 @@ async fn self_host_api_key_uses_the_projects_organization(pool: PgPool) {
     assert_eq!(status, StatusCode::OK, "{data}");
     assert_eq!(data["widgets"][0]["widget"]["status"], "empty", "{data}");
 }
+
+// ---------------------------------------------------------------------------
+// Recipe capabilities (`billing:read`)
+// ---------------------------------------------------------------------------
+
+const CREDIT_RECIPE: &str = "credit_burn_and_margin_forecast";
+
+/// A distinctive balance to search response bodies for. It is stored in
+/// quarter-credits and rendered in credits.
+const BALANCE_QCR: i64 = 987_654;
+const BALANCE: &str = "246913.5";
+
+fn credit_widget() -> Value {
+    json!({"recipe_id": CREDIT_RECIPE, "widget_type": "kpi", "title": "Credits"})
+}
+
+async fn seed_credits(pool: &PgPool, org: Uuid) {
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at) \
+         VALUES ($1, $2, 0, now() + interval '10 days')",
+    )
+    .bind(org)
+    .bind(BALANCE_QCR)
+    .execute(pool)
+    .await
+    .expect("balance");
+}
+
+/// The rendered entry titled "Credits".
+fn credit_entry(body: &Value) -> &Value {
+    body["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .find(|w| w["title"] == "Credits")
+        .expect("credit widget")
+}
+
+fn assert_withheld(body: &Value, who: &str) {
+    let entry = credit_entry(body);
+    assert_eq!(entry["widget"], Value::Null, "{who}");
+    assert_eq!(
+        entry["error"],
+        json!({"code": "billing_forbidden"}),
+        "{who}"
+    );
+    let text = body.to_string();
+    for leaked in [BALANCE, "run_credit", CREDIT_RECIPE] {
+        assert!(!text.contains(leaked), "{who} sees {leaked}");
+    }
+}
+
+fn assert_rendered(body: &Value, who: &str) {
+    let entry = credit_entry(body);
+    assert_eq!(
+        entry["widget"]["recipe_id"], CREDIT_RECIPE,
+        "{who}: {entry}"
+    );
+    assert!(entry.to_string().contains(BALANCE), "{who}: {entry}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn credit_widgets_need_billing_read(pool: PgPool) {
+    let org = seed(&pool).await;
+    seed_credits(&pool, org).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", true).await;
+
+    let dashboard = create(&owner, json!({"name": "credits"})).await;
+    let widgets = url(&dashboard, "/widgets");
+    let (status, widget) = call(&owner, "POST", &widgets, Some(credit_widget())).await;
+    assert_eq!(status, StatusCode::CREATED, "{widget}");
+    let widget_url = url(&dashboard, &format!("/widgets/{}", id(&widget)));
+    let before = rows(&pool).await;
+
+    for (method, uri, body) in [
+        ("POST", widgets.clone(), Some(credit_widget())),
+        (
+            "PATCH",
+            widget_url,
+            Some(json!({"params": {"window_days": 7}})),
+        ),
+        ("POST", url(&dashboard, "/duplicate"), None),
+        ("POST", url(&dashboard, "/share-links"), None),
+    ] {
+        let (status, response) = call(&operator, method, &uri, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {response}");
+        assert_eq!(response["error"], "auth_forbidden", "{method} {uri}");
+    }
+    assert_eq!(rows(&pool).await, before, "denied calls wrote nothing");
+
+    for (role, allowed) in [
+        ("owner", true),
+        ("admin", true),
+        ("billing", true),
+        ("operator", false),
+        ("viewer", false),
+    ] {
+        let app = member_app(&pool, org, role, true).await;
+        let (status, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+        assert_eq!(status, StatusCode::OK, "{role}: {data}");
+        if allowed {
+            assert_rendered(&data, role);
+        } else {
+            assert_withheld(&data, role);
+        }
+    }
+
+    let admin = member_app(&pool, org, "admin", false).await;
+    let (status, copy) = call(&admin, "POST", &url(&dashboard, "/duplicate"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_share_link_never_exceeds_its_creators_capabilities(pool: PgPool) {
+    let org = seed(&pool).await;
+    seed_credits(&pool, org).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", true).await;
+
+    let dashboard = create(&operator, json!({"name": "visibility"})).await;
+    let widget = json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi"});
+    let (status, body) = call(
+        &operator,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(widget),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let links = url(&dashboard, "/share-links");
+    let (status, operators) = call(&operator, "POST", &links, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{operators}");
+
+    let widgets = url(&dashboard, "/widgets");
+    let (status, body) = call(&owner, "POST", &widgets, Some(credit_widget())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, owners) = call(&owner, "POST", &links, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{owners}");
+
+    let public = |link: &Value| link["url"].as_str().expect("url").to_string();
+    let (status, _, shared) = send(&owner, "GET", &public(&operators), None, false).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_withheld(&shared, "operator link");
+    assert!(shared["widgets"][0]["widget"].is_object(), "{shared}");
+
+    let (status, _, shared) = send(&owner, "GET", &public(&owners), None, false).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_rendered(&shared, "owner link");
+
+    let stored: Vec<Vec<String>> = sqlx::query_scalar(
+        "SELECT authorized_capabilities FROM dashboard_share_links ORDER BY created_at",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("capabilities");
+    assert_eq!(stored, [vec![], vec!["billing:read".to_string()]]);
+}

@@ -21,6 +21,11 @@
 //! for every reader, including a share link that has no project header. The
 //! writer must be able to see that brand, and each reader of `/data` is
 //! checked again.
+//!
+//! A recipe's `required_capability` is checked on top of that: when a widget is
+//! bound or copied, when a dashboard is shared, and each time it is rendered.
+//! A share link carries the capabilities its creator held, so a widget added
+//! later never widens what the link shows.
 
 use anseo_analytics::semantic::catalog::Recipe;
 use anseo_analytics::semantic::widget::{
@@ -31,8 +36,8 @@ use anseo_analytics::semantic::{
 };
 use anseo_core::access::{caps, CallerContext, Decision};
 use anseo_storage::repositories::dashboards::{
-    DashboardError, DashboardPatch, DashboardRow, NewDashboard, ShareLinkRow, WidgetPatch,
-    WidgetPosition, WidgetRow, WidgetValues,
+    DashboardError, DashboardPatch, DashboardRow, NewDashboard, NewShareLink, ShareLinkRow,
+    WidgetPatch, WidgetPosition, WidgetRow, WidgetValues,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::{Extension, Path, Request, State};
@@ -52,10 +57,11 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::dashboards::binding::{self, Compare, GlobalFilters};
-use crate::dashboards::templates::{self, Template, TEMPLATES};
+use crate::dashboards::templates::{self, Template, TemplateWidget, TEMPLATES};
 use crate::extractors::ProjectScope;
 use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
+use crate::recipe_access::{enforce_recipe, forbidden, granted_capabilities};
 use crate::AppState;
 
 const READ: &str = caps::ORG_READ;
@@ -202,6 +208,9 @@ fn storage_error(e: DashboardError) -> Response {
             StatusCode::UNPROCESSABLE_ENTITY,
             "widget_limit_exceeded",
             "a dashboard can hold at most 40 widgets",
+        ),
+        DashboardError::CapabilityForbidden => forbidden(
+            "the dashboard includes a widget this operator is not permitted to copy or share",
         ),
         DashboardError::Database(e) => internal("storage", e),
     }
@@ -448,6 +457,7 @@ async fn bind_params(
     parameters: Value,
     default_brand: Uuid,
 ) -> Result<Value, Response> {
+    enforce_recipe(state, actor.caller, recipe).await?;
     let validated =
         binding::check_params(catalog()?, recipe, &parameters).map_err(parameter_error)?;
     let mut object = match parameters {
@@ -600,8 +610,13 @@ async fn create(
     )?;
     let global_filters = check_filters(&state, actor.org_id, request.global_filters).await?;
 
+    let granted = granted_capabilities(&state, actor.caller).await?;
     let mut widgets = Vec::new();
-    for w in template.map_or(&[][..], |t| t.widgets) {
+    for w in permitted_widgets(
+        catalog()?,
+        template.map_or(&[][..], |t| t.widgets),
+        &granted,
+    ) {
         let params = json!({"window_days": w.window_days});
         // An unregistered recipe is stored as specified and renders
         // `source_unavailable`; there is nothing to validate it against.
@@ -644,6 +659,26 @@ async fn create(
         .await
         .map_err(storage_error)?;
     Ok(created(dashboard_json(&dashboard)))
+}
+
+/// The template widgets a holder of `granted` may instantiate. The others are
+/// left out instead of failing the whole template.
+fn permitted_widgets<'a>(
+    catalog: &'a Catalog,
+    widgets: &'a [TemplateWidget],
+    granted: &'a [String],
+) -> impl Iterator<Item = &'a TemplateWidget> {
+    widgets
+        .iter()
+        .filter(|w| may_hold(catalog, w.recipe_id, granted))
+}
+
+/// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
+/// recipe has no data to protect; rendering checks again once it is registered.
+fn may_hold(catalog: &Catalog, recipe_id: &str, granted: &[String]) -> bool {
+    catalog
+        .recipe(recipe_id)
+        .is_none_or(|r| r.permitted_by(granted))
 }
 
 async fn read_one(
@@ -724,10 +759,16 @@ async fn duplicate(
 ) -> Reply {
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = parse_id(&id, not_found)?;
+    let granted = granted_capabilities(&state, actor.caller).await?;
+    let catalog = catalog()?;
     let dashboard = state
         .storage
         .dashboards()
-        .duplicate(actor.org_id, actor.operator_id, id)
+        .duplicate(actor.org_id, actor.operator_id, id, |widgets| {
+            widgets
+                .iter()
+                .all(|w| may_hold(catalog, &w.recipe_id, &granted))
+        })
         .await
         .map_err(storage_error)?;
     Ok(created(dashboard_json(&dashboard)))
@@ -1140,6 +1181,7 @@ async fn run_widget(
     state: &AppState,
     org_id: Uuid,
     caller: Option<CallerContext>,
+    granted: &[String],
     filters: &GlobalFilters,
     widget: &WidgetRow,
 ) -> Result<Result<WidgetSpec, &'static str>, Response> {
@@ -1147,6 +1189,9 @@ async fn run_widget(
     let Some(recipe) = catalog.recipe(&widget.recipe_id) else {
         return Ok(Ok(unavailable_spec(catalog, widget)));
     };
+    if !recipe.permitted_by(granted) {
+        return Ok(Err("billing_forbidden"));
+    }
     let mut default_brand = Uuid::nil();
     if recipe.brand_scoped {
         let Some(brand) = widget
@@ -1218,6 +1263,7 @@ async fn data(
         .await
         .map_err(storage_error)?;
     let filters = saved_filters(&dashboard)?;
+    let granted = granted_capabilities(&state, actor.caller).await?;
     let mut rendered = Vec::with_capacity(widgets.len());
     for w in &widgets {
         let mut out = json!({
@@ -1227,7 +1273,8 @@ async fn data(
             "x": w.x, "y": w.y, "w": w.w, "h": w.h,
             "options": w.options,
         });
-        match run_widget(&state, actor.org_id, actor.caller, &filters, w).await? {
+        let outcome = run_widget(&state, actor.org_id, actor.caller, &granted, &filters, w);
+        match outcome.await? {
             Ok(spec) => out["widget"] = json!(spec),
             Err(code) => {
                 out["widget"] = Value::Null;
@@ -1252,7 +1299,7 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
         .map(|_| token)
         .ok_or_else(not_found)?;
     let repo = state.storage.dashboards();
-    let (org_id, dashboard_id) = repo
+    let (org_id, dashboard_id, granted) = repo
         .resolve_share_link(&Sha256::digest(token.as_bytes()))
         .await
         .map_err(|e| internal("share_resolve", e))?
@@ -1270,7 +1317,7 @@ async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Rep
             "x": w.x, "y": w.y, "w": w.w, "h": w.h,
             "options": w.options,
         });
-        match run_widget(&state, org_id, None, &filters, w).await? {
+        match run_widget(&state, org_id, None, &granted, &filters, w).await? {
             Ok(mut spec) => {
                 if let Some(parameters) = spec.parameters.as_object_mut() {
                     parameters.remove("brand_id");
@@ -1381,13 +1428,25 @@ async fn create_share_link(
         .try_fill_bytes(&mut bytes)
         .map_err(|e| internal("csprng", e))?;
     let token = URL_SAFE_NO_PAD.encode(bytes);
+    // The link is pinned to what its creator may see. The widgets are checked
+    // under the dashboard lock, so none can be added in between.
+    let granted = granted_capabilities(&state, actor.caller).await?;
+    let catalog = catalog()?;
     let link = repo
         .create_share_link(
             actor.org_id,
             actor.operator_id,
             id,
-            &Sha256::digest(token.as_bytes()),
-            days as i32,
+            &NewShareLink {
+                token_hash: &Sha256::digest(token.as_bytes()),
+                ttl_days: days as i32,
+                authorized_capabilities: &granted,
+            },
+            |widgets| {
+                widgets
+                    .iter()
+                    .all(|w| may_hold(catalog, &w.recipe_id, &granted))
+            },
         )
         .await
         .map_err(storage_error)?;
@@ -1446,4 +1505,39 @@ async fn revoke_share_link(
         return Err(missing());
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn template_widget(recipe_id: &'static str) -> TemplateWidget {
+        TemplateWidget {
+            recipe_id,
+            widget_type: "kpi",
+            title: recipe_id,
+            window_days: 30,
+            position: (0, 0, 4, 2),
+        }
+    }
+
+    #[test]
+    fn templates_withhold_only_the_widgets_the_caller_may_not_hold() {
+        let catalog = semantic::catalog().unwrap();
+        let widgets = [
+            template_widget("provider_sov_comparison"),
+            template_widget("credit_burn_and_margin_forecast"),
+            template_widget("apex_www_parity_evidence"),
+        ];
+        let kept = |granted: &[String]| -> Vec<&str> {
+            permitted_widgets(catalog, &widgets, granted)
+                .map(|w| w.recipe_id)
+                .collect()
+        };
+        assert_eq!(
+            kept(&[]),
+            ["provider_sov_comparison", "apex_www_parity_evidence"]
+        );
+        assert_eq!(kept(&["billing:read".to_string()]).len(), 3);
+    }
 }

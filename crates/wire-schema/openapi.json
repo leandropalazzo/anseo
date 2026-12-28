@@ -336,6 +336,10 @@
           "recipe_id": {
             "type": "string"
           },
+          "required_capability": {
+            "nullable": true,
+            "type": "string"
+          },
           "title": {
             "type": "string"
           },
@@ -678,6 +682,7 @@
                   "properties": {
                     "code": {
                       "enum": [
+                        "billing_forbidden",
                         "brand_forbidden",
                         "brand_not_found",
                         "domain_not_found",
@@ -1385,6 +1390,7 @@
                   "properties": {
                     "code": {
                       "enum": [
+                        "billing_forbidden",
                         "brand_forbidden",
                         "brand_not_found",
                         "domain_not_found",

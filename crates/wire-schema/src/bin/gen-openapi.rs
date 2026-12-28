@@ -1220,7 +1220,8 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "defaults": { "type": "object" },
                     "output_shape": { "type": "object" },
                     "lineage": { "$ref": "#/components/schemas/AnalyticsLineage" },
-                    "freshness_rule": { "type": "string" }
+                    "freshness_rule": { "type": "string" },
+                    "required_capability": { "type": "string", "nullable": true }
                 }
             },
             "AnalyticsMetricListResponse": {
@@ -1570,7 +1571,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         schema["properties"]["error"] = json!({
             "type": "object",
             "description": "Present when `widget` is null.",
-            "properties": { "code": { "type": "string", "enum": ["brand_forbidden", "brand_not_found", "domain_not_found", "invalid_parameters", "recipe_timeout", "recipe_failed"] } }
+            "properties": { "code": { "type": "string", "enum": ["billing_forbidden", "brand_forbidden", "brand_not_found", "domain_not_found", "invalid_parameters", "recipe_timeout", "recipe_failed"] } }
         });
         schema
     };
