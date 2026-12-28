@@ -38,7 +38,7 @@ use anseo_core::{project_id_for_name, ProjectId as CoreProjectId};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{request::Parts, HeaderName, StatusCode};
+use axum::http::{request::Parts, HeaderMap, HeaderName, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -208,22 +208,41 @@ pub async fn project_header_guard(
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
+    let scope = request_scope(&state, request.headers()).await?;
+    let caller_ctx = request.extensions().get::<CallerContext>().copied();
+    ensure_brand_visible(&state, caller_ctx, &scope).await?;
+    request.extensions_mut().insert(scope);
+    Ok(next.run(request).await)
+}
+
+/// [`project_header_guard`] without the brand-visibility check, for the
+/// organization-wide governed analytics reads (Story 69.1), which every
+/// organization role may call, including Billing.
+///
+/// A route mounted behind this guard MUST itself check brand visibility before
+/// it reads any brand-scoped data.
+pub async fn project_scope_guard(
+    State(state): State<AppState>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Result<Response, Response> {
+    let scope = request_scope(&state, request.headers()).await?;
+    request.extensions_mut().insert(scope);
+    Ok(next.run(request).await)
+}
+
+/// Resolve the project named by the request headers.
+async fn request_scope(state: &AppState, headers: &HeaderMap) -> Result<ProjectScope, Response> {
     let header_name = project_header_name();
     let legacy_header = legacy_project_header_name();
-    let header_value = request
-        .headers()
+    let header_value = headers
         .get(&header_name)
-        .or_else(|| request.headers().get(&legacy_header))
+        .or_else(|| headers.get(&legacy_header))
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned);
 
     match resolve_project(&state.storage, None, header_value.as_deref()).await {
-        Ok(scope) => {
-            let caller_ctx = request.extensions().get::<CallerContext>().copied();
-            ensure_brand_visible(&state, caller_ctx, &scope).await?;
-            request.extensions_mut().insert(scope);
-            Ok(next.run(request).await)
-        }
+        Ok(scope) => Ok(scope),
         Err(ResolveError::NotFound) => Err(not_found_body()),
         Err(ResolveError::Forbidden) => Err(forbidden_body()),
     }

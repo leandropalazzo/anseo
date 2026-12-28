@@ -1252,6 +1252,58 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     } }
                 }
             },
+            "AnalyticsAxis": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["field", "label", "type"],
+                "properties": {
+                    "field": { "type": "string" },
+                    "label": { "type": "string" },
+                    "type": { "type": "string" }
+                }
+            },
+            "AnalyticsSeries": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["id", "label", "points"],
+                "properties": {
+                    "id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "points": { "type": "array", "items": { "type": "object" } }
+                }
+            },
+            "AnalyticsKpi": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["metric_id", "label", "value", "unit", "delta"],
+                "properties": {
+                    "metric_id": { "type": "string" },
+                    "label": { "type": "string" },
+                    "value": { "type": "number", "nullable": true },
+                    "unit": { "type": "string" },
+                    "delta": { "type": "number", "nullable": true }
+                }
+            },
+            "AnalyticsTable": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["columns", "rows"],
+                "properties": {
+                    "columns": { "type": "array", "items": { "type": "string" } },
+                    "rows": { "type": "array", "items": { "type": "array", "items": {} } }
+                }
+            },
+            "AnalyticsProvenance": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["sql_hashes", "row_count", "truncated", "executed_at"],
+                "properties": {
+                    "sql_hashes": { "type": "array", "items": { "type": "string" } },
+                    "row_count": { "type": "integer", "minimum": 0 },
+                    "truncated": { "type": "boolean" },
+                    "executed_at": { "type": "string", "format": "date-time" }
+                }
+            },
             "WidgetSpec": {
                 "type": "object",
                 "required": ["widget_spec_version", "recipe_id", "recipe_version", "catalog_version", "title", "chart_type", "axes", "series", "kpi_summary", "table", "lineage", "freshness", "parameters", "provenance", "status"],
@@ -1262,10 +1314,18 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "catalog_version": { "type": "string" },
                     "title": { "type": "string" },
                     "chart_type": { "type": "string", "enum": ["bar", "line", "area", "kpi", "table", "scatter", "list"] },
-                    "axes": { "type": "object" },
-                    "series": { "type": "array", "items": { "type": "object" } },
-                    "kpi_summary": { "type": "array", "items": { "type": "object" } },
-                    "table": { "type": "object" },
+                    "axes": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["x", "y"],
+                        "properties": {
+                            "x": { "$ref": "#/components/schemas/AnalyticsAxis" },
+                            "y": { "$ref": "#/components/schemas/AnalyticsAxis" }
+                        }
+                    },
+                    "series": { "type": "array", "items": { "$ref": "#/components/schemas/AnalyticsSeries" } },
+                    "kpi_summary": { "type": "array", "items": { "$ref": "#/components/schemas/AnalyticsKpi" } },
+                    "table": { "$ref": "#/components/schemas/AnalyticsTable" },
                     "lineage": { "$ref": "#/components/schemas/AnalyticsLineage" },
                     "freshness": {
                         "type": "object",
@@ -1276,7 +1336,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                         }
                     },
                     "parameters": { "type": "object" },
-                    "provenance": { "type": "object" },
+                    "provenance": { "$ref": "#/components/schemas/AnalyticsProvenance" },
                     "status": { "type": "string", "enum": ["ok", "empty", "source_unavailable"] },
                     "message": { "type": "string" }
                 }
@@ -1293,8 +1353,17 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "properties": {
                     "status": { "type": "string", "enum": ["ok", "no_match"] },
                     "answer": { "type": "string" },
-                    "widget": { "type": "object", "nullable": true, "description": "A WidgetSpec, or null when no recipe matched." },
-                    "lineage": { "type": "object", "nullable": true },
+                    "widget": {
+                        "type": "object",
+                        "nullable": true,
+                        "allOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
+                        "description": "Null when no recipe matched."
+                    },
+                    "lineage": {
+                        "type": "object",
+                        "nullable": true,
+                        "allOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }]
+                    },
                     "credits_charged": { "type": "integer", "enum": [0] },
                     "fair_use": {
                         "type": "object",
@@ -1350,7 +1419,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
         json!({
             "/v1/analytics/recipes": { "get": {
                 "operationId": "searchAnalyticsRecipes",
-                "summary": "Search governed Citation Intelligence recipes. Also served under /api/v1.",
+                "summary": "Search governed Citation Intelligence recipes.",
                 "parameters": [project, query("query", "string"), query("topic", "string"), query("limit", "integer")],
                 "responses": { "200": response("Ranked recipes.", "AnalyticsRecipeSearchResponse"), "401": unauthorized }
             } },
@@ -1428,6 +1497,42 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             } }
         }),
     );
+    document_api_alias(spec);
+}
+
+/// Story 69.1 — every governed analytics route is also mounted under `/api/v1`.
+fn document_api_alias(spec: &mut serde_json::Value) {
+    let Some(paths) = spec["paths"].as_object_mut() else {
+        return;
+    };
+    for (path, item) in paths.iter_mut() {
+        if !is_governed_analytics_path(path) {
+            continue;
+        }
+        let note =
+            format!("Also served at `/api{path}` with identical authentication and schemas.");
+        for operation in item
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+        {
+            operation["description"] = serde_json::Value::String(note.clone());
+        }
+    }
+}
+
+fn is_governed_analytics_path(path: &str) -> bool {
+    [
+        "/v1/analytics/recipes",
+        "/v1/analytics/metrics",
+        "/v1/analytics/ask",
+        "/v1/analytics/byok",
+    ]
+    .iter()
+    .any(|prefix| {
+        path.strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
 }
 
 #[cfg(test)]
@@ -1535,6 +1640,54 @@ mod tests {
                 "unresolved schema {name}"
             );
         }
+    }
+
+    #[test]
+    fn widget_spec_is_typed_and_the_api_alias_is_documented() {
+        let spec = build_spec();
+        let schemas = &spec["components"]["schemas"];
+        let widget = &schemas["WidgetSpec"]["properties"];
+        for (field, name) in [
+            ("table", "AnalyticsTable"),
+            ("provenance", "AnalyticsProvenance"),
+        ] {
+            assert_eq!(
+                widget[field]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+        }
+        for (field, name) in [
+            ("series", "AnalyticsSeries"),
+            ("kpi_summary", "AnalyticsKpi"),
+        ] {
+            assert_eq!(
+                widget[field]["items"]["$ref"],
+                format!("#/components/schemas/{name}")
+            );
+        }
+        assert_eq!(
+            widget["axes"]["properties"]["x"]["$ref"],
+            "#/components/schemas/AnalyticsAxis"
+        );
+        let answer = &schemas["AnalyticsAskResponse"]["properties"]["widget"];
+        assert_eq!(answer["nullable"], true);
+        assert_eq!(
+            answer["allOf"][0]["$ref"],
+            "#/components/schemas/WidgetSpec"
+        );
+
+        let mut documented = 0;
+        for (path, item) in spec["paths"].as_object().unwrap() {
+            if !is_governed_analytics_path(path) {
+                continue;
+            }
+            for operation in item.as_object().unwrap().values() {
+                let note = operation["description"].as_str().unwrap_or_default();
+                assert!(note.contains(&format!("`/api{path}`")), "{path}");
+                documented += 1;
+            }
+        }
+        assert_eq!(documented, 9);
     }
 
     #[test]

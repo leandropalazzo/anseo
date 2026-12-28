@@ -278,6 +278,18 @@ impl Catalog {
                 ));
             }
         }
+        for d in &self.dimensions {
+            let has_source = d
+                .value_source
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            if d.allowed_values.is_empty() && !has_source {
+                return fail(format!(
+                    "dimension `{}` lacks allowed_values or value_source",
+                    d.dimension_id
+                ));
+            }
+        }
         let dimensions: BTreeSet<&str> = self
             .dimensions
             .iter()
@@ -544,6 +556,17 @@ mod tests {
             ),
             "lineage",
         );
+    }
+
+    #[test]
+    fn a_dimension_without_values_or_a_source_fails_closed() {
+        let source = "    value_source: names of the prompts of the brand\n";
+        for replacement in ["", "    value_source: '  '\n", "    allowed_values: []\n"] {
+            rejects(
+                &mutated(source, replacement),
+                "lacks allowed_values or value_source",
+            );
+        }
     }
 
     #[test]

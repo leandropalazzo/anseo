@@ -75,6 +75,11 @@
             "type": "object"
           },
           "lineage": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsLineage"
+              }
+            ],
             "nullable": true,
             "type": "object"
           },
@@ -92,7 +97,12 @@
             "type": "array"
           },
           "widget": {
-            "description": "A WidgetSpec, or null when no recipe matched.",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/WidgetSpec"
+              }
+            ],
+            "description": "Null when no recipe matched.",
             "nullable": true,
             "type": "object"
           }
@@ -404,9 +414,147 @@
         },
         "type": "object"
       },
+      "AnalyticsAxis": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "type"
+        ],
+        "type": "object"
+      },
+      "AnalyticsSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "points"
+        ],
+        "type": "object"
+      },
+      "AnalyticsKpi": {
+        "additionalProperties": false,
+        "properties": {
+          "delta": {
+            "nullable": true,
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "metric_id": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "metric_id",
+          "label",
+          "value",
+          "unit",
+          "delta"
+        ],
+        "type": "object"
+      },
+      "AnalyticsTable": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "AnalyticsProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "executed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "row_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sql_hashes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sql_hashes",
+          "row_count",
+          "truncated",
+          "executed_at"
+        ],
+        "type": "object"
+      },
       "WidgetSpec": {
         "properties": {
           "axes": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "$ref": "#/components/schemas/AnalyticsAxis"
+              },
+              "y": {
+                "$ref": "#/components/schemas/AnalyticsAxis"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
             "type": "object"
           },
           "catalog_version": {
@@ -443,7 +591,7 @@
           },
           "kpi_summary": {
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/AnalyticsKpi"
             },
             "type": "array"
           },
@@ -457,7 +605,7 @@
             "type": "object"
           },
           "provenance": {
-            "type": "object"
+            "$ref": "#/components/schemas/AnalyticsProvenance"
           },
           "recipe_id": {
             "type": "string"
@@ -467,7 +615,7 @@
           },
           "series": {
             "items": {
-              "type": "object"
+              "$ref": "#/components/schemas/AnalyticsSeries"
             },
             "type": "array"
           },
@@ -480,7 +628,7 @@
             "type": "string"
           },
           "table": {
-            "type": "object"
+            "$ref": "#/components/schemas/AnalyticsTable"
           },
           "title": {
             "type": "string"
@@ -2685,6 +2833,7 @@
   "paths": {
     "/v1/analytics/ask": {
       "post": {
+        "description": "Also served at `/api/v1/analytics/ask` with identical authentication and schemas.",
         "operationId": "askAnalytics",
         "parameters": [
           {
@@ -2771,6 +2920,7 @@
     },
     "/v1/analytics/byok": {
       "delete": {
+        "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
         "operationId": "deleteAnalyticsByok",
         "parameters": [
           {
@@ -2808,6 +2958,7 @@
         "summary": "Delete the BYOK endpoint and key (Agency and Enterprise)."
       },
       "get": {
+        "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
         "operationId": "getAnalyticsByok",
         "parameters": [
           {
@@ -2842,6 +2993,7 @@
         "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
       },
       "post": {
+        "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
         "operationId": "putAnalyticsByok",
         "parameters": [
           {
@@ -2908,6 +3060,7 @@
     },
     "/v1/analytics/byok/use-managed-default": {
       "post": {
+        "description": "Also served at `/api/v1/analytics/byok/use-managed-default` with identical authentication and schemas.",
         "operationId": "useManagedAnalyticsDefault",
         "parameters": [
           {
@@ -2959,6 +3112,7 @@
     },
     "/v1/analytics/metrics": {
       "get": {
+        "description": "Also served at `/api/v1/analytics/metrics` with identical authentication and schemas.",
         "operationId": "listAnalyticsMetrics",
         "parameters": [
           {
@@ -2993,6 +3147,7 @@
     },
     "/v1/analytics/recipes": {
       "get": {
+        "description": "Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.",
         "operationId": "searchAnalyticsRecipes",
         "parameters": [
           {
@@ -3043,6 +3198,7 @@
     },
     "/v1/analytics/recipes/{recipe_id}": {
       "get": {
+        "description": "Also served at `/api/v1/analytics/recipes/{recipe_id}` with identical authentication and schemas.",
         "operationId": "getAnalyticsRecipe",
         "parameters": [
           {
@@ -3087,6 +3243,7 @@
     },
     "/v1/analytics/recipes/{recipe_id}/run": {
       "post": {
+        "description": "Also served at `/api/v1/analytics/recipes/{recipe_id}/run` with identical authentication and schemas.",
         "operationId": "runAnalyticsRecipe",
         "parameters": [
           {

@@ -24,6 +24,13 @@ pub const MAX_RECIPE_EXECUTIONS: u32 = 4;
 const MAX_TOOL_CALLS_PER_REPLY: usize = 6;
 const MAX_ANSWER_CHARS: usize = 4_000;
 
+/// What the model sees in place of content that no longer fits.
+const TRUNCATED_MARKER: &str = r#"{"truncated":true}"#;
+/// Every tool call of a question can be answered by the marker (the last LLM
+/// reply's calls are never dispatched), so that much of each budget is held back.
+const MARKER_RESERVE: usize =
+    (MAX_LLM_CALLS as usize - 1) * MAX_TOOL_CALLS_PER_REPLY * TRUNCATED_MARKER.len();
+
 const PROTOCOL: &str = "You are the Citation Intelligence Analytics Agent. Answer only from \
 governed recipe results. Choose a recipe from the catalog, call run_recipe with typed parameters, \
 then summarize the returned aggregates in plain text. Never write SQL and never invent numbers. \
@@ -217,13 +224,14 @@ impl Agent<'_> {
             Call::Run {
                 recipe_id,
                 parameters,
-            } => return self.run(&recipe_id, parameters, budgets).await,
+            } => return self.run(catalog, &recipe_id, parameters, budgets).await,
         };
         Ok((content, true))
     }
 
     async fn run(
         &self,
+        catalog: &Catalog,
         recipe_id: &str,
         parameters: Value,
         budgets: &mut Budgets,
@@ -234,11 +242,14 @@ impl Agent<'_> {
                 false,
             ));
         }
-        if let Some(brand) = parameters
-            .get("brand_id")
-            .and_then(Value::as_str)
-            .and_then(semantic::params::parse_id)
-        {
+        // The default brand is checked too: the ask route is not behind the
+        // brand guard.
+        if catalog.recipe(recipe_id).is_some_and(|r| r.brand_scoped) {
+            let brand = parameters
+                .get("brand_id")
+                .and_then(Value::as_str)
+                .and_then(semantic::params::parse_id)
+                .unwrap_or(self.context.default_brand);
             if !(self.brand_visible)(brand).await {
                 return Ok((
                     bounded_output(budgets, error_text("brand not found")),
@@ -272,7 +283,10 @@ impl Agent<'_> {
                 return Err(AgentError::RecipeUnavailable);
             }
         };
-        let projected = outcome_projection(&outcome, PER_RUN_BUDGET);
+        // An equal share of what is left after the marker reserve, so that all
+        // the allowed executions fit.
+        let share = PER_RUN_BUDGET - MARKER_RESERVE.div_ceil(MAX_RECIPE_EXECUTIONS as usize);
+        let projected = outcome_projection(&outcome, share);
         budgets.widget = Some(outcome.widget);
         Ok((bounded_output(budgets, projected), true))
     }
@@ -283,12 +297,12 @@ fn error_text(reason: &str) -> String {
 }
 
 fn bounded(used: &mut usize, budget: usize, content: String) -> String {
-    if *used + content.len() <= budget {
+    if *used + content.len() <= budget.saturating_sub(MARKER_RESERVE) {
         *used += content.len();
         content
     } else {
-        // Nothing of substance fits any more.
-        String::new()
+        *used += TRUNCATED_MARKER.len();
+        TRUNCATED_MARKER.to_string()
     }
 }
 
@@ -445,6 +459,26 @@ mod tests {
         ] {
             assert!(parse_call(c, name, args).is_err(), "{name} {args}");
         }
+    }
+
+    #[test]
+    fn omitted_tool_content_is_marked_truncated_within_the_budget() {
+        let mut budgets = Budgets::default();
+        let fits = "a".repeat(OUTPUT_BUDGET - MARKER_RESERVE);
+        assert_eq!(bounded_output(&mut budgets, fits.clone()), fits);
+
+        // Every further tool call a question can make is still marked.
+        let calls = (MAX_LLM_CALLS as usize - 1) * MAX_TOOL_CALLS_PER_REPLY;
+        for _ in 0..calls {
+            let content = bounded_output(&mut budgets, "more".to_string());
+            assert_eq!(content, r#"{"truncated":true}"#);
+            serde_json::from_str::<Value>(&content).unwrap();
+        }
+        assert_eq!(budgets.output_used, OUTPUT_BUDGET);
+
+        let oversized = "a".repeat(SCHEMA_BUDGET);
+        assert_eq!(bounded_schema(&mut budgets, oversized), TRUNCATED_MARKER);
+        assert_eq!(budgets.schema_used, TRUNCATED_MARKER.len());
     }
 
     #[test]

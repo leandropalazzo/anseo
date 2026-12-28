@@ -168,6 +168,7 @@ recipes:
       - extracted_claims.entity
       - extracted_claims.claim_text
       - extracted_claims.organization_id
+      - extracted_claims.tenant_id
       - extracted_claims.created_at
       - brand_ground_truth_facts.project_id
       - brand_ground_truth_facts.entity
@@ -176,6 +177,7 @@ recipes:
       - brand_ground_truth_facts.valid_from
       - brand_ground_truth_facts.valid_to
       - brand_ground_truth_facts.organization_id
+      - brand_ground_truth_facts.tenant_id
       - accuracy_verdicts.claim_id
       - accuracy_verdicts.status
       - accuracy_verdicts.org_id

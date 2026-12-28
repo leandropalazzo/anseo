@@ -26,7 +26,7 @@ dimensions:
     type: id
     description: The brand the recipe is scoped to.
     value_source: projects owned by the caller's organization
-    lineage: [projects.id, projects.org_id]
+    lineage: [projects.id, projects.organization_id, projects.org_id]
   - dimension_id: provider
     type: enum
     description: AI provider that produced a run.
@@ -35,18 +35,22 @@ dimensions:
   - dimension_id: prompt
     type: string
     description: Tracked prompt name.
+    value_source: names of the prompts of the brand
     lineage: [prompts.name]
   - dimension_id: cited_domain
     type: string
     description: Domain cited in an AI answer.
+    value_source: domains cited in runs of the brand's prompts
     lineage: [citations.domain]
   - dimension_id: day
     type: date
     description: UTC calendar day.
+    value_source: UTC calendar days inside the requested window
     lineage: [prompt_runs.started_at]
   - dimension_id: competitor
     type: string
     description: Configured competitor mentioned in an AI answer.
+    value_source: entities other than the brand mentioned in runs of the brand's prompts
     lineage: [mentions.entity]
   - dimension_id: claim_support
     type: enum
@@ -56,10 +60,12 @@ dimensions:
   - dimension_id: engine_tier
     type: string
     description: Run Credit engine tier of a debit.
+    value_source: engine tiers recorded in the organization's credit ledger
     lineage: [credit_ledger.engine_tier]
   - dimension_id: audit_domain
     type: string
     description: Domain of a technical readiness audit target.
+    value_source: domains of the brand's technical audit targets
     lineage: [audit_runs.target]
 
 metrics:

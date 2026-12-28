@@ -1,4 +1,5 @@
-//! Story 69.1 — the analytics tools pass the REST responses through verbatim.
+//! Story 69.1 — the analytics tools pass the REST responses through verbatim:
+//! path mapping against an echo server, then parity with the real API router.
 
 use anseo_mcp::error::McpToolError;
 use anseo_mcp::http_client::ApiClient;
@@ -7,6 +8,8 @@ use axum::extract::Request;
 use axum::http::StatusCode;
 use axum::{Json, Router};
 use serde_json::{json, Value};
+use sqlx::PgPool;
+use uuid::Uuid;
 
 /// Echo method, path, query and body; `/missing` answers 404.
 async fn echo(request: Request) -> (StatusCode, Json<Value>) {
@@ -95,4 +98,201 @@ async fn tools_map_to_the_rest_routes() {
         call(&api, "get_recipe", json!({"recipe_id": "missing"})),
         Err(McpToolError::Upstream(_))
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Contract parity with the real REST API (needs Postgres)
+// ---------------------------------------------------------------------------
+
+const BRAND: &str = "mcp-parity-brand";
+
+/// Run a tool off the async threads, as the server does.
+async fn tool(
+    api: &ApiClient,
+    name: &'static str,
+    args: Value,
+) -> Result<Value, Box<McpToolError>> {
+    let api = api.clone();
+    tokio::task::spawn_blocking(move || call(&api, name, args).map_err(Box::new))
+        .await
+        .expect("join")
+}
+
+/// The same request without MCP in between.
+async fn rest(request: reqwest::RequestBuilder, key: &str) -> (u16, Value) {
+    let response = request
+        .header("X-Anseo-API-Key", key)
+        .header("X-Anseo-Project", BRAND)
+        .send()
+        .await
+        .expect("send");
+    let status = response.status().as_u16();
+    (status, response.json().await.expect("JSON body"))
+}
+
+/// `executed_at` is the only field allowed to differ between two runs.
+fn without_executed_at(mut value: Value) -> Value {
+    if let Some(provenance) = value.get_mut("provenance").and_then(Value::as_object_mut) {
+        assert!(provenance.remove("executed_at").is_some());
+    }
+    value
+}
+
+/// An organization-bound brand with one successful run.
+async fn seed(pool: &PgPool) -> String {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name) VALUES ('mcp-parity', 'mcp-parity') RETURNING id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("org");
+    let project_id = anseo_core::project_id_for_name(BRAND);
+    let project = Uuid::from_bytes(project_id.into_ulid().to_bytes());
+    let (prompt, run) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+        .bind(project)
+        .bind(BRAND)
+        .bind(org)
+        .execute(pool)
+        .await
+        .expect("project");
+    sqlx::query(
+        "INSERT INTO prompts (id, project_id, name, text) VALUES ($1, $2, 'best', 'best?')",
+    )
+    .bind(prompt)
+    .bind(project)
+    .execute(pool)
+    .await
+    .expect("prompt");
+    sqlx::query(
+        "INSERT INTO prompt_runs (id, prompt_id, provider, provider_model_version, started_at, \
+         finished_at, status) VALUES ($1, $2, 'openai', 'v1', now() - interval '1 day', \
+         now() - interval '1 day', 'ok')",
+    )
+    .bind(run)
+    .bind(prompt)
+    .execute(pool)
+    .await
+    .expect("run");
+    for (rank, entity) in [BRAND, "Globex"].into_iter().enumerate() {
+        sqlx::query(
+            "INSERT INTO mentions (id, prompt_run_id, entity, char_offset, rank, matched_text) \
+             VALUES ($1, $2, $3, 0, $4, $3)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(run)
+        .bind(entity)
+        .bind(rank as i32 + 1)
+        .execute(pool)
+        .await
+        .expect("mention");
+    }
+    let key = anseo_core::api_key::generate();
+    anseo_storage::repositories::api_keys::ApiKeyRepo::new(pool)
+        .insert(project_id, "mcp-parity", &key.sha256_hash, "ogeo_tst")
+        .await
+        .expect("key");
+    key.plaintext
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_four_tools_return_exactly_what_the_real_api_returns(pool: PgPool) {
+    let key = seed(&pool).await;
+    let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
+    let app = anseo_api::router(anseo_api::AppState::new(
+        std::sync::Arc::new(anseo_storage::Storage::from_pool(pool)),
+        anseo_core::project_id_for_name(BRAND),
+        events,
+        std::sync::Arc::new(BRAND.to_string()),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.expect("serve");
+    });
+    let api = ApiClient::new(base.clone(), key.clone(), BRAND.into()).expect("client");
+    let http = reqwest::Client::new();
+    let url = |path: &str| format!("{base}/v1/analytics{path}");
+
+    let mcp = tool(
+        &api,
+        "search_recipes",
+        json!({"query": "citation drop", "limit": 2}),
+    )
+    .await
+    .expect("search");
+    let (status, direct) = rest(
+        http.get(url("/recipes"))
+            .query(&[("query", "citation drop"), ("limit", "2")]),
+        &key,
+    )
+    .await;
+    assert_eq!(status, 200, "{direct}");
+    assert_eq!(mcp, direct);
+    assert_eq!(mcp["recipes"][0]["recipe_id"], "citation_drop_diagnostics");
+
+    let mcp = tool(
+        &api,
+        "get_recipe",
+        json!({"recipe_id": "provider_sov_comparison"}),
+    )
+    .await
+    .expect("get");
+    let (status, direct) = rest(http.get(url("/recipes/provider_sov_comparison")), &key).await;
+    assert_eq!(status, 200, "{direct}");
+    assert_eq!(mcp, direct);
+
+    let mcp = tool(
+        &api,
+        "run_recipe",
+        json!({"recipe_id": "provider_sov_comparison", "parameters": {"window_days": 7}}),
+    )
+    .await
+    .expect("run");
+    let (status, direct) = rest(
+        http.post(url("/recipes/provider_sov_comparison/run"))
+            .json(&json!({"parameters": {"window_days": 7}})),
+        &key,
+    )
+    .await;
+    assert_eq!(status, 200, "{direct}");
+    assert_eq!(mcp["status"], "ok", "{mcp}");
+    assert_eq!(without_executed_at(mcp), without_executed_at(direct));
+
+    for (args, query) in [
+        (json!({}), None),
+        (json!({"query": "citation"}), Some("citation")),
+    ] {
+        let mcp = tool(&api, "list_metrics", args).await.expect("metrics");
+        let mut request = http.get(url("/metrics"));
+        if let Some(query) = query {
+            request = request.query(&[("query", query)]);
+        }
+        let (status, direct) = rest(request, &key).await;
+        assert_eq!(status, 200, "{direct}");
+        assert_eq!(mcp, direct);
+    }
+
+    // Errors carry the REST body through unchanged.
+    let error = tool(
+        &api,
+        "run_recipe",
+        json!({"recipe_id": "citation_drop_diagnostics", "parameters": {}}),
+    )
+    .await
+    .expect_err("missing parameter");
+    let (status, direct) = rest(
+        http.post(url("/recipes/citation_drop_diagnostics/run"))
+            .json(&json!({"parameters": {}})),
+        &key,
+    )
+    .await;
+    assert_eq!(status, 400, "{direct}");
+    let McpToolError::Upstream(error) = *error else {
+        panic!("expected an upstream error: {error:?}");
+    };
+    assert_eq!(error.details, Some(direct));
 }

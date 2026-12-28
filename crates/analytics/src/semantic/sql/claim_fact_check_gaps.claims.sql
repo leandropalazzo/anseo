@@ -3,8 +3,11 @@ WITH claims AS (
   FROM extracted_claims c
   JOIN prompt_runs r ON r.id = c.prompt_run_id
   JOIN prompts p ON p.id = r.prompt_id
-  WHERE r.org_id = $1 AND p.org_id = $1 AND p.project_id = $2
-    AND (c.organization_id IS NULL OR c.organization_id = $1)
+  JOIN projects pj ON pj.id = p.project_id
+  WHERE p.project_id = $2 AND COALESCE(pj.organization_id, pj.org_id) = $1
+    AND COALESCE(p.organization_id, $1) = $1 AND p.org_id IN ($1, default_org_id())
+    AND COALESCE(r.organization_id, $1) = $1 AND r.org_id IN ($1, default_org_id())
+    AND COALESCE(c.organization_id, c.tenant_id, $1) = $1
     AND c.created_at >= $3 AND c.created_at < $4
 ), matches AS (
   SELECT c.id AS claim_id, f.fact_key,
@@ -12,7 +15,7 @@ WITH claims AS (
     strpos(lower(c.claim_text), lower(replace(f.fact_key, '_', ' '))) > 0 AS key_match
   FROM claims c
   JOIN brand_ground_truth_facts f ON f.project_id = $2 AND lower(f.entity) = lower(c.entity)
-    AND (f.organization_id IS NULL OR f.organization_id = $1)
+    AND COALESCE(f.organization_id, f.tenant_id, $1) = $1
     AND (f.valid_from IS NULL OR f.valid_from <= c.created_at)
     AND (f.valid_to IS NULL OR f.valid_to > c.created_at)
 ), verdicts AS (

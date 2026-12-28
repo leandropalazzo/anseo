@@ -2,7 +2,10 @@ WITH runs AS (
   SELECT r.id, r.provider, r.provider_identity, r.started_at, p.name AS prompt_name
   FROM prompt_runs r
   JOIN prompts p ON p.id = r.prompt_id
-  WHERE r.org_id = $1 AND p.org_id = $1 AND p.project_id = $2 AND r.status = 'ok'
+  JOIN projects pj ON pj.id = p.project_id
+  WHERE p.project_id = $2 AND COALESCE(pj.organization_id, pj.org_id) = $1
+    AND COALESCE(p.organization_id, $1) = $1 AND p.org_id IN ($1, default_org_id())
+    AND COALESCE(r.organization_id, $1) = $1 AND r.org_id IN ($1, default_org_id()) AND r.status = 'ok'
     AND r.started_at >= $3 AND r.started_at < $5
     AND ($6::text[] IS NULL OR r.provider = ANY($6::text[]))
 )
@@ -12,6 +15,6 @@ SELECT CASE WHEN r.started_at >= $4 THEN 'current' ELSE 'previous' END AS period
   COUNT(DISTINCT r.id) AS runs,
   COALESCE(SUM(c.frequency), 0)::bigint AS citations
 FROM runs r
-LEFT JOIN citations c ON c.prompt_run_id = r.id AND c.org_id = $1
+LEFT JOIN citations c ON c.prompt_run_id = r.id AND COALESCE(c.organization_id, $1) = $1 AND c.org_id IN ($1, default_org_id())
 GROUP BY 1, 2
 ORDER BY 1, 2

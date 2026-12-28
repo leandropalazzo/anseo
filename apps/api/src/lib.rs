@@ -406,12 +406,15 @@ pub fn router_with(
         .fold(v1_routes, |routes, ext| routes.merge(ext.tenant_routes()));
 
     let v1_surface = gate_tenant_surface(
-        v1_routes.merge(routes::analytics_agent::v1_router()),
+        v1_routes.merge(routes::analytics_agent::byok_router()),
         &state,
-    );
+    )
+    .merge(gate_governed_analytics(&state));
     // Story 69.1 — the governed analytics API is also served at `/api/v1`,
     // behind the identical layer stack.
-    let analytics_alias_surface = gate_tenant_surface(routes::analytics_agent::v1_router(), &state);
+    let analytics_alias_surface =
+        gate_tenant_surface(routes::analytics_agent::byok_router(), &state)
+            .merge(gate_governed_analytics(&state));
 
     // Story 36.3 — operator-scoped project registry. These endpoints manage
     // the *set* of projects, so they are project-agnostic: gated by
@@ -627,7 +630,34 @@ pub fn router_with(
 /// The tenant-surface layer stack: API key, caller resolution, project guard,
 /// geo gate, capability check and per-org rate limit.
 fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
-    routes
+    gate_authenticated(routes, state, ProjectGuard::Brand)
+}
+
+/// Story 69.1 — the governed analytics reads: the tenant stack, except that the
+/// project is resolved without requiring brand visibility. Brand-scoped data is
+/// checked by the handlers.
+fn gate_governed_analytics(state: &AppState) -> Router<AppState> {
+    gate_authenticated(
+        routes::analytics_agent::governed_router(),
+        state,
+        ProjectGuard::ResolveOnly,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ProjectGuard {
+    /// Resolve the project and require the caller to see its brand.
+    Brand,
+    /// Resolve the project only.
+    ResolveOnly,
+}
+
+fn gate_authenticated(
+    routes: Router<AppState>,
+    state: &AppState,
+    guard: ProjectGuard,
+) -> Router<AppState> {
+    let routes = routes
         // Story 27.4 — Per-org token-bucket rate limiter. Applied FIRST (outermost)
         // so requests from a flooded org are rejected before any downstream work.
         // Only org-scoped paths (/orgs/:org_id/…) are limited; global paths pass through.
@@ -647,16 +677,23 @@ fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<App
         // Applied BEFORE auth so jurisdiction rejections are visible without
         // a valid API key. Only identified-tier paths are blocked; the
         // middleware fast-paths anonymous/aggregate endpoints.
-        .route_layer(axum::middleware::from_fn(geo_gate_middleware))
-        // Story 0.11 — X-Anseo-Project header substrate. Layered
-        // INSIDE the auth gate so unauthenticated callers still get a
-        // 401 before any project-header consideration. Each layer is
-        // applied bottom-up by Axum, so this guard runs AFTER
-        // `require_api_key` on each request.
-        .route_layer(axum::middleware::from_fn_with_state(
+        .route_layer(axum::middleware::from_fn(geo_gate_middleware));
+    // Story 0.11 — X-Anseo-Project header substrate. Layered
+    // INSIDE the auth gate so unauthenticated callers still get a
+    // 401 before any project-header consideration. Each layer is
+    // applied bottom-up by Axum, so this guard runs AFTER
+    // `require_api_key` on each request.
+    let routes = match guard {
+        ProjectGuard::Brand => routes.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             extractors::project_header_guard,
-        ))
+        )),
+        ProjectGuard::ResolveOnly => routes.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            extractors::project_scope_guard,
+        )),
+    };
+    routes
         // Story 57.2 — Caller resolution. Runs after auth (has AuthenticatedProject)
         // and before project_header_guard / check_authz.
         .route_layer(axum::middleware::from_fn_with_state(

@@ -42,7 +42,8 @@ const DEFAULT_RETRY_AFTER: u64 = 30;
 type Caller = Option<Extension<CallerContext>>;
 type Key = Option<Extension<AuthenticatedProject>>;
 
-pub fn v1_router() -> Router<AppState> {
+/// Organization-wide read routes: every organization role may call them.
+pub fn governed_router() -> Router<AppState> {
     let read = || Extension(RequiredCapability(caps::ORG_READ));
     Router::new()
         .route(
@@ -59,6 +60,11 @@ pub fn v1_router() -> Router<AppState> {
         )
         .route("/analytics/metrics", get(list_metrics).route_layer(read()))
         .route("/analytics/ask", post(ask).route_layer(read()))
+}
+
+/// Endpoint configuration, behind the unchanged tenant stack.
+pub fn byok_router() -> Router<AppState> {
+    Router::new()
         .route(
             "/analytics/byok",
             post(put_byok).route_layer(Extension(RequiredCapability(caps::API_KEY_CREATE))),
@@ -144,13 +150,59 @@ async fn org_of(state: &AppState, caller: &Caller, project: Uuid) -> Result<Uuid
         })
 }
 
-async fn brand_visible(state: &AppState, caller: Option<CallerContext>, brand: Uuid) -> bool {
+async fn brand_decision(state: &AppState, caller: Option<CallerContext>, brand: Uuid) -> Decision {
     match caller {
-        None => true,
-        Some(ctx) => matches!(
-            state.policy.can_access_brand(&ctx, brand).await,
-            Decision::Allow { .. }
-        ),
+        None => Decision::Allow { role: None },
+        Some(ctx) => state.policy.can_access_brand(&ctx, brand).await,
+    }
+}
+
+async fn brand_visible(state: &AppState, caller: Option<CallerContext>, brand: Uuid) -> bool {
+    matches!(
+        brand_decision(state, caller, brand).await,
+        Decision::Allow { .. }
+    )
+}
+
+/// Brand-data check for a direct recipe run. These routes are not behind the
+/// brand guard, so both the named brand and the header's default brand are
+/// checked here. Organization-wide recipes need no brand access.
+async fn require_brand_access(
+    state: &AppState,
+    caller: Option<CallerContext>,
+    recipe_id: &str,
+    parameters: &Value,
+    default_brand: Uuid,
+) -> Result<(), Response> {
+    let brand_scoped = semantic::catalog()
+        .map_err(|e| internal("catalog", e))?
+        .recipe(recipe_id)
+        .is_some_and(|r| r.brand_scoped);
+    if !brand_scoped {
+        return Ok(());
+    }
+    let (brand, named) = match parameters.get("brand_id") {
+        None | Some(Value::Null) => (default_brand, false),
+        // An unreadable id is rejected by parameter validation.
+        Some(value) => match value.as_str().and_then(semantic::params::parse_id) {
+            Some(brand) => (brand, true),
+            None => return Ok(()),
+        },
+    };
+    match brand_decision(state, caller, brand).await {
+        Decision::Allow { .. } => Ok(()),
+        Decision::Unavailable => Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service_unavailable",
+            "brand access could not be checked",
+        )),
+        // No existence leak for a brand the caller named.
+        Decision::Deny { .. } if named => Err(brand_not_found()),
+        Decision::Deny { .. } => Err(error(
+            StatusCode::FORBIDDEN,
+            "brand_forbidden",
+            "the selected brand is not visible to this operator",
+        )),
     }
 }
 
@@ -244,15 +296,14 @@ async fn run_recipe(
     let org_id = org_of(&state, &caller, key_project.unwrap_or(default_brand)).await?;
     let parameters = request.parameters.unwrap_or_else(|| json!({}));
 
-    if let Some(brand) = parameters
-        .get("brand_id")
-        .and_then(Value::as_str)
-        .and_then(semantic::params::parse_id)
-    {
-        if !brand_visible(&state, caller.map(|c| c.0), brand).await {
-            return Err(brand_not_found());
-        }
-    }
+    require_brand_access(
+        &state,
+        caller.map(|c| c.0),
+        &recipe_id,
+        &parameters,
+        default_brand,
+    )
+    .await?;
 
     let outcome = semantic::run_recipe(
         &state.storage,
