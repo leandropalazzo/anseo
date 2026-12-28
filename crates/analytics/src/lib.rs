@@ -9,6 +9,7 @@ pub mod citation_graph;
 pub mod heatmap;
 pub mod metrics_store;
 pub mod plugin;
+pub mod semantic;
 pub mod sentiment;
 pub mod volatility;
 

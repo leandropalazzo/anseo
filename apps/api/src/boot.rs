@@ -312,7 +312,13 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         .with_serve_info(serve_info)
         .with_loaded_plugins(loaded_plugins)
         .with_billing_client(billing_client)
-        .with_credit_gate(credit_gate);
+        .with_credit_gate(credit_gate)
+        .with_analytics_agent(Arc::new(
+            crate::analytics_agent::AnalyticsAgentConfig::from_env(),
+        ));
+    // A malformed embedded catalog is a build defect: refuse to boot.
+    anseo_analytics::semantic::catalog()
+        .map_err(|e| anyhow::anyhow!("semantic catalog is invalid: {e}"))?;
 
     Ok(BootedParts {
         socket,

@@ -1,6 +1,7 @@
 pub mod account;
 pub mod alert_rules;
 pub mod analytics;
+pub mod analytics_agent;
 pub mod anomalies;
 pub mod audit;
 pub mod badge;

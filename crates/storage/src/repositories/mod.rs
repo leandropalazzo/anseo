@@ -6,6 +6,7 @@
 //! features that need them.
 
 pub mod alert_rules;
+pub mod analytics_agent;
 pub mod anonymous_contributions;
 pub mod api_keys;
 pub mod audit;

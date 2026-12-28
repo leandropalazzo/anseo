@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "run_recipe.input",
+  "type": "object",
+  "properties": {
+    "recipe_id": { "type": "string", "pattern": "^[a-z0-9_]{1,80}$", "description": "Governed recipe id." },
+    "parameters": { "type": "object", "description": "Typed recipe parameters; see get_recipe." }
+  },
+  "required": ["recipe_id"],
+  "additionalProperties": false
+}

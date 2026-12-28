@@ -24,6 +24,493 @@
       }
     },
     "schemas": {
+      "AnalyticsAskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "type": "object"
+      },
+      "AnalyticsAskResponse": {
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "credits_charged": {
+            "enum": [
+              0
+            ],
+            "type": "integer"
+          },
+          "fair_use": {
+            "properties": {
+              "daily_limit": {
+                "type": "integer"
+              },
+              "daily_remaining": {
+                "type": "integer"
+              },
+              "daily_reset_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "remaining": {
+                "type": "integer"
+              },
+              "reset_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "lineage": {
+            "nullable": true,
+            "type": "object"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "no_match"
+            ],
+            "type": "string"
+          },
+          "suggested_recipes": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "widget": {
+            "description": "A WidgetSpec, or null when no recipe matched.",
+            "nullable": true,
+            "type": "object"
+          }
+        },
+        "required": [
+          "status",
+          "answer",
+          "widget",
+          "lineage",
+          "credits_charged",
+          "fair_use",
+          "suggested_recipes"
+        ],
+        "type": "object"
+      },
+      "AnalyticsByokConfig": {
+        "properties": {
+          "base_url": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "key_hint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "use_managed_default": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured"
+        ],
+        "type": "object"
+      },
+      "AnalyticsByokRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "type": "string",
+            "writeOnly": true
+          },
+          "base_url": {
+            "description": "Public https URL ending in /v1.",
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_url",
+          "api_key",
+          "model"
+        ],
+        "type": "object"
+      },
+      "AnalyticsFairUseError": {
+        "properties": {
+          "credits_charged": {
+            "enum": [
+              0
+            ],
+            "type": "integer"
+          },
+          "error": {
+            "enum": [
+              "analytics_fair_use_limit_exceeded"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error",
+          "message",
+          "retry_after_seconds",
+          "credits_charged"
+        ],
+        "type": "object"
+      },
+      "AnalyticsLineage": {
+        "properties": {
+          "definitions": {
+            "items": {
+              "properties": {
+                "definition": {
+                  "type": "string"
+                },
+                "grain": {
+                  "type": "string"
+                },
+                "metric_id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "metric_id",
+                "version",
+                "definition",
+                "grain"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "metrics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "metrics",
+          "sources",
+          "definitions"
+        ],
+        "type": "object"
+      },
+      "AnalyticsMetricListResponse": {
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalog_version",
+          "metrics"
+        ],
+        "type": "object"
+      },
+      "AnalyticsParameterError": {
+        "properties": {
+          "error": {
+            "enum": [
+              "invalid_parameters"
+            ],
+            "type": "string"
+          },
+          "missing_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type_mismatches": {
+            "items": {
+              "properties": {
+                "expected": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "parameter": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unused_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "error",
+          "missing_parameters",
+          "unused_parameters",
+          "type_mismatches"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRecipe": {
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "defaults": {
+            "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "freshness_rule": {
+            "type": "string"
+          },
+          "lineage": {
+            "$ref": "#/components/schemas/AnalyticsLineage"
+          },
+          "output_shape": {
+            "type": "object"
+          },
+          "parameter_schema": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "catalog_version",
+          "recipe_id",
+          "version",
+          "title",
+          "description",
+          "parameter_schema",
+          "defaults",
+          "output_shape",
+          "lineage",
+          "freshness_rule"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRecipeSearchResponse": {
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsRecipeSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalog_version",
+          "recipes"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRecipeSummary": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "matched_topics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "version",
+          "title",
+          "description",
+          "matched_topics"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "parameters": {
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "WidgetSpec": {
+        "properties": {
+          "axes": {
+            "type": "object"
+          },
+          "catalog_version": {
+            "type": "string"
+          },
+          "chart_type": {
+            "enum": [
+              "bar",
+              "line",
+              "area",
+              "kpi",
+              "table",
+              "scatter",
+              "list"
+            ],
+            "type": "string"
+          },
+          "freshness": {
+            "properties": {
+              "as_of": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "rule": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as_of",
+              "rule"
+            ],
+            "type": "object"
+          },
+          "kpi_summary": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "lineage": {
+            "$ref": "#/components/schemas/AnalyticsLineage"
+          },
+          "message": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "object"
+          },
+          "provenance": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "recipe_version": {
+            "type": "integer"
+          },
+          "series": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "empty",
+              "source_unavailable"
+            ],
+            "type": "string"
+          },
+          "table": {
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "widget_spec_version": {
+            "enum": [
+              1
+            ],
+            "type": "integer"
+          }
+        },
+        "required": [
+          "widget_spec_version",
+          "recipe_id",
+          "recipe_version",
+          "catalog_version",
+          "title",
+          "chart_type",
+          "axes",
+          "series",
+          "kpi_summary",
+          "table",
+          "lineage",
+          "freshness",
+          "parameters",
+          "provenance",
+          "status"
+        ],
+        "type": "object"
+      },
       "AccuracyVerdict": {
         "type": "object",
         "description": "One stored brand-accuracy verdict: how a claim an AI engine made about the brand compares with the registered ground truth.",
@@ -2196,6 +2683,482 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/v1/analytics/ask": {
+      "post": {
+        "operationId": "askAnalytics",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsAskResponse"
+                }
+              }
+            },
+            "description": "Answer."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid question."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsFairUseError"
+                }
+              }
+            },
+            "description": "Per-organization fair-use cap; see Retry-After."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`analytics_llm_error`: unusable model response."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`analytics_llm_unavailable` or fair-use state unavailable."
+          }
+        },
+        "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL."
+      }
+    },
+    "/v1/analytics/byok": {
+      "delete": {
+        "operationId": "deleteAnalyticsByok",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not configured."
+          }
+        },
+        "summary": "Delete the BYOK endpoint and key (Agency and Enterprise)."
+      },
+      "get": {
+        "operationId": "getAnalyticsByok",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsByokConfig"
+                }
+              }
+            },
+            "description": "Configuration."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+          }
+        },
+        "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
+      },
+      "post": {
+        "operationId": "putAnalyticsByok",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsByokRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsByokConfig"
+                }
+              }
+            },
+            "description": "Configuration."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid endpoint, model or key."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, or a missing capability."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Key vault unavailable."
+          }
+        },
+        "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise)."
+      }
+    },
+    "/v1/analytics/byok/use-managed-default": {
+      "post": {
+        "operationId": "useManagedAnalyticsDefault",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "use_managed_default": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Switched."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Requires an Owner or Admin."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not configured."
+          }
+        },
+        "summary": "Route future questions to the managed default without reading the stored key."
+      }
+    },
+    "/v1/analytics/metrics": {
+      "get": {
+        "operationId": "listAnalyticsMetrics",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsMetricListResponse"
+                }
+              }
+            },
+            "description": "Metrics."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "summary": "Governed metric definitions."
+      }
+    },
+    "/v1/analytics/recipes": {
+      "get": {
+        "operationId": "searchAnalyticsRecipes",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "topic",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsRecipeSearchResponse"
+                }
+              }
+            },
+            "description": "Ranked recipes."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "summary": "Search governed Citation Intelligence recipes. Also served under /api/v1."
+      }
+    },
+    "/v1/analytics/recipes/{recipe_id}": {
+      "get": {
+        "operationId": "getAnalyticsRecipe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "recipe_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsRecipe"
+                }
+              }
+            },
+            "description": "Recipe."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown recipe."
+          }
+        },
+        "summary": "One governed recipe with parameter schema and lineage."
+      }
+    },
+    "/v1/analytics/recipes/{recipe_id}/run": {
+      "post": {
+        "operationId": "runAnalyticsRecipe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "recipe_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidgetSpec"
+                }
+              }
+            },
+            "description": "Pin-ready widget."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsParameterError"
+                }
+              }
+            },
+            "description": "Preflight validation failed; no query ran."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown recipe, brand or domain."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Recipe time limit exceeded."
+          }
+        },
+        "summary": "Run a governed recipe. No LLM call, no Run Credits."
+      }
+    },
     "/v1/analytics/funnels": {
       "get": {
         "operationId": "analyticsFunnels",

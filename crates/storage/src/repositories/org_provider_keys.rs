@@ -185,6 +185,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
             r#"SELECT id, org_id, project_id, provider, key_hint, created_at, updated_at
                FROM org_provider_keys
                WHERE org_id=$1 AND (project_id=$2 OR project_id IS NULL)
+                 AND provider <> 'analytics_llm'
                ORDER BY provider, project_id NULLS LAST"#,
         )
         .bind(org_id)

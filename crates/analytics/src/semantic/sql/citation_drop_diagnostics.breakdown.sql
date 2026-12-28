@@ -1,0 +1,32 @@
+WITH runs AS (
+  SELECT r.id, r.provider, r.provider_identity, r.started_at, p.name AS prompt_name
+  FROM prompt_runs r
+  JOIN prompts p ON p.id = r.prompt_id
+  WHERE r.org_id = $1 AND p.org_id = $1 AND p.project_id = $2 AND r.status = 'ok'
+    AND r.started_at >= $3 AND r.started_at < $5
+    AND ($6::text[] IS NULL OR r.provider = ANY($6::text[]))
+), parts AS (
+  SELECT 'provider' AS dimension, r.provider_identity AS key,
+    CASE WHEN r.started_at < $4 THEN c.frequency ELSE 0 END AS previous,
+    CASE WHEN r.started_at >= $4 THEN c.frequency ELSE 0 END AS current
+  FROM runs r
+  JOIN citations c ON c.prompt_run_id = r.id AND c.org_id = $1
+  UNION ALL
+  SELECT 'prompt' AS dimension, r.prompt_name AS key,
+    CASE WHEN r.started_at < $4 THEN c.frequency ELSE 0 END AS previous,
+    CASE WHEN r.started_at >= $4 THEN c.frequency ELSE 0 END AS current
+  FROM runs r
+  JOIN citations c ON c.prompt_run_id = r.id AND c.org_id = $1
+  UNION ALL
+  SELECT 'domain' AS dimension, lower(c.domain) AS key,
+    CASE WHEN r.started_at < $4 THEN c.frequency ELSE 0 END AS previous,
+    CASE WHEN r.started_at >= $4 THEN c.frequency ELSE 0 END AS current
+  FROM runs r
+  JOIN citations c ON c.prompt_run_id = r.id AND c.org_id = $1
+)
+SELECT x.dimension, x.key,
+  SUM(x.previous)::bigint AS previous,
+  SUM(x.current)::bigint AS current
+FROM parts x
+GROUP BY x.dimension, x.key
+ORDER BY x.dimension, SUM(x.current) - SUM(x.previous), x.key

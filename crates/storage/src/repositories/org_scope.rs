@@ -25,6 +25,19 @@ pub(crate) async fn begin_in_org(
     Ok(tx)
 }
 
+/// The organization that owns a project: its hosted binding
+/// (`organization_id`) when present, otherwise the row-level-security column
+/// (`org_id`). Runs before any organization is known.
+pub(crate) async fn resolve_project_org(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT COALESCE(organization_id, org_id) FROM projects WHERE id = $1")
+        .bind(project_id)
+        .fetch_optional(pool)
+        .await
+}
+
 /// True when the error is PostgreSQL rejecting a row under a row-level
 /// security policy (SQLSTATE 42501 raised by the policy check).
 pub(crate) fn is_row_security_violation(err: &sqlx::Error) -> bool {
