@@ -618,6 +618,9 @@ function dashboardRoutes(method, parts, data) {
       return reply(200, { share_links: [...shareLinks.values()].filter((l) => l.dashboard_id === id).map(linkJson) });
     }
     if (lacksBilling(dashboard) && hasBillingWidget(dashboard)) return forbidden(DENIED.copy);
+    if (dashboard.name.includes("__share_conflict__")) {
+      return fail(409, "share_conflict", "the dashboard changed while the share link was being created; retry");
+    }
     const days = data.expires_in_days ?? 7;
     if (!(days >= 1 && days <= 30)) return fail(400, "invalid_expiry", "expires_in_days must be between 1 and 30");
     const link = {
@@ -628,6 +631,8 @@ function dashboardRoutes(method, parts, data) {
       revoked_at: null,
       created_by: null,
       created_at: now(),
+      // Filters are snapshotted when the link is created.
+      global_filters: structuredClone(dashboard.global_filters),
     };
     shareLinks.set(link.id, link);
     return reply(201, { ...linkJson(link), url: `/api/v1/shared/dashboards/${link.token}`, token: link.token }, { "Cache-Control": "no-store" });
@@ -645,10 +650,15 @@ function shared(token) {
     {
       name: dashboard.name,
       description: dashboard.description,
-      global_filters: dashboard.global_filters,
-      compare: compareState(dashboard.global_filters),
+      global_filters: link.global_filters ?? dashboard.global_filters,
+      compare: compareState(link.global_filters ?? dashboard.global_filters),
       widgets: dashboard.widgets.map((w) => {
-        const spec = renderWidget(w, dashboard.global_filters);
+        const filters = link.global_filters ?? dashboard.global_filters;
+        if (dashboard.name.includes("__shared_withheld__") && BILLING_RECIPES.has(w.recipe_id)) {
+          // Incoming 69.2 contract: withheld shared widgets send title null, options {}, widget null.
+          return { widget_type: w.widget_type, title: null, x: w.x, y: w.y, w: w.w, h: w.h, options: {}, widget: null, error: { code: "billing_forbidden" } };
+        }
+        const spec = renderWidget(w, filters);
         const { brand_id, ...parameters } = spec.parameters;
         void brand_id;
         return { widget_type: w.widget_type, title: w.title, x: w.x, y: w.y, w: w.w, h: w.h, options: w.options, widget: { ...spec, parameters } };

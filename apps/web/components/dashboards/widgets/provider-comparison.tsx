@@ -7,7 +7,7 @@ import {
   type WidgetViewProps,
 } from "@/components/dashboards/widgets/shared";
 
-export function ProviderComparisonWidget({ spec, compare, compareRequested = compare }: WidgetViewProps) {
+export function ProviderComparisonWidget({ spec, compare, compareRequested = compare, compareMode }: WidgetViewProps) {
   const providers = [
     ...new Set(spec.series.flatMap((s) => s.points.map((p) => String(p.x ?? "")))),
   ].filter(Boolean);
@@ -44,7 +44,9 @@ export function ProviderComparisonWidget({ spec, compare, compareRequested = com
       )}
       {compareRequested && !hasComparison && (
         <p className="m-0 mb-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-          Comparison with the previous period isn&apos;t available for this widget.
+          {compareMode === "previous_year"
+            ? "Previous-year comparison is not available yet, so no comparison is shown."
+            : "Comparison with the previous period isn't available for this widget."}
         </p>
       )}
       {providers.map((provider) => (

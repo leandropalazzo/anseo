@@ -232,6 +232,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
           widgets={widgets}
           compare={compare}
           compareRequested={filters.compare !== "none"}
+          compareMode={filters.compare ?? "previous_period"}
           editing={editing && canWrite}
           onLayout={changeLayout}
           onRemove={setRemoving}

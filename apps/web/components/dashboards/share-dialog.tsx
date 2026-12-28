@@ -3,8 +3,12 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { BUTTON, BUTTON_DANGER, BUTTON_PRIMARY, Dialog, ErrorNote, INPUT } from "@/components/dashboards/ui";
-import { createShareLink, errorMessage, listShareLinks, revokeShareLink } from "@/lib/api/dashboards";
+import { ApiError, createShareLink, errorMessage, listShareLinks, revokeShareLink } from "@/lib/api/dashboards";
+
 import type { ShareLink } from "@/lib/dashboards/types";
+
+export const SHARE_CONFLICT_MESSAGE =
+  "The dashboard changed while the share link was being created. Try creating the link again.";
 
 /** Only rendered for write-capable roles. */
 export function ShareDialog({
@@ -61,7 +65,11 @@ function ShareBody({ dashboardId }: { dashboardId: string }) {
       await copy(next);
       await load();
     } catch (e) {
-      setError(errorMessage(e));
+      setError(
+        e instanceof ApiError && (e.code === "share_conflict" || e.status === 409)
+          ? SHARE_CONFLICT_MESSAGE
+          : errorMessage(e),
+      );
     } finally {
       setBusy(false);
     }

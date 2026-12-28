@@ -2,6 +2,7 @@
 
 import { resolveProviderIdentity } from "@/lib/provider-colors";
 import type { Kpi, TableCell, WidgetSpec, WidgetTable } from "@/lib/dashboards/types";
+import type { Compare } from "@/lib/dashboards/types";
 
 export interface WidgetViewProps {
   spec: WidgetSpec;
@@ -9,6 +10,8 @@ export interface WidgetViewProps {
   compare: boolean;
   /** True unless comparison is switched off; it may still not apply. */
   compareRequested?: boolean;
+  /** The comparison the user asked for, so notes can name it. */
+  compareMode?: Compare;
   /** The card's title, so a view need not repeat it. */
   title?: string;
 }

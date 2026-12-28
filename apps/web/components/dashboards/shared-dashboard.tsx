@@ -35,7 +35,7 @@ export function SharedDashboard({ token }: { token: string }) {
       y: w.y,
       w: w.w,
       h: w.h,
-      title: w.title || spec?.title || "Widget",
+      title: isWithheld(error) ? "Widget withheld" : w.title || spec?.title || "Widget",
       widgetType: w.widget_type,
       state: { spec, error },
     };
@@ -63,6 +63,7 @@ export function SharedDashboard({ token }: { token: string }) {
           widgets={widgets}
           compare={data.compare.applied === "previous_period"}
           compareRequested={data.compare.requested !== "none"}
+          compareMode={data.compare.requested}
           editing={false}
         />
       )}
