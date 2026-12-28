@@ -6,25 +6,29 @@ import type { GetDashboardDataCompare } from './getDashboardDataCompare';
 
 export type GetDashboardDataParams = {
 /**
- * Session-only override of the saved window. Not stored.
+ * Session-only override of the saved window. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.
  * @minimum 1
  * @maximum 366
  */
 window_days?: number;
 /**
- * Session-only override of the saved end date. Not stored.
+ * Session-only override of the saved end date. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.
  */
 end_date?: string;
 /**
- * Session-only comma-separated provider override. Not stored.
+ * Session-only comma-separated provider override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.
  */
 providers?: string;
 /**
- * Session-only domain override. Not stored.
+ * Session-only domain override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.
  */
 domain?: string;
 /**
- * Session-only comparison override. Not stored.
+ * Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.
  */
 compare?: GetDashboardDataCompare;
+/**
+ * Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. Without override, an empty query uses the saved filters. A non-empty set of filter keys also replaces the saved set for this read. Nothing is stored.
+ */
+override?: boolean;
 };

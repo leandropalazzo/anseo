@@ -157,6 +157,9 @@ export const getDashboard = (dashboardId: string) =>
 export const getDashboardData = (dashboardId: string, filters?: GlobalFilters) => {
   const query = new URLSearchParams();
   if (filters) {
+    // Marks a session override, including the empty set, so omitted saved
+    // filters are cleared for this read and nothing is stored.
+    query.set("override", "true");
     if (filters.window_days !== undefined) query.set("window_days", String(filters.window_days));
     if (filters.end_date) query.set("end_date", filters.end_date);
     if (filters.providers?.length) query.set("providers", filters.providers.join(","));

@@ -1792,3 +1792,93 @@ async fn nul_characters_in_dashboard_text_are_rejected(pool: PgPool) {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"], "invalid_request", "{body}");
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn share_flag_is_false_without_a_widget_brand_grant(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", false).await;
+    let dashboard = create(&owner, json!({"name": "brand"})).await;
+    let (status, widget) = call(
+        &owner,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{widget}");
+
+    let permissions = read_permissions(&operator, &dashboard, "operator without brand").await;
+    assert_eq!(permissions["can_write"], true, "{permissions}");
+    assert_eq!(permissions["can_share"], false, "{permissions}");
+    assert_eq!(permissions["can_duplicate"], true, "{permissions}");
+
+    let (status, denied) = call(
+        &operator,
+        "POST",
+        &url(&dashboard, "/share-links"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(denied["error"], "brand_forbidden", "{denied}");
+
+    let (status, copy) = call(&operator, "POST", &url(&dashboard, "/duplicate"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn empty_session_override_clears_saved_filters_and_is_not_persisted(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(
+        &app,
+        json!({"name": "filters", "global_filters": {"window_days": 7}}),
+    )
+    .await;
+
+    let (status, saved) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["global_filters"]["window_days"], 7, "{saved}");
+
+    let (status, cleared) = call(
+        &app,
+        "GET",
+        &format!("{}?override=true", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(
+        cleared["global_filters"].get("window_days").is_none(),
+        "{cleared}"
+    );
+
+    let (status, partial) = call(
+        &app,
+        "GET",
+        &format!("{}?override=true&window_days=30", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{partial}");
+    assert_eq!(partial["global_filters"]["window_days"], 30, "{partial}");
+
+    let (status, after) = call(&app, "GET", &url(&dashboard, ""), None).await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert_eq!(after["global_filters"]["window_days"], 7, "{after}");
+
+    let (status, bad) = call(
+        &app,
+        "GET",
+        &format!("{}?override=no", url(&dashboard, "/data")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    assert_eq!(bad["error"], "invalid_global_filters", "{bad}");
+    assert!(
+        bad["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{bad}"
+    );
+}

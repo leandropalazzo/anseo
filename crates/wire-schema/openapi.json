@@ -5703,7 +5703,7 @@
             "name": "window_days",
             "in": "query",
             "required": false,
-            "description": "Session-only override of the saved window. Not stored.",
+            "description": "Session-only override of the saved window. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -5714,7 +5714,7 @@
             "name": "end_date",
             "in": "query",
             "required": false,
-            "description": "Session-only override of the saved end date. Not stored.",
+            "description": "Session-only override of the saved end date. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
             "schema": {
               "type": "string",
               "format": "date"
@@ -5724,7 +5724,7 @@
             "name": "providers",
             "in": "query",
             "required": false,
-            "description": "Session-only comma-separated provider override. Not stored.",
+            "description": "Session-only comma-separated provider override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
             "schema": {
               "type": "string"
             }
@@ -5733,7 +5733,7 @@
             "name": "domain",
             "in": "query",
             "required": false,
-            "description": "Session-only domain override. Not stored.",
+            "description": "Session-only domain override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
             "schema": {
               "type": "string"
             }
@@ -5742,7 +5742,7 @@
             "name": "compare",
             "in": "query",
             "required": false,
-            "description": "Session-only comparison override. Not stored.",
+            "description": "Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
             "schema": {
               "type": "string",
               "enum": [
@@ -5750,6 +5750,15 @@
                 "previous_year",
                 "none"
               ]
+            }
+          },
+          {
+            "name": "override",
+            "in": "query",
+            "required": false,
+            "description": "Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. Without override, an empty query uses the saved filters. A non-empty set of filter keys also replaces the saved set for this read. Nothing is stored.",
+            "schema": {
+              "type": "boolean"
             }
           }
         ],

@@ -9,6 +9,7 @@ import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dash
 
 interface SessionRun {
   key: string;
+  data: DashboardDataResponse;
   states: Record<string, WidgetState>;
   error: string | null;
 }
@@ -57,7 +58,7 @@ export function useWidgetStates(
     if (!current) return undefined;
     void getDashboardData(current.id, applied)
       .then((next) => {
-        if (active) setRun({ key, states: statesOf(next), error: null });
+        if (active && data) setRun({ key, data, states: statesOf(next), error: null });
       })
       .catch((e: unknown) => {
         if (!active) return;
@@ -65,16 +66,16 @@ export function useWidgetStates(
           e instanceof ApiError && (e.status === 400 || e.status === 404)
             ? errorMessage(e)
             : null;
-        setRun({ key, states: {}, error: message ?? errorMessage(e) });
+        if (data) setRun({ key, data, states: {}, error: message ?? errorMessage(e) });
       });
     return () => {
       active = false;
     };
-  }, [key, ready]);
+  }, [key, ready, data]);
 
   if (!ready) return { states: {}, filterError: null };
   if (!session) return { states: saved, filterError: null };
-  if (run?.key !== key) {
+  if (run?.key !== key || run.data !== data) {
     return {
       states: Object.fromEntries(
         dashboard.widgets.map((w) => [

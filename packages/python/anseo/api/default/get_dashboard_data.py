@@ -22,6 +22,7 @@ def _get_kwargs(
     providers: str | Unset = UNSET,
     domain: str | Unset = UNSET,
     compare: GetDashboardDataCompare | Unset = UNSET,
+    override: bool | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
@@ -46,6 +47,8 @@ def _get_kwargs(
         json_compare = compare.value
 
     params["compare"] = json_compare
+
+    params["override"] = override
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -130,6 +133,7 @@ def sync_detailed(
     providers: str | Unset = UNSET,
     domain: str | Unset = UNSET,
     compare: GetDashboardDataCompare | Unset = UNSET,
+    override: bool | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[DashboardData | Error]:
     """Run every widget through the guarded recipe executor.
@@ -143,6 +147,7 @@ def sync_detailed(
         providers (str | Unset):
         domain (str | Unset):
         compare (GetDashboardDataCompare | Unset):
+        override (bool | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -160,6 +165,7 @@ def sync_detailed(
         providers=providers,
         domain=domain,
         compare=compare,
+        override=override,
         x_anseo_project=x_anseo_project,
     )
 
@@ -179,6 +185,7 @@ def sync(
     providers: str | Unset = UNSET,
     domain: str | Unset = UNSET,
     compare: GetDashboardDataCompare | Unset = UNSET,
+    override: bool | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> DashboardData | Error | None:
     """Run every widget through the guarded recipe executor.
@@ -192,6 +199,7 @@ def sync(
         providers (str | Unset):
         domain (str | Unset):
         compare (GetDashboardDataCompare | Unset):
+        override (bool | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -210,6 +218,7 @@ def sync(
         providers=providers,
         domain=domain,
         compare=compare,
+        override=override,
         x_anseo_project=x_anseo_project,
     ).parsed
 
@@ -223,6 +232,7 @@ async def asyncio_detailed(
     providers: str | Unset = UNSET,
     domain: str | Unset = UNSET,
     compare: GetDashboardDataCompare | Unset = UNSET,
+    override: bool | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[DashboardData | Error]:
     """Run every widget through the guarded recipe executor.
@@ -236,6 +246,7 @@ async def asyncio_detailed(
         providers (str | Unset):
         domain (str | Unset):
         compare (GetDashboardDataCompare | Unset):
+        override (bool | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -253,6 +264,7 @@ async def asyncio_detailed(
         providers=providers,
         domain=domain,
         compare=compare,
+        override=override,
         x_anseo_project=x_anseo_project,
     )
 
@@ -270,6 +282,7 @@ async def asyncio(
     providers: str | Unset = UNSET,
     domain: str | Unset = UNSET,
     compare: GetDashboardDataCompare | Unset = UNSET,
+    override: bool | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> DashboardData | Error | None:
     """Run every widget through the guarded recipe executor.
@@ -283,6 +296,7 @@ async def asyncio(
         providers (str | Unset):
         domain (str | Unset):
         compare (GetDashboardDataCompare | Unset):
+        override (bool | Unset):
         x_anseo_project (str | Unset):
 
     Raises:
@@ -302,6 +316,7 @@ async def asyncio(
             providers=providers,
             domain=domain,
             compare=compare,
+            override=override,
             x_anseo_project=x_anseo_project,
         )
     ).parsed

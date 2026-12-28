@@ -546,13 +546,19 @@ function dashboardRoutes(method, parts, data, searchParams) {
     return reply(200, view(dashboard));
   }
   if (action === "data") {
-    const filters = { ...dashboard.global_filters };
+    let filters = { ...dashboard.global_filters };
     if (searchParams && [...searchParams.keys()].length > 0) {
       for (const key of searchParams.keys()) {
-        if (!["window_days", "end_date", "providers", "domain", "compare"].includes(key)) {
+        if (!["window_days", "end_date", "providers", "domain", "compare", "override"].includes(key)) {
           return fail(400, "invalid_global_filters", "unknown filter or wrong type");
         }
       }
+      const override = searchParams.get("override");
+      if (override !== null && override !== "true" && override !== "1") {
+        return fail(400, "invalid_global_filters", "override must be true");
+      }
+      // A session override replaces the saved set. Omitted keys are cleared.
+      filters = {};
       if (searchParams.has("window_days")) filters.window_days = Number(searchParams.get("window_days"));
       if (searchParams.has("end_date")) filters.end_date = searchParams.get("end_date");
       if (searchParams.has("providers")) filters.providers = searchParams.get("providers").split(",").filter(Boolean);

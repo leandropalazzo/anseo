@@ -1,6 +1,5 @@
-// Global filter helpers. `/data` renders the saved preset only, so unsaved
-// (session) filters are applied by re-running each widget's governed recipe
-// with the same merge rules the API uses.
+// Global filter helpers. Unsaved session filters are sent as one read-only
+// `/data` override. The server applies that set for the read and stores nothing.
 
 import type { GlobalFilters, WidgetParams, WidgetSpec } from "@/lib/dashboards/types";
 
@@ -52,20 +51,6 @@ export function normalizeFilters(filters: GlobalFilters): GlobalFilters {
 
 export function filtersEqual(a: GlobalFilters, b: GlobalFilters): boolean {
   return JSON.stringify(normalizeFilters(a)) === JSON.stringify(normalizeFilters(b));
-}
-
-/** The widget's parameters with the filters this recipe accepts on top. */
-export function mergeParams(
-  accepted: ReadonlyArray<string>,
-  params: WidgetParams,
-  filters: GlobalFilters,
-): WidgetParams {
-  const out: WidgetParams = { ...params };
-  const normalized = normalizeFilters(filters);
-  for (const key of ["window_days", "end_date", "providers", "domain"] as const) {
-    if (normalized[key] !== undefined && accepted.includes(key)) out[key] = normalized[key];
-  }
-  return out;
 }
 
 const COMPARISON_COLUMNS = ["previous", "delta", "previous_value", "previous_period", "delta_pct"];

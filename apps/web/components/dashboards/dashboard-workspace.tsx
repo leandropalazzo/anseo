@@ -29,7 +29,7 @@ import {
   updateDashboard,
 } from "@/lib/api/dashboards";
 import { normalizeFilters } from "@/lib/dashboards/filters";
-import { BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
+import { BILLING_SHARE_NOTE, BRAND_SHARE_NOTE } from "@/lib/dashboards/billing";
 import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
 
@@ -92,8 +92,11 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
     dashboard !== null && loadError === null && parsePermissions(dashboard.permissions).can_write;
   // The server decides whether this dashboard can be shared, from the widget
   // capabilities and the caller's grants. Anything but true stays disabled.
+  const permissions = dashboard === null ? null : parsePermissions(dashboard.permissions);
   const billingLocked =
-    canWrite && dashboard !== null && parsePermissions(dashboard.permissions).can_share !== true;
+    canWrite && permissions !== null && permissions.can_share !== true;
+  const shareBlockedByBrand =
+    billingLocked && permissions !== null && permissions.can_duplicate === true;
   const compare = (filters.compare ?? "previous_period") === "previous_period";
 
   const changeLayout = (items: GridItem[]) => {
@@ -258,7 +261,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
       />
       {billingLocked && (
         <p id="billing-share-note" role="status" className="m-0 text-[color:var(--text-muted)]">
-          {BILLING_SHARE_NOTE}
+          {shareBlockedByBrand ? BRAND_SHARE_NOTE : BILLING_SHARE_NOTE}
         </p>
       )}
       <ShareDialog

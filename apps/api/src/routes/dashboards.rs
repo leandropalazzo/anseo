@@ -589,27 +589,90 @@ async fn permissions_json(
     Ok(json!({"can_write": can_write, "can_view_billing": can_view_billing}))
 }
 
+struct CallerGrants {
+    can_write: bool,
+    can_view_billing: bool,
+    granted: Vec<String>,
+    grants_known: bool,
+}
+
+async fn caller_grants(
+    state: &AppState,
+    caller: Option<CallerContext>,
+) -> Result<CallerGrants, Response> {
+    let (can_write, can_view_billing) = caller_permissions(state, caller).await?;
+    match granted_capabilities(state, caller).await {
+        Ok(granted) => Ok(CallerGrants {
+            can_write,
+            can_view_billing,
+            granted,
+            grants_known: true,
+        }),
+        Err(_) => Ok(CallerGrants {
+            can_write,
+            can_view_billing,
+            granted: Vec::new(),
+            grants_known: false,
+        }),
+    }
+}
+
+fn brand_ids_from_params<'a>(params: impl IntoIterator<Item = &'a Value>) -> Vec<Uuid> {
+    let mut brands: Vec<Uuid> = params
+        .into_iter()
+        .filter_map(|params| {
+            params
+                .get("brand_id")
+                .and_then(Value::as_str)
+                .and_then(semantic::params::parse_id)
+        })
+        .collect();
+    brands.sort();
+    brands.dedup();
+    brands
+}
+
 /// Caller permissions plus whether this dashboard can be shared or duplicated.
-/// Share and duplicate refuse a dashboard whose widgets need a capability the
-/// caller lacks, using the same catalog gate as those routes.
+/// Duplicate matches the duplicate route: write access and every widget recipe
+/// capability. Share also requires a brand grant for every widget brand, which
+/// share-link creation checks and duplicate does not.
 async fn dashboard_permissions(
     state: &AppState,
     caller: Option<CallerContext>,
+    grants: &CallerGrants,
     recipe_ids: &[String],
+    brands: &[Uuid],
+    brand_cache: &mut std::collections::HashMap<Uuid, bool>,
 ) -> Result<Value, Response> {
-    let (can_write, _) = caller_permissions(state, caller).await?;
-    let mut permissions = permissions_json(state, caller).await?;
-    let granted = granted_capabilities(state, caller)
-        .await
-        .unwrap_or_default();
     let catalog = catalog()?;
-    let holds_widgets = recipe_ids
-        .iter()
-        .all(|recipe_id| may_hold(catalog, recipe_id, &granted));
-    let allowed = can_write && holds_widgets;
-    permissions["can_share"] = allowed.into();
-    permissions["can_duplicate"] = allowed.into();
-    Ok(permissions)
+    let holds_widgets = grants.grants_known
+        && recipe_ids
+            .iter()
+            .all(|recipe_id| may_hold(catalog, recipe_id, &grants.granted));
+    let mut holds_brands = true;
+    for brand in brands {
+        let allowed = if let Some(allowed) = brand_cache.get(brand) {
+            *allowed
+        } else {
+            let allowed = matches!(
+                brand_decision(state, caller, *brand).await,
+                Decision::Allow { .. }
+            );
+            brand_cache.insert(*brand, allowed);
+            allowed
+        };
+        if !allowed {
+            holds_brands = false;
+        }
+    }
+    let can_duplicate = grants.can_write && holds_widgets;
+    let can_share = can_duplicate && holds_brands;
+    Ok(json!({
+        "can_write": grants.can_write,
+        "can_view_billing": grants.can_view_billing,
+        "can_share": can_share,
+        "can_duplicate": can_duplicate,
+    }))
 }
 
 async fn dashboard_json(
@@ -620,7 +683,18 @@ async fn dashboard_json(
     let mut out = dashboard_summary(row);
     out["widgets"] = widgets.iter().map(widget_json).collect();
     let recipe_ids: Vec<String> = widgets.iter().map(|w| w.recipe_id.clone()).collect();
-    out["permissions"] = dashboard_permissions(state, caller, &recipe_ids).await?;
+    let brands = widget_brands(widgets);
+    let grants = caller_grants(state, caller).await?;
+    let mut brand_cache = std::collections::HashMap::new();
+    out["permissions"] = dashboard_permissions(
+        state,
+        caller,
+        &grants,
+        &recipe_ids,
+        &brands,
+        &mut brand_cache,
+    )
+    .await?;
     Ok(out)
 }
 
@@ -661,16 +735,32 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
         .widget_recipes(actor.org_id)
         .await
         .map_err(storage_error)?;
+    let grants = caller_grants(&state, actor.caller).await?;
+    let mut brand_cache = std::collections::HashMap::new();
     let mut dashboards = Vec::with_capacity(rows.len());
     for r in &rows {
         let mut out = dashboard_summary(&r.dashboard);
         out["widget_count"] = r.widget_count.into();
         let recipe_ids: Vec<String> = recipes
             .iter()
-            .filter(|(dashboard_id, _)| *dashboard_id == r.dashboard.id)
-            .map(|(_, recipe_id)| recipe_id.clone())
+            .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
+            .map(|(_, recipe_id, _)| recipe_id.clone())
             .collect();
-        out["permissions"] = dashboard_permissions(&state, actor.caller, &recipe_ids).await?;
+        let brands = brand_ids_from_params(
+            recipes
+                .iter()
+                .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
+                .map(|(_, _, params)| params),
+        );
+        out["permissions"] = dashboard_permissions(
+            &state,
+            actor.caller,
+            &grants,
+            &recipe_ids,
+            &brands,
+            &mut brand_cache,
+        )
+        .await?;
         dashboards.push(out);
     }
     let permissions = permissions_json(&state, actor.caller).await?;
@@ -1430,8 +1520,6 @@ fn compare_json(filters: &GlobalFilters) -> Value {
     json!({"requested": requested, "applied": applied})
 }
 
-/// Session-only filter override. Present query keys replace the saved filters
-/// for this read and are never stored.
 fn percent_decode(input: &str) -> Result<String, Response> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -1470,10 +1558,18 @@ async fn override_filters(
         return Ok(None);
     };
     let mut value = Map::new();
+    let mut explicit = false;
     for pair in query.split('&').filter(|pair| !pair.is_empty()) {
         let (key, raw) = pair.split_once('=').unwrap_or((pair, ""));
         let key = percent_decode(key)?;
         let raw = percent_decode(raw)?;
+        if key == "override" {
+            if raw != "true" && raw != "1" {
+                return Err(invalid("invalid_global_filters", "override must be true"));
+            }
+            explicit = true;
+            continue;
+        }
         match key.as_str() {
             "window_days" => {
                 let days: i64 = raw.parse().map_err(|_| {
@@ -1499,6 +1595,9 @@ async fn override_filters(
                 ));
             }
         }
+    }
+    if value.is_empty() && !explicit {
+        return Ok(None);
     }
     let checked = check_filters(state, org_id, Some(Value::Object(value))).await?;
     let filters = serde_json::from_value(checked).map_err(|e| internal("filters", e))?;

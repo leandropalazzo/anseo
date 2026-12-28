@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
-import { BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
+import { BILLING_SHARE_NOTE, BRAND_SHARE_NOTE } from "@/lib/dashboards/billing";
 import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
 import {
@@ -184,7 +184,7 @@ export function DashboardLibrary() {
               {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
               {canWrite && (shareLocked(d) || duplicateLocked(d)) && (
                 <p id={`billing-note-${d.id}`} role="status" className="m-0 text-[color:var(--text-muted)]">
-                  {BILLING_SHARE_NOTE}
+                  {duplicateLocked(d) ? BILLING_SHARE_NOTE : BRAND_SHARE_NOTE}
                 </p>
               )}
               {canWrite && (
