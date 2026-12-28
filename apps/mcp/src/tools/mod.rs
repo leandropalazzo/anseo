@@ -96,6 +96,23 @@ pub(crate) fn map_project_not_found(
     }
 }
 
+/// Turn a failed `/v1` request into the message shown to the MCP client.
+///
+/// When nothing is listening (the common first-run case) the raw `reqwest`
+/// error is not actionable, so say how to start the API instead. Every
+/// API-backed tool routes its `send()` errors through here.
+pub(crate) fn send_error_message(err: &reqwest::Error, api: &ApiClient) -> String {
+    if err.is_connect() {
+        format!(
+            "Could not reach the Anseo API at {}. \
+             Start a local Anseo API with `anseo serve` to use this tool.",
+            api.base_url()
+        )
+    } else {
+        err.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

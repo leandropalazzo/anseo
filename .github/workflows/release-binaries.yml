@@ -1,0 +1,203 @@
+# =============================================================================
+# RELEASE-BINARIES — PR-safe validation of the `anseo` / `anseo-mcp` release
+# build, plus a manual backfill of assets onto an existing release (Story 67.1).
+#
+# The release train (release.yml) remains the ONLY tag-triggered publisher. This
+# workflow deliberately has no `push: tags` trigger so the two never race.
+#
+#   * pull_request       build, checksum, upload run artifacts. Nothing else.
+#   * workflow_dispatch  same; with `publish: true`, a `v*` tag, AND dispatched
+#                        from main, also attaches the assets to that tag's
+#                        existing GitHub Release.
+# =============================================================================
+
+name: release-binaries
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release-binaries.yml
+      - .github/workflows/release.yml
+      - apps/cli/**
+      - apps/mcp/**
+      - crates/audit/**
+      - scripts/install.sh
+      - Cargo.toml
+      - Cargo.lock
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build (e.g. v0.6.0). Empty builds the dispatched ref."
+        required: false
+        default: ""
+        type: string
+      publish:
+        description: "Attach assets to the tag's existing release (dispatch from main only)."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-binaries-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build - ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-latest
+          # Cross-compiled on Apple Silicon (`macos-13` is retired).
+          - target: x86_64-apple-darwin
+            os: macos-latest
+          - target: aarch64-apple-darwin
+            os: macos-latest
+    env:
+      SQLX_OFFLINE: "true"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # `refs/tags/` so a branch that merely looks like a tag cannot be used.
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Set up cross toolchain (musl only)
+        if: ${{ contains(matrix.target, 'musl') }}
+        uses: taiki-e/setup-cross-toolchain-action@v1
+        with:
+          target: ${{ matrix.target }}
+
+      - name: Build anseo CLI and anseo-mcp
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --locked -p anseo-cli --bin anseo --target ${{ matrix.target }}
+          cargo build --release --locked -p anseo-mcp --bin anseo-mcp --target ${{ matrix.target }}
+
+      - name: Assert static linkage (musl only)
+        if: ${{ contains(matrix.target, 'musl') }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for bin in anseo anseo-mcp; do
+            info="$(file "target/${TARGET}/release/${bin}")"
+            echo "$info"
+            if ! grep -Eq 'statically linked|static-pie linked' <<<"$info"; then
+              echo "::error::${bin} for ${TARGET} is not statically linked" >&2
+              exit 1
+            fi
+          done
+
+      - name: Stage and verify assets
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          BARE="${TAG#v}"
+          if [ -z "$BARE" ]; then
+            BARE="$(sed -n 's/^version *= *"\([^"]*\)".*/\1/p' apps/cli/Cargo.toml | head -n 1)"
+          fi
+          if [ -z "$BARE" ]; then
+            echo "::error::could not determine the version" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          for name in anseo anseo-mcp; do
+            cp "target/${TARGET}/release/${name}" "dist/${name}-${TARGET}"
+            tar -czf "dist/${name}-${BARE}-${TARGET}.tar.gz" -C "target/${TARGET}/release" "${name}"
+            tar -tzf "dist/${name}-${BARE}-${TARGET}.tar.gz" | grep -qx "${name}"
+          done
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binaries-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  checksums:
+    name: SHA256SUMS
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+
+      - name: Write and verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          # Exported so the glob below expands in C order too.
+          export LC_ALL=C
+          cd dist
+          sha256sum anseo-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist/SHA256SUMS
+          if-no-files-found: error
+
+  publish:
+    name: Attach assets to the release
+    needs: [build, checksums]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish == true && startsWith(inputs.tag, 'v') && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    # Same protected environment as the release train's publish legs.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Require a release tag reachable from main
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::'$TAG' is not a vX.Y.Z tag" >&2
+            exit 1
+          fi
+          git merge-base --is-ancestor "refs/tags/${TAG}" HEAD
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: binaries-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: SHA256SUMS
+          path: dist
+
+      - name: Upload to the existing release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          # Backfill only: creating releases is the release train's job.
+          gh release view "$TAG" >/dev/null
+          gh release upload "$TAG" dist/* --clobber

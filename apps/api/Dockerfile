@@ -1,11 +1,7 @@
 ## Builder
 FROM rust:1.95-bookworm AS builder
-# libdbus + pkg-config: needed by the `keyring` crate's Linux Secret Service
-# backend (pulled in transitively via anseo-core). The runtime image doesn't
-# need these because the keyring crate is dynamically inert in headless mode.
-RUN apt-get update \
- && apt-get install -y --no-install-recommends libdbus-1-dev pkg-config \
- && rm -rf /var/lib/apt/lists/*
+# `keyring` uses the pure-Rust `async-secret-service` (`zbus`) backend on Linux,
+# so neither `libdbus` nor `pkg-config` is needed to build or run.
 WORKDIR /workspace
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY .sqlx ./.sqlx
@@ -19,10 +15,9 @@ RUN SQLX_OFFLINE=true cargo build --release -p anseo-api -p anseo-cli
 
 ## Runtime
 FROM debian:bookworm-slim
-# libdbus-1-3 (runtime, not -dev) satisfies the dynamic link from keyring's
-# Linux Secret Service backend. wget is used by the compose healthcheck.
+# ca-certificates: TLS to live provider endpoints. wget: compose healthcheck.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates libdbus-1-3 wget \
+ && apt-get install -y --no-install-recommends ca-certificates wget \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /workspace/target/release/anseo-api /usr/local/bin/anseo-api
 # `anseo` CLI on PATH so `docker compose exec api anseo …` works against the

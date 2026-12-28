@@ -73,7 +73,12 @@ impl Tool for RunPrompt {
                 tokio::runtime::Handle::current()
                     .block_on(async { api.post("/v1/prompt-runs").json(&body).send().await })
             })
-            .map_err(|e| McpToolError::Upstream(make_error("http_error", &e.to_string())))?;
+            .map_err(|e| {
+                McpToolError::Upstream(make_error(
+                    "http_error",
+                    &super::send_error_message(&e, api),
+                ))
+            })?;
 
             if response.status() == reqwest::StatusCode::ACCEPTED {
                 // Parse 202 response body

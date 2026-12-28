@@ -4,7 +4,8 @@ The MCP server exposes Anseo to AI agents/assistants (Claude Desktop, Cursor, Ze
 
 - **Binary/crate:** `anseo-mcp` (`apps/mcp`). Launch via `anseo mcp serve` or directly; inspect the catalog with `anseo mcp tools`.
 - **Protocol:** hand-rolled JSON-RPC 2.0, MCP `protocolVersion 2024-11-05`, `serverInfo.name = "anseo-mcp"`.
-- **Process model:** the server **never touches storage directly** — every tool proxies over loopback HTTP to the local `/v1` REST API. (Exception: `search_benchmarks` hits the public benchmark service.) This is what guarantees CLI ⇄ Web ⇄ MCP parity.
+- **Process model:** the server **never touches storage directly** — project-scoped tools proxy over loopback HTTP to the local `/v1` REST API. (Exceptions: `audit` runs in-process on the same engine as `anseo audit`, and `search_benchmarks` hits the public benchmark service.) This is what guarantees CLI ⇄ Web ⇄ MCP parity.
+- **Cold start:** `audit` works with no API, database, API key, or project. When the API is not running, API-backed tools return an error telling you to start it with `anseo serve`; the server stays up.
 - **Capabilities:** `tools` + `logging` only. **No MCP `resources` or `prompts` are exposed** (`initialize` returns them `null`).
 
 ---
@@ -15,6 +16,8 @@ The MCP server exposes Anseo to AI agents/assistants (Claude Desktop, Cursor, Ze
 anseo mcp serve --transport stdio              # default; for desktop clients
 anseo mcp serve --transport http+sse --bind 127.0.0.1:7071 --allow-public  # requires ANSEO_API_KEY
 ```
+
+`anseo mcp serve` looks for `anseo-mcp` in this order: `ANSEO_MCP_BIN`, the directory containing `anseo`, then `PATH`.
 
 **Transports**
 - **stdio** (default): line-delimited JSON, one message per line; logs to **stderr only** (stdout is the protocol channel). Best for Claude Desktop / Cursor / Zed.
@@ -74,7 +77,7 @@ The registry is a **closed set**: there is no tool-registration API, so plugins 
 | Tool | Backs | Input | Returns / use case |
 |---|---|---|---|
 | **`run_prompt`** | `POST /v1/prompt-runs` | `project`, `prompt` (name/ULID, req), `providers?` (default `["mock"]`), `idempotency_key?` | Per-provider results {status, ranking, mentions, citations, duration}; flagged `non_deterministic_pipeline: true`. *"Probe my visibility live right now."* |
-| **`audit`** | `POST /v1/audit` | `target` (URL/sitemap/`file://`, req), `max_pages?` (25, 1–200), `fail_on?: string[]` | overall_score, pages_crawled, non-pass findings {page, rule_id, category, severity}, `gate_passed?` (only when fail_on given). Same engine as `anseo audit`. *"Audit my pages for citation-readiness."* |
+| **`audit`** | in-process (`POST /v1/audit` when `persist`) | `target` (URL/sitemap/`file://`, req), `max_pages?` (25, 1–200), `fail_on?: string[]`, `persist?` (false; records the run, needs the API and a key) | overall_score, pages_crawled, non-pass findings {page, rule_id, category, severity}, `gate_passed?` (only when fail_on given). Same engine as `anseo audit`. *"Audit my pages for citation-readiness."* |
 
 ### Ingest
 

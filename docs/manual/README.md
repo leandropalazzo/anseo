@@ -28,7 +28,7 @@ Anseo is open-source AI-search-visibility **observability infrastructure** — "
 ```
 
 - **`anseo.yaml` is the source of truth.** It declares Prompts, Providers, Brand, Competitors, Schedules, Webhooks. The database stores *observations*; the YAML stores *intent*. Removing a prompt never deletes its history.
-- **Everything funnels through the `/v1` REST API.** The MCP server proxies to it; the web app reads from it; the CLI uses the same engine. This is why parity holds.
+- **Everything funnels through the `/v1` REST API.** The MCP server proxies to it (except `audit`, which runs in-process on the same engine, and `search_benchmarks`); the web app reads from it; the CLI uses the same engine. This is why parity holds.
 - **Reproducibility is foundational (NFR-1):** every Prompt Run records provider, model, prompt text, request params, and the full raw response. Given the same YAML + stored data, results are stable.
 
 ## Choose your surface by use case

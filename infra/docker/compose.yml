@@ -78,11 +78,10 @@ services:
       # vanish between requests. This is a well-known DEV passphrase; override
       # ANSEO_KEYRING_PASSPHRASE for any non-local deployment.
       ANSEO_KEYRING_PASSPHRASE: ${ANSEO_KEYRING_PASSPHRASE:-dev-compose-secrets-passphrase}
-      # Headless container: no OS keychain. The keyring crate's secret-service
-      # backend blocks trying to reach a non-existent D-Bus daemon, stalling
-      # every secret get/set until the 1s probe timeout fires (which made
-      # dashboard-set keys read back as "not configured"). Skip the keyring leg
-      # so the chain uses the durable age-file directly.
+      # Headless container: no OS keychain or D-Bus session daemon for the
+      # Linux Secret Service backend (async-secret-service via pure-Rust zbus).
+      # Skip the keyring leg to avoid failed D-Bus probes so the chain uses the
+      # durable age-file directly.
       ANSEO_DISABLE_KEYRING: "1"
       # Pin the age secrets file under a named volume so dashboard-set keys
       # survive `docker compose up --build` recreations.

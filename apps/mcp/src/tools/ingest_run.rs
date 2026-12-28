@@ -52,7 +52,7 @@ impl Tool for IngestRun {
             tokio::runtime::Handle::current()
                 .block_on(async { api.post("/v1/ingest/run").json(&args).send().await })
         })
-        .map_err(|e| McpToolError::Upstream(make_error(&e.to_string())))?;
+        .map_err(|e| McpToolError::Upstream(make_error(&super::send_error_message(&e, api))))?;
 
         let status = response.status();
         if status.is_success() {

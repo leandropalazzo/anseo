@@ -445,6 +445,11 @@ pub struct AuditInput {
     /// Optional CI-gate thresholds: rule ids or severities (low/medium/high).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fail_on: Vec<String>,
+    /// Optional; default false. Record the run through a local Anseo API
+    /// (`POST /v1/audit`; needs `anseo serve` and `ANSEO_API_KEY`). By default
+    /// the audit runs inside the MCP server and nothing is stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub persist: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, ToSchema)]
