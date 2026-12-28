@@ -73,6 +73,11 @@ impl ApiClient {
             .header("X-Anseo-Project", &self.project)
     }
 
+    /// Base URL of the `/v1` API this client targets.
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
     #[allow(dead_code)]
     pub fn project(&self) -> &str {
         &self.project

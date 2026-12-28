@@ -15,6 +15,7 @@ name = "anseo-mcp"
 path = "src/main.rs"
 
 [dependencies]
+anseo-audit = { path = "../../crates/audit" }
 anseo-core = { path = "../../crates/core" }
 anseo-wire-schema = { path = "../../crates/wire-schema" }
 tokio = { workspace = true }

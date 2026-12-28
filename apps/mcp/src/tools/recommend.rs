@@ -87,7 +87,7 @@ impl Tool for RecommendList {
         }
 
         let resp = block(async { api.get("/v1/recommendations").query(&query).send().await })
-            .map_err(|e| upstream_err(&e.to_string()))?;
+            .map_err(|e| upstream_err(&super::send_error_message(&e, api)))?;
 
         if !resp.status().is_success() {
             // Story 36.5: 404 from a project-scoped call → UnknownProject.
@@ -153,7 +153,7 @@ impl Tool for RecommendShow {
 
         let path = format!("/v1/recommendations/{}", input.recommendation_id);
         let resp = block(async { api.get(&path).send().await })
-            .map_err(|e| upstream_err(&e.to_string()))?;
+            .map_err(|e| upstream_err(&super::send_error_message(&e, api)))?;
 
         if !resp.status().is_success() {
             // Story 36.5: 404 from a project-scoped call → UnknownProject.
@@ -187,7 +187,7 @@ fn transition(
 ) -> Result<serde_json::Value, McpToolError> {
     let path = format!("/v1/recommendations/{recommendation_id}/state");
     let resp = block(async { api.patch(&path).json(&body).send().await })
-        .map_err(|e| upstream_err(&e.to_string()))?;
+        .map_err(|e| upstream_err(&super::send_error_message(&e, api)))?;
 
     if !resp.status().is_success() {
         // Story 36.5: 404 from a project-scoped call → UnknownProject.

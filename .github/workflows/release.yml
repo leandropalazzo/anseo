@@ -30,8 +30,8 @@
 #            (38.16)     https://anseo.ai/compose/<X.Y.Z>.yml     [needs: images]
 #   sdk-publish        → npm (@anseo/observe) + PyPI (anseo-observe)
 #                        token-gated; skips cleanly when no token (public repo).
-#   cli-binaries       → build static musl `anseo` CLI per target triple and
-#                        upload each as a run artifact (attached to the GitHub
+#   cli-binaries       → build `anseo` + `anseo-mcp` (static on musl) per target
+#                        triple and upload each as a run artifact (attached to the GitHub
 #                        Release below). This is what the check-visibility GitHub
 #                        Action (infra/github-action) downloads at image-build
 #                        time, so without it the action 404s. VERIFIED leg.
@@ -605,7 +605,7 @@ jobs:
   # ANSEO_VERSION (infra/github-action/Dockerfile) to that first tag.
   # ---------------------------------------------------------------------------
   cli-binaries:
-    name: Build CLI binary — ${{ matrix.target }}
+    name: Build CLI + MCP binaries — ${{ matrix.target }}
     needs: resolve
     if: ${{ needs.resolve.outputs.publish_ok == 'true' || needs.resolve.outputs.dry_run == 'true' }}
     runs-on: ${{ matrix.os }}
@@ -619,8 +619,11 @@ jobs:
             os: ubuntu-latest
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
+          # The Intel `macos-13` runner label is retired, so this is
+          # cross-compiled on Apple Silicon: the Xcode SDK is universal and
+          # the toolchain step installs the x86_64 std for the target.
           - target: x86_64-apple-darwin
-            os: macos-13          # last free Intel runner
+            os: macos-14          # M1 runner, cross-compiles x86_64
           - target: aarch64-apple-darwin
             os: macos-14          # M1 runner
     env:
@@ -661,11 +664,28 @@ jobs:
         with:
           target: ${{ matrix.target }}
 
-      - name: Build anseo CLI
+      - name: Build anseo CLI and anseo-mcp
         if: ${{ steps.detect.outputs.present == 'true' }}
-        run: cargo build --release --locked -p anseo-cli --bin anseo --target ${{ matrix.target }}
+        run: |
+          cargo build --release --locked -p anseo-cli --bin anseo --target ${{ matrix.target }}
+          cargo build --release --locked -p anseo-mcp --bin anseo-mcp --target ${{ matrix.target }}
 
-      - name: Stage release asset
+      - name: Assert static linkage (musl only)
+        if: ${{ steps.detect.outputs.present == 'true' && contains(matrix.target, 'musl') }}
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          for bin in anseo anseo-mcp; do
+            info="$(file "target/${TARGET}/release/${bin}")"
+            echo "$info"
+            if ! grep -Eq 'statically linked|static-pie linked' <<<"$info"; then
+              echo "::error::${bin} for ${TARGET} is not statically linked" >&2
+              exit 1
+            fi
+          done
+
+      - name: Stage release assets
         if: ${{ steps.detect.outputs.present == 'true' }}
         env:
           VERSION: ${{ needs.resolve.outputs.version }}
@@ -682,6 +702,13 @@ jobs:
           BARE="${VERSION#v}"
           tar -czf "dist/cli/anseo-${BARE}-${TARGET}.tar.gz" \
             -C "target/${TARGET}/release" anseo
+          # MCP server, same naming scheme.
+          cp "target/${TARGET}/release/anseo-mcp" "dist/cli/anseo-mcp-${TARGET}"
+          tar -czf "dist/cli/anseo-mcp-${BARE}-${TARGET}.tar.gz" \
+            -C "target/${TARGET}/release" anseo-mcp
+          for name in anseo anseo-mcp; do
+            tar -tzf "dist/cli/${name}-${BARE}-${TARGET}.tar.gz" | grep -qx "${name}"
+          done
 
       - name: Upload CLI binary artifact
         if: ${{ steps.detect.outputs.present == 'true' }}
@@ -697,7 +724,25 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: anseo-cli-tarball-${{ matrix.target }}
-          path: dist/cli/anseo-*-${{ matrix.target }}.tar.gz
+          path: dist/cli/anseo-${{ needs.resolve.outputs.version }}-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload MCP binary artifact
+        if: ${{ steps.detect.outputs.present == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: anseo-mcp-${{ matrix.target }}
+          path: dist/cli/anseo-mcp-${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload MCP tarball artifact
+        if: ${{ steps.detect.outputs.present == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: anseo-mcp-tarball-${{ matrix.target }}
+          path: dist/cli/anseo-mcp-${{ needs.resolve.outputs.version }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error
           retention-days: 90
 
@@ -900,6 +945,26 @@ jobs:
           path: dist/cli
           merge-multiple: true
 
+      # Matches both anseo-mcp-<triple> and anseo-mcp-tarball-<triple>.
+      - name: Download MCP binaries and tarballs
+        if: ${{ steps.clidetect.outputs.present == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: anseo-mcp-*
+          path: dist/cli
+          merge-multiple: true
+
+      - name: Write and verify SHA256SUMS
+        if: ${{ steps.clidetect.outputs.present == 'true' }}
+        run: |
+          set -euo pipefail
+          # Exported so the glob below expands in C order too.
+          export LC_ALL=C
+          cd dist/cli
+          sha256sum anseo-* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
       - name: Create release with notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -924,6 +989,7 @@ jobs:
             echo "- \`anseo-x86_64-unknown-linux-musl\`"
             echo "- \`anseo-aarch64-unknown-linux-musl\`"
             echo "Used by the \`leandropalazzo/anseo/infra/github-action\` check-visibility Action."
+            echo "Each target also ships \`anseo-mcp\`; \`SHA256SUMS\` covers every binary and archive."
             echo
             echo "### Changes"
             gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
@@ -939,7 +1005,7 @@ jobs:
           # exact assets the check-visibility GitHub Action downloads, so the
           # release MUST carry them. Uploaded with --clobber so a rerun overwrites.
           cli_assets=()
-          for f in dist/cli/anseo-*; do
+          for f in dist/cli/anseo-* dist/cli/SHA256SUMS; do
             [ -e "$f" ] || continue
             cli_assets+=("$f")
           done

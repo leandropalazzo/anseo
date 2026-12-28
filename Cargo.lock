@@ -421,6 +421,7 @@ name = "anseo-mcp"
 version = "0.6.0"
 dependencies = [
  "anseo-api",
+ "anseo-audit",
  "anseo-cli",
  "anseo-core",
  "anseo-plugin-manifest",

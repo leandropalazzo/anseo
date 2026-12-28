@@ -54,7 +54,7 @@ impl Tool for ListPlugins {
             tokio::runtime::Handle::current()
                 .block_on(async { api.get("/v1/plugins").send().await })
         })
-        .map_err(|e| make_upstream_err(&e.to_string()))?;
+        .map_err(|e| make_upstream_err(&super::send_error_message(&e, api)))?;
 
         if !resp.status().is_success() {
             return Err(make_upstream_err(&format!(
@@ -124,7 +124,7 @@ impl Tool for InstallPlugin {
             tokio::runtime::Handle::current()
                 .block_on(async { api.post("/v1/plugins/install").json(&body).send().await })
         })
-        .map_err(|e| make_upstream_err(&e.to_string()))?;
+        .map_err(|e| make_upstream_err(&super::send_error_message(&e, api)))?;
 
         if !resp.status().is_success() {
             return Err(make_upstream_err(&format!(

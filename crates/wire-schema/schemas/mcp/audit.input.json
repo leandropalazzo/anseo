@@ -22,6 +22,10 @@
       "format": "uint32",
       "minimum": 0.0
     },
+    "persist": {
+      "description": "Optional; default false. Record the run through a local Anseo API (`POST /v1/audit`; needs `anseo serve` and `ANSEO_API_KEY`). By default the audit runs inside the MCP server and nothing is stored.",
+      "type": "boolean"
+    },
     "target": {
       "description": "URL, sitemap URL, file:// URL, or local HTML fixture path to audit.",
       "type": "string"
