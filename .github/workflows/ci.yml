@@ -550,7 +550,7 @@ jobs:
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Validate release workflow syntax
-        run: actionlint .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/release-images.yml
+        run: actionlint .github/workflows/ci.yml .github/workflows/release.yml .github/workflows/release-binaries.yml .github/workflows/release-images.yml
       - name: Story 38.15 GHCR image workflow
         run: bash scripts/check-release-images-workflow.sh
 
