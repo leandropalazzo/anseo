@@ -141,6 +141,13 @@ fn build_chat_body(request: &ProviderRequest, wire: WireRequest) -> serde_json::
     // conflicting `model` field.
     let mut obj = wire.params;
     obj.remove("top_k");
+    // OpenAI GPT-6 (and GPT-5 / reasoning) Chat Completions models require
+    // max_completion_tokens instead of the legacy max_tokens parameter.
+    if wire.model.starts_with("gpt-6") {
+        if let Some(limit) = obj.remove("max_tokens") {
+            obj.insert("max_completion_tokens".into(), limit);
+        }
+    }
     if wire.model.contains("search-preview") {
         // Search-preview models reject sampling parameters.
         obj.remove("temperature");
@@ -326,5 +333,25 @@ mod tests {
             ]
         });
         assert_eq!(extract_message_text(&raw).as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn build_chat_body_uses_max_completion_tokens_for_gpt6_models() {
+        for model in ["gpt-6-luna", "gpt-6.3-astra"] {
+            let req = ProviderRequest::new("hello", model);
+            let mut wire = WireRequest::new(&req);
+            wire.default_output_limit();
+            let body = build_chat_body(&req, wire);
+            assert_eq!(body["max_completion_tokens"], serde_json::json!(1024));
+            assert!(body.get("max_tokens").is_none());
+            assert_eq!(body["model"], serde_json::json!(model));
+        }
+        // Legacy gpt-4o continues to send max_tokens
+        let legacy_req = ProviderRequest::new("hello", "gpt-4o-2024-08-06");
+        let mut legacy_wire = WireRequest::new(&legacy_req);
+        legacy_wire.default_output_limit();
+        let legacy_body = build_chat_body(&legacy_req, legacy_wire);
+        assert_eq!(legacy_body["max_tokens"], serde_json::json!(1024));
+        assert!(legacy_body.get("max_completion_tokens").is_none());
     }
 }
