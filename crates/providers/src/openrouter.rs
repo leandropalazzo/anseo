@@ -209,7 +209,8 @@ fn is_vendor_slash_model(model: &str) -> bool {
 const MAX_WEB_RESULTS: u32 = 3;
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let wire = WireRequest::new(request);
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
     let mut obj = wire.params;
     // Perplexity and search-preview upstreams search natively.
     if wire.search
@@ -257,6 +258,7 @@ mod tests {
     fn synthetic_search_suffix_becomes_web_plugin() {
         let body = build_chat_body(&ProviderRequest::new("q", "openai/gpt-4o-web_search"));
         assert_eq!(body["model"], "openai/gpt-4o");
+        assert_eq!(body["max_tokens"], 1024);
         assert_eq!(
             body["plugins"],
             serde_json::json!([{"id": "web", "max_results": 3}])

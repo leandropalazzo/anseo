@@ -14,9 +14,9 @@ const SCALAR_PARAMETERS: &[&str] = &["temperature", "top_p", "seed"];
 /// Spellings of the output-token limit. All are sent on as `max_tokens`.
 const MAX_TOKENS_KEYS: &[&str] = &["max_tokens", "max_output_tokens", "maxOutputTokens"];
 
-/// Ceiling on client-requested output tokens. The debit does not depend on
-/// this value, so it cannot be left to the caller.
-pub const MAX_OUTPUT_TOKENS: u64 = 4096;
+/// Ceiling on output tokens, and the adapters' default when none is requested.
+/// The debit does not depend on the value, so it cannot be left to the caller.
+pub const MAX_MANAGED_OUTPUT_TOKENS: u64 = 1024;
 
 /// Top-level keys that switch search on when truthy.
 pub const SEARCH_PARAMETER_KEYS: &[&str] = &[
@@ -70,10 +70,10 @@ pub fn request_enables_web_search_or_grounding(params: &Value) -> bool {
             .is_some_and(|tools| tools.iter().any(is_search_tool))
 }
 
-/// A positive token count, clamped to [`MAX_OUTPUT_TOKENS`].
+/// A positive token count, clamped to [`MAX_MANAGED_OUTPUT_TOKENS`].
 fn clamped_token_limit(value: &Value) -> Option<u64> {
     let limit = value.as_f64().filter(|limit| *limit >= 1.0)?;
-    Some(limit.min(MAX_OUTPUT_TOKENS as f64) as u64)
+    Some(limit.min(MAX_MANAGED_OUTPUT_TOKENS as f64) as u64)
 }
 
 /// Reduce client-supplied parameters to bounded scalars: sampling numbers, a
@@ -152,7 +152,7 @@ mod tests {
     fn sanitize_clamps_every_spelling_of_the_token_limit() {
         for key in ["max_tokens", "max_output_tokens", "maxOutputTokens"] {
             let got = sanitize_request_parameters(&json!({ key: 1_000_000 }));
-            assert_eq!(got, json!({"max_tokens": 4096}), "{key}");
+            assert_eq!(got, json!({"max_tokens": 1024}), "{key}");
         }
         assert_eq!(
             sanitize_request_parameters(&json!({"max_tokens": 100, "maxOutputTokens": 9_000})),

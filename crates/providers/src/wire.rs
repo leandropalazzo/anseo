@@ -42,4 +42,17 @@ impl WireRequest {
             params,
         }
     }
+
+    /// Leave exactly one output limit, `max_tokens`, defaulting it so a run
+    /// never has unbounded output.
+    pub fn default_output_limit(&mut self) {
+        let aliases = ["max_output_tokens", "maxOutputTokens"].map(|key| self.params.remove(key));
+        self.params.entry("max_tokens").or_insert_with(|| {
+            aliases
+                .into_iter()
+                .flatten()
+                .next()
+                .unwrap_or_else(|| anseo_core::search::MAX_MANAGED_OUTPUT_TOKENS.into())
+        });
+    }
 }

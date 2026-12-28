@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use anseo_core::{quota::Unlimited, Config, ProviderName};
-use anseo_providers::{PreFlightDecision, PreFlightError, PreFlightHook, ProviderRegistry};
+use anseo_providers::{
+    PreFlightDecision, PreFlightError, PreFlightHook, Provider, ProviderError, ProviderRegistry,
+    ProviderRequest, ProviderResponse,
+};
 use anseo_storage::{repositories::credits::DebitReceipt, Storage};
 use anseo_worker::{
     dispatch::{fan_out_dispatch, BillingCreditGate, DEFAULT_MAX_PROJECT_CONCURRENCY},
@@ -786,4 +789,108 @@ async fn story_60_4_tiers_debit_then_refund_exactly_once(pool: sqlx::PgPool) {
         ledger_rows(&pool, "historical").await,
         vec![(-4, "debit".to_string(), Some("tier1_standard".to_string()))]
     );
+}
+
+// ---------------------------------------------------------------------------
+// §4D-8 — A rejected scheduled run persists its reason (live-DB)
+// ---------------------------------------------------------------------------
+
+/// OpenRouter stand-in that accepts any model and counts provider calls.
+#[derive(Default)]
+struct CountingProvider {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl Provider for CountingProvider {
+    fn name(&self) -> ProviderName {
+        ProviderName::Openrouter
+    }
+
+    fn validate_model(&self, model: &str) -> Result<String, ProviderError> {
+        Ok(model.to_string())
+    }
+
+    async fn run(&self, _request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Err(ProviderError::network("must not be called"))
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn rejected_scheduled_run_persists_reason_without_debit_or_call(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_with_schedule(&pool).await;
+    sqlx::query("UPDATE schedules SET providers = $2 WHERE project_id = $1")
+        .bind(project_uuid)
+        .bind(serde_json::json!([
+            "openrouter:openai/gpt-6.3-astra",
+            "openrouter:openrouter/auto"
+        ]))
+        .execute(&pool)
+        .await
+        .expect("set schedule providers");
+
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            1000,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("reject-grant"),
+        )
+        .await
+        .expect("grant credits");
+
+    let provider = Arc::new(CountingProvider::default());
+    let mut registry: ProviderRegistry = std::collections::HashMap::new();
+    registry.insert(ProviderName::Openrouter, provider.clone());
+    let gate: Arc<dyn PreFlightHook> = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+
+    fan_out_dispatch(
+        &storage,
+        &test_config(),
+        &registry,
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        Some(gate),
+    )
+    .await
+    .expect("fan_out_dispatch must not error");
+
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT r.status, r.raw_response FROM prompt_runs r \
+         JOIN prompts p ON p.id = r.prompt_id WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_all(&pool)
+    .await
+    .expect("read prompt_runs");
+    assert_eq!(rows.len(), 2, "one row per rejected model: {rows:?}");
+    assert!(
+        rows.iter().all(|(status, _)| status == "failed"),
+        "{rows:?}"
+    );
+    for reason in ["frontier_model_requires_byok", "unsupported_model"] {
+        let prefix = format!("{reason}: ");
+        assert!(
+            rows.iter().any(|(_, raw)| raw["error_message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with(&prefix))),
+            "no row carries {reason}: {rows:?}"
+        );
+    }
+
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(monthly_balance(&storage, org_id).await, 1000);
+    let debits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'debit'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count debits");
+    assert_eq!(debits, 0);
 }

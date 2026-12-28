@@ -122,7 +122,8 @@ impl Provider for GeminiProvider {
 }
 
 fn build_generate_body(request: &ProviderRequest) -> serde_json::Value {
-    let wire = WireRequest::new(request);
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
     let mut params = wire.params;
     let mut body = serde_json::json!({
         "contents": [
@@ -154,9 +155,7 @@ fn build_generate_body(request: &ProviderRequest) -> serde_json::Value {
             config.insert(to.into(), value);
         }
     }
-    if !config.is_empty() {
-        body["generationConfig"] = config.into();
-    }
+    body["generationConfig"] = config.into();
 
     let mut tools = match params.remove("tools") {
         Some(serde_json::Value::Array(tools)) => tools,
@@ -291,6 +290,7 @@ mod tests {
                 body,
                 serde_json::json!({
                     "contents": [{"role": "user", "parts": [{"text": "q"}]}],
+                    "generationConfig": {"maxOutputTokens": 1024},
                     "tools": [{"google_search": {}}],
                 })
             );

@@ -489,7 +489,6 @@ impl EngineCreditTier {
                     | "sonar-pro"
                     | "sonar-reasoning"
                     | "sonar-reasoning-pro"
-                    | "sonar-deep-research"
             ),
             "grok" => matches!(key, "grok-2-1212" | "grok-2-vision-1212" | "grok-beta"),
             _ => false,
@@ -533,9 +532,7 @@ impl EngineCreditTier {
             | "sonar-small-chat-128k"
             | "llama-3.1-sonar-large-128k-online"
             | "llama-3.1-sonar-small-128k-online" => Some(Tier2FastSearch),
-            "sonar-pro" | "sonar-reasoning" | "sonar-reasoning-pro" | "sonar-deep-research" => {
-                Some(Tier3PremiumSearch)
-            }
+            "sonar-pro" | "sonar-reasoning" | "sonar-reasoning-pro" => Some(Tier3PremiumSearch),
             // DeepSeek research
             "deepseek-r1" | "deepseek-search" => without_search(Tier2FastSearch),
             // GPT-4o web search (10 cr / 40 qcr). search-preview always searches.
@@ -2404,7 +2401,6 @@ mod tests {
     fn classify_managed_tier3_premium_search_models() {
         let cases = [
             ("perplexity", "sonar-reasoning-pro"),
-            ("perplexity", "sonar-deep-research"),
             ("perplexity", "sonar-pro"),
             ("perplexity", "sonar-reasoning"),
         ];
@@ -2883,6 +2879,46 @@ mod tests {
     #[test]
     fn margin_gemini38_flash_direct_at_2027_price() {
         assert_margin(EngineCreditTier::GeminiFlashDirect, 9_730);
+    }
+
+    #[test]
+    fn sonar_deep_research_is_rejected() {
+        // No per-run cost at 4 cr has been shown to keep 80% GM.
+        for (provider, model) in [
+            ("perplexity", "sonar-deep-research"),
+            ("openrouter", "perplexity/sonar-deep-research"),
+        ] {
+            assert!(
+                matches!(
+                    EngineCreditTier::classify_managed(provider, model, false),
+                    ManagedRunClassification::RejectUnsupported(_)
+                ),
+                "{provider} {model}"
+            );
+        }
+    }
+
+    #[test]
+    fn margin_legacy_tier3_models_at_1024_tokens() {
+        // 500 input + 1024 output tokens, in micro-USD (tokens x USD per M).
+        for (provider, model, input_price, output_price, cogs_micros) in [
+            ("anthropic", "claude-3-5-sonnet", 3.0, 15.0, 16_860),
+            ("openai", "gpt-4o", 2.5, 10.0, 11_490),
+        ] {
+            assert_eq!(
+                (500.0 * input_price + 1024.0 * output_price) as u64,
+                cogs_micros,
+                "{model}"
+            );
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, model, false),
+                ManagedRunClassification::Charge(EngineCreditTier::Tier3PremiumSearch),
+                "{model}"
+            );
+            assert_margin(EngineCreditTier::Tier3PremiumSearch, cogs_micros);
+        }
+        assert_eq!(EngineCreditTier::Tier3PremiumSearch.cost_qcr(), 16);
+        assert_eq!(paid_skus().len(), 6);
     }
 
     #[test]

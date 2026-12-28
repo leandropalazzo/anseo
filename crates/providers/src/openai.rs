@@ -74,7 +74,8 @@ impl Provider for OpenAiProvider {
         self.http.validate_endpoint(&ProviderName::Openai)?;
         // Chat Completions has no `web_search` tool; it lives on the Responses
         // API. `*-search-preview` models search natively on Chat Completions.
-        let wire = WireRequest::new(&request);
+        let mut wire = WireRequest::new(&request);
+        wire.default_output_limit();
         let use_responses = wire.search && !wire.model.contains("search-preview");
         let (path, body) = if use_responses {
             ("/v1/responses", build_responses_body(&request, wire))
@@ -278,6 +279,7 @@ mod tests {
                     "input": "q",
                     "tools": [{"type": "web_search"}],
                     "max_tool_calls": 2,
+                    "max_output_tokens": 1024,
                 })
             );
         }
@@ -289,6 +291,7 @@ mod tests {
         assert_eq!(path, "/v1/chat/completions");
         assert_eq!(body["model"], "gpt-4o-search-preview");
         assert!(body.get("tools").is_none());
+        assert_eq!(body["max_tokens"], 1024);
     }
 
     #[test]

@@ -142,6 +142,9 @@ impl ProviderError {
 
 /// Map a `reqwest::Error` to the closed Phase 1 taxonomy.
 pub fn map_reqwest_err(err: reqwest::Error) -> ProviderError {
+    // Error messages are persisted and returned to clients, and Gemini carries
+    // the API key in the URL.
+    let err = err.without_url();
     if err.is_timeout() {
         ProviderError::timeout(err.to_string())
     } else if err.is_connect() || err.is_request() {

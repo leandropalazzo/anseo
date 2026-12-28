@@ -126,7 +126,8 @@ impl Provider for PerplexityProvider {
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
     // Sonar always searches, so there is no search tool to attach.
-    let wire = WireRequest::new(request);
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
     let mut obj = wire.params;
     obj.insert("model".into(), wire.model.into());
     obj.insert(
@@ -265,7 +266,8 @@ mod tests {
             serde_json::json!({
                 "model": "sonar-large-online-128k",
                 "messages": [{"role": "user", "content": "test"}],
-                "temperature": 0.2
+                "temperature": 0.2,
+                "max_tokens": 1024
             })
         );
         server.verify().await;
