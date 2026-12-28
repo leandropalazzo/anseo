@@ -12,6 +12,7 @@
 //!   cargo test -p anseo-worker --test credit_gate_wiring --ignored
 //! ```
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use anseo_core::{quota::Unlimited, Config, ProviderName};
@@ -74,7 +75,10 @@ prompts:
 // Mock pre-flight hook that always pauses
 // ---------------------------------------------------------------------------
 
-struct PauseGate;
+#[derive(Default)]
+struct PauseGate {
+    pre_flight_calls: AtomicUsize,
+}
 
 #[async_trait::async_trait]
 impl PreFlightHook for PauseGate {
@@ -88,6 +92,7 @@ impl PreFlightHook for PauseGate {
         _is_byok: bool,
         _request_params: &serde_json::Value,
     ) -> Result<PreFlightDecision, PreFlightError> {
+        self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
         Ok(PreFlightDecision::PauseInsufficientCredits)
     }
 
@@ -120,7 +125,7 @@ prompts:
     text: "test prompt text"
 providers:
   - name: openai
-    model: gpt-4o-mini
+    model: gpt-6-luna
 "#,
     )
     .expect("valid test config")
@@ -202,7 +207,8 @@ async fn seed_org_with_schedule(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
 async fn fan_out_with_pause_gate_produces_no_completed_ticks(pool: sqlx::PgPool) {
     let (_, project_uuid) = seed_org_with_schedule(&pool).await;
     let storage = Arc::new(Storage::from_pool(pool.clone()));
-    let pause_gate: Option<Arc<dyn PreFlightHook>> = Some(Arc::new(PauseGate));
+    let gate = Arc::new(PauseGate::default());
+    let pause_gate: Option<Arc<dyn PreFlightHook>> = Some(gate.clone());
 
     fan_out_dispatch(
         &storage,
@@ -216,6 +222,11 @@ async fn fan_out_with_pause_gate_produces_no_completed_ticks(pool: sqlx::PgPool)
     )
     .await
     .expect("fan_out_dispatch must not error");
+
+    assert!(
+        gate.pre_flight_calls.load(Ordering::SeqCst) > 0,
+        "dispatch must actually reach the pause gate"
+    );
 
     let completed: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM schedule_ticks t \
@@ -625,5 +636,154 @@ async fn d6_enterprise_custom_allowance_threshold_signals(pool: sqlx::PgPool) {
     assert_eq!(
         total_signals, 2,
         "must have exactly 2 unique (period, threshold_pct) signals; got {total_signals}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// §4D-7 — Story 60.4 tiers: debit → pending-refund → exact refund (live-DB)
+// ---------------------------------------------------------------------------
+
+async fn monthly_balance(storage: &Storage, org_id: Uuid) -> i32 {
+    storage
+        .credits()
+        .get_balance(org_id)
+        .await
+        .expect("get_balance")
+        .expect("balance row must exist")
+        .monthly_remaining_qcr
+}
+
+/// (delta_qcr, reason, engine_tier) for every ledger row under `ref_id`.
+async fn ledger_rows(pool: &sqlx::PgPool, ref_id: &str) -> Vec<(i32, String, Option<String>)> {
+    sqlx::query_as(
+        "SELECT delta_qcr, reason, engine_tier FROM credit_ledger \
+         WHERE ref_id = $1 ORDER BY delta_qcr",
+    )
+    .bind(ref_id)
+    .fetch_all(pool)
+    .await
+    .expect("read ledger")
+}
+
+async fn age_and_sweep(pool: &sqlx::PgPool, storage: &Storage, ref_id: &str) {
+    let aged = sqlx::query(
+        "UPDATE pending_refunds SET created_at = now() - interval '15 minutes' WHERE ref_id = $1",
+    )
+    .bind(ref_id)
+    .execute(pool)
+    .await
+    .expect("backdate pending_refund");
+    assert_eq!(aged.rows_affected(), 1, "pending-refund row for {ref_id}");
+    maybe_run_pending_refund_reconciliation(storage, &mut None).await;
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn story_60_4_tiers_debit_then_refund_exactly_once(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_with_schedule(&pool).await;
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let credits = storage.credits();
+    let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
+    credits
+        .grant_monthly_credits(org_id, 1000, reset_at, Some("tier-grant"))
+        .await
+        .expect("grant credits");
+
+    // A debit written under a pre-60.4 tier string, to prove history stays readable.
+    credits
+        .debit_credits_atomic(org_id, 4, Some("historical"), Some("tier1_standard"))
+        .await
+        .expect("historical debit");
+    let baseline = monthly_balance(&storage, org_id).await;
+    assert_eq!(baseline, 996);
+
+    // The frontier opt-in is read once, at gate construction.
+    std::env::set_var("ANSEO_ALLOW_MANAGED_FRONTIER_MODELS", "true");
+    let gate = BillingCreditGate::new(Arc::clone(&storage));
+    std::env::remove_var("ANSEO_ALLOW_MANAGED_FRONTIER_MODELS");
+
+    let grounding = serde_json::json!({"grounding": true});
+    let search = serde_json::json!({"web_search": true});
+    let none = serde_json::json!({});
+    let cases = [
+        (
+            "gemini",
+            "gemini-3.8-flash",
+            &none,
+            12,
+            "gemini_flash_direct",
+        ),
+        (
+            "gemini",
+            "gemini-3.8-flash",
+            &grounding,
+            32,
+            "gemini_flash_grounding",
+        ),
+        (
+            "anthropic",
+            "claude-sonnet-5-6",
+            &search,
+            36,
+            "sonnet_web_search",
+        ),
+        ("openai", "gpt-4o", &search, 40, "gpt4o_web_search"),
+        ("openai", "gpt-6.3-astra", &none, 112, "frontier_managed"),
+    ];
+
+    for (provider, model, params, cost, tier) in cases {
+        let ref_id = format!("tier-{tier}");
+        let decision = gate
+            .pre_flight(
+                org_id,
+                project_uuid,
+                &ref_id,
+                provider,
+                model,
+                false,
+                params,
+            )
+            .await
+            .expect("pre_flight");
+        let PreFlightDecision::Proceed(receipt) = decision else {
+            panic!("{tier}: debit must proceed");
+        };
+        assert_eq!(receipt.cost_qcr, cost, "{tier}");
+        assert_eq!(receipt.engine_tier.as_deref(), Some(tier));
+        assert_eq!(monthly_balance(&storage, org_id).await, baseline - cost);
+        let debit = (-cost, "debit".to_string(), Some(tier.to_string()));
+        assert_eq!(ledger_rows(&pool, &ref_id).await, vec![debit.clone()]);
+
+        age_and_sweep(&pool, &storage, &ref_id).await;
+
+        assert_eq!(monthly_balance(&storage, org_id).await, baseline, "{tier}");
+        let refund = (
+            cost,
+            "provider_error_refund".to_string(),
+            Some(tier.to_string()),
+        );
+        assert_eq!(
+            ledger_rows(&pool, &ref_id).await,
+            vec![debit.clone(), refund.clone()]
+        );
+
+        // Replay the pending entry: the second sweep must not refund again.
+        credits
+            .upsert_pending_refund(org_id, &ref_id, receipt.monthly_qcr, receipt.topup_qcr)
+            .await
+            .expect("replay pending refund");
+        age_and_sweep(&pool, &storage, &ref_id).await;
+
+        assert_eq!(monthly_balance(&storage, org_id).await, baseline, "{tier}");
+        assert_eq!(ledger_rows(&pool, &ref_id).await, vec![debit, refund]);
+        assert!(credits
+            .list_pending_refunds(org_id, 0)
+            .await
+            .expect("list pending")
+            .is_empty());
+    }
+
+    assert_eq!(
+        ledger_rows(&pool, "historical").await,
+        vec![(-4, "debit".to_string(), Some("tier1_standard".to_string()))]
     );
 }

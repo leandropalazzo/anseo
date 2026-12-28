@@ -243,13 +243,45 @@ mod tests {
             .await;
 
         let p = PerplexityProvider::with_base_url(Secret::new("test-key"), server.uri());
-        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let req = ProviderRequest::new("test", "sonar-large-online-128k")
+            .with_parameters(serde_json::json!({"temperature": 0.2}));
         let res = p.run(req).await.expect("mock server must respond 200");
         assert_eq!(res.message_text, "hello");
         // Citations array is preserved in raw_response
-        assert!(
-            res.raw_response.get("citations").is_some(),
-            "citations must be present in raw_response"
+        assert_eq!(
+            res.raw_response.get("citations"),
+            Some(&serde_json::json!(["https://example.com/1"]))
+        );
+        let usage = res
+            .raw_response
+            .get("usage")
+            .expect("usage must be present in raw_response");
+        assert_eq!(usage["prompt_tokens"], 5);
+        assert_eq!(usage["completion_tokens"], 3);
+        assert_eq!(usage["total_tokens"], 8);
+
+        // Exact outgoing request: auth header and the whole JSON body.
+        let received = server
+            .received_requests()
+            .await
+            .expect("request recording is enabled");
+        assert_eq!(received.len(), 1);
+        assert_eq!(
+            received[0]
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer test-key")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&received[0].body).expect("JSON request body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "model": "sonar-large-online-128k",
+                "messages": [{"role": "user", "content": "test"}],
+                "temperature": 0.2
+            })
         );
         server.verify().await;
     }

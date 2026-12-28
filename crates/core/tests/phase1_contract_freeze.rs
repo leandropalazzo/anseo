@@ -24,7 +24,7 @@
 
 use anseo_core::{
     ExitCode, ProviderErrorKind, DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL,
-    DEFAULT_OPENAI_MODEL, SCHEMA_VERSION_V0_1, SCHEMA_VERSION_V0_2,
+    DEFAULT_OPENAI_MODEL, DEFAULT_OPENROUTER_MODEL, SCHEMA_VERSION_V0_1, SCHEMA_VERSION_V0_2,
 };
 
 #[test]
@@ -101,6 +101,7 @@ fn default_models_phase1_remain_specific() {
     assert_eq!(DEFAULT_OPENAI_MODEL, "gpt-6-luna");
     assert_eq!(DEFAULT_ANTHROPIC_MODEL, "claude-haiku-5-5");
     assert_eq!(DEFAULT_GEMINI_MODEL, "gemini-3.1-flash-lite");
+    assert_eq!(DEFAULT_OPENROUTER_MODEL, "openai/gpt-6-luna");
 }
 
 #[test]
