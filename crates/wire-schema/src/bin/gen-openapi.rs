@@ -1140,6 +1140,7 @@ fn build_spec() -> serde_json::Value {
         }
     });
     add_governed_analytics(&mut spec);
+    add_dashboards(&mut spec);
     spec
 }
 
@@ -1500,6 +1501,369 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
     document_api_alias(spec);
 }
 
+/// Story 69.2 — Citation Intelligence custom dashboards. Every path except the
+/// public share view is authenticated, and all are also mounted under `/api/v1`.
+fn add_dashboards(spec: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    fn reference(schema: &str) -> Value {
+        json!({ "$ref": format!("#/components/schemas/{schema}") })
+    }
+    fn content(schema: Value) -> Value {
+        json!({ "application/json": { "schema": schema } })
+    }
+    fn request(required: Value, properties: Value) -> Value {
+        json!({ "type": "object", "additionalProperties": false, "required": required, "properties": properties })
+    }
+    fn shape(properties: Value) -> Value {
+        let required: Vec<String> = properties
+            .as_object()
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default();
+        json!({ "type": "object", "required": required, "properties": properties })
+    }
+    fn array(items: Value) -> Value {
+        json!({ "type": "array", "items": items })
+    }
+
+    let string = json!({ "type": "string" });
+    let uuid = json!({ "type": "string", "format": "uuid" });
+    let time = json!({ "type": "string", "format": "date-time" });
+    let nullable_uuid = json!({ "type": "string", "format": "uuid", "nullable": true });
+    let nullable_time = json!({ "type": "string", "format": "date-time", "nullable": true });
+    let object = json!({ "type": "object" });
+    let integer = json!({ "type": "integer" });
+    let widget_type = json!({ "type": "string", "enum": ["kpi", "time_series", "provider_bar", "citation_matrix", "readiness_scatter", "claim_gap_list"] });
+    let x = json!({ "type": "integer", "minimum": 0, "maximum": 11 });
+    let y = json!({ "type": "integer", "minimum": 0, "maximum": 10000 });
+    let w = json!({ "type": "integer", "minimum": 1, "maximum": 12, "description": "x + w must not exceed 12." });
+    let h = json!({ "type": "integer", "minimum": 1, "maximum": 24 });
+    let name = json!({ "type": "string", "minLength": 1, "maxLength": 120 });
+    let description = json!({ "type": "string", "maxLength": 1000, "nullable": true });
+    let title = json!({ "type": "string", "maxLength": 120, "nullable": true });
+
+    let summary = json!({
+        "id": uuid, "name": string, "description": description,
+        "template_id": { "type": "string", "nullable": true },
+        "global_filters": reference("DashboardGlobalFilters"), "is_pinned": { "type": "boolean" },
+        "pinned_at": nullable_time, "created_by": nullable_uuid, "updated_by": nullable_uuid,
+        "created_at": time, "updated_at": time
+    });
+    let with = |extra_name: &str, extra: Value| {
+        let mut properties = summary.clone();
+        properties[extra_name] = extra;
+        shape(properties)
+    };
+    let rendered = |with_id: bool| {
+        let mut properties = json!({
+            "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
+            "widget": { "type": "object", "nullable": true, "allOf": [reference("WidgetSpec")] }
+        });
+        if with_id {
+            properties["widget_id"] = uuid.clone();
+        }
+        let mut schema = shape(properties);
+        schema["properties"]["error"] = json!({
+            "type": "object",
+            "description": "Present when `widget` is null.",
+            "properties": { "code": { "type": "string", "enum": ["brand_forbidden", "brand_not_found", "domain_not_found", "invalid_parameters", "recipe_timeout", "recipe_failed"] } }
+        });
+        schema
+    };
+    let compare = shape(json!({
+        "requested": { "type": "string", "enum": ["previous_period", "previous_year", "none"] },
+        "applied": { "type": "string", "enum": ["previous_period", "none"] }
+    }));
+    let share_link = json!({
+        "id": uuid, "expires_at": time, "revoked_at": nullable_time,
+        "created_by": nullable_uuid, "created_at": time, "active": { "type": "boolean" }
+    });
+    let mut created_link = share_link.clone();
+    created_link["token"] = json!({ "type": "string", "description": "Returned only here." });
+    created_link["url"] = string.clone();
+
+    let schemas = json!({
+        "DashboardGlobalFilters": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "window_days": { "type": "integer", "minimum": 1, "maximum": 366 },
+                "end_date": { "type": "string", "format": "date" },
+                "providers": array(string.clone()),
+                "domain": string,
+                "compare": { "type": "string", "enum": ["previous_period", "previous_year", "none"], "description": "Recipes compare with the previous period only; other values remove the comparison." }
+            }
+        },
+        "DashboardWidget": shape(json!({
+            "id": uuid, "recipe_id": string, "recipe_version": integer, "params": object,
+            "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h,
+            "options": object, "created_at": time, "updated_at": time
+        })),
+        "Dashboard": with("widgets", array(reference("DashboardWidget"))),
+        "DashboardSummary": with("widget_count", integer.clone()),
+        "DashboardList": shape(json!({ "dashboards": array(reference("DashboardSummary")) })),
+        "DashboardCreateRequest": request(json!([]), json!({
+            "name": name, "description": description,
+            "template_id": { "type": "string", "enum": ["executive_overview", "multi_llm_sov", "technical_readiness_apex_parity", "agency_client_report"] },
+            "global_filters": reference("DashboardGlobalFilters")
+        })),
+        "DashboardUpdateRequest": request(json!([]), json!({
+            "name": name, "description": description, "global_filters": reference("DashboardGlobalFilters")
+        })),
+        "DashboardWidgetCreateRequest": request(json!(["recipe_id", "widget_type"]), json!({
+            "recipe_id": string, "recipe_version": integer, "params": object, "widget_type": widget_type,
+            "title": title, "x": x, "y": y, "w": w, "h": h, "options": object
+        })),
+        "DashboardWidgetUpdateRequest": request(json!([]), json!({
+            "params": object, "widget_type": widget_type, "title": title,
+            "x": x, "y": y, "w": w, "h": h, "options": object
+        })),
+        "DashboardLayout": array(request(json!(["widget_id", "x", "y", "w", "h"]), json!({
+            "widget_id": uuid, "x": x, "y": y, "w": w, "h": h
+        }))),
+        "DashboardData": shape(json!({
+            "dashboard_id": uuid, "global_filters": reference("DashboardGlobalFilters"),
+            "compare": compare, "widgets": array(rendered(true))
+        })),
+        "SharedDashboard": shape(json!({
+            "name": string, "description": description,
+            "global_filters": reference("DashboardGlobalFilters"),
+            "compare": compare, "widgets": array(rendered(false))
+        })),
+        "DashboardTemplateList": shape(json!({ "templates": array(shape(json!({
+            "template_id": string, "version": integer, "name": string, "description": string,
+            "widgets": array(shape(json!({
+                "recipe_id": string, "recipe_version": integer, "widget_type": widget_type,
+                "title": string, "params": object, "x": x, "y": y, "w": w, "h": h
+            })))
+        }))) })),
+        "DashboardShareLinkRequest": request(json!([]), json!({
+            "expires_in_days": { "type": "integer", "minimum": 1, "maximum": 30, "default": 7 }
+        })),
+        "DashboardShareLink": shape(share_link),
+        "DashboardShareLinkCreated": shape(created_link),
+        "DashboardShareLinkList": shape(json!({ "share_links": array(reference("DashboardShareLink")) }))
+    });
+    if let (Some(target), Value::Object(extra)) =
+        (spec["components"]["schemas"].as_object_mut(), schemas)
+    {
+        target.extend(extra);
+    }
+
+    // (path, method, operationId, summary, request schema, success status, response schema)
+    type Operation = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    const OPERATIONS: [Operation; 17] = [
+        (
+            "/v1/dashboards",
+            "get",
+            "listDashboards",
+            "List dashboards, pinned first.",
+            "",
+            "200",
+            "DashboardList",
+        ),
+        (
+            "/v1/dashboards",
+            "post",
+            "createDashboard",
+            "Create an empty dashboard or one from a starter template.",
+            "DashboardCreateRequest",
+            "201",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}",
+            "get",
+            "getDashboard",
+            "A dashboard with its widgets and filter preset.",
+            "",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}",
+            "patch",
+            "updateDashboard",
+            "Rename, describe or change the filter preset.",
+            "DashboardUpdateRequest",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}",
+            "delete",
+            "deleteDashboard",
+            "Soft delete.",
+            "",
+            "204",
+            "",
+        ),
+        (
+            "/v1/dashboards/{id}/duplicate",
+            "post",
+            "duplicateDashboard",
+            "Deep copy a dashboard and its widgets.",
+            "",
+            "201",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/pin",
+            "post",
+            "pinDashboard",
+            "Pin a dashboard.",
+            "",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/unpin",
+            "post",
+            "unpinDashboard",
+            "Unpin a dashboard.",
+            "",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/widgets",
+            "post",
+            "addDashboardWidget",
+            "Bind a governed recipe as a widget.",
+            "DashboardWidgetCreateRequest",
+            "201",
+            "DashboardWidget",
+        ),
+        (
+            "/v1/dashboards/{id}/widgets/{widget_id}",
+            "patch",
+            "updateDashboardWidget",
+            "Change a widget's title, parameters, options or position.",
+            "DashboardWidgetUpdateRequest",
+            "200",
+            "DashboardWidget",
+        ),
+        (
+            "/v1/dashboards/{id}/widgets/{widget_id}",
+            "delete",
+            "deleteDashboardWidget",
+            "Remove a widget.",
+            "",
+            "204",
+            "",
+        ),
+        (
+            "/v1/dashboards/{id}/layout",
+            "put",
+            "setDashboardLayout",
+            "Atomically move widgets.",
+            "DashboardLayout",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/data",
+            "get",
+            "getDashboardData",
+            "Run every widget through the guarded recipe executor.",
+            "",
+            "200",
+            "DashboardData",
+        ),
+        (
+            "/v1/dashboard-templates",
+            "get",
+            "listDashboardTemplates",
+            "The four starter templates.",
+            "",
+            "200",
+            "DashboardTemplateList",
+        ),
+        (
+            "/v1/dashboards/{id}/share-links",
+            "post",
+            "createDashboardShareLink",
+            "Create a read-only expiring link. The token is returned once.",
+            "DashboardShareLinkRequest",
+            "201",
+            "DashboardShareLinkCreated",
+        ),
+        (
+            "/v1/dashboards/{id}/share-links",
+            "get",
+            "listDashboardShareLinks",
+            "Share link metadata. Never tokens or hashes.",
+            "",
+            "200",
+            "DashboardShareLinkList",
+        ),
+        (
+            "/v1/dashboards/{id}/share-links/{link_id}",
+            "delete",
+            "revokeDashboardShareLink",
+            "Revoke a share link.",
+            "",
+            "204",
+            "",
+        ),
+    ];
+
+    for (path, method, operation_id, summary, body, status, response) in OPERATIONS {
+        let mut parameters = vec![json!({ "$ref": "#/components/parameters/ProjectHeader" })];
+        for name in ["id", "widget_id", "link_id"] {
+            if path.contains(&format!("{{{name}}}")) {
+                parameters
+                    .push(json!({ "name": name, "in": "path", "required": true, "schema": uuid }));
+            }
+        }
+        let mut success = json!({ "description": "Success." });
+        if !response.is_empty() {
+            success["content"] = content(reference(response));
+        }
+        let error = |description: &str| json!({ "description": description, "content": content(reference("Error")) });
+        let mut operation = json!({
+            "operationId": operation_id,
+            "summary": summary,
+            "description": format!("Also served at `/api{path}` with identical authentication and schemas."),
+            "parameters": parameters,
+            "responses": {
+                "400": error("Invalid input, unknown recipe or template, or a SQL field."),
+                "401": { "$ref": "#/components/responses/Unauthorized" },
+                "403": error("Missing capability."),
+                "404": error("Unknown or foreign-organization id."),
+                "422": error("Dashboard or widget limit reached.")
+            }
+        });
+        operation["responses"][status] = success;
+        if !body.is_empty() {
+            operation["requestBody"] = json!({
+                "required": body != "DashboardShareLinkRequest",
+                "content": content(reference(body))
+            });
+        }
+        spec["paths"][path][method] = operation;
+    }
+
+    spec["paths"]["/v1/shared/dashboards/{token}"]["get"] = json!({
+        "operationId": "getSharedDashboard",
+        "summary": "Public read-only view of a shared dashboard.",
+        "description": "Also served at `/api/v1/shared/dashboards/{token}`. Every response carries `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`.",
+        "security": [],
+        "parameters": [{ "name": "token", "in": "path", "required": true, "schema": string }],
+        "responses": {
+            "200": { "description": "Dashboard and widget data.", "content": content(reference("SharedDashboard")) },
+            "404": { "description": "Unknown, expired or revoked link.", "content": content(reference("Error")) }
+        }
+    });
+}
+
 /// Story 69.1 — every governed analytics route is also mounted under `/api/v1`.
 fn document_api_alias(spec: &mut serde_json::Value) {
     let Some(paths) = spec["paths"].as_object_mut() else {
@@ -1688,6 +2052,25 @@ mod tests {
             }
         }
         assert_eq!(documented, 9);
+    }
+
+    #[test]
+    fn spec_includes_dashboard_paths() {
+        let spec = build_spec();
+        let operations: usize = spec["paths"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| {
+                path.starts_with("/v1/dashboard") || path.starts_with("/v1/shared/")
+            })
+            .map(|(_, item)| item.as_object().unwrap().len())
+            .sum();
+        assert_eq!(operations, 18);
+        assert_eq!(
+            spec["paths"]["/v1/shared/dashboards/{token}"]["get"]["security"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

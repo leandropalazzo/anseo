@@ -539,6 +539,942 @@
         ],
         "type": "object"
       },
+      "Dashboard": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "template_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "widgets": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardWidget"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "created_at",
+          "created_by",
+          "description",
+          "global_filters",
+          "id",
+          "is_pinned",
+          "name",
+          "pinned_at",
+          "template_id",
+          "updated_at",
+          "updated_by",
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "DashboardCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "template_id": {
+            "enum": [
+              "executive_overview",
+              "multi_llm_sov",
+              "technical_readiness_apex_parity",
+              "agency_client_report"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "DashboardData": {
+        "properties": {
+          "compare": {
+            "properties": {
+              "applied": {
+                "enum": [
+                  "previous_period",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "requested": {
+                "enum": [
+                  "previous_period",
+                  "previous_year",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "applied",
+              "requested"
+            ],
+            "type": "object"
+          },
+          "dashboard_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "widgets": {
+            "items": {
+              "properties": {
+                "error": {
+                  "description": "Present when `widget` is null.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "brand_forbidden",
+                        "brand_not_found",
+                        "domain_not_found",
+                        "invalid_parameters",
+                        "recipe_timeout",
+                        "recipe_failed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "h": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "options": {
+                  "type": "object"
+                },
+                "title": {
+                  "maxLength": 120,
+                  "nullable": true,
+                  "type": "string"
+                },
+                "w": {
+                  "description": "x + w must not exceed 12.",
+                  "maximum": 12,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "widget": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/WidgetSpec"
+                    }
+                  ],
+                  "nullable": true,
+                  "type": "object"
+                },
+                "widget_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "widget_type": {
+                  "enum": [
+                    "kpi",
+                    "time_series",
+                    "provider_bar",
+                    "citation_matrix",
+                    "readiness_scatter",
+                    "claim_gap_list"
+                  ],
+                  "type": "string"
+                },
+                "x": {
+                  "maximum": 11,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 10000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "h",
+                "options",
+                "title",
+                "w",
+                "widget",
+                "widget_id",
+                "widget_type",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "compare",
+          "dashboard_id",
+          "global_filters",
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "DashboardGlobalFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "compare": {
+            "description": "Recipes compare with the previous period only; other values remove the comparison.",
+            "enum": [
+              "previous_period",
+              "previous_year",
+              "none"
+            ],
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date",
+            "type": "string"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "window_days": {
+            "maximum": 366,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardLayout": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "h": {
+              "maximum": 24,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "w": {
+              "description": "x + w must not exceed 12.",
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "widget_id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "x": {
+              "maximum": 11,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "widget_id",
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "DashboardList": {
+        "properties": {
+          "dashboards": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "dashboards"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLink": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "id",
+          "revoked_at"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLinkCreated": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "token": {
+            "description": "Returned only here.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "id",
+          "revoked_at",
+          "token",
+          "url"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLinkList": {
+        "properties": {
+          "share_links": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardShareLink"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share_links"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLinkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_in_days": {
+            "default": 7,
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "DashboardSummary": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "template_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "widget_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created_at",
+          "created_by",
+          "description",
+          "global_filters",
+          "id",
+          "is_pinned",
+          "name",
+          "pinned_at",
+          "template_id",
+          "updated_at",
+          "updated_by",
+          "widget_count"
+        ],
+        "type": "object"
+      },
+      "DashboardTemplateList": {
+        "properties": {
+          "templates": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "template_id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                },
+                "widgets": {
+                  "items": {
+                    "properties": {
+                      "h": {
+                        "maximum": 24,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "params": {
+                        "type": "object"
+                      },
+                      "recipe_id": {
+                        "type": "string"
+                      },
+                      "recipe_version": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "w": {
+                        "description": "x + w must not exceed 12.",
+                        "maximum": 12,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "widget_type": {
+                        "enum": [
+                          "kpi",
+                          "time_series",
+                          "provider_bar",
+                          "citation_matrix",
+                          "readiness_scatter",
+                          "claim_gap_list"
+                        ],
+                        "type": "string"
+                      },
+                      "x": {
+                        "maximum": 11,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "y": {
+                        "maximum": 10000,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "h",
+                      "params",
+                      "recipe_id",
+                      "recipe_version",
+                      "title",
+                      "w",
+                      "widget_type",
+                      "x",
+                      "y"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "description",
+                "name",
+                "template_id",
+                "version",
+                "widgets"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
+        ],
+        "type": "object"
+      },
+      "DashboardUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "DashboardWidget": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "h": {
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "options": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "recipe_version": {
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "nullable": true,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "w": {
+            "description": "x + w must not exceed 12.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "widget_type": {
+            "enum": [
+              "kpi",
+              "time_series",
+              "provider_bar",
+              "citation_matrix",
+              "readiness_scatter",
+              "claim_gap_list"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maximum": 11,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created_at",
+          "h",
+          "id",
+          "options",
+          "params",
+          "recipe_id",
+          "recipe_version",
+          "title",
+          "updated_at",
+          "w",
+          "widget_type",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "DashboardWidgetCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "options": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "recipe_version": {
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "nullable": true,
+            "type": "string"
+          },
+          "w": {
+            "description": "x + w must not exceed 12.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "widget_type": {
+            "enum": [
+              "kpi",
+              "time_series",
+              "provider_bar",
+              "citation_matrix",
+              "readiness_scatter",
+              "claim_gap_list"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maximum": 11,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "widget_type"
+        ],
+        "type": "object"
+      },
+      "DashboardWidgetUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "options": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "title": {
+            "maxLength": 120,
+            "nullable": true,
+            "type": "string"
+          },
+          "w": {
+            "description": "x + w must not exceed 12.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "widget_type": {
+            "enum": [
+              "kpi",
+              "time_series",
+              "provider_bar",
+              "citation_matrix",
+              "readiness_scatter",
+              "claim_gap_list"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maximum": 11,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "SharedDashboard": {
+        "properties": {
+          "compare": {
+            "properties": {
+              "applied": {
+                "enum": [
+                  "previous_period",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "requested": {
+                "enum": [
+                  "previous_period",
+                  "previous_year",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "applied",
+              "requested"
+            ],
+            "type": "object"
+          },
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "name": {
+            "type": "string"
+          },
+          "widgets": {
+            "items": {
+              "properties": {
+                "error": {
+                  "description": "Present when `widget` is null.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "brand_forbidden",
+                        "brand_not_found",
+                        "domain_not_found",
+                        "invalid_parameters",
+                        "recipe_timeout",
+                        "recipe_failed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "h": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "options": {
+                  "type": "object"
+                },
+                "title": {
+                  "maxLength": 120,
+                  "nullable": true,
+                  "type": "string"
+                },
+                "w": {
+                  "description": "x + w must not exceed 12.",
+                  "maximum": 12,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "widget": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/WidgetSpec"
+                    }
+                  ],
+                  "nullable": true,
+                  "type": "object"
+                },
+                "widget_type": {
+                  "enum": [
+                    "kpi",
+                    "time_series",
+                    "provider_bar",
+                    "citation_matrix",
+                    "readiness_scatter",
+                    "claim_gap_list"
+                  ],
+                  "type": "string"
+                },
+                "x": {
+                  "maximum": 11,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 10000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "h",
+                "options",
+                "title",
+                "w",
+                "widget",
+                "widget_type",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "compare",
+          "description",
+          "global_filters",
+          "name",
+          "widgets"
+        ],
+        "type": "object"
+      },
       "WidgetSpec": {
         "properties": {
           "axes": {
@@ -3766,6 +4702,1367 @@
             "description": "Service Unavailable — billing not configured."
           }
         }
+      }
+    },
+    "/v1/dashboard-templates": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboard-templates` with identical authentication and schemas.",
+        "operationId": "listDashboardTemplates",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardTemplateList"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "The four starter templates."
+      }
+    },
+    "/v1/dashboards": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboards` with identical authentication and schemas.",
+        "operationId": "listDashboards",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardList"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "List dashboards, pinned first."
+      },
+      "post": {
+        "description": "Also served at `/api/v1/dashboards` with identical authentication and schemas.",
+        "operationId": "createDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Create an empty dashboard or one from a starter template."
+      }
+    },
+    "/v1/dashboards/{id}": {
+      "delete": {
+        "description": "Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.",
+        "operationId": "deleteDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Soft delete."
+      },
+      "get": {
+        "description": "Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.",
+        "operationId": "getDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "A dashboard with its widgets and filter preset."
+      },
+      "patch": {
+        "description": "Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.",
+        "operationId": "updateDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Rename, describe or change the filter preset."
+      }
+    },
+    "/v1/dashboards/{id}/data": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboards/{id}/data` with identical authentication and schemas.",
+        "operationId": "getDashboardData",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardData"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Run every widget through the guarded recipe executor."
+      }
+    },
+    "/v1/dashboards/{id}/duplicate": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/duplicate` with identical authentication and schemas.",
+        "operationId": "duplicateDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Deep copy a dashboard and its widgets."
+      }
+    },
+    "/v1/dashboards/{id}/layout": {
+      "put": {
+        "description": "Also served at `/api/v1/dashboards/{id}/layout` with identical authentication and schemas.",
+        "operationId": "setDashboardLayout",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardLayout"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Atomically move widgets."
+      }
+    },
+    "/v1/dashboards/{id}/pin": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/pin` with identical authentication and schemas.",
+        "operationId": "pinDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Pin a dashboard."
+      }
+    },
+    "/v1/dashboards/{id}/share-links": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboards/{id}/share-links` with identical authentication and schemas.",
+        "operationId": "listDashboardShareLinks",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardShareLinkList"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Share link metadata. Never tokens or hashes."
+      },
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/share-links` with identical authentication and schemas.",
+        "operationId": "createDashboardShareLink",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardShareLinkRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardShareLinkCreated"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Create a read-only expiring link. The token is returned once."
+      }
+    },
+    "/v1/dashboards/{id}/share-links/{link_id}": {
+      "delete": {
+        "description": "Also served at `/api/v1/dashboards/{id}/share-links/{link_id}` with identical authentication and schemas.",
+        "operationId": "revokeDashboardShareLink",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Revoke a share link."
+      }
+    },
+    "/v1/dashboards/{id}/unpin": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/unpin` with identical authentication and schemas.",
+        "operationId": "unpinDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Unpin a dashboard."
+      }
+    },
+    "/v1/dashboards/{id}/widgets": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/widgets` with identical authentication and schemas.",
+        "operationId": "addDashboardWidget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWidgetCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardWidget"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Bind a governed recipe as a widget."
+      }
+    },
+    "/v1/dashboards/{id}/widgets/{widget_id}": {
+      "delete": {
+        "description": "Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.",
+        "operationId": "deleteDashboardWidget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "widget_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Remove a widget."
+      },
+      "patch": {
+        "description": "Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.",
+        "operationId": "updateDashboardWidget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "widget_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWidgetUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardWidget"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe or template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown or foreign-organization id."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Dashboard or widget limit reached."
+          }
+        },
+        "summary": "Change a widget's title, parameters, options or position."
+      }
+    },
+    "/v1/shared/dashboards/{token}": {
+      "get": {
+        "description": "Also served at `/api/v1/shared/dashboards/{token}`. Every response carries `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`.",
+        "operationId": "getSharedDashboard",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedDashboard"
+                }
+              }
+            },
+            "description": "Dashboard and widget data."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown, expired or revoked link."
+          }
+        },
+        "security": [],
+        "summary": "Public read-only view of a shared dashboard."
       }
     },
     "/v1/webhooks/stripe": {

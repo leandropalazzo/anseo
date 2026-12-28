@@ -1,0 +1,789 @@
+//! Story 69.2 — custom dashboards over HTTP: CRUD, layout, limits, templates,
+//! governed bindings, RBAC and share links.
+//!
+//! The 401 test runs offline; the `#[sqlx::test]` cases need Postgres.
+
+#[path = "support/org_admin.rs"]
+mod org_admin;
+
+use std::sync::Arc;
+
+use anseo_api::{router, AppState};
+use axum::body::{to_bytes, Body};
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::Router;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use sqlx::PgPool;
+use tower::ServiceExt;
+use uuid::Uuid;
+
+const BRAND: &str = "dashboard-test-brand";
+
+struct FixedCaller(anseo_core::access::CallerContext);
+
+#[async_trait::async_trait]
+impl anseo_core::access::CallerResolver for FixedCaller {
+    async fn resolve(
+        &self,
+        _scope: &anseo_core::access::AuthScope,
+        _parts: &axum::http::request::Parts,
+    ) -> Result<Option<anseo_core::access::CallerContext>, anseo_core::access::ResolveError> {
+        Ok(Some(self.0))
+    }
+}
+
+fn brand_uuid() -> Uuid {
+    Uuid::from_u128(anseo_core::project_id_for_name(BRAND).into_ulid().0)
+}
+
+async fn new_org(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+        .bind(format!("dash-{}", Uuid::new_v4().simple()))
+        .fetch_one(pool)
+        .await
+        .expect("org")
+}
+
+/// Organization, brand (matching the `x-anseo-project` header) and API key.
+async fn seed_project(pool: &PgPool, org: Option<Uuid>) {
+    let storage = anseo_storage::Storage::from_pool(pool.clone());
+    storage
+        .projects()
+        .insert(&anseo_storage::models::ProjectRow {
+            id: anseo_core::project_id_for_name(BRAND),
+            name: BRAND.into(),
+            organization_id: org,
+            tenant_id: None,
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .expect("project");
+    let key = org_admin::PROJECT_KEY;
+    storage
+        .api_keys()
+        .insert(
+            anseo_core::project_id_for_name(BRAND),
+            BRAND,
+            &anseo_core::api_key::sha256_hex(key),
+            &key[5..13],
+        )
+        .await
+        .expect("api key");
+}
+
+async fn seed(pool: &PgPool) -> Uuid {
+    let org = new_org(pool).await;
+    seed_project(pool, Some(org)).await;
+    org
+}
+
+fn state(pool: &PgPool) -> AppState {
+    let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
+    AppState::new(
+        Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+        anseo_core::project_id_for_name(BRAND),
+        events,
+        Arc::new(BRAND.to_string()),
+    )
+}
+
+fn caller(org_id: Uuid, operator_id: Option<Uuid>) -> Arc<FixedCaller> {
+    Arc::new(FixedCaller(anseo_core::access::CallerContext {
+        org_id,
+        operator_id,
+    }))
+}
+
+fn app(pool: &PgPool, org: Uuid) -> Router {
+    router(state(pool).with_caller_resolver(caller(org, None)))
+}
+
+/// A member with a real role, enforced by the storage-backed policy.
+async fn member_app(pool: &PgPool, org: Uuid, role: &str, brand_grant: bool) -> Router {
+    let operator: Uuid =
+        sqlx::query_scalar("INSERT INTO operators (login) VALUES ($1) RETURNING id")
+            .bind(format!("dash-{role}-{}", Uuid::new_v4().simple()))
+            .fetch_one(pool)
+            .await
+            .expect("operator");
+    sqlx::query(
+        "INSERT INTO operator_org_roles (operator_id, org_id, role) VALUES ($1, $2, $3::org_role)",
+    )
+    .bind(operator)
+    .bind(org)
+    .bind(role)
+    .execute(pool)
+    .await
+    .expect("role");
+    if brand_grant {
+        sqlx::query(
+            "INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)",
+        )
+        .bind(operator)
+        .bind(brand_uuid())
+        .bind(org)
+        .execute(pool)
+        .await
+        .expect("grant");
+    }
+    let state = state(pool);
+    let policy = Arc::new(anseo_authz::policy::StoragePolicy::new(
+        state.storage.clone(),
+    ));
+    router(
+        state
+            .with_policy(policy)
+            .with_caller_resolver(caller(org, Some(operator))),
+    )
+}
+
+async fn send(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+    authenticated: bool,
+) -> (StatusCode, HeaderMap, Value) {
+    let mut request = Request::builder().method(method).uri(uri);
+    if authenticated {
+        request = request
+            .header("x-anseo-api-key", org_admin::PROJECT_KEY)
+            .header("x-anseo-project", BRAND);
+    }
+    let body = match body {
+        Some(value) => Body::from(value.to_string()),
+        None => Body::empty(),
+    };
+    let response = app
+        .clone()
+        .oneshot(request.body(body).expect("request"))
+        .await
+        .expect("infallible");
+    let (status, headers) = (response.status(), response.headers().clone());
+    let bytes = to_bytes(response.into_body(), 1 << 22).await.expect("body");
+    let json = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, headers, json)
+}
+
+async fn call(app: &Router, method: &str, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let (status, _, body) = send(app, method, uri, body, true).await;
+    (status, body)
+}
+
+async fn create(app: &Router, body: Value) -> Value {
+    let (status, body) = call(app, "POST", "/api/v1/dashboards", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body
+}
+
+fn id(value: &Value) -> &str {
+    value["id"].as_str().expect("id")
+}
+
+fn url(dashboard: &Value, suffix: &str) -> String {
+    format!("/api/v1/dashboards/{}{suffix}", id(dashboard))
+}
+
+async fn rows(pool: &PgPool) -> String {
+    let mut out = String::new();
+    for table in [
+        "custom_dashboards",
+        "dashboard_widgets",
+        "dashboard_share_links",
+    ] {
+        let text: Option<String> = sqlx::query_scalar(&format!(
+            "SELECT string_agg(t::text, ',' ORDER BY t::text) FROM {table} t"
+        ))
+        .fetch_one(pool)
+        .await
+        .expect("rows");
+        out.push_str(&text.unwrap_or_default());
+        out.push('|');
+    }
+    out
+}
+
+fn positions(dashboard: &Value) -> Vec<Value> {
+    dashboard["widgets"]
+        .as_array()
+        .expect("widgets")
+        .iter()
+        .map(|w| json!([w["id"], w["x"], w["y"], w["w"], w["h"]]))
+        .collect()
+}
+
+#[tokio::test]
+async fn unauthenticated_requests_are_401() {
+    let app = org_admin::offline_router();
+    let any = Uuid::new_v4();
+    for prefix in ["/v1", "/api/v1"] {
+        for (method, path) in [
+            ("GET", "/dashboards".to_string()),
+            ("POST", "/dashboards".to_string()),
+            ("GET", format!("/dashboards/{any}")),
+            ("PATCH", format!("/dashboards/{any}")),
+            ("DELETE", format!("/dashboards/{any}")),
+            ("POST", format!("/dashboards/{any}/duplicate")),
+            ("POST", format!("/dashboards/{any}/pin")),
+            ("POST", format!("/dashboards/{any}/unpin")),
+            ("POST", format!("/dashboards/{any}/widgets")),
+            ("PATCH", format!("/dashboards/{any}/widgets/{any}")),
+            ("DELETE", format!("/dashboards/{any}/widgets/{any}")),
+            ("PUT", format!("/dashboards/{any}/layout")),
+            ("GET", format!("/dashboards/{any}/data")),
+            ("GET", "/dashboard-templates".to_string()),
+            ("POST", format!("/dashboards/{any}/share-links")),
+            ("GET", format!("/dashboards/{any}/share-links")),
+            ("DELETE", format!("/dashboards/{any}/share-links/{any}")),
+        ] {
+            let uri = format!("{prefix}{path}");
+            let (status, _, _) = send(&app, method, &uri, None, false).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn crud_duplicate_pin_and_atomic_layout(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let first = create(
+        &app,
+        json!({"name": "  First  ", "global_filters": {"window_days": 7}}),
+    )
+    .await;
+    assert_eq!(first["name"], "First");
+    let second = create(&app, json!({"name": "Second"})).await;
+
+    let widget = json!({"recipe_id": "provider_sov_comparison", "widget_type": "provider_bar"});
+    let (status, one) = call(&app, "POST", &url(&first, "/widgets"), Some(widget.clone())).await;
+    assert_eq!(status, StatusCode::CREATED, "{one}");
+    assert_eq!(one["recipe_version"], 1);
+    assert_eq!(one["params"]["brand_id"], brand_uuid().to_string());
+    let (_, two) = call(&app, "POST", &url(&first, "/widgets"), Some(widget.clone())).await;
+    assert_eq!(two["y"], 4, "placed under the first widget");
+
+    let (status, patched) = call(
+        &app,
+        "PATCH",
+        &url(&first, &format!("/widgets/{}", id(&one))),
+        Some(json!({"title": "Mine", "params": {"window_days": 14}, "w": 4})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["title"], "Mine");
+    assert_eq!(patched["params"]["window_days"], 14);
+    assert_eq!(patched["params"]["brand_id"], brand_uuid().to_string());
+
+    // Layout: valid batch persists.
+    let layout = json!([
+        {"widget_id": id(&one), "x": 0, "y": 0, "w": 6, "h": 2},
+        {"widget_id": id(&two), "x": 6, "y": 0, "w": 6, "h": 2},
+    ]);
+    let (status, moved) = call(&app, "PUT", &url(&first, "/layout"), Some(layout)).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    let (_, reloaded) = call(&app, "GET", &url(&first, ""), None).await;
+    assert_eq!(positions(&reloaded), positions(&moved));
+
+    // Any invalid entry changes nothing.
+    let (_, foreign) = call(&app, "POST", &url(&second, "/widgets"), Some(widget)).await;
+    let before = rows(&pool).await;
+    for bad in [
+        json!({"widget_id": id(&two), "x": 7, "y": 0, "w": 6, "h": 2}),
+        json!({"widget_id": Uuid::new_v4(), "x": 0, "y": 0, "w": 1, "h": 1}),
+        json!({"widget_id": id(&foreign), "x": 0, "y": 0, "w": 1, "h": 1}),
+        json!({"widget_id": id(&one), "x": 0, "y": 0, "w": 1, "h": 1}),
+    ] {
+        let body = json!([{"widget_id": id(&one), "x": 1, "y": 1, "w": 1, "h": 1}, bad]);
+        let (status, body) = call(&app, "PUT", &url(&first, "/layout"), Some(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(rows(&pool).await, before);
+
+    let (status, copy) = call(&app, "POST", &url(&first, "/duplicate"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+    assert_ne!(copy["id"], first["id"]);
+    assert_eq!(copy["name"], "First (copy)");
+    assert_eq!(copy["global_filters"], json!({"window_days": 7}));
+    assert_eq!(copy["widgets"].as_array().map(Vec::len), Some(2));
+    assert_eq!(
+        copy["widgets"][0]["params"],
+        reloaded["widgets"][0]["params"]
+    );
+
+    // Pinned first.
+    let (status, pinned) = call(&app, "POST", &url(&second, "/pin"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pinned["is_pinned"], true);
+    let (status, _) = call(
+        &app,
+        "PATCH",
+        &url(&first, ""),
+        Some(json!({"name": "New"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, list) = call(&app, "GET", "/api/v1/dashboards", None).await;
+    assert_eq!(list["dashboards"][0]["id"], second["id"]);
+    assert_eq!(list["dashboards"][0]["widget_count"], 1);
+    assert_eq!(list["dashboards"].as_array().map(Vec::len), Some(3));
+    let (_, unpinned) = call(&app, "POST", &url(&second, "/unpin"), None).await;
+    assert_eq!(unpinned["pinned_at"], Value::Null);
+
+    let (status, _) = call(
+        &app,
+        "DELETE",
+        &url(&first, &format!("/widgets/{}", id(&two))),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Soft delete.
+    let (status, _) = call(&app, "DELETE", &url(&first, ""), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for (method, suffix) in [
+        ("GET", ""),
+        ("GET", "/data"),
+        ("POST", "/pin"),
+        ("POST", "/duplicate"),
+        ("DELETE", ""),
+    ] {
+        let (status, _) = call(&app, method, &url(&first, suffix), None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {suffix}");
+    }
+    let (_, list) = call(&app, "GET", "/v1/dashboards", None).await;
+    assert_eq!(list["dashboards"].as_array().map(Vec::len), Some(2));
+    let (status, _) = call(&app, "GET", "/api/v1/dashboards/nope", None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn limits_are_enforced(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(&app, json!({"name": "d"})).await;
+    sqlx::query(
+        "INSERT INTO dashboard_widgets \
+         (org_id, dashboard_id, recipe_id, recipe_version, widget_type, x, y, w, h) \
+         SELECT $1, $2::uuid, 'r', 1, 'kpi', 0, n, 1, 1 FROM generate_series(1, 40) n",
+    )
+    .bind(org)
+    .bind(id(&dashboard))
+    .execute(&pool)
+    .await
+    .expect("widgets");
+    let widget = json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi"});
+    let (status, body) = call(&app, "POST", &url(&dashboard, "/widgets"), Some(widget)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "widget_limit_exceeded");
+
+    sqlx::query(
+        "INSERT INTO custom_dashboards (org_id, name) SELECT $1, 'n' FROM generate_series(1, 99)",
+    )
+    .bind(org)
+    .execute(&pool)
+    .await
+    .expect("dashboards");
+    for (uri, body) in [
+        ("/api/v1/dashboards".to_string(), Some(json!({"name": "x"}))),
+        (url(&dashboard, "/duplicate"), None),
+    ] {
+        let (status, body) = call(&app, "POST", &uri, body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(body["error"], "dashboard_limit_exceeded");
+    }
+    // Soft-deleted dashboards free their slot.
+    call(&app, "DELETE", &url(&dashboard, ""), None).await;
+    create(&app, json!({"name": "x"})).await;
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn templates_instantiate_and_render(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let (status, listed) = call(&app, "GET", "/api/v1/dashboard-templates", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let templates = listed["templates"].as_array().expect("templates");
+    let names: Vec<&str> = templates
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Executive Overview",
+            "Multi-LLM Share of Voice",
+            "Technical Readiness & Apex Parity",
+            "Agency Client Report"
+        ]
+    );
+    for template in templates {
+        let dashboard = create(&app, json!({"template_id": template["template_id"]})).await;
+        let widgets = dashboard["widgets"].as_array().expect("widgets");
+        assert_eq!(
+            Some(widgets.len()),
+            template["widgets"].as_array().map(Vec::len)
+        );
+        let (status, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        for widget in data["widgets"].as_array().expect("data") {
+            assert_eq!(widget["widget"]["status"], "empty", "{widget}");
+        }
+    }
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/v1/dashboards",
+        Some(json!({"template_id": "nope"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "unknown_template");
+
+    // Editing an instance never changes the definition.
+    let dashboard = create(&app, json!({"template_id": "executive_overview"})).await;
+    let widget = url(
+        &dashboard,
+        &format!("/widgets/{}", id(&dashboard["widgets"][0])),
+    );
+    call(&app, "PATCH", &widget, Some(json!({"title": "Changed"}))).await;
+    let (_, again) = call(&app, "GET", "/api/v1/dashboard-templates", None).await;
+    assert_eq!(again, listed);
+
+    // Dashboard filters override widget parameters; unsupported comparisons are
+    // removed, not relabelled.
+    let (status, body) = call(
+        &app,
+        "PATCH",
+        &url(&dashboard, ""),
+        Some(json!({"global_filters": {"window_days": 11, "compare": "previous_year"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+    assert_eq!(data["compare"]["applied"], "none");
+    for widget in data["widgets"].as_array().expect("data") {
+        assert_eq!(widget["widget"]["parameters"]["window_days"], 11);
+    }
+
+    // A missing source or recipe renders source_unavailable without data.
+    let report = create(&app, json!({"template_id": "agency_client_report"})).await;
+    sqlx::query("ALTER TABLE extracted_claims DROP COLUMN claim_text CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop source");
+    sqlx::query(
+        "UPDATE dashboard_widgets SET recipe_id = 'retired' \
+         WHERE dashboard_id = $1::uuid AND widget_type = 'kpi'",
+    )
+    .bind(id(&report))
+    .execute(&pool)
+    .await
+    .expect("retire recipe");
+    let (_, data) = call(&app, "GET", &url(&report, "/data"), None).await;
+    for widget in data["widgets"].as_array().expect("data") {
+        let kind = widget["widget_type"].as_str().unwrap_or_default();
+        if matches!(kind, "kpi" | "claim_gap_list") {
+            assert_eq!(widget["widget"]["status"], "source_unavailable", "{widget}");
+            assert_eq!(widget["widget"]["series"], json!([]));
+            assert_eq!(widget["widget"]["table"]["rows"], json!([]));
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn bindings_are_governed_and_orgs_are_isolated(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(&app, json!({"name": "d"})).await;
+    let widgets = url(&dashboard, "/widgets");
+    let good = json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi"});
+    let (_, widget) = call(&app, "POST", &widgets, Some(good.clone())).await;
+    let widget_url = url(&dashboard, &format!("/widgets/{}", id(&widget)));
+    let before = rows(&pool).await;
+
+    let with = |key: &str, value: Value| {
+        let mut body = good.clone();
+        body[key] = value;
+        body
+    };
+    for body in [
+        with("recipe_id", json!("drop_tables")),
+        with("recipe_version", json!(99)),
+        with("widget_type", json!("pie")),
+        with("params", json!({"window_days": 0})),
+        with("params", json!({"nope": 1})),
+        with("params", json!({"providers": ["skynet"]})),
+        with("sql", json!("SELECT 1")),
+        with("params", json!({"raw_query": "x"})),
+        with("options", json!({"nested": [{"Query": "x"}]})),
+        with("x", json!(12)),
+        with("options", json!("legend")),
+    ] {
+        let (status, response) = call(&app, "POST", &widgets, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {response}");
+    }
+    for (method, uri, body) in [
+        ("PATCH", widget_url.clone(), json!({"params": {"sql": "x"}})),
+        ("PATCH", widget_url.clone(), json!({"params": {"limit": 1}})),
+        ("PATCH", widget_url.clone(), json!({"recipe_id": "x"})),
+        (
+            "PATCH",
+            url(&dashboard, ""),
+            json!({"global_filters": {"query": "x"}}),
+        ),
+        (
+            "PATCH",
+            url(&dashboard, ""),
+            json!({"global_filters": {"window_days": 999}}),
+        ),
+        (
+            "POST",
+            "/api/v1/dashboards".into(),
+            json!({"name": "n", "sql": "x"}),
+        ),
+        ("POST", "/api/v1/dashboards".into(), json!({"name": "   "})),
+    ] {
+        let (status, response) = call(&app, method, &uri, Some(body.clone())).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{method} {body}: {response}"
+        );
+    }
+    let (status, _) = call(
+        &app,
+        "POST",
+        &widgets,
+        Some(with("params", json!({"brand_id": Uuid::new_v4()}))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = call(
+        &app,
+        "PATCH",
+        &url(&dashboard, ""),
+        Some(json!({"global_filters": {"domain": "someone-else.example"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(rows(&pool).await, before);
+
+    // Another organization sees none of it.
+    let other = self::app(&pool, new_org(&pool).await);
+    let (_, list) = call(&other, "GET", "/api/v1/dashboards", None).await;
+    assert_eq!(list["dashboards"], json!([]));
+    for (method, uri, body) in [
+        ("GET", url(&dashboard, ""), None),
+        ("GET", url(&dashboard, "/data"), None),
+        ("GET", url(&dashboard, "/share-links"), None),
+        ("PATCH", url(&dashboard, ""), Some(json!({"name": "x"}))),
+        ("DELETE", url(&dashboard, ""), None),
+        ("POST", url(&dashboard, "/duplicate"), None),
+        ("POST", url(&dashboard, "/pin"), None),
+        ("POST", url(&dashboard, "/share-links"), None),
+        ("DELETE", widget_url.clone(), None),
+        ("PUT", url(&dashboard, "/layout"), Some(json!([]))),
+    ] {
+        let (status, response) = call(&other, method, &uri, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {response}");
+    }
+    assert_eq!(rows(&pool).await, before);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn roles_follow_the_capability_matrix(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let dashboard = create(&owner, json!({"template_id": "executive_overview"})).await;
+    let widget = url(
+        &dashboard,
+        &format!("/widgets/{}", id(&dashboard["widgets"][0])),
+    );
+    let (status, link) = call(&owner, "POST", &url(&dashboard, "/share-links"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+    let link_url = url(&dashboard, &format!("/share-links/{}", id(&link)));
+    let before = rows(&pool).await;
+
+    for role in ["viewer", "billing"] {
+        let app = member_app(&pool, org, role, role == "viewer").await;
+        for uri in [
+            "/api/v1/dashboards".to_string(),
+            "/api/v1/dashboard-templates".to_string(),
+            url(&dashboard, ""),
+            url(&dashboard, "/data"),
+            url(&dashboard, "/share-links"),
+        ] {
+            let (status, body) = call(&app, "GET", &uri, None).await;
+            assert_eq!(status, StatusCode::OK, "{role} {uri}: {body}");
+        }
+        for (method, uri) in [
+            ("POST", "/api/v1/dashboards".to_string()),
+            ("PATCH", url(&dashboard, "")),
+            ("DELETE", url(&dashboard, "")),
+            ("POST", url(&dashboard, "/duplicate")),
+            ("POST", url(&dashboard, "/pin")),
+            ("POST", url(&dashboard, "/unpin")),
+            ("POST", url(&dashboard, "/widgets")),
+            ("PATCH", widget.clone()),
+            ("DELETE", widget.clone()),
+            ("PUT", url(&dashboard, "/layout")),
+            ("POST", url(&dashboard, "/share-links")),
+            ("DELETE", link_url.clone()),
+        ] {
+            let (status, body) = call(&app, method, &uri, Some(json!({"name": "x"}))).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "{role} {method} {uri}: {body}"
+            );
+        }
+    }
+    assert_eq!(rows(&pool).await, before, "denied calls wrote nothing");
+
+    // Brand data still follows the brand-grant policy.
+    let ungranted = member_app(&pool, org, "viewer", false).await;
+    let (_, data) = call(&ungranted, "GET", &url(&dashboard, "/data"), None).await;
+    for widget in data["widgets"].as_array().expect("data") {
+        assert_eq!(widget["widget"], Value::Null);
+        assert_eq!(widget["error"]["code"], "brand_forbidden");
+    }
+    let operator = member_app(&pool, org, "operator", false).await;
+    let (status, _) = call(&operator, "POST", &url(&dashboard, "/share-links"), None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "cannot publish an ungranted brand"
+    );
+
+    for (role, grant) in [("owner", false), ("admin", false), ("operator", true)] {
+        let app = member_app(&pool, org, role, grant).await;
+        let made = create(&app, json!({"template_id": "executive_overview"})).await;
+        for suffix in ["/pin", "/unpin", "/duplicate", "/share-links"] {
+            let (status, body) = call(&app, "POST", &url(&made, suffix), None).await;
+            assert!(status.is_success(), "{role} {suffix}: {body}");
+        }
+        let (status, _) = call(&app, "DELETE", &url(&made, ""), None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{role}");
+    }
+}
+
+fn assert_share_headers(headers: &HeaderMap) {
+    assert_eq!(headers["cache-control"], "no-store");
+    assert_eq!(headers["x-robots-tag"], "noindex, nofollow");
+    assert_eq!(headers["referrer-policy"], "no-referrer");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn share_links_are_hashed_expiring_and_read_only(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(&app, json!({"template_id": "executive_overview"})).await;
+    create(&app, json!({"name": "Unshared secret board"})).await;
+    let links = url(&dashboard, "/share-links");
+
+    for days in [0, -1, 31] {
+        let (status, _) = call(&app, "POST", &links, Some(json!({"expires_in_days": days}))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{days}");
+    }
+    let (status, link) = call(&app, "POST", &links, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+    let token = link["token"].as_str().expect("token");
+    assert_eq!(
+        token.len(),
+        43,
+        "32 random bytes, base64url without padding"
+    );
+    let (stored, days): (Vec<u8>, f64) = sqlx::query_as(
+        "SELECT token_hash, (extract(epoch FROM expires_at - created_at) / 86400)::float8 \
+         FROM dashboard_share_links",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("stored");
+    assert_eq!(stored, Sha256::digest(token.as_bytes()).to_vec());
+    assert!((days - 7.0).abs() < 0.001, "{days}");
+
+    let (_, listed) = call(&app, "GET", &links, None).await;
+    let text = listed.to_string();
+    assert!(!text.contains(token) && !text.contains("hash") && !text.contains("\"token\""));
+    assert_eq!(listed["share_links"][0]["active"], true);
+
+    let public = link["url"].as_str().expect("url").to_string();
+    for uri in [public.clone(), format!("/v1/shared/dashboards/{token}")] {
+        let (status, headers, body) = send(&app, "GET", &uri, None, false).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_share_headers(&headers);
+        assert_eq!(body["name"], "Executive Overview");
+        assert_eq!(body["widgets"].as_array().map(Vec::len), Some(5));
+        assert_eq!(body["widgets"][0]["widget"]["status"], "empty");
+        let text = body.to_string();
+        // Keys, not substrings: lineage names columns such as `x.org_id`.
+        for secret in [
+            "\"org_id\":",
+            "\"created_by\"",
+            "\"updated_by\"",
+            "\"brand_id\"",
+            "\"widget_id\"",
+            "Unshared secret board",
+            &org.to_string(),
+            &brand_uuid().to_string(),
+            id(&dashboard),
+        ] {
+            assert!(!text.contains(secret), "shared view exposes {secret}");
+        }
+    }
+
+    let before = rows(&pool).await;
+    for method in ["POST", "PUT", "PATCH", "DELETE"] {
+        let (status, headers, _) = send(&app, method, &public, None, false).await;
+        assert_eq!(status, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+        assert_share_headers(&headers);
+    }
+    assert_eq!(rows(&pool).await, before);
+
+    let gone = |uri: String| {
+        let app = app.clone();
+        async move {
+            let (status, headers, _) = send(&app, "GET", &uri, None, false).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+            assert_share_headers(&headers);
+        }
+    };
+    gone(format!("/api/v1/shared/dashboards/{}", "A".repeat(43))).await;
+    gone("/api/v1/shared/dashboards/short".into()).await;
+
+    let (status, _) = call(&app, "DELETE", &format!("{links}/{}", id(&link)), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    gone(public).await;
+    let (status, _) = call(&app, "DELETE", &format!("{links}/{}", Uuid::new_v4()), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, expiring) = call(&app, "POST", &links, Some(json!({"expires_in_days": 30}))).await;
+    sqlx::query(
+        "UPDATE dashboard_share_links SET expires_at = now() - interval '1 second' \
+         WHERE revoked_at IS NULL",
+    )
+    .execute(&pool)
+    .await
+    .expect("expire");
+    gone(expiring["url"].as_str().expect("url").into()).await;
+
+    let (_, live) = call(&app, "POST", &links, None).await;
+    call(&app, "DELETE", &url(&dashboard, ""), None).await;
+    gone(live["url"].as_str().expect("url").into()).await;
+}
+
+/// Self-host: no caller resolver, so the organization is the key's project's.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn self_host_api_key_uses_the_projects_organization(pool: PgPool) {
+    seed_project(&pool, None).await;
+    let app = router(state(&pool));
+    let dashboard = create(&app, json!({"template_id": "multi_llm_sov"})).await;
+    let (status, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_eq!(data["widgets"][0]["widget"]["status"], "empty", "{data}");
+}

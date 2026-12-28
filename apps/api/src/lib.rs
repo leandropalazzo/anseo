@@ -6,6 +6,7 @@ pub mod analytics_agent;
 pub mod billing_gate;
 pub mod boot;
 pub mod color_validator;
+pub mod dashboards;
 pub mod extension;
 pub mod extractors;
 pub mod middleware;
@@ -409,12 +410,16 @@ pub fn router_with(
         v1_routes.merge(routes::analytics_agent::byok_router()),
         &state,
     )
-    .merge(gate_governed_analytics(&state));
+    .merge(gate_governed_analytics(&state))
+    .merge(gate_dashboards(&state));
     // Story 69.1 — the governed analytics API is also served at `/api/v1`,
     // behind the identical layer stack.
     let analytics_alias_surface =
         gate_tenant_surface(routes::analytics_agent::byok_router(), &state)
-            .merge(gate_governed_analytics(&state));
+            .merge(gate_governed_analytics(&state))
+            .merge(gate_dashboards(&state))
+            // Story 69.2 — public share view, authorized by its token alone.
+            .merge(routes::dashboards::public_router());
 
     // Story 36.3 — operator-scoped project registry. These endpoints manage
     // the *set* of projects, so they are project-agnostic: gated by
@@ -553,7 +558,9 @@ pub fn router_with(
     let v1_public_surface = routes::badge::v1_router()
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
-        .merge(routes::site_events::v1_router());
+        .merge(routes::site_events::v1_router())
+        // Story 69.2 — public share view, authorized by its token alone.
+        .merge(routes::dashboards::public_router());
     let v1_public_surface = merge_family(
         v1_public_surface,
         legacy,
@@ -639,6 +646,16 @@ fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<App
 fn gate_governed_analytics(state: &AppState) -> Router<AppState> {
     gate_authenticated(
         routes::analytics_agent::governed_router(),
+        state,
+        ProjectGuard::ResolveOnly,
+    )
+}
+
+/// Story 69.2 — dashboards are organization-wide, so they use the same stack as
+/// the governed analytics reads; handlers check capabilities and brand access.
+fn gate_dashboards(state: &AppState) -> Router<AppState> {
+    gate_authenticated(
+        routes::dashboards::router(),
         state,
         ProjectGuard::ResolveOnly,
     )

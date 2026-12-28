@@ -1,0 +1,1377 @@
+//! Story 69.2 — Citation Intelligence custom dashboards.
+//!
+//! Authenticated, organization-scoped routes (also under `/api/v1`):
+//!   GET|POST        /dashboards
+//!   GET|PATCH|DELETE /dashboards/:id
+//!   POST            /dashboards/:id/{duplicate,pin,unpin}
+//!   POST            /dashboards/:id/widgets
+//!   PATCH|DELETE    /dashboards/:id/widgets/:widget_id
+//!   PUT             /dashboards/:id/layout
+//!   GET             /dashboards/:id/data
+//!   GET|POST        /dashboards/:id/share-links
+//!   DELETE          /dashboards/:id/share-links/:link_id
+//!   GET             /dashboard-templates
+//! Public: GET /shared/dashboards/:token
+//!
+//! Reads require `org:read` (all five roles). Writes require `project:update`:
+//! Owner, Admin and Operator; Billing and Viewer get 403. Capabilities are
+//! enforced inside each handler, before the body or any id is looked at.
+//!
+//! A brand-scoped widget stores its `brand_id`, so it renders the same brand
+//! for every reader, including a share link that has no project header. The
+//! writer must be able to see that brand, and each reader of `/data` is
+//! checked again.
+
+use anseo_analytics::semantic::catalog::Recipe;
+use anseo_analytics::semantic::widget::{
+    Axes, Axis, Freshness, Lineage, Provenance, Table, WIDGET_SPEC_VERSION,
+};
+use anseo_analytics::semantic::{
+    self, Catalog, PreflightReport, RecipeError, RunContext, Status, WidgetSpec,
+};
+use anseo_core::access::{caps, CallerContext, Decision};
+use anseo_storage::repositories::dashboards::{
+    DashboardError, DashboardPatch, DashboardRow, NewDashboard, ShareLinkRow, WidgetPosition,
+    WidgetRow, WidgetValues,
+};
+use axum::body::{Body, Bytes};
+use axum::extract::{Extension, Path, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post, put};
+use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::dashboards::binding::{self, Compare, GlobalFilters};
+use crate::dashboards::templates::{self, Template, TEMPLATES};
+use crate::extractors::ProjectScope;
+use crate::middleware::auth::AuthenticatedProject;
+use crate::middleware::authz::{enforce_capability, RequiredCapability};
+use crate::AppState;
+
+const READ: &str = caps::ORG_READ;
+const WRITE: &str = caps::PROJECT_UPDATE;
+
+const DEFAULT_SHARE_DAYS: i64 = 7;
+const MAX_SHARE_DAYS: i64 = 30;
+const TOKEN_BYTES: usize = 32;
+
+type Caller = Option<Extension<CallerContext>>;
+type Key = Option<Extension<AuthenticatedProject>>;
+type Reply = Result<Response, Response>;
+
+pub fn router() -> Router<AppState> {
+    let read = || Extension(RequiredCapability(READ));
+    let write = || Extension(RequiredCapability(WRITE));
+    Router::new()
+        .route("/dashboards", get(list).route_layer(read()))
+        .route("/dashboards", post(create).route_layer(write()))
+        .route("/dashboards/:id", get(read_one).route_layer(read()))
+        .route("/dashboards/:id", patch(update).route_layer(write()))
+        .route("/dashboards/:id", delete(remove).route_layer(write()))
+        .route(
+            "/dashboards/:id/duplicate",
+            post(duplicate).route_layer(write()),
+        )
+        .route("/dashboards/:id/pin", post(pin).route_layer(write()))
+        .route("/dashboards/:id/unpin", post(unpin).route_layer(write()))
+        .route(
+            "/dashboards/:id/widgets",
+            post(add_widget).route_layer(write()),
+        )
+        .route(
+            "/dashboards/:id/widgets/:widget_id",
+            patch(update_widget).route_layer(write()),
+        )
+        .route(
+            "/dashboards/:id/widgets/:widget_id",
+            delete(remove_widget).route_layer(write()),
+        )
+        .route("/dashboards/:id/layout", put(layout).route_layer(write()))
+        .route("/dashboards/:id/data", get(data).route_layer(read()))
+        .route(
+            "/dashboards/:id/share-links",
+            get(list_share_links).route_layer(read()),
+        )
+        .route(
+            "/dashboards/:id/share-links",
+            post(create_share_link).route_layer(write()),
+        )
+        .route(
+            "/dashboards/:id/share-links/:link_id",
+            delete(revoke_share_link).route_layer(write()),
+        )
+        .route(
+            "/dashboard-templates",
+            get(list_templates).route_layer(read()),
+        )
+}
+
+/// The unauthenticated read-only view. The token is the only authority.
+pub fn public_router() -> Router<AppState> {
+    Router::new().route(
+        "/shared/dashboards/:token",
+        // `layer`, not `route_layer`: the 405 response carries the headers too.
+        get(shared).layer(axum::middleware::from_fn(share_headers)),
+    )
+}
+
+async fn share_headers(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        "x-robots-tag",
+        HeaderValue::from_static("noindex, nofollow"),
+    );
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+fn error(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({"error": code, "message": message}))).into_response()
+}
+
+fn invalid(code: &str, message: &str) -> Response {
+    error(StatusCode::BAD_REQUEST, code, message)
+}
+
+fn internal(context: &'static str, e: impl std::fmt::Display) -> Response {
+    tracing::error!(event = "dashboards.internal_error", context, error = %e);
+    error(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "internal_error",
+        "the request could not be completed",
+    )
+}
+
+fn not_found() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "dashboard_not_found",
+        "dashboard not found",
+    )
+}
+
+fn widget_not_found() -> Response {
+    error(
+        StatusCode::NOT_FOUND,
+        "widget_not_found",
+        "widget not found",
+    )
+}
+
+fn brand_not_found() -> Response {
+    error(StatusCode::NOT_FOUND, "brand_not_found", "brand not found")
+}
+
+fn brand_unavailable() -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "service_unavailable",
+        "brand access could not be checked",
+    )
+}
+
+fn storage_error(e: DashboardError) -> Response {
+    match e {
+        DashboardError::NotFound => not_found(),
+        DashboardError::WidgetNotFound => widget_not_found(),
+        DashboardError::DashboardLimit => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "dashboard_limit_exceeded",
+            "an organization can hold at most 100 dashboards",
+        ),
+        DashboardError::WidgetLimit => error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "widget_limit_exceeded",
+            "a dashboard can hold at most 40 widgets",
+        ),
+        DashboardError::Database(e) => internal("storage", e),
+    }
+}
+
+fn parameter_error(report: PreflightReport) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({
+            "error": "invalid_parameters",
+            "missing_parameters": report.missing_parameters,
+            "unused_parameters": report.unused_parameters,
+            "type_mismatches": report.type_mismatches,
+        })),
+    )
+        .into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Request context and bodies
+// ---------------------------------------------------------------------------
+
+struct Actor {
+    org_id: Uuid,
+    operator_id: Option<Uuid>,
+    caller: Option<CallerContext>,
+}
+
+/// Authenticate, check the capability, then find the organization.
+async fn authorize(
+    state: &AppState,
+    caller: Caller,
+    key: Key,
+    cap: &str,
+) -> Result<Actor, Response> {
+    let caller = caller.map(|c| c.0);
+    let key_project = key.map(|Extension(AuthenticatedProject(p))| project_uuid(p));
+    if caller.is_none() && key_project.is_none() {
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "auth_required",
+            "an API key is required",
+        ));
+    }
+    enforce_capability(state, caller, cap).await?;
+    let org_id = match (caller, key_project) {
+        (Some(ctx), _) => ctx.org_id,
+        (None, Some(project)) => state
+            .storage
+            .dashboards()
+            .project_org(project)
+            .await
+            .map_err(|e| internal("org_lookup", e))?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::NOT_FOUND,
+                    "project_not_found",
+                    "project not found",
+                )
+            })?,
+        (None, None) => return Err(internal("authorize", "no organization")),
+    };
+    Ok(Actor {
+        org_id,
+        operator_id: caller.and_then(|c| c.operator_id),
+        caller,
+    })
+}
+
+fn project_uuid(id: anseo_core::ProjectId) -> Uuid {
+    Uuid::from_bytes(id.into_ulid().to_bytes())
+}
+
+fn parse_id(raw: &str, missing: fn() -> Response) -> Result<Uuid, Response> {
+    Uuid::parse_str(raw).map_err(|_| missing())
+}
+
+/// Parse a JSON body, rejecting SQL-carrying fields before anything else.
+fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|_| invalid("invalid_request", "expected a JSON body"))?;
+    if binding::carries_sql(&value) {
+        return Err(invalid(
+            "sql_not_allowed",
+            "`sql`, `query` and `raw_query` fields are not accepted",
+        ));
+    }
+    serde_json::from_value(value).map_err(|_| {
+        invalid(
+            "invalid_request",
+            "the body does not match the documented shape",
+        )
+    })
+}
+
+/// Distinguishes an absent field from an explicit `null`.
+fn nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+fn catalog() -> Result<&'static Catalog, Response> {
+    semantic::catalog().map_err(|e| internal("catalog", e))
+}
+
+fn check_name(raw: &str) -> Result<String, Response> {
+    let name = raw.trim();
+    if name.is_empty() || name.chars().count() > 120 {
+        return Err(invalid("invalid_name", "name must be 1 to 120 characters"));
+    }
+    Ok(name.to_string())
+}
+
+fn check_description(description: Option<String>) -> Result<Option<String>, Response> {
+    if description
+        .as_ref()
+        .is_some_and(|d| d.chars().count() > 1000)
+    {
+        return Err(invalid(
+            "invalid_description",
+            "description must be at most 1000 characters",
+        ));
+    }
+    Ok(description)
+}
+
+fn check_title(title: Option<String>) -> Result<Option<String>, Response> {
+    if title.as_ref().is_some_and(|t| t.chars().count() > 120) {
+        return Err(invalid(
+            "invalid_title",
+            "title must be at most 120 characters",
+        ));
+    }
+    Ok(title)
+}
+
+fn check_widget_type(widget_type: &str) -> Result<(), Response> {
+    if !binding::WIDGET_TYPES.contains(&widget_type) {
+        return Err(invalid("invalid_widget_type", "unknown widget_type"));
+    }
+    Ok(())
+}
+
+fn check_position(x: i32, y: i32, w: i32, h: i32) -> Result<(), Response> {
+    if !binding::valid_position(x, y, w, h) {
+        return Err(invalid(
+            "invalid_position",
+            "position must satisfy x >= 0, w >= 1, x + w <= 12, 0 <= y <= 10000, 1 <= h <= 24",
+        ));
+    }
+    Ok(())
+}
+
+fn check_options(options: &Value) -> Result<(), Response> {
+    if !binding::valid_options(options) {
+        return Err(invalid(
+            "invalid_options",
+            "options must be a JSON object of at most 8 KiB",
+        ));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Governed checks that need the database
+// ---------------------------------------------------------------------------
+
+/// The same ownership query the recipe engine runs.
+async fn owned(
+    state: &AppState,
+    org_id: Uuid,
+    template: &str,
+    value: Owned<'_>,
+) -> Result<bool, Response> {
+    let sql = catalog()?
+        .template(template)
+        .ok_or_else(|| internal("catalog", "missing ownership template"))?;
+    let mut tx =
+        semantic::guarded_transaction(&state.storage, org_id, state.analytics_agent.engine)
+            .await
+            .map_err(|e| internal("ownership", e))?;
+    let query = sqlx::query(sql);
+    let query = match value {
+        Owned::Brand(brand) => query.bind(brand).bind(org_id),
+        Owned::Domain(domain) => query.bind(org_id).bind(domain),
+    };
+    let row = query
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| internal("ownership", e))?;
+    Ok(row.is_some())
+}
+
+enum Owned<'a> {
+    Brand(Uuid),
+    Domain(&'a str),
+}
+
+async fn brand_decision(state: &AppState, caller: Option<CallerContext>, brand: Uuid) -> Decision {
+    match caller {
+        None => Decision::Allow { role: None },
+        Some(ctx) => state.policy.can_access_brand(&ctx, brand).await,
+    }
+}
+
+async fn check_filters(
+    state: &AppState,
+    org_id: Uuid,
+    value: Option<Value>,
+) -> Result<Value, Response> {
+    let filters: GlobalFilters = match value {
+        None | Some(Value::Null) => GlobalFilters::default(),
+        Some(value) => serde_json::from_value(value)
+            .map_err(|_| invalid("invalid_global_filters", "unknown filter or wrong type"))?,
+    };
+    let filters = filters.validated(catalog()?).map_err(parameter_error)?;
+    if let Some(domain) = &filters.domain {
+        if !owned(
+            state,
+            org_id,
+            "shared.domain_ownership",
+            Owned::Domain(domain),
+        )
+        .await?
+        {
+            return Err(error(
+                StatusCode::NOT_FOUND,
+                "domain_not_found",
+                "domain not found",
+            ));
+        }
+    }
+    serde_json::to_value(filters).map_err(|e| internal("filters", e))
+}
+
+/// Validate a binding and pin its brand. Returns the parameters to store.
+async fn bind_params(
+    state: &AppState,
+    actor: &Actor,
+    recipe: &Recipe,
+    parameters: Value,
+    default_brand: Uuid,
+) -> Result<Value, Response> {
+    let validated =
+        binding::check_params(catalog()?, recipe, &parameters).map_err(parameter_error)?;
+    let mut object = match parameters {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    object.retain(|_, v| !v.is_null());
+    if recipe.brand_scoped {
+        let brand = validated.brand_id.unwrap_or(default_brand);
+        if !owned(
+            state,
+            actor.org_id,
+            "shared.brand_ownership",
+            Owned::Brand(brand),
+        )
+        .await?
+        {
+            return Err(brand_not_found());
+        }
+        match brand_decision(state, actor.caller, brand).await {
+            Decision::Allow { .. } => {}
+            Decision::Unavailable => return Err(brand_unavailable()),
+            Decision::Deny { .. } => return Err(brand_not_found()),
+        }
+        object.insert("brand_id".into(), brand.to_string().into());
+    }
+    Ok(Value::Object(object))
+}
+
+// ---------------------------------------------------------------------------
+// Response shapes (`org_id` is never serialized)
+// ---------------------------------------------------------------------------
+
+fn dashboard_summary(d: &DashboardRow) -> Value {
+    json!({
+        "id": d.id,
+        "name": d.name,
+        "description": d.description,
+        "template_id": d.template_id,
+        "global_filters": d.global_filters,
+        "is_pinned": d.is_pinned,
+        "pinned_at": d.pinned_at,
+        "created_by": d.created_by,
+        "updated_by": d.updated_by,
+        "created_at": d.created_at,
+        "updated_at": d.updated_at,
+    })
+}
+
+fn widget_json(w: &WidgetRow) -> Value {
+    json!({
+        "id": w.id,
+        "recipe_id": w.recipe_id,
+        "recipe_version": w.recipe_version,
+        "params": w.params,
+        "widget_type": w.widget_type,
+        "title": w.title,
+        "x": w.x,
+        "y": w.y,
+        "w": w.w,
+        "h": w.h,
+        "options": w.options,
+        "created_at": w.created_at,
+        "updated_at": w.updated_at,
+    })
+}
+
+fn dashboard_json((row, widgets): &(DashboardRow, Vec<WidgetRow>)) -> Value {
+    let mut out = dashboard_summary(row);
+    out["widgets"] = widgets.iter().map(widget_json).collect();
+    out
+}
+
+fn share_link_json(link: &ShareLinkRow) -> Value {
+    json!({
+        "id": link.id,
+        "expires_at": link.expires_at,
+        "revoked_at": link.revoked_at,
+        "created_by": link.created_by,
+        "created_at": link.created_at,
+        "active": link.active,
+    })
+}
+
+fn ok(value: Value) -> Response {
+    Json(value).into_response()
+}
+
+fn created(value: Value) -> Response {
+    (StatusCode::CREATED, Json(value)).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Dashboards
+// ---------------------------------------------------------------------------
+
+async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply {
+    let actor = authorize(&state, caller, key, READ).await?;
+    let rows = state
+        .storage
+        .dashboards()
+        .list(actor.org_id)
+        .await
+        .map_err(storage_error)?;
+    let dashboards: Vec<Value> = rows
+        .iter()
+        .map(|r| {
+            let mut out = dashboard_summary(&r.dashboard);
+            out["widget_count"] = r.widget_count.into();
+            out
+        })
+        .collect();
+    Ok(ok(json!({ "dashboards": dashboards })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateRequest {
+    name: Option<String>,
+    description: Option<String>,
+    template_id: Option<String>,
+    global_filters: Option<Value>,
+}
+
+async fn create(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    scope: ProjectScope,
+    body: Bytes,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let request: CreateRequest = parse(&body)?;
+    let template: Option<&Template> = match &request.template_id {
+        None => None,
+        Some(id) => Some(
+            templates::template(id)
+                .ok_or_else(|| invalid("unknown_template", "unknown template_id"))?,
+        ),
+    };
+    let name = match (&request.name, template) {
+        (Some(name), _) => check_name(name)?,
+        (None, Some(t)) => t.name.to_string(),
+        (None, None) => return Err(invalid("invalid_name", "name is required")),
+    };
+    let description = check_description(
+        request
+            .description
+            .or_else(|| template.map(|t| t.description.to_string())),
+    )?;
+    let global_filters = check_filters(&state, actor.org_id, request.global_filters).await?;
+
+    let mut widgets = Vec::new();
+    for w in template.map_or(&[][..], |t| t.widgets) {
+        let recipe = catalog()?
+            .recipe(w.recipe_id)
+            .ok_or_else(|| internal("template", "unknown recipe"))?;
+        let params = bind_params(
+            &state,
+            &actor,
+            recipe,
+            json!({"window_days": w.window_days}),
+            project_uuid(scope.id()),
+        )
+        .await?;
+        let (x, y, width, height) = w.position;
+        widgets.push(WidgetValues {
+            recipe_id: recipe.recipe_id.clone(),
+            recipe_version: recipe.version as i32,
+            params,
+            widget_type: w.widget_type.to_string(),
+            title: Some(w.title.to_string()),
+            x,
+            y,
+            w: width,
+            h: height,
+            options: json!({}),
+        });
+    }
+
+    let dashboard = state
+        .storage
+        .dashboards()
+        .create(
+            actor.org_id,
+            actor.operator_id,
+            &NewDashboard {
+                name,
+                description,
+                template_id: request.template_id,
+                global_filters,
+                widgets,
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    Ok(created(dashboard_json(&dashboard)))
+}
+
+async fn read_one(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, READ).await?;
+    let id = parse_id(&id, not_found)?;
+    let dashboard = state
+        .storage
+        .dashboards()
+        .get(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    Ok(ok(dashboard_json(&dashboard)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateRequest {
+    name: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    description: Option<Option<String>>,
+    global_filters: Option<Value>,
+}
+
+async fn update(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let request: UpdateRequest = parse(&body)?;
+    let patch = DashboardPatch {
+        name: request.name.as_deref().map(check_name).transpose()?,
+        description: request.description.map(check_description).transpose()?,
+        global_filters: match request.global_filters {
+            None => None,
+            Some(value) => Some(check_filters(&state, actor.org_id, Some(value)).await?),
+        },
+    };
+    let dashboard = state
+        .storage
+        .dashboards()
+        .update(actor.org_id, actor.operator_id, id, &patch)
+        .await
+        .map_err(storage_error)?;
+    Ok(ok(dashboard_json(&dashboard)))
+}
+
+async fn remove(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    state
+        .storage
+        .dashboards()
+        .soft_delete(actor.org_id, actor.operator_id, id)
+        .await
+        .map_err(storage_error)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn duplicate(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let dashboard = state
+        .storage
+        .dashboards()
+        .duplicate(actor.org_id, actor.operator_id, id)
+        .await
+        .map_err(storage_error)?;
+    Ok(created(dashboard_json(&dashboard)))
+}
+
+async fn set_pinned(state: AppState, caller: Caller, key: Key, id: String, pinned: bool) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let dashboard = state
+        .storage
+        .dashboards()
+        .set_pinned(actor.org_id, actor.operator_id, id, pinned)
+        .await
+        .map_err(storage_error)?;
+    Ok(ok(dashboard_json(&dashboard)))
+}
+
+async fn pin(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    set_pinned(state, caller, key, id, true).await
+}
+
+async fn unpin(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    set_pinned(state, caller, key, id, false).await
+}
+
+// ---------------------------------------------------------------------------
+// Widgets and layout
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidgetRequest {
+    recipe_id: String,
+    recipe_version: Option<u32>,
+    params: Option<Value>,
+    widget_type: String,
+    title: Option<String>,
+    x: Option<i32>,
+    y: Option<i32>,
+    w: Option<i32>,
+    h: Option<i32>,
+    options: Option<Value>,
+}
+
+async fn add_widget(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    scope: ProjectScope,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let request: WidgetRequest = parse(&body)?;
+    let recipe = catalog()?
+        .recipe(&request.recipe_id)
+        .ok_or_else(|| invalid("unknown_recipe", "unknown recipe_id"))?;
+    if request.recipe_version.is_some_and(|v| v != recipe.version) {
+        return Err(invalid(
+            "unknown_recipe_version",
+            "recipe_version is not current",
+        ));
+    }
+    check_widget_type(&request.widget_type)?;
+    let title = check_title(request.title)?;
+    let options = request.options.unwrap_or_else(|| json!({}));
+    check_options(&options)?;
+
+    let (_, existing) = state
+        .storage
+        .dashboards()
+        .get(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    // An omitted position places the widget under the others.
+    let bottom = existing.iter().map(|w| w.y + w.h).max().unwrap_or(0);
+    let (x, y, w, h) = (
+        request.x.unwrap_or(0),
+        request.y.unwrap_or_else(|| bottom.min(binding::MAX_ROW)),
+        request.w.unwrap_or(6),
+        request.h.unwrap_or(4),
+    );
+    check_position(x, y, w, h)?;
+    let params = bind_params(
+        &state,
+        &actor,
+        recipe,
+        request.params.unwrap_or_else(|| json!({})),
+        project_uuid(scope.id()),
+    )
+    .await?;
+
+    let widget = state
+        .storage
+        .dashboards()
+        .add_widget(
+            actor.org_id,
+            actor.operator_id,
+            id,
+            &WidgetValues {
+                recipe_id: recipe.recipe_id.clone(),
+                recipe_version: recipe.version as i32,
+                params,
+                widget_type: request.widget_type,
+                title,
+                x,
+                y,
+                w,
+                h,
+                options,
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    Ok(created(widget_json(&widget)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WidgetPatchRequest {
+    params: Option<Value>,
+    widget_type: Option<String>,
+    #[serde(default, deserialize_with = "nullable")]
+    title: Option<Option<String>>,
+    x: Option<i32>,
+    y: Option<i32>,
+    w: Option<i32>,
+    h: Option<i32>,
+    options: Option<Value>,
+}
+
+async fn update_widget(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    scope: ProjectScope,
+    Path((id, widget_id)): Path<(String, String)>,
+    body: Bytes,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let widget_id = parse_id(&widget_id, widget_not_found)?;
+    let request: WidgetPatchRequest = parse(&body)?;
+
+    let (_, widgets) = state
+        .storage
+        .dashboards()
+        .get(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    let current = widgets
+        .into_iter()
+        .find(|w| w.id == widget_id)
+        .ok_or_else(widget_not_found)?;
+
+    let mut values = WidgetValues {
+        recipe_id: current.recipe_id,
+        recipe_version: current.recipe_version,
+        params: current.params,
+        widget_type: request.widget_type.unwrap_or(current.widget_type),
+        title: match request.title {
+            None => current.title,
+            Some(title) => check_title(title)?,
+        },
+        x: request.x.unwrap_or(current.x),
+        y: request.y.unwrap_or(current.y),
+        w: request.w.unwrap_or(current.w),
+        h: request.h.unwrap_or(current.h),
+        options: request.options.unwrap_or(current.options),
+    };
+    check_widget_type(&values.widget_type)?;
+    check_position(values.x, values.y, values.w, values.h)?;
+    check_options(&values.options)?;
+
+    if let Some(mut params) = request.params {
+        let recipe = catalog()?
+            .recipe(&values.recipe_id)
+            .ok_or_else(|| invalid("unknown_recipe", "this widget's recipe no longer exists"))?;
+        // New parameters keep the widget's brand unless they name another.
+        let brand = values
+            .params
+            .get("brand_id")
+            .and_then(Value::as_str)
+            .and_then(semantic::params::parse_id)
+            .unwrap_or_else(|| project_uuid(scope.id()));
+        if params.is_null() {
+            params = json!({});
+        }
+        values.params = bind_params(&state, &actor, recipe, params, brand).await?;
+        values.recipe_version = recipe.version as i32;
+    }
+
+    let widget = state
+        .storage
+        .dashboards()
+        .update_widget(actor.org_id, actor.operator_id, id, widget_id, &values)
+        .await
+        .map_err(storage_error)?;
+    Ok(ok(widget_json(&widget)))
+}
+
+async fn remove_widget(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path((id, widget_id)): Path<(String, String)>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let widget_id = parse_id(&widget_id, widget_not_found)?;
+    state
+        .storage
+        .dashboards()
+        .delete_widget(actor.org_id, actor.operator_id, id, widget_id)
+        .await
+        .map_err(storage_error)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PositionRequest {
+    widget_id: Uuid,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+}
+
+async fn layout(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let request: Vec<PositionRequest> = parse(&body)?;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut positions = Vec::with_capacity(request.len());
+    for p in &request {
+        check_position(p.x, p.y, p.w, p.h)?;
+        if !seen.insert(p.widget_id) {
+            return Err(invalid("invalid_layout", "a widget is listed twice"));
+        }
+        positions.push(WidgetPosition {
+            widget_id: p.widget_id,
+            x: p.x,
+            y: p.y,
+            w: p.w,
+            h: p.h,
+        });
+    }
+    let dashboard = state
+        .storage
+        .dashboards()
+        .set_layout(actor.org_id, actor.operator_id, id, &positions)
+        .await
+        .map_err(|e| match e {
+            DashboardError::WidgetNotFound => invalid(
+                "unknown_widget",
+                "the layout names a widget that is not on this dashboard",
+            ),
+            e => storage_error(e),
+        })?;
+    Ok(ok(dashboard_json(&dashboard)))
+}
+
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
+
+/// A widget whose recipe this deployment no longer has.
+fn unavailable_spec(catalog: &Catalog, widget: &WidgetRow) -> WidgetSpec {
+    let axis = || Axis {
+        field: String::new(),
+        label: String::new(),
+        kind: "category".into(),
+    };
+    WidgetSpec {
+        widget_spec_version: WIDGET_SPEC_VERSION,
+        recipe_id: widget.recipe_id.clone(),
+        recipe_version: widget.recipe_version.max(0) as u32,
+        catalog_version: catalog.version.clone(),
+        title: widget.recipe_id.clone(),
+        chart_type: "table".into(),
+        axes: Axes {
+            x: axis(),
+            y: axis(),
+        },
+        series: vec![],
+        kpi_summary: vec![],
+        table: Table::default(),
+        lineage: Lineage {
+            metrics: vec![],
+            sources: vec![],
+            definitions: vec![],
+        },
+        freshness: Freshness {
+            as_of: None,
+            rule: "unavailable".into(),
+        },
+        parameters: widget.params.clone(),
+        provenance: Provenance {
+            sql_hashes: vec![],
+            row_count: 0,
+            truncated: false,
+            executed_at: chrono::Utc::now().to_rfc3339(),
+        },
+        status: Status::SourceUnavailable,
+        message: Some("This recipe is not available on this deployment.".into()),
+    }
+}
+
+/// The recipes compare with the previous period only. Any other choice removes
+/// the comparison rather than presenting it under the wrong label.
+fn without_comparison(mut spec: WidgetSpec) -> WidgetSpec {
+    for kpi in &mut spec.kpi_summary {
+        kpi.delta = None;
+    }
+    spec.series.retain(|s| s.id != "previous");
+    spec
+}
+
+/// Run one widget through the guarded executor. `Err` is a per-widget code.
+async fn run_widget(
+    state: &AppState,
+    org_id: Uuid,
+    caller: Option<CallerContext>,
+    filters: &GlobalFilters,
+    widget: &WidgetRow,
+) -> Result<Result<WidgetSpec, &'static str>, Response> {
+    let catalog = catalog()?;
+    let Some(recipe) = catalog.recipe(&widget.recipe_id) else {
+        return Ok(Ok(unavailable_spec(catalog, widget)));
+    };
+    let mut default_brand = Uuid::nil();
+    if recipe.brand_scoped {
+        let Some(brand) = widget
+            .params
+            .get("brand_id")
+            .and_then(Value::as_str)
+            .and_then(semantic::params::parse_id)
+        else {
+            return Ok(Err("brand_not_found"));
+        };
+        match brand_decision(state, caller, brand).await {
+            Decision::Allow { .. } => default_brand = brand,
+            Decision::Unavailable => return Err(brand_unavailable()),
+            Decision::Deny { .. } => return Ok(Err("brand_forbidden")),
+        }
+    }
+    let outcome = semantic::run_recipe(
+        &state.storage,
+        state.analytics_agent.engine,
+        RunContext {
+            org_id,
+            default_brand,
+        },
+        &recipe.recipe_id,
+        &filters.merge(recipe, &widget.params),
+    )
+    .await;
+    Ok(match outcome {
+        Ok(outcome) => Ok(match filters.compare {
+            None | Some(Compare::PreviousPeriod) => outcome.widget,
+            Some(_) => without_comparison(outcome.widget),
+        }),
+        Err(RecipeError::InvalidParameters(_)) => Err("invalid_parameters"),
+        Err(RecipeError::NotFound("domain")) => Err("domain_not_found"),
+        Err(RecipeError::NotFound(_)) => Err("brand_not_found"),
+        Err(RecipeError::Timeout) => Err("recipe_timeout"),
+        Err(e) => {
+            tracing::error!(event = "dashboards.recipe_failed", recipe = %recipe.recipe_id, error = %e);
+            Err("recipe_failed")
+        }
+    })
+}
+
+fn saved_filters(dashboard: &DashboardRow) -> Result<GlobalFilters, Response> {
+    serde_json::from_value(dashboard.global_filters.clone()).map_err(|e| internal("filters", e))
+}
+
+fn compare_json(filters: &GlobalFilters) -> Value {
+    let requested = filters.compare.unwrap_or(Compare::PreviousPeriod);
+    let applied = match requested {
+        Compare::PreviousPeriod => Compare::PreviousPeriod,
+        Compare::PreviousYear | Compare::None => Compare::None,
+    };
+    json!({"requested": requested, "applied": applied})
+}
+
+async fn data(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, READ).await?;
+    let id = parse_id(&id, not_found)?;
+    let (dashboard, widgets) = state
+        .storage
+        .dashboards()
+        .get(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    let filters = saved_filters(&dashboard)?;
+    let mut rendered = Vec::with_capacity(widgets.len());
+    for w in &widgets {
+        let mut out = json!({
+            "widget_id": w.id,
+            "widget_type": w.widget_type,
+            "title": w.title,
+            "x": w.x, "y": w.y, "w": w.w, "h": w.h,
+            "options": w.options,
+        });
+        match run_widget(&state, actor.org_id, actor.caller, &filters, w).await? {
+            Ok(spec) => out["widget"] = json!(spec),
+            Err(code) => {
+                out["widget"] = Value::Null;
+                out["error"] = json!({ "code": code });
+            }
+        }
+        rendered.push(out);
+    }
+    Ok(ok(json!({
+        "dashboard_id": dashboard.id,
+        "global_filters": dashboard.global_filters,
+        "compare": compare_json(&filters),
+        "widgets": rendered,
+    })))
+}
+
+async fn shared(State(state): State<AppState>, Path(token): Path<String>) -> Reply {
+    let token = URL_SAFE_NO_PAD
+        .decode(&token)
+        .ok()
+        .filter(|bytes| bytes.len() == TOKEN_BYTES)
+        .map(|_| token)
+        .ok_or_else(not_found)?;
+    let repo = state.storage.dashboards();
+    let (org_id, dashboard_id) = repo
+        .resolve_share_link(&Sha256::digest(token.as_bytes()))
+        .await
+        .map_err(|e| internal("share_resolve", e))?
+        .ok_or_else(not_found)?;
+    let (dashboard, widgets) = repo
+        .get(org_id, dashboard_id)
+        .await
+        .map_err(storage_error)?;
+    let filters = saved_filters(&dashboard)?;
+    let mut rendered = Vec::with_capacity(widgets.len());
+    for w in &widgets {
+        let mut out = json!({
+            "widget_type": w.widget_type,
+            "title": w.title,
+            "x": w.x, "y": w.y, "w": w.w, "h": w.h,
+            "options": w.options,
+        });
+        match run_widget(&state, org_id, None, &filters, w).await? {
+            Ok(mut spec) => {
+                if let Some(parameters) = spec.parameters.as_object_mut() {
+                    parameters.remove("brand_id");
+                }
+                out["widget"] = json!(spec);
+            }
+            Err(code) => {
+                out["widget"] = Value::Null;
+                out["error"] = json!({ "code": code });
+            }
+        }
+        rendered.push(out);
+    }
+    Ok(ok(json!({
+        "name": dashboard.name,
+        "description": dashboard.description,
+        "global_filters": dashboard.global_filters,
+        "compare": compare_json(&filters),
+        "widgets": rendered,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Templates and share links
+// ---------------------------------------------------------------------------
+
+async fn list_templates(State(state): State<AppState>, caller: Caller, key: Key) -> Reply {
+    authorize(&state, caller, key, READ).await?;
+    let catalog = catalog()?;
+    let templates: Vec<Value> = TEMPLATES
+        .iter()
+        .map(|t| {
+            json!({
+                "template_id": t.template_id,
+                "version": t.version,
+                "name": t.name,
+                "description": t.description,
+                "widgets": t.widgets.iter().map(|w| {
+                    let (x, y, width, height) = w.position;
+                    json!({
+                        "recipe_id": w.recipe_id,
+                        "recipe_version": catalog.recipe(w.recipe_id).map(|r| r.version),
+                        "widget_type": w.widget_type,
+                        "title": w.title,
+                        "params": {"window_days": w.window_days},
+                        "x": x, "y": y, "w": width, "h": height,
+                    })
+                }).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    Ok(ok(json!({ "templates": templates })))
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShareRequest {
+    expires_in_days: Option<i64>,
+}
+
+async fn create_share_link(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let request: ShareRequest = if body.is_empty() {
+        ShareRequest::default()
+    } else {
+        parse(&body)?
+    };
+    let days = request.expires_in_days.unwrap_or(DEFAULT_SHARE_DAYS);
+    if !(1..=MAX_SHARE_DAYS).contains(&days) {
+        return Err(invalid(
+            "invalid_expiry",
+            "expires_in_days must be between 1 and 30",
+        ));
+    }
+    // A link publishes every brand on the dashboard.
+    let repo = state.storage.dashboards();
+    let (_, widgets) = repo.get(actor.org_id, id).await.map_err(storage_error)?;
+    for brand in widgets.iter().filter_map(|w| {
+        w.params
+            .get("brand_id")
+            .and_then(Value::as_str)
+            .and_then(semantic::params::parse_id)
+    }) {
+        match brand_decision(&state, actor.caller, brand).await {
+            Decision::Allow { .. } => {}
+            Decision::Unavailable => return Err(brand_unavailable()),
+            Decision::Deny { .. } => {
+                return Err(error(
+                    StatusCode::FORBIDDEN,
+                    "brand_forbidden",
+                    "the dashboard includes a brand that is not visible to this operator",
+                ))
+            }
+        }
+    }
+
+    let mut bytes = [0u8; TOKEN_BYTES];
+    OsRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|e| internal("csprng", e))?;
+    let token = URL_SAFE_NO_PAD.encode(bytes);
+    let link = repo
+        .create_share_link(
+            actor.org_id,
+            actor.operator_id,
+            id,
+            &Sha256::digest(token.as_bytes()),
+            days as i32,
+        )
+        .await
+        .map_err(storage_error)?;
+    let mut out = share_link_json(&link);
+    out["url"] = format!("/api/v1/shared/dashboards/{token}").into();
+    out["token"] = token.into();
+    let mut response = created(out);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+async fn list_share_links(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path(id): Path<String>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, READ).await?;
+    let id = parse_id(&id, not_found)?;
+    let links = state
+        .storage
+        .dashboards()
+        .list_share_links(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    Ok(ok(
+        json!({ "share_links": links.iter().map(share_link_json).collect::<Vec<_>>() }),
+    ))
+}
+
+async fn revoke_share_link(
+    State(state): State<AppState>,
+    caller: Caller,
+    key: Key,
+    Path((id, link_id)): Path<(String, String)>,
+) -> Reply {
+    let actor = authorize(&state, caller, key, WRITE).await?;
+    let id = parse_id(&id, not_found)?;
+    let missing = || {
+        error(
+            StatusCode::NOT_FOUND,
+            "share_link_not_found",
+            "share link not found",
+        )
+    };
+    let link_id = Uuid::parse_str(&link_id).map_err(|_| missing())?;
+    let revoked = state
+        .storage
+        .dashboards()
+        .revoke_share_link(actor.org_id, id, link_id)
+        .await
+        .map_err(storage_error)?;
+    if !revoked {
+        return Err(missing());
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
