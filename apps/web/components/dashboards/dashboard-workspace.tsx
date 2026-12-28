@@ -29,6 +29,7 @@ import {
   updateDashboard,
 } from "@/lib/api/dashboards";
 import { normalizeFilters } from "@/lib/dashboards/filters";
+import { BILLING_RECIPE, BILLING_SHARE_NOTE } from "@/lib/dashboards/billing";
 import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
 
@@ -89,6 +90,14 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   // Read-only until the server says otherwise, and again if a load fails.
   const canWrite =
     dashboard !== null && loadError === null && parsePermissions(dashboard.permissions).can_write;
+  const canViewBilling =
+    dashboard !== null && parsePermissions(dashboard.permissions).can_view_billing;
+  // Sharing pins the creator's capabilities. A writer who cannot see billing
+  // analytics is refused when the dashboard contains a billing widget.
+  const billingLocked =
+    canWrite &&
+    !canViewBilling &&
+    (dashboard?.widgets.some((widget) => widget.recipe_id === BILLING_RECIPE) ?? false);
   const compare = (filters.compare ?? "previous_period") === "previous_period";
 
   const changeLayout = (items: GridItem[]) => {
@@ -188,7 +197,13 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
               <button type="button" className={BUTTON} onClick={() => setAdding(true)}>
                 Add widget
               </button>
-              <button type="button" className={BUTTON} onClick={() => setSharing(true)}>
+              <button
+                type="button"
+                className={BUTTON}
+                disabled={billingLocked}
+                aria-describedby={billingLocked ? "billing-share-note" : undefined}
+                onClick={() => setSharing(true)}
+              >
                 Share
               </button>
             </>
@@ -245,7 +260,15 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         onClose={() => setRenaming(false)}
         onSaved={() => void load()}
       />
-      <ShareDialog dashboardId={sharing && canWrite ? dashboardId : null} onClose={() => setSharing(false)} />
+      {billingLocked && (
+        <p id="billing-share-note" role="status" className="m-0 text-[color:var(--text-muted)]">
+          {BILLING_SHARE_NOTE}
+        </p>
+      )}
+      <ShareDialog
+        dashboardId={sharing && canWrite && !billingLocked ? dashboardId : null}
+        onClose={() => setSharing(false)}
+      />
       <AskDrawer
         open={asking}
         onClose={() => setAsking(false)}

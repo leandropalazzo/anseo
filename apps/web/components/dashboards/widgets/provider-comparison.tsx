@@ -1,6 +1,7 @@
 import {
   DataDisclosure,
   DataTable,
+  DeltaBadge,
   formatValue,
   providerColor,
   providerLabel,
@@ -41,6 +42,19 @@ export function ProviderComparisonWidget({ spec, compare, compareRequested = com
             </li>
           ))}
         </ul>
+      )}
+      {compare && !hasPrevious && spec.kpi_summary.some((k) => k.delta !== null) && (
+        <p
+          data-testid="provider-comparison-delta"
+          className="m-0 mb-[8px] flex flex-wrap items-center gap-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+        >
+          <span>Share of voice vs previous period</span>
+          {spec.kpi_summary
+            .filter((k) => k.delta !== null)
+            .map((k) => (
+              <DeltaBadge key={k.metric_id} kpi={k} />
+            ))}
+        </p>
       )}
       {compareRequested && !hasComparison && (
         <p className="m-0 mb-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
