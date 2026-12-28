@@ -695,6 +695,7 @@ mod tests {
             _provider: &str,
             _model: &str,
             is_byok: bool,
+            _request_params: &serde_json::Value,
         ) -> Result<PreFlightDecision, PreFlightError> {
             self.pre_flight_calls.fetch_add(1, Ordering::SeqCst);
             if is_byok {

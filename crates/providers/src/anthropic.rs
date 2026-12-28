@@ -14,7 +14,19 @@ use crate::{
 pub const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 
+/// Story 60.4: added Claude Haiku 5.5 (Tier 1), Sonnet 5.6 (web-search), Fable (frontier).
 pub const SUPPORTED_MODELS: &[&str] = &[
+    // Story 60.4 — new models
+    "claude-haiku-5-5",
+    "claude-haiku-5.5",
+    "claude-5-5-haiku",
+    "claude-sonnet-5-6",
+    "claude-sonnet-5.6",
+    "claude-sonnet-5-6-web_search",
+    "claude-fable",
+    "claude-fable-5.2",
+    "claude-fable-5-2",
+    // Legacy models (backward compatibility)
     "claude-3-5-sonnet-20241022",
     "claude-3-5-haiku-20241022",
     "claude-3-opus-20240229",

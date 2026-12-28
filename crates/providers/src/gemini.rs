@@ -16,8 +16,15 @@ use crate::{
 
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
+/// Story 60.4: DEFAULT_GEMINI_MODEL is now "gemini-3.1-flash-lite"; old default kept for compat.
 pub const SUPPORTED_MODELS: &[&str] = &[
-    DEFAULT_GEMINI_MODEL,
+    DEFAULT_GEMINI_MODEL, // "gemini-3.1-flash-lite"
+    // Story 60.4 — new models
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite-grounding",
+    "gemini-3.8-flash-grounding",
+    // Legacy models — gemini-1.5-pro-002 kept explicitly since DEFAULT_GEMINI_MODEL changed
+    "gemini-1.5-pro-002",
     "gemini-1.5-pro",
     "gemini-1.5-flash-002",
     "gemini-1.5-flash",

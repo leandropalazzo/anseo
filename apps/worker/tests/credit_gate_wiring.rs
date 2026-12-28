@@ -86,6 +86,7 @@ impl PreFlightHook for PauseGate {
         _provider: &str,
         _model: &str,
         _is_byok: bool,
+        _request_params: &serde_json::Value,
     ) -> Result<PreFlightDecision, PreFlightError> {
         Ok(PreFlightDecision::PauseInsufficientCredits)
     }
@@ -240,19 +241,19 @@ async fn fan_out_with_pause_gate_produces_no_completed_ticks(pool: sqlx::PgPool)
 /// BillingCreditGate short-circuits without a DB call.
 #[test]
 fn non_llm_tiers_have_zero_cost() {
-    use anseo_billing::EngineCreditTier;
+    use anseo_billing::{EngineCreditTier, ManagedRunClassification};
     assert_eq!(EngineCreditTier::NonLlm.cost_qcr(), 0);
     assert_eq!(
-        EngineCreditTier::classify_managed("crawl", "anything"),
-        EngineCreditTier::NonLlm
+        EngineCreditTier::classify_managed("crawl", "anything", false),
+        ManagedRunClassification::Charge(EngineCreditTier::NonLlm)
     );
     assert_eq!(
-        EngineCreditTier::classify_managed("ingest", "anything"),
-        EngineCreditTier::NonLlm
+        EngineCreditTier::classify_managed("ingest", "anything", false),
+        ManagedRunClassification::Charge(EngineCreditTier::NonLlm)
     );
     assert_eq!(
-        EngineCreditTier::classify_managed("audit", "anything"),
-        EngineCreditTier::NonLlm
+        EngineCreditTier::classify_managed("audit", "anything", false),
+        ManagedRunClassification::Charge(EngineCreditTier::NonLlm)
     );
 }
 
@@ -511,7 +512,15 @@ async fn d6_enterprise_custom_allowance_threshold_signals(pool: sqlx::PgPool) {
     for i in 0..16u32 {
         let ref_id = format!("d6-80pct-{i}");
         let decision = gate
-            .pre_flight(org_id, project_id, &ref_id, "openai", "gpt-4o-mini", true)
+            .pre_flight(
+                org_id,
+                project_id,
+                &ref_id,
+                "openai",
+                "gpt-4o-mini",
+                true,
+                &serde_json::json!({}),
+            )
             .await
             .expect("pre_flight must not error");
         // is_byok=true → EngineCreditTier::ByoKey → 1 QCR per call
@@ -553,7 +562,15 @@ async fn d6_enterprise_custom_allowance_threshold_signals(pool: sqlx::PgPool) {
     for i in 16..20u32 {
         let ref_id = format!("d6-100pct-{i}");
         let decision = gate
-            .pre_flight(org_id, project_id, &ref_id, "openai", "gpt-4o-mini", true)
+            .pre_flight(
+                org_id,
+                project_id,
+                &ref_id,
+                "openai",
+                "gpt-4o-mini",
+                true,
+                &serde_json::json!({}),
+            )
             .await
             .expect("pre_flight");
         assert!(
@@ -585,6 +602,7 @@ async fn d6_enterprise_custom_allowance_threshold_signals(pool: sqlx::PgPool) {
             "openai",
             "gpt-4o-mini",
             true,
+            &serde_json::json!({}),
         )
         .await
         .expect("pre_flight on exhausted");

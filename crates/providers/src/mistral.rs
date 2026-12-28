@@ -14,8 +14,10 @@ use crate::{
 
 pub const DEFAULT_MISTRAL_BASE_URL: &str = "https://api.mistral.ai";
 
+/// Story 60.4: added "mistral-large" non-floating alias (Tier 1 exact allowlist).
 pub const SUPPORTED_MODELS: &[&str] = &[
-    DEFAULT_MISTRAL_MODEL,
+    DEFAULT_MISTRAL_MODEL, // "mistral-large-2411"
+    "mistral-large",       // non-floating alias; Tier 1 exact allowlist
     "mistral-large-latest",
     "mistral-medium-latest",
     "mistral-small-latest",

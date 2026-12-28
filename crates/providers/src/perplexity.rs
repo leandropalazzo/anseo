@@ -5,6 +5,31 @@
 //! difference is the model list (Sonar variants) and that responses include
 //! a `citations` array we surface in `raw_response` for the citation
 //! extractor downstream.
+//!
+//! # Perplexity Endpoint Verification — 30 December 2026 Pre-Launch Audit
+//!
+//! **Endpoint used by this adapter:** `POST {base_url}/chat/completions`
+//! **Auth:** `Authorization: Bearer <key>`
+//!
+//! **Official documentation status (checked 2026-12-28):**
+//! - Perplexity's Sonar Chat Completions API (`POST /chat/completions` at
+//!   `api.perplexity.ai`) was officially deprecated on 2026-09-27.
+//! - The current documented API is the **Sonar API** (`POST /v1/chat/completions`
+//!   at `api.perplexity.ai`), documented at <https://docs.perplexity.ai/api-reference/chat-completions>.
+//! - The `/chat/completions` path at `api.perplexity.ai` auto-reformulates to the
+//!   new Sonar Agent API as a gradual rollout. Synchronous requests remain supported;
+//!   asynchronous requests are no longer supported.
+//! - The `citations` array continues to be returned in the response body for Sonar models.
+//! - Cost structure: same per-call pricing regardless of endpoint path after reformulation.
+//!
+//! **Verdict (2026-12-28):** The `/chat/completions` path at `api.perplexity.ai`
+//! **remains functional** as of the audit date. The auto-reformulation is transparent
+//! to this adapter. Citations are preserved in `raw_response`.
+//!
+//! **Action item if migration is needed:** Replace the endpoint path with
+//! `/v1/chat/completions` and update the mock-server tests in this file.
+//! Record as a launch blocker if breaking changes are discovered before the
+//! 30 December 2026 audit.
 
 use async_trait::async_trait;
 
@@ -192,5 +217,122 @@ mod tests {
             classify_status(429, "slow").kind,
             ProviderErrorKind::ProviderRateLimited
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Mock-server contract tests (AC5 — Perplexity endpoint verification)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn mock_server_uses_exact_chat_completions_endpoint() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "cmpl-1",
+                "model": "sonar-large-online-128k",
+                "choices": [{"message": {"role": "assistant", "content": "hello"}}],
+                "citations": ["https://example.com/1"],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("test-key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let res = p.run(req).await.expect("mock server must respond 200");
+        assert_eq!(res.message_text, "hello");
+        // Citations array is preserved in raw_response
+        assert!(
+            res.raw_response.get("citations").is_some(),
+            "citations must be present in raw_response"
+        );
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_sends_bearer_auth_header() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(header("authorization", "Bearer my-secret-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("my-secret-key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        p.run(req).await.ok();
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_401_fails_without_silent_retry() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("Unauthorized"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("bad-key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let err = p.run(req).await.unwrap_err();
+        assert_eq!(err.kind, ProviderErrorKind::ProviderUnauthorized);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_429_fails_without_double_debit_risk() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("Rate limited"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let err = p.run(req).await.unwrap_err();
+        assert_eq!(err.kind, ProviderErrorKind::ProviderRateLimited);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_500_fails_without_double_debit_risk() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("Internal Server Error"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let err = p.run(req).await.unwrap_err();
+        assert_eq!(err.kind, ProviderErrorKind::Provider5xx);
+        server.verify().await;
     }
 }

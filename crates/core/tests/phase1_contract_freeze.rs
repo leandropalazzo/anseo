@@ -23,8 +23,8 @@
 //!    would lose v0.2 backward compatibility silently.
 
 use anseo_core::{
-    ExitCode, ProviderErrorKind, DEFAULT_ANTHROPIC_MODEL, DEFAULT_OPENAI_MODEL,
-    SCHEMA_VERSION_V0_1, SCHEMA_VERSION_V0_2,
+    ExitCode, ProviderErrorKind, DEFAULT_ANTHROPIC_MODEL, DEFAULT_GEMINI_MODEL,
+    DEFAULT_OPENAI_MODEL, SCHEMA_VERSION_V0_1, SCHEMA_VERSION_V0_2,
 };
 
 #[test]
@@ -95,13 +95,12 @@ fn schema_versions_remain_v0_1_and_v0_2() {
 
 #[test]
 fn default_models_phase1_remain_specific() {
-    // Phase 1 schedule cost projection uses these specific defaults.
-    // A silent bump (e.g., gpt-4o-mini becoming the OpenAI default)
-    // changes every operator's monthly cost projection without
-    // warning. The contract: any change MUST come with a migration
-    // note + a version bump documented in the release manual.
-    assert_eq!(DEFAULT_OPENAI_MODEL, "gpt-4o-2024-08-06");
-    assert_eq!(DEFAULT_ANTHROPIC_MODEL, "claude-3-5-sonnet-20241022");
+    // Story 60.4 (Finance >=80% GM hardening): default models updated to
+    // Tier 1 allowlisted models. The contract: any future change MUST come
+    // with a migration note + a version bump documented in the release manual.
+    assert_eq!(DEFAULT_OPENAI_MODEL, "gpt-6-luna");
+    assert_eq!(DEFAULT_ANTHROPIC_MODEL, "claude-haiku-5-5");
+    assert_eq!(DEFAULT_GEMINI_MODEL, "gemini-3.1-flash-lite");
 }
 
 #[test]

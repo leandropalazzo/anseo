@@ -167,6 +167,10 @@ pub enum PreFlightDecision {
     /// Already debited for this ref_id; return immediately with 0 provider
     /// calls and 0 additional debit. Do NOT call post_flight.
     SkipDuplicate,
+    /// Story 60.4 — model rejected before any debit or provider call.
+    /// Used for `openrouter/auto`, frontier models without BYOK, and other
+    /// unsupported managed models. Zero debits; zero provider calls.
+    RejectedBeforeDebit { error_code: String, message: String },
 }
 
 /// Story 60.3 — error from a [`PreFlightHook`] call.
@@ -200,8 +204,13 @@ pub trait PreFlightHook: Send + Sync {
     /// `is_byok` is `true` when the run uses a BYO key (drives
     /// `EngineCreditTier::ByoKey` pricing instead of managed-tier pricing).
     ///
+    /// `request_params` are the opaque request parameters from the
+    /// [`ProviderRequest`]. The billing gate uses these to determine whether
+    /// web search or grounding is enabled, upgrading the tier accordingly.
+    ///
     /// Returns `Proceed(receipt)` on success, `PauseInsufficientCredits`
     /// when the org's balance is exhausted, or `Err` on a hard failure.
+    #[allow(clippy::too_many_arguments)]
     async fn pre_flight(
         &self,
         org_id: Uuid,
@@ -210,6 +219,7 @@ pub trait PreFlightHook: Send + Sync {
         provider: &str,
         model: &str,
         is_byok: bool,
+        request_params: &serde_json::Value,
     ) -> Result<PreFlightDecision, PreFlightError>;
 
     /// Called when `credential_mode == "byo_key"` to resolve and decrypt the

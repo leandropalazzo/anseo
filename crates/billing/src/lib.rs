@@ -235,6 +235,54 @@ pub enum EngineCreditTier {
     Tier2FastSearch,
     Tier3PremiumSearch,
     ClaimFactCheckAddon,
+    // Story 60.4 — new tiers for 2027 price protection and premium search
+    /// Gemini 3.8 Flash direct: 3 cr / 12 qcr. 3 cr chosen: 2 cr misses 80% GM on Starter/packs.
+    GeminiFlashDirect,
+    /// Gemini Flash + grounding: 8 cr / 32 qcr.
+    GeminiFlashGrounding,
+    /// Claude Sonnet 5.6 + web_search: 9 cr / 36 qcr.
+    SonnetWebSearch,
+    /// GPT-4o + web_search: 10 cr / 40 qcr.
+    Gpt4oWebSearch,
+    /// Frontier managed (GPT-6.3 Astra, Claude Fable): 28 cr / 112 qcr.
+    FrontierManaged,
+}
+
+/// Returns `true` when `params` enable web search or grounding via request
+/// parameters (rather than via the model name). Checks:
+/// - `web_search: true` (or truthy non-null)
+/// - `grounding: true` (or truthy non-null)
+/// - `google_search` key present and non-null/non-false
+/// - `tools` array containing an item whose serialised form or `type` field
+///   includes `web_search`, `google_search`, or `grounding`
+///
+/// Ignores any `tier` or `cost` hint to prevent client-side bypasses.
+pub fn request_enables_web_search_or_grounding(params: &serde_json::Value) -> bool {
+    let Some(obj) = params.as_object() else {
+        return false;
+    };
+    let truthy = |v: &serde_json::Value| -> bool {
+        !matches!(v, serde_json::Value::Null | serde_json::Value::Bool(false))
+    };
+    for key in ["web_search", "grounding", "google_search"] {
+        if let Some(v) = obj.get(key) {
+            if truthy(v) {
+                return true;
+            }
+        }
+    }
+    if let Some(serde_json::Value::Array(tools)) = obj.get("tools") {
+        for tool in tools {
+            let serialised = tool.to_string().to_lowercase();
+            if serialised.contains("web_search")
+                || serialised.contains("google_search")
+                || serialised.contains("grounding")
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 impl EngineCreditTier {
@@ -252,6 +300,11 @@ impl EngineCreditTier {
             EngineCreditTier::Tier2FastSearch => 8,
             EngineCreditTier::Tier3PremiumSearch => 16,
             EngineCreditTier::ClaimFactCheckAddon => 4,
+            EngineCreditTier::GeminiFlashDirect => 12,
+            EngineCreditTier::GeminiFlashGrounding => 32,
+            EngineCreditTier::SonnetWebSearch => 36,
+            EngineCreditTier::Gpt4oWebSearch => 40,
+            EngineCreditTier::FrontierManaged => 112,
         }
     }
 
@@ -306,89 +359,229 @@ impl EngineCreditTier {
             EngineCreditTier::Tier2FastSearch => "tier2_fast_search",
             EngineCreditTier::Tier3PremiumSearch => "tier3_premium_search",
             EngineCreditTier::ClaimFactCheckAddon => "claim_fact_check_addon",
+            EngineCreditTier::GeminiFlashDirect => "gemini_flash_direct",
+            EngineCreditTier::GeminiFlashGrounding => "gemini_flash_grounding",
+            EngineCreditTier::SonnetWebSearch => "sonnet_web_search",
+            EngineCreditTier::Gpt4oWebSearch => "gpt4o_web_search",
+            EngineCreditTier::FrontierManaged => "frontier_managed",
         }
     }
 
-    /// Classify a managed (non-BYO) provider + model into the correct tier.
+    /// Classify a managed (non-BYO) provider + model into the correct billing tier.
     ///
-    /// Rules:
-    /// - Non-LLM providers (`crawl`, `ingest`, `audit`) → NonLlm
-    /// - Perplexity standard/fast models → Tier2FastSearch
-    /// - Any model with `web_search`, `grounding`, or Perplexity deep-research → Tier3PremiumSearch
-    /// - Standard direct LLM models (deepseek-v3, gpt-*-mini, haiku, gemini-flash, mistral) → Tier1Standard
-    /// - OpenRouter models: classified by the upstream model segment
-    /// - Unknown LLM models → Tier3PremiumSearch (safe default, never NonLlm)
+    /// A convenience wrapper that calls [`classify_managed_with_search`] with
+    /// `search_enabled = false`. Use `classify_managed_with_search` directly when
+    /// the caller has access to request parameters and can determine whether web
+    /// search or grounding is enabled.
     ///
-    /// Plugin providers always return Tier3PremiumSearch (conservatively).
-    pub fn classify_managed(provider: &str, model: &str) -> Self {
-        let provider = provider.trim().to_ascii_lowercase();
-        let model = model.trim().to_ascii_lowercase();
-
-        // Non-LLM operations (crawl ingest, audit checks)
-        if matches!(provider.as_str(), "crawl" | "ingest" | "audit") {
-            return Self::NonLlm;
-        }
-
-        // OpenRouter: strip the vendor prefix and classify the upstream model
-        let model_key = if provider == "openrouter" {
-            // e.g. "openai/gpt-4o-mini" → "gpt-4o-mini"
-            model
-                .split_once('/')
-                .map(|x| x.1)
-                .unwrap_or(&model)
-                .to_string()
-        } else {
-            model.clone()
-        };
-
-        // Web search / grounding add-ons → Tier3
-        if model_key.contains("web_search")
-            || model_key.contains("grounding")
-            || model_key.contains("search-preview")
-            || model_key.contains("deep-research")
-            || model_key.contains("sonar-pro")
-            || model_key.contains("sonar-reasoning")
-        {
-            return Self::Tier3PremiumSearch;
-        }
-
-        // Perplexity standard / fast search
-        if provider == "perplexity"
-            || (provider == "openrouter"
-                && model.contains("perplexity/")
-                && !model.contains("sonar-pro")
-                && !model.contains("deep-research"))
-        {
-            return Self::Tier2FastSearch;
-        }
-
-        // DeepSeek search
-        if model_key.contains("deepseek-search") || model_key.contains("deepseek-r1") {
-            return Self::Tier2FastSearch;
-        }
-
-        // Tier1 standard models
-        let is_tier1 = model_key.contains("gpt-4o-mini")
-            || model_key.contains("gpt-3.5")
-            || model_key.contains("mini")
-            || model_key.contains("haiku")
-            || model_key.contains("flash")
-            || model_key.contains("deepseek-v3")
-            || model_key.contains("deepseek-coder")
-            || model_key.contains("mistral-small")
-            || model_key.contains("mistral-7b")
-            || model_key.contains("mistral-8x7b")
-            || model_key.contains("open-mistral")
-            || model_key.contains("open-mixtral")
-            || model_key.contains("gemma");
-
-        if is_tier1 {
-            return Self::Tier1Standard;
-        }
-
-        // Unknown LLM → Tier3 (never NonLlm)
-        Self::Tier3PremiumSearch
+    /// Rules (in priority order):
+    /// 1. Non-LLM providers (`crawl`, `ingest`, `audit`) → `Charge(NonLlm)`
+    /// 2. Strip `vendor/` prefix — handles `RoutedOpenRouterProvider` ("google/gemini-3.1-flash-lite").
+    /// 3. Frontier models (GPT-6.3 Astra, Claude Fable) → `RejectFrontierRequiresByok`
+    ///    unless `allow_frontier == true`, then `Charge(FrontierManaged)` at 28 cr / 112 qcr.
+    ///    Must run BEFORE the `:` rejection so modifier-suffixed forms are caught.
+    /// 4. Empty model or `auto` router → `RejectUnsupported`
+    /// 5. Perplexity direct provider → Tier2FastSearch or Tier3PremiumSearch.
+    /// 6. Grounding-suffixed models → `Charge(GeminiFlashGrounding)` 8 cr / 32 qcr.
+    /// 7. Web-search variants: Claude Sonnet 5.6 → 36 qcr; GPT-4o → 40 qcr; others → 16 qcr.
+    /// 8. Exact Tier 1 allowlist (1 cr / 4 qcr). NEVER substring or family matching.
+    /// 9. Gemini 3.8 Flash direct → `Charge(GeminiFlashDirect)` 3 cr / 12 qcr.
+    /// 10. DeepSeek search/research → Tier2FastSearch.
+    /// 11. Sonar models (OpenRouter route to Perplexity) → Tier2FastSearch.
+    /// 12. Unknown LLM → `RejectUnsupported` (fail-closed per AC3).
+    pub fn classify_managed(
+        provider: &str,
+        model: &str,
+        allow_frontier: bool,
+    ) -> ManagedRunClassification {
+        Self::classify_managed_with_search(provider, model, false, allow_frontier)
     }
+
+    /// Like [`classify_managed`] but also accepts `search_enabled` derived from
+    /// `request_parameters`. When `search_enabled == true`, Tier 1 allowlisted
+    /// models are upgraded to their search tier (never charged at Tier 1).
+    ///
+    /// `classify_managed` is a convenience wrapper that calls this with
+    /// `search_enabled = false`.
+    pub fn classify_managed_with_search(
+        provider: &str,
+        model: &str,
+        search_enabled: bool,
+        allow_frontier: bool,
+    ) -> ManagedRunClassification {
+        use EngineCreditTier::*;
+        use ManagedRunClassification::*;
+
+        let p = provider.trim().to_ascii_lowercase();
+        let m = model.trim().to_ascii_lowercase();
+
+        // Rule 1 — non-LLM operations (crawl, ingest, audit)
+        if matches!(p.as_str(), "crawl" | "ingest" | "audit") {
+            return Charge(NonLlm);
+        }
+
+        // Rule 2 — strip vendor/ prefix: handles RoutedOpenRouterProvider
+        // ("google/gemini-3.1-flash-lite") and OpenRouter native forms ("openai/gpt-6-luna").
+        let key: &str = m
+            .split_once('/')
+            .map(|(_, rest)| rest)
+            .unwrap_or(m.as_str());
+
+        // Rule 3 — frontier models: BYOK-only by default.
+        // Must run BEFORE the `:` rejection so modifier-suffixed forms
+        // ("gpt-6.3-astra:online", "gpt-6.3-astra-web_search",
+        // "openai/gpt-6.3-astra:online", "claude-fable-5.2-web_search") all
+        // correctly return RejectFrontierRequiresByok (or FrontierManaged
+        // when allow_frontier is true) instead of falling through to
+        // Tier3PremiumSearch or RejectUnsupported.
+        if key.starts_with("gpt-6.3-astra")
+            || key.starts_with("gpt-6-3-astra")
+            || key.contains("gpt-6.3-astra")
+            || key.contains("gpt-6-3-astra")
+            || key.starts_with("claude-fable")
+            || key.contains("claude-fable")
+        {
+            return if allow_frontier {
+                Charge(FrontierManaged)
+            } else {
+                RejectFrontierRequiresByok
+            };
+        }
+
+        // Rule 4 — explicit rejections: empty model, "auto" router, modifier suffixes (":nitro")
+        if key.is_empty() || m.is_empty() || key == "auto" || key.contains(':') {
+            return RejectUnsupported(format!(
+                "model `{model}` is not supported for managed runs; specify an explicit supported model"
+            ));
+        }
+
+        // Rule 5 — Perplexity direct provider
+        if p == "perplexity" {
+            if key.contains("sonar-pro")
+                || key.contains("sonar-reasoning")
+                || key.contains("deep-research")
+            {
+                return Charge(Tier3PremiumSearch);
+            }
+            return Charge(Tier2FastSearch);
+        }
+
+        // Rule 6 — grounding-suffixed models → GeminiFlashGrounding (8 cr / 32 qcr)
+        if key.contains("grounding") {
+            return Charge(GeminiFlashGrounding);
+        }
+
+        // Rule 7 — web-search variants (most-specific first)
+        if key.contains("sonnet") && key.contains("web_search") {
+            return Charge(SonnetWebSearch);
+        }
+        if key.starts_with("gpt-4o") && key.contains("web_search") {
+            return Charge(Gpt4oWebSearch);
+        }
+        if key.contains("web_search")
+            || key.contains("search-preview")
+            || key.contains("deep-research")
+            || key.contains("sonar-pro")
+            || key.contains("sonar-reasoning")
+        {
+            return Charge(Tier3PremiumSearch);
+        }
+
+        // Rule 8 — exact Tier 1 allowlist (1 cr / 4 qcr).
+        // When search_enabled == true, Tier 1 models MUST NOT charge Tier 1.
+        match key {
+            "gpt-6-luna"
+            | "claude-haiku-5-5"
+            | "claude-haiku-5.5"
+            | "claude-5-5-haiku"
+            | "gemini-3.1-flash-lite"
+            | "deepseek-v4.1-flash"
+            | "mistral-large"
+            | "mistral-large-2411" => {
+                if search_enabled {
+                    return if key.contains("gemini") {
+                        Charge(GeminiFlashGrounding)
+                    } else {
+                        Charge(Tier3PremiumSearch)
+                    };
+                }
+                return Charge(Tier1Standard);
+            }
+            _ => {}
+        }
+
+        // Rule 9 — Gemini 3.8 Flash direct: 3 cr / 12 qcr (2027 price protection).
+        // 3 cr chosen: at doubled 2027 price, 2 cr misses 80% GM on Starter and pack tiers.
+        if key == "gemini-3.8-flash" {
+            if search_enabled {
+                return Charge(GeminiFlashGrounding);
+            }
+            return Charge(GeminiFlashDirect);
+        }
+
+        // Rule 10 — DeepSeek search / research variants
+        if key.contains("deepseek-search") || key.contains("deepseek-r1") {
+            return Charge(Tier2FastSearch);
+        }
+
+        // Rule 11 — Sonar models routed via OpenRouter to Perplexity
+        if key.contains("sonar") && !key.contains("sonar-pro") && !key.contains("sonar-reasoning") {
+            return Charge(Tier2FastSearch);
+        }
+
+        // Rule 12 — explicit supported non-Tier-1 legacy/premium models with known >=80% GM.
+        // All other unknown LLMs are rejected (fail-closed, AC3).
+        match key {
+            "gpt-4o" | "gpt-4o-2024-08-06" => {
+                return if search_enabled {
+                    Charge(Gpt4oWebSearch)
+                } else {
+                    Charge(Tier3PremiumSearch)
+                };
+            }
+            "claude-3-5-sonnet" | "claude-3-5-sonnet-20241022" => {
+                return Charge(Tier3PremiumSearch);
+            }
+            "claude-sonnet-5-6" | "claude-sonnet-5.6" | "claude-5-6-sonnet" => {
+                return if search_enabled {
+                    Charge(SonnetWebSearch)
+                } else {
+                    Charge(Tier3PremiumSearch)
+                };
+            }
+            "claude-haiku-4-5" | "claude-haiku-4.5" => return Charge(Tier3PremiumSearch),
+            "gemini-1.5-pro" | "gemini-1.5-pro-002" => return Charge(Tier3PremiumSearch),
+            // mock provider / mock-model: used by unit tests only, treat as Tier1
+            "mock-model" | "mock" => return Charge(Tier1Standard),
+            _ => {}
+        }
+
+        // Unknown LLM: fail-closed per AC3.
+        RejectUnsupported(format!(
+            "model `{model}` is unsupported for managed runs or requires an explicit supported model"
+        ))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Story 60.4 — ManagedRunClassification
+// ---------------------------------------------------------------------------
+
+/// Result of classifying a managed (non-BYO) model run.
+///
+/// Returned by [`EngineCreditTier::classify_managed`] instead of a bare tier
+/// so that rejections short-circuit before any credit debit or provider call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManagedRunClassification {
+    /// Charge the given tier; proceed with pre-flight debit.
+    Charge(EngineCreditTier),
+    /// Frontier model (GPT-6.3 Astra, Claude Fable) requested in managed mode
+    /// without `ANSEO_ALLOW_MANAGED_FRONTIER_MODELS=true`.
+    /// Zero debits; zero provider calls; return `frontier_model_requires_byok` error.
+    RejectFrontierRequiresByok,
+    /// Model is not supported for managed runs (e.g. `openrouter/auto`, empty string).
+    /// The inner string is a user-facing error message.
+    RejectUnsupported(String),
 }
 
 // ---------------------------------------------------------------------------
@@ -1157,6 +1350,12 @@ mod tests {
         assert_eq!(EngineCreditTier::Tier2FastSearch.cost_qcr(), 8);
         assert_eq!(EngineCreditTier::Tier3PremiumSearch.cost_qcr(), 16);
         assert_eq!(EngineCreditTier::ClaimFactCheckAddon.cost_qcr(), 4);
+        // Story 60.4 new tiers
+        assert_eq!(EngineCreditTier::GeminiFlashDirect.cost_qcr(), 12);
+        assert_eq!(EngineCreditTier::GeminiFlashGrounding.cost_qcr(), 32);
+        assert_eq!(EngineCreditTier::SonnetWebSearch.cost_qcr(), 36);
+        assert_eq!(EngineCreditTier::Gpt4oWebSearch.cost_qcr(), 40);
+        assert_eq!(EngineCreditTier::FrontierManaged.cost_qcr(), 112);
     }
 
     #[test]
@@ -1182,6 +1381,11 @@ mod tests {
             EngineCreditTier::Tier2FastSearch,
             EngineCreditTier::Tier3PremiumSearch,
             EngineCreditTier::ClaimFactCheckAddon,
+            EngineCreditTier::GeminiFlashDirect,
+            EngineCreditTier::GeminiFlashGrounding,
+            EngineCreditTier::SonnetWebSearch,
+            EngineCreditTier::Gpt4oWebSearch,
+            EngineCreditTier::FrontierManaged,
         ] {
             let json = serde_json::to_string(&tier).unwrap();
             let back: EngineCreditTier = serde_json::from_str(&json).unwrap();
@@ -1584,6 +1788,11 @@ mod tests {
             (EngineCreditTier::Tier1Standard, 4),
             (EngineCreditTier::Tier2FastSearch, 8),
             (EngineCreditTier::Tier3PremiumSearch, 16),
+            (EngineCreditTier::GeminiFlashDirect, 12),
+            (EngineCreditTier::GeminiFlashGrounding, 32),
+            (EngineCreditTier::SonnetWebSearch, 36),
+            (EngineCreditTier::Gpt4oWebSearch, 40),
+            (EngineCreditTier::FrontierManaged, 112),
         ] {
             assert_eq!(
                 tier.checked_cost_qcr(false),
@@ -1926,6 +2135,31 @@ mod tests {
                 Ok(16),
                 "Tier3PremiumSearch on {plan:?}"
             );
+            assert_eq!(
+                EngineCreditTier::GeminiFlashDirect.cost_qcr_for_plan(plan),
+                Ok(12),
+                "GeminiFlashDirect on {plan:?}"
+            );
+            assert_eq!(
+                EngineCreditTier::GeminiFlashGrounding.cost_qcr_for_plan(plan),
+                Ok(32),
+                "GeminiFlashGrounding on {plan:?}"
+            );
+            assert_eq!(
+                EngineCreditTier::SonnetWebSearch.cost_qcr_for_plan(plan),
+                Ok(36),
+                "SonnetWebSearch on {plan:?}"
+            );
+            assert_eq!(
+                EngineCreditTier::Gpt4oWebSearch.cost_qcr_for_plan(plan),
+                Ok(40),
+                "Gpt4oWebSearch on {plan:?}"
+            );
+            assert_eq!(
+                EngineCreditTier::FrontierManaged.cost_qcr_for_plan(plan),
+                Ok(112),
+                "FrontierManaged on {plan:?}"
+            );
         }
     }
 
@@ -2023,6 +2257,31 @@ mod tests {
                 Ok(4),
                 "ClaimFactCheckAddon on {plan:?}"
             );
+            assert_eq!(
+                plan.cost_qcr_for(EngineCreditTier::GeminiFlashDirect),
+                Ok(12),
+                "GeminiFlashDirect on {plan:?}"
+            );
+            assert_eq!(
+                plan.cost_qcr_for(EngineCreditTier::GeminiFlashGrounding),
+                Ok(32),
+                "GeminiFlashGrounding on {plan:?}"
+            );
+            assert_eq!(
+                plan.cost_qcr_for(EngineCreditTier::SonnetWebSearch),
+                Ok(36),
+                "SonnetWebSearch on {plan:?}"
+            );
+            assert_eq!(
+                plan.cost_qcr_for(EngineCreditTier::Gpt4oWebSearch),
+                Ok(40),
+                "Gpt4oWebSearch on {plan:?}"
+            );
+            assert_eq!(
+                plan.cost_qcr_for(EngineCreditTier::FrontierManaged),
+                Ok(112),
+                "FrontierManaged on {plan:?}"
+            );
         }
     }
 
@@ -2045,39 +2304,67 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // EngineCreditTier::classify_managed — exhaustive classification table
+    // EngineCreditTier::classify_managed — Story 60.4 strict classification
     // -----------------------------------------------------------------------
 
     #[test]
     fn classify_managed_non_llm_providers() {
         for provider in ["crawl", "ingest", "audit"] {
             assert_eq!(
-                EngineCreditTier::classify_managed(provider, "anything"),
-                EngineCreditTier::NonLlm,
+                EngineCreditTier::classify_managed(provider, "anything", false),
+                ManagedRunClassification::Charge(EngineCreditTier::NonLlm),
                 "{provider}: must be NonLlm"
             );
         }
     }
 
     #[test]
-    fn classify_managed_tier1_standard_models() {
+    fn classify_managed_tier1_exact_allowlist() {
         let cases = [
-            ("openai", "gpt-4o-mini"),
-            ("openai", "gpt-3.5-turbo"),
-            ("anthropic", "claude-haiku-3"),
-            ("anthropic", "claude-3-5-haiku-20241022"),
-            ("gemini", "gemini-1.5-flash"),
-            ("gemini", "gemini-2.0-flash"),
-            ("mistral", "mistral-small-latest"),
-            ("mistral", "open-mistral-7b"),
-            ("grok", "grok-mini"),
-            ("openai", "deepseek-v3"),
+            ("openai", "gpt-6-luna"),
+            ("anthropic", "claude-haiku-5-5"),
+            ("anthropic", "claude-haiku-5.5"),
+            ("anthropic", "claude-5-5-haiku"),
+            ("gemini", "gemini-3.1-flash-lite"),
+            ("openai", "deepseek-v4.1-flash"),
+            ("mistral", "mistral-large"),
+            ("mistral", "mistral-large-2411"),
+            // OpenRouter native forms
+            ("openrouter", "openai/gpt-6-luna"),
+            ("openrouter", "google/gemini-3.1-flash-lite"),
+            // RoutedOpenRouterProvider forms
+            ("gemini", "google/gemini-3.1-flash-lite"),
         ];
         for (provider, model) in cases {
             assert_eq!(
-                EngineCreditTier::classify_managed(provider, model),
-                EngineCreditTier::Tier1Standard,
+                EngineCreditTier::classify_managed(provider, model, false),
+                ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard),
                 "{provider}/{model}: must be Tier1Standard"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_tier1_excludes_legacy_models() {
+        // These models were formerly broad-matched Tier1 but must NOT be Tier1 under strict exact matching.
+        let cases = [
+            ("openai", "gpt-4o-mini"),
+            ("openai", "gpt-4o"),
+            ("openai", "gpt-3.5-turbo"),
+            ("anthropic", "claude-3-5-haiku-20241022"),
+            ("anthropic", "claude-haiku-4-5"),
+            ("gemini", "gemini-1.5-flash"),
+            ("gemini", "gemini-2.0-flash-exp"),
+            ("mistral", "mistral-small-latest"),
+            ("mistral", "mistral-large-latest"),
+            ("openai", "deepseek-v3"),
+        ];
+        for (provider, model) in cases {
+            let result = EngineCreditTier::classify_managed(provider, model, false);
+            assert_ne!(
+                result,
+                ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard),
+                "{provider}/{model}: must NOT be Tier1Standard (strict allowlist)"
             );
         }
     }
@@ -2094,8 +2381,8 @@ mod tests {
         ];
         for (provider, model) in cases {
             assert_eq!(
-                EngineCreditTier::classify_managed(provider, model),
-                EngineCreditTier::Tier2FastSearch,
+                EngineCreditTier::classify_managed(provider, model, false),
+                ManagedRunClassification::Charge(EngineCreditTier::Tier2FastSearch),
                 "{provider}/{model}: must be Tier2FastSearch"
             );
         }
@@ -2104,8 +2391,6 @@ mod tests {
     #[test]
     fn classify_managed_tier3_premium_search_models() {
         let cases = [
-            ("openai", "gpt-4o-web_search"),
-            ("gemini", "gemini-pro-grounding"),
             ("openai", "o3-search-preview"),
             ("perplexity", "sonar-deep-research"),
             ("perplexity", "sonar-pro"),
@@ -2113,48 +2398,367 @@ mod tests {
         ];
         for (provider, model) in cases {
             assert_eq!(
-                EngineCreditTier::classify_managed(provider, model),
-                EngineCreditTier::Tier3PremiumSearch,
+                EngineCreditTier::classify_managed(provider, model, false),
+                ManagedRunClassification::Charge(EngineCreditTier::Tier3PremiumSearch),
                 "{provider}/{model}: must be Tier3PremiumSearch"
             );
         }
     }
 
     #[test]
-    fn classify_managed_unknown_llm_defaults_to_tier3() {
-        // Any unrecognized LLM model must default to Tier3 (never NonLlm).
-        let result = EngineCreditTier::classify_managed("openai", "gpt-99-ultra-hypothetical");
-        assert_eq!(result, EngineCreditTier::Tier3PremiumSearch);
+    fn classify_managed_gemini38_flash_direct() {
+        assert_eq!(
+            EngineCreditTier::classify_managed("gemini", "gemini-3.8-flash", false),
+            ManagedRunClassification::Charge(EngineCreditTier::GeminiFlashDirect)
+        );
+        assert_eq!(
+            EngineCreditTier::GeminiFlashDirect.cost_qcr(),
+            12,
+            "Gemini 3.8 Flash: 3 cr / 12 qcr"
+        );
+        // Via RoutedOpenRouterProvider ("google/" prefix stripped)
+        assert_eq!(
+            EngineCreditTier::classify_managed("gemini", "google/gemini-3.8-flash", false),
+            ManagedRunClassification::Charge(EngineCreditTier::GeminiFlashDirect)
+        );
+    }
+
+    #[test]
+    fn classify_managed_premium_search_weights() {
+        // Gemini Flash grounding → 8 cr / 32 qcr
+        assert_eq!(
+            EngineCreditTier::classify_managed("gemini", "gemini-3.1-flash-lite-grounding", false),
+            ManagedRunClassification::Charge(EngineCreditTier::GeminiFlashGrounding)
+        );
+        assert_eq!(EngineCreditTier::GeminiFlashGrounding.cost_qcr(), 32);
+
+        // Claude Sonnet 5.6 + web_search → 9 cr / 36 qcr
+        assert_eq!(
+            EngineCreditTier::classify_managed("anthropic", "claude-sonnet-5-6-web_search", false),
+            ManagedRunClassification::Charge(EngineCreditTier::SonnetWebSearch)
+        );
+        assert_eq!(EngineCreditTier::SonnetWebSearch.cost_qcr(), 36);
+
+        // GPT-4o + web_search → 10 cr / 40 qcr
+        assert_eq!(
+            EngineCreditTier::classify_managed("openai", "gpt-4o-web_search", false),
+            ManagedRunClassification::Charge(EngineCreditTier::Gpt4oWebSearch)
+        );
+        assert_eq!(EngineCreditTier::Gpt4oWebSearch.cost_qcr(), 40);
+    }
+
+    #[test]
+    fn classify_managed_frontier_rejected_by_default() {
+        for model in [
+            "gpt-6.3-astra",
+            "gpt-6-3-astra",
+            "claude-fable",
+            "claude-fable-5.2",
+            "claude-fable-5-2",
+        ] {
+            assert_eq!(
+                EngineCreditTier::classify_managed("openai", model, false),
+                ManagedRunClassification::RejectFrontierRequiresByok,
+                "{model}: must be rejected (frontier, managed disabled)"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_frontier_enabled_by_flag() {
+        for model in ["gpt-6.3-astra", "claude-fable"] {
+            assert_eq!(
+                EngineCreditTier::classify_managed("openai", model, true),
+                ManagedRunClassification::Charge(EngineCreditTier::FrontierManaged),
+                "{model}: must charge FrontierManaged when allow_frontier=true"
+            );
+        }
+        assert_eq!(EngineCreditTier::FrontierManaged.cost_qcr(), 112);
+    }
+
+    #[test]
+    fn classify_managed_frontier_alias_and_search_bypass_prevention() {
+        // Fix 2: Frontier models with search/modifier suffixes must NEVER
+        // fall through to Tier3PremiumSearch — they must still return
+        // RejectFrontierRequiresByok (or FrontierManaged when enabled).
+        let blocked = [
+            ("openai", "gpt-6.3-astra-web_search"),
+            ("openai", "gpt-6.3-astra:online"),
+            ("anthropic", "claude-fable-5.2-web_search"),
+        ];
+        for (provider, model) in blocked {
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, model, false),
+                ManagedRunClassification::RejectFrontierRequiresByok,
+                "{provider}/{model}: must be RejectFrontierRequiresByok (not Tier3 bypass)"
+            );
+            assert_eq!(
+                EngineCreditTier::classify_managed(provider, model, true),
+                ManagedRunClassification::Charge(EngineCreditTier::FrontierManaged),
+                "{provider}/{model}: must be FrontierManaged when allow_frontier=true"
+            );
+        }
+        // OpenRouter-routed frontier with vendor prefix
+        assert_eq!(
+            EngineCreditTier::classify_managed("openrouter", "openai/gpt-6.3-astra:online", false),
+            ManagedRunClassification::RejectFrontierRequiresByok,
+            "openai/gpt-6.3-astra:online via openrouter must be RejectFrontierRequiresByok"
+        );
+        assert_eq!(
+            EngineCreditTier::classify_managed("anthropic", "anthropic/claude-fable", false),
+            ManagedRunClassification::RejectFrontierRequiresByok,
+            "anthropic/claude-fable with vendor prefix must be RejectFrontierRequiresByok"
+        );
+    }
+
+    #[test]
+    fn classify_managed_reject_openrouter_auto() {
+        let result = EngineCreditTier::classify_managed("openrouter", "openrouter/auto", false);
+        assert!(
+            matches!(result, ManagedRunClassification::RejectUnsupported(_)),
+            "openrouter/auto must be rejected: {result:?}"
+        );
+    }
+
+    #[test]
+    fn classify_managed_reject_empty_model() {
+        let result = EngineCreditTier::classify_managed("openai", "", false);
+        assert!(
+            matches!(result, ManagedRunClassification::RejectUnsupported(_)),
+            "empty model must be rejected"
+        );
+    }
+
+    #[test]
+    fn classify_managed_unknown_llm_returns_reject_unsupported() {
+        // AC3: unknown LLM models must fail-closed (RejectUnsupported), never
+        // silently fall through to Tier3PremiumSearch.
+        let result =
+            EngineCreditTier::classify_managed("openai", "gpt-99-ultra-hypothetical", false);
+        assert!(
+            matches!(result, ManagedRunClassification::RejectUnsupported(_)),
+            "unknown model must return RejectUnsupported (AC3 fail-closed); got {result:?}"
+        );
     }
 
     #[test]
     fn classify_managed_openrouter_strips_vendor_prefix() {
-        // openrouter/openai/gpt-4o-mini → gpt-4o-mini → Tier1Standard
         assert_eq!(
-            EngineCreditTier::classify_managed("openrouter", "openai/gpt-4o-mini"),
-            EngineCreditTier::Tier1Standard
+            EngineCreditTier::classify_managed("openrouter", "openai/gpt-6-luna", false),
+            ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard)
         );
-        // openrouter/anthropic/claude-3-haiku → Tier1Standard (contains "haiku")
         assert_eq!(
-            EngineCreditTier::classify_managed("openrouter", "anthropic/claude-3-haiku-20240307"),
-            EngineCreditTier::Tier1Standard
+            EngineCreditTier::classify_managed("openrouter", "google/gemini-3.1-flash-lite", false),
+            ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard)
         );
-        // openrouter with Tier3 keyword → Tier3PremiumSearch
         assert_eq!(
-            EngineCreditTier::classify_managed("openrouter", "openai/gpt-4-web_search"),
-            EngineCreditTier::Tier3PremiumSearch
+            EngineCreditTier::classify_managed("openrouter", "openai/gpt-4-web_search", false),
+            ManagedRunClassification::Charge(EngineCreditTier::Tier3PremiumSearch)
         );
     }
 
     #[test]
     fn classify_managed_case_insensitive() {
         assert_eq!(
-            EngineCreditTier::classify_managed("CRAWL", "ANYTHING"),
-            EngineCreditTier::NonLlm
+            EngineCreditTier::classify_managed("CRAWL", "ANYTHING", false),
+            ManagedRunClassification::Charge(EngineCreditTier::NonLlm)
         );
         assert_eq!(
-            EngineCreditTier::classify_managed("OpenAI", "GPT-4O-MINI"),
-            EngineCreditTier::Tier1Standard
+            EngineCreditTier::classify_managed("OpenAI", "GPT-6-LUNA", false),
+            ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard)
         );
+    }
+
+    #[test]
+    fn classify_managed_web_search_on_allowlisted_model_never_tier1() {
+        // AC1: enabling web search on an allowlisted model must NOT charge Tier 1.
+        let result = EngineCreditTier::classify_managed("openai", "gpt-6-luna-web_search", false);
+        assert_ne!(
+            result,
+            ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard),
+            "GPT-6 Luna + web_search must not be Tier1"
+        );
+    }
+
+    #[test]
+    fn classify_managed_pack_floor_regression() {
+        // AC5: agency_6800 must stay at $200 (20_000 cents) for 6_800 cr (27_200 qcr).
+        assert_eq!(CreditPackSku::Agency6800.price_cents(), 20_000);
+        assert_eq!(CreditPackSku::Agency6800.credits_qcr(), 27_200);
+        // Floor check: no pack may sell credits cheaper than agency_6800's rate (integer arithmetic).
+        let agency_cents = CreditPackSku::Agency6800.price_cents() as u64;
+        let agency_qcr = CreditPackSku::Agency6800.credits_qcr() as u64;
+        for sku in [
+            CreditPackSku::Boost750,
+            CreditPackSku::Growth2400,
+            CreditPackSku::Agency6800,
+        ] {
+            let pack_cents = sku.price_cents() as u64;
+            let pack_qcr = sku.credits_qcr() as u64;
+            assert!(
+                pack_cents * agency_qcr >= agency_cents * pack_qcr,
+                "{sku:?}: effective rate is below agency_6800 floor"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_with_search_tier1_models_upgrade_on_search_enabled() {
+        // AC1/Fix 3: Tier 1 models with search_enabled=true must NEVER charge Tier 1.
+        let tier1_models = [
+            ("openai", "gpt-6-luna"),
+            ("anthropic", "claude-haiku-5-5"),
+            ("mistral", "mistral-large"),
+            ("openai", "deepseek-v4.1-flash"),
+        ];
+        for (provider, model) in tier1_models {
+            let result =
+                EngineCreditTier::classify_managed_with_search(provider, model, true, false);
+            assert_ne!(
+                result,
+                ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard),
+                "{provider}/{model} with search_enabled=true must NOT be Tier1Standard"
+            );
+            // Must charge at least Tier3PremiumSearch (16 qcr)
+            if let ManagedRunClassification::Charge(tier) = &result {
+                assert!(
+                    tier.cost_qcr() >= 16,
+                    "{provider}/{model} with search_enabled=true must charge >= 16 qcr; got {}",
+                    tier.cost_qcr()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn classify_managed_with_search_gemini_flash_grounding_on_search() {
+        // gemini-3.1-flash-lite + search_enabled=true → GeminiFlashGrounding (32 qcr)
+        assert_eq!(
+            EngineCreditTier::classify_managed_with_search(
+                "gemini",
+                "gemini-3.1-flash-lite",
+                true,
+                false
+            ),
+            ManagedRunClassification::Charge(EngineCreditTier::GeminiFlashGrounding),
+            "gemini-3.1-flash-lite + search_enabled=true must upgrade to GeminiFlashGrounding"
+        );
+    }
+
+    #[test]
+    fn classify_managed_with_search_gpt4o_web_search_on_search() {
+        // gpt-4o + search_enabled=true → Gpt4oWebSearch (40 qcr)
+        assert_eq!(
+            EngineCreditTier::classify_managed_with_search("openai", "gpt-4o", true, false),
+            ManagedRunClassification::Charge(EngineCreditTier::Gpt4oWebSearch),
+        );
+        assert_eq!(
+            EngineCreditTier::classify_managed_with_search(
+                "openai",
+                "gpt-4o-2024-08-06",
+                true,
+                false
+            ),
+            ManagedRunClassification::Charge(EngineCreditTier::Gpt4oWebSearch),
+        );
+    }
+
+    #[test]
+    fn classify_managed_with_search_sonnet_web_search_on_search() {
+        // claude-sonnet-5-6 + search_enabled=true → SonnetWebSearch (36 qcr)
+        for model in [
+            "claude-sonnet-5-6",
+            "claude-sonnet-5.6",
+            "claude-5-6-sonnet",
+        ] {
+            assert_eq!(
+                EngineCreditTier::classify_managed_with_search("anthropic", model, true, false),
+                ManagedRunClassification::Charge(EngineCreditTier::SonnetWebSearch),
+                "{model} + search_enabled=true must be SonnetWebSearch"
+            );
+        }
+    }
+
+    #[test]
+    fn classify_managed_explicit_legacy_models_tier3_or_higher() {
+        // AC3: explicit legacy defaults must be >= Tier 3 (16 qcr), NEVER Tier 1.
+        let legacy = [
+            ("openai", "gpt-4o"),
+            ("openai", "gpt-4o-2024-08-06"),
+            ("anthropic", "claude-3-5-sonnet-20241022"),
+            ("anthropic", "claude-haiku-4-5"),
+            ("gemini", "gemini-1.5-pro-002"),
+        ];
+        for (provider, model) in legacy {
+            let result = EngineCreditTier::classify_managed(provider, model, false);
+            assert_ne!(
+                result,
+                ManagedRunClassification::Charge(EngineCreditTier::Tier1Standard),
+                "{provider}/{model}: must NOT be Tier1Standard"
+            );
+            match &result {
+                ManagedRunClassification::Charge(tier) => {
+                    assert!(
+                        tier.cost_qcr() >= 16,
+                        "{provider}/{model}: must be >= 16 qcr; got {} ({tier:?})",
+                        tier.cost_qcr()
+                    );
+                }
+                other => panic!("{provider}/{model}: must Charge (not reject); got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn classify_managed_unknown_plugin_provider_model_rejects() {
+        // AC3: unknown model on a plugin/unknown provider must RejectUnsupported.
+        let result = EngineCreditTier::classify_managed("openai", "some-unknown-model-xyz", false);
+        assert!(
+            matches!(result, ManagedRunClassification::RejectUnsupported(_)),
+            "unknown model must RejectUnsupported; got {result:?}"
+        );
+    }
+
+    #[test]
+    fn request_enables_web_search_or_grounding_detection() {
+        use crate::request_enables_web_search_or_grounding;
+
+        // Positive cases
+        assert!(request_enables_web_search_or_grounding(
+            &serde_json::json!({"web_search": true})
+        ));
+        assert!(request_enables_web_search_or_grounding(
+            &serde_json::json!({"grounding": true})
+        ));
+        assert!(request_enables_web_search_or_grounding(
+            &serde_json::json!({"google_search": {}})
+        ));
+        assert!(request_enables_web_search_or_grounding(
+            &serde_json::json!({
+                "tools": [{"type": "web_search"}]
+            })
+        ));
+        assert!(request_enables_web_search_or_grounding(
+            &serde_json::json!({
+                "tools": [{"type": "google_search"}]
+            })
+        ));
+
+        // Negative cases
+        assert!(!request_enables_web_search_or_grounding(
+            &serde_json::json!({})
+        ));
+        assert!(!request_enables_web_search_or_grounding(
+            &serde_json::json!({"web_search": false})
+        ));
+        assert!(!request_enables_web_search_or_grounding(
+            &serde_json::json!({"web_search": null})
+        ));
+        assert!(!request_enables_web_search_or_grounding(
+            &serde_json::json!({"tier": "premium"})
+        ));
+        assert!(!request_enables_web_search_or_grounding(
+            &serde_json::json!({"tools": []})
+        ));
     }
 }

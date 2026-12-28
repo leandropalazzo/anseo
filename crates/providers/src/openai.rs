@@ -17,9 +17,17 @@ use crate::{
 /// for tests against wiremock.
 pub const DEFAULT_OPENAI_BASE_URL: &str = "https://api.openai.com";
 
-/// Allowlist of Phase 1 supported models. Pre-flight validation rejects
-/// anything outside this set so we never burn API credits on a typo (FR-9 AC).
+/// Allowlist of supported models. Pre-flight validation rejects anything outside
+/// this set so we never burn API credits on a typo (FR-9 AC).
+/// Story 60.4: added GPT-6 Luna (Tier 1), frontier models, and web-search variants.
 pub const SUPPORTED_MODELS: &[&str] = &[
+    // Story 60.4 — new models
+    "gpt-6-luna",
+    "gpt-6.3-astra",
+    "gpt-6-3-astra",
+    "gpt-4o",
+    "gpt-4o-web_search",
+    // Legacy models (backward compatibility)
     "gpt-4o-2024-08-06",
     "gpt-4o-mini-2024-07-18",
     "gpt-4-turbo-2024-04-09",
