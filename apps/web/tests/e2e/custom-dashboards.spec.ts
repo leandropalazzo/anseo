@@ -539,3 +539,79 @@ test.describe("AC5 design system and accessibility", () => {
     }
   }
 });
+
+test.describe("session filter regressions", () => {
+  async function savedDashboard(request: APIRequestContext) {
+    const { id } = await createDashboard(request, { name: unique("Session") });
+    const added = await request.post("/api/dashboards/" + id + "/widgets", {
+      data: {
+        recipe_id: "provider_sov_comparison",
+        recipe_version: 1,
+        widget_type: "kpi",
+        title: "Original widget",
+        params: { window_days: 90 },
+        x: 0,
+        y: 0,
+        w: 6,
+        h: 4,
+      },
+    });
+    expect(added.status()).toBe(201);
+    return id;
+  }
+
+  test("clearing every session filter shows widget defaults without changing saved filters", async ({ page, request }) => {
+    const id = await savedDashboard(request);
+    const savedFilters = { window_days: 7 };
+    const patched = await request.patch("/api/dashboards/" + id, { data: { global_filters: savedFilters } });
+    expect(patched.status()).toBe(200);
+
+    await page.goto("/app/dashboards/" + id);
+    const original = page.getByRole("region", { name: "Original widget", exact: true });
+    const filters = page.getByRole("region", { name: "Global filters" });
+    await expect(original.getByTestId("kpi-value")).toHaveText("61.5%");
+
+    const refreshed = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return url.pathname === "/api/dashboards/" + id + "/data";
+    });
+    await filters.getByRole("button", { name: "Widget default" }).click();
+    const response = await refreshed;
+    expect(response.status()).toBe(200);
+    expect((await response.json()).global_filters).toEqual({});
+
+    // The widget's own 90-day window applies once the saved filters are cleared.
+    await expect(original.getByTestId("kpi-value")).toHaveText("38%");
+
+    const stored = await (await request.get("/api/dashboards/" + id)).json();
+    expect(stored.global_filters).toEqual(savedFilters);
+    await page.reload();
+    await expect(original.getByTestId("kpi-value")).toHaveText("61.5%");
+  });
+
+  test("a widget added while session filters are active renders with those filters", async ({ page, request }) => {
+    const id = await savedDashboard(request);
+    await page.goto("/app/dashboards/" + id);
+    const original = page.getByRole("region", { name: "Original widget", exact: true });
+    await expect(original.getByTestId("kpi-value")).toHaveText("38%");
+
+    const filters = page.getByRole("region", { name: "Global filters" });
+    await filters.getByRole("button", { name: "7d" }).click();
+    await expect(original.getByTestId("kpi-value")).toHaveText("61.5%");
+
+    await page.getByRole("button", { name: "Add widget" }).click();
+    const dialog = page.getByTestId("add-widget-dialog");
+    await dialog.getByRole("button", { name: /Share of voice by provider/ }).click();
+    await dialog.getByRole("radio", { name: /KPI stat/ }).check();
+    await dialog.getByLabel("Widget title").fill("Added during session");
+    await dialog.getByRole("button", { name: "Add to dashboard" }).click();
+
+    const added = page.getByRole("region", { name: "Added during session", exact: true });
+    await expect(added.getByTestId("kpi-value")).toHaveText("61.5%");
+    await expect(original.getByTestId("kpi-value")).toHaveText("61.5%");
+    await expect(filters.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
+
+    const stored = await (await request.get("/api/dashboards/" + id)).json();
+    expect(stored.global_filters).toEqual({});
+  });
+});
