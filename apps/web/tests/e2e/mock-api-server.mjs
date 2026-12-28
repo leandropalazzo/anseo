@@ -18,6 +18,8 @@
 import http from "node:http";
 import { URL } from "node:url";
 
+import { handleDashboards } from "./mock-dashboards.mjs";
+
 const PORT = Number(process.env.MOCK_API_PORT ?? 8787);
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
@@ -867,6 +869,18 @@ const server = http.createServer((req, res) => {
   req.on("data", (c) => chunks.push(c));
   req.on("end", () => {
     const reqBody = Buffer.concat(chunks).toString("utf8");
+    // Story 69.1 / 69.2 — stateful dashboards and governed analytics.
+    const handled = handleDashboards({
+      method,
+      pathname,
+      searchParams,
+      headers: req.headers,
+      body: reqBody,
+    });
+    if (handled) {
+      res.writeHead(handled.status, { ...JSON_HEADERS, ...handled.headers });
+      return res.end(handled.status === 204 ? undefined : JSON.stringify(handled.body));
+    }
     if (method === "GET" || method === "HEAD") {
       const body = routeGet(pathname, searchParams, projectHeader);
       if (body !== undefined) {

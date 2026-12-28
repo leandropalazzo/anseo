@@ -1,0 +1,253 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { AddWidgetDialog } from "@/components/dashboards/add-widget-dialog";
+import { AskDrawer } from "@/components/dashboards/ask-drawer";
+import { DashboardGrid, type GridWidget } from "@/components/dashboards/dashboard-grid";
+import { GlobalFilterBar } from "@/components/dashboards/global-filter-bar";
+import { ShareDialog } from "@/components/dashboards/share-dialog";
+import {
+  BUTTON,
+  BUTTON_DANGER,
+  BUTTON_PRIMARY,
+  CARD,
+  Dialog,
+  ErrorNote,
+  Heading,
+} from "@/components/dashboards/ui";
+import { useWidgetStates } from "@/components/dashboards/use-widget-states";
+import {
+  canWriteDashboards,
+  errorMessage,
+  getDashboard,
+  getDashboardData,
+  removeWidget,
+  saveLayout,
+  updateDashboard,
+} from "@/lib/api/dashboards";
+import { normalizeFilters } from "@/lib/dashboards/filters";
+import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
+import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
+
+function withPositions(dashboard: Dashboard, items: ReadonlyArray<GridItem>): Dashboard {
+  const byId = new Map(items.map((i) => [i.id, i]));
+  return {
+    ...dashboard,
+    widgets: dashboard.widgets.map((w) => {
+      const item = byId.get(w.id);
+      return item ? { ...w, x: item.x, y: item.y, w: item.w, h: item.h } : w;
+    }),
+  };
+}
+
+export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [data, setData] = useState<DashboardDataResponse | null>(null);
+  const [role, setRole] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [override, setOverride] = useState<GlobalFilters | null>(null);
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Layout saves run one at a time; a failure discards the ones queued after it.
+  const confirmed = useRef<GridItem[]>([]);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const generation = useRef(0);
+
+  const load = useCallback(async () => {
+    await queue.current;
+    try {
+      const [loaded, rendered] = await Promise.all([
+        getDashboard(dashboardId),
+        getDashboardData(dashboardId),
+      ]);
+      confirmed.current = loaded.data.widgets.map(({ id, x, y, w, h }) => ({ id, x, y, w, h }));
+      setDashboard(loaded.data);
+      setRole(loaded.role);
+      setData(rendered);
+      setLoadError(null);
+    } catch (e) {
+      setLoadError(errorMessage(e));
+    }
+  }, [dashboardId]);
+
+  useEffect(() => {
+    void Promise.resolve().then(load);
+  }, [load]);
+
+  const saved = dashboard?.global_filters ?? {};
+  const filters = override ?? saved;
+  const { states, filterError } = useWidgetStates(dashboard, data, filters);
+  const canWrite = dashboard !== null && canWriteDashboards(role);
+  const compare = (filters.compare ?? "previous_period") === "previous_period";
+
+  const changeLayout = (items: GridItem[]) => {
+    setDashboard((current) => current && withPositions(current, items));
+    const started = generation.current;
+    queue.current = queue.current.then(async () => {
+      if (started !== generation.current) return;
+      try {
+        await saveLayout(dashboardId, toLayoutPayload(items));
+        confirmed.current = items;
+      } catch (e) {
+        generation.current += 1;
+        const previous = confirmed.current;
+        setDashboard((current) => current && withPositions(current, previous));
+        setToast(`The layout was not saved and has been restored. ${errorMessage(e)}`);
+      }
+    });
+  };
+
+  const savePreset = async () => {
+    setSaving(true);
+    setPresetError(null);
+    try {
+      await updateDashboard(dashboardId, { global_filters: normalizeFilters(filters) });
+      await load();
+      setOverride(null);
+    } catch (e) {
+      setPresetError(errorMessage(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const confirmRemove = async () => {
+    const widgetId = removing;
+    setRemoving(null);
+    if (!widgetId) return;
+    try {
+      await queue.current;
+      await removeWidget(dashboardId, widgetId);
+      await load();
+    } catch (e) {
+      setToast(errorMessage(e));
+    }
+  };
+
+  if (!dashboard) {
+    return (
+      <div data-testid="dashboard-workspace" className="flex flex-col gap-[12px]">
+        <Heading kicker="Citation Intelligence" title="Dashboard" />
+        {loadError ? (
+          <ErrorNote>
+            {loadError}{" "}
+            <button type="button" className={BUTTON} onClick={() => void load()}>
+              Retry
+            </button>
+          </ErrorNote>
+        ) : (
+          <p role="status">Loading dashboard…</p>
+        )}
+        <Link href="/app/dashboards" className="text-[color:var(--accent)] underline">
+          Back to dashboards
+        </Link>
+      </div>
+    );
+  }
+
+  const widgets: GridWidget[] = dashboard.widgets.map((w) => ({
+    id: w.id,
+    x: w.x,
+    y: w.y,
+    w: w.w,
+    h: w.h,
+    title: w.title || states[w.id]?.spec?.title || w.recipe_id,
+    widgetType: w.widget_type,
+    state: states[w.id] ?? { loading: true },
+  }));
+
+  return (
+    <div data-testid="dashboard-workspace" className="flex min-w-0 flex-col gap-[16px]">
+      <Link href="/app/dashboards" className="self-start text-[color:var(--accent)] underline">
+        Back to dashboards
+      </Link>
+      <div className="flex flex-wrap items-end justify-between gap-[12px]">
+        <Heading kicker="Citation Intelligence" title={dashboard.name}>
+          {dashboard.description}
+        </Heading>
+        <div className="flex flex-wrap gap-[8px]">
+          {canWrite && (
+            <>
+              <button type="button" className={editing ? BUTTON_PRIMARY : BUTTON} aria-pressed={editing} onClick={() => setEditing(!editing)}>
+                {editing ? "Done editing" : "Edit layout"}
+              </button>
+              <button type="button" className={BUTTON} onClick={() => setAdding(true)}>
+                Add widget
+              </button>
+              <button type="button" className={BUTTON} onClick={() => setSharing(true)}>
+                Share
+              </button>
+            </>
+          )}
+          <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
+            Ask Citation Intelligence
+          </button>
+        </div>
+      </div>
+
+      <GlobalFilterBar
+        value={filters}
+        saved={saved}
+        canSave={canWrite}
+        saving={saving}
+        error={presetError ?? filterError}
+        onChange={(next) => {
+          setPresetError(null);
+          setOverride(next);
+        }}
+        onSave={() => void savePreset()}
+      />
+
+      {loadError && <ErrorNote>{loadError}</ErrorNote>}
+      {toast && (
+        <div role="alert" data-testid="toast" className={`${CARD} flex flex-wrap items-center justify-between gap-[8px] !border-[color:var(--danger)] px-[12px] py-[8px]`}>
+          <span>{toast}</span>
+          <button type="button" className={BUTTON} onClick={() => setToast(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {widgets.length === 0 ? (
+        <p className={`${CARD} m-0 p-[16px]`}>
+          This dashboard has no widgets yet.
+          {canWrite ? " Add one, or pin an answer from Ask Citation Intelligence." : ""}
+        </p>
+      ) : (
+        <DashboardGrid
+          widgets={widgets}
+          compare={compare}
+          editing={editing && canWrite}
+          onLayout={changeLayout}
+          onRemove={setRemoving}
+        />
+      )}
+
+      <AddWidgetDialog open={adding} dashboardId={dashboardId} onClose={() => setAdding(false)} onAdded={() => void load()} />
+      <ShareDialog dashboardId={sharing && canWrite ? dashboardId : null} onClose={() => setSharing(false)} />
+      <AskDrawer
+        open={asking}
+        onClose={() => setAsking(false)}
+        canWrite={canWrite}
+        onPinned={(target) => {
+          if (target === dashboardId) void load();
+        }}
+      />
+      <Dialog open={removing !== null} onClose={() => setRemoving(null)} title="Remove widget?">
+        <p className="mt-0">The widget will be removed from this dashboard.</p>
+        <button type="button" className={BUTTON_DANGER} onClick={() => void confirmRemove()}>
+          Remove widget
+        </button>
+      </Dialog>
+    </div>
+  );
+}

@@ -43,6 +43,7 @@ export const NAV_GROUPS: ReadonlyArray<NavGroup> = [
       { href: "/competitors", label: "Competitors", icon: "Chart", shortcut: "G K" },
       { href: "/recommendations", label: "Recommendations", icon: "Sparkle", shortcut: "G D" },
       { href: "/alerts", label: "Alerts", icon: "Bell", shortcut: "G A" },
+      { href: "/app/dashboards", label: "Dashboards", icon: "Layers", shortcut: "G L" },
     ],
   },
   {
@@ -91,7 +92,7 @@ export function Sidebar() {
   const groups = isDevModeEnabled() ? [...NAV_GROUPS, DEV_GROUP] : NAV_GROUPS;
   return (
     <aside
-      className="sticky top-0 flex h-screen w-[224px] flex-shrink-0 flex-col overflow-hidden border-r border-[color:var(--border)] bg-[color:var(--bg-elev)]"
+      className="sticky top-0 hidden h-screen w-[224px] flex-shrink-0 md:flex flex-col overflow-hidden border-r border-[color:var(--border)] bg-[color:var(--bg-elev)]"
       data-testid="app-sidebar"
     >
       <div className="border-b border-[color:var(--hairline)] px-[14px] pb-[10px] pt-[14px]">

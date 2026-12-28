@@ -28,6 +28,7 @@
   --color-chart-5: var(--chart-5);
   --color-chart-6: var(--chart-6);
   --color-chart-7: var(--chart-7);
+  --font-display: var(--font-display);
   --font-mono: var(--font-mono);
   --font-sans: var(--font-body);
   --radius: var(--radius);
@@ -55,11 +56,16 @@
     letter-spacing: var(--ui-tracking);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    color-scheme: light;
+  }
+
+  html[data-theme="dark"] {
     color-scheme: dark;
   }
 
-  html[data-theme="light"] {
-    color-scheme: light;
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   body {
@@ -89,5 +95,49 @@
 
   .text-mono {
     font-family: var(--font-mono);
+  }
+
+  .font-display {
+    font-family: var(--font-display);
+    letter-spacing: var(--display-tracking);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Dashboard grid. Single column in reading order below 768px; 12 columns
+ * with explicit placement from 768px up. */
+.dash-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.dash-item {
+  min-width: 0;
+  min-height: 0;
+}
+
+@media (min-width: 768px) {
+  .dash-grid {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-rows: 88px;
+  }
+
+  .dash-grid > .dash-item {
+    grid-column: var(--gx) / span var(--gw);
+    grid-row: var(--gy) / span var(--gh);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

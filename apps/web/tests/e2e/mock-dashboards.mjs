@@ -1,0 +1,693 @@
+// Stateful in-memory stand-in for the Story 69.1 (governed analytics) and 69.2
+// (custom dashboards) API. Shapes mirror apps/api/src/routes/dashboards.rs,
+// apps/api/src/routes/analytics_agent.rs and crates/analytics/src/semantic.
+//
+// Triggers: a dashboard name containing `__fail_layout__` makes layout saves
+// return 500; a question containing `__trigger_429__` / `__trigger_503__`
+// exercises the fair-use and unavailable paths.
+//
+// Role `operator_no_billing` is an operator without `owner, admin, or billing`: billing
+// widgets are withheld and billing requests return 403. Responses report the
+// role as `operator`, so write controls stay enabled.
+
+import { randomBytes, randomUUID } from "node:crypto";
+
+const CATALOG_VERSION = "1.0.0";
+const BRAND_ID = "0196f000-0000-7000-8000-000000000001";
+const PROVIDERS = ["openai", "anthropic", "gemini", "perplexity", "grok", "mistral", "openrouter"];
+const OWNED_DOMAINS = ["example.com", "docs.example.org"];
+const WIDGET_TYPES = ["kpi", "time_series", "provider_bar", "citation_matrix", "readiness_scatter", "claim_gap_list"];
+const AS_OF = "2026-05-31T09:00:00Z";
+
+// ─── Catalog ─────────────────────────────────────────────────────────────────
+
+const METRICS = {
+  share_of_voice: "Share of mention runs that name the brand, out of all brand and competitor mention runs.",
+  citation_count: "Citations recorded for the brand's prompts in the window.",
+  successful_run_count: "Number of prompt runs with status ok in the window.",
+  readiness_score: "Latest technical audit score of a domain.",
+  run_credits_consumed: "Run Credits debited in the window.",
+  claim_gap_count: "Claims that contradict or lack support from ground truth.",
+  competitor_domain_citations: "Citations of domains cited for competitors only.",
+};
+
+function metric(id) {
+  return {
+    metric_id: id,
+    version: 1,
+    display_name: id.replaceAll("_", " "),
+    definition: METRICS[id],
+    unit: "count",
+    aggregation: "count",
+    grain: "org x brand x provider x day",
+  };
+}
+
+const PARAM = {
+  brand_id: { type: "string", format: "uuid", description: "Brand to analyse." },
+  window_days: { type: "integer", minimum: 1, maximum: 366, default: 30, description: "Length of the period in days." },
+  end_date: { type: "string", format: "date", description: "Last UTC day (inclusive)." },
+  providers: { type: "array", items: { type: "string", enum: PROVIDERS }, minItems: 1, description: "Restrict to these providers." },
+  domain: { type: "string", maxLength: 253, description: "Restrict to one audited domain." },
+  limit: { type: "integer", minimum: 1, maximum: 100, default: 25, description: "Maximum gap domains." },
+};
+
+function recipe(recipe_id, title, description, chart_type, params, metrics, rule = "last completed run") {
+  return { recipe_id, title, description, chart_type, params, metrics, rule };
+}
+
+const RECIPES = [
+  recipe("citation_drop_diagnostics", "Citation drop diagnostics", "Why citations dropped versus the previous period.", "line", ["brand_id", "window_days", "end_date", "providers"], ["citation_count", "successful_run_count"]),
+  recipe("citation_source_domain_gaps", "Citation source domain gaps", "Domains cited alongside competitors but never alongside the brand.", "table", ["brand_id", "window_days", "end_date", "providers", "limit"], ["competitor_domain_citations"]),
+  recipe("claim_fact_check_gaps", "Claim fact-check gaps", "Claims that contradict or lack support from ground truth.", "list", ["brand_id", "window_days", "end_date"], ["claim_gap_count"]),
+  recipe("credit_burn_and_margin_forecast", "Run Credit burn and margin forecast", "Run Credit consumption and projected margin.", "area", ["window_days", "end_date"], ["run_credits_consumed"], "latest ledger entry or balance update"),
+  recipe("provider_sov_comparison", "Share of voice by provider", "Share of voice by AI provider for the brand against competitors.", "bar", ["brand_id", "window_days", "end_date", "providers"], ["share_of_voice", "successful_run_count"]),
+  recipe("readiness_vs_citation_correlation", "Readiness versus citation rate", "Technical readiness against citation rate per audited domain.", "scatter", ["brand_id", "window_days", "end_date", "domain"], ["readiness_score"], "last audit and last completed run"),
+];
+
+const BILLING_RECIPES = new Set(["credit_burn_and_margin_forecast"]);
+
+const findRecipe = (id) => RECIPES.find((r) => r.recipe_id === id);
+
+function recipeSummary(r) {
+  return { recipe_id: r.recipe_id, version: 1, title: r.title, description: r.description, matched_topics: [] };
+}
+
+function recipeDetail(r) {
+  const properties = Object.fromEntries(r.params.map((p) => [p, PARAM[p]]));
+  const required = r.recipe_id === "citation_drop_diagnostics" ? ["window_days"] : [];
+  const defaults = Object.fromEntries(
+    r.params.filter((p) => PARAM[p].default !== undefined && !required.includes(p)).map((p) => [p, PARAM[p].default]),
+  );
+  return {
+    catalog_version: CATALOG_VERSION,
+    recipe_id: r.recipe_id,
+    version: 1,
+    title: r.title,
+    description: r.description,
+    topics: [],
+    synonyms: [],
+    parameter_schema: { type: "object", properties, required, additionalProperties: false },
+    defaults,
+    output_shape: { chart_type: r.chart_type, description: r.description },
+    lineage: { metrics: r.metrics, sources: ["prompt_runs.id", "mentions.entity"], definitions: r.metrics.map(metric) },
+    freshness_rule: r.rule,
+  };
+}
+
+function searchRecipes(query) {
+  const terms = (query ?? "").toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length > 3);
+  if (!query?.trim()) return RECIPES;
+  return RECIPES.map((r) => {
+    const text = `${r.title} ${r.description}`.toLowerCase();
+    return { r, score: terms.filter((t) => text.includes(t)).length };
+  })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.r.recipe_id.localeCompare(b.r.recipe_id))
+    .map((x) => x.r);
+}
+
+// ─── Recipe execution ────────────────────────────────────────────────────────
+
+function parameterReport(r, params) {
+  const unused = Object.keys(params).filter((k) => !r.params.includes(k));
+  const mismatches = [];
+  const bad = (parameter, expected) => mismatches.push({ parameter, expected, message: `${parameter} is invalid` });
+  const { window_days, providers, domain } = params;
+  if (window_days != null && !(Number.isInteger(window_days) && window_days >= 1 && window_days <= 366)) {
+    bad("window_days", "integer in [1, 366]");
+  }
+  if (providers != null && !(Array.isArray(providers) && providers.length > 0 && providers.every((p) => PROVIDERS.includes(p)))) {
+    bad("providers", "non-empty array of allowed providers");
+  }
+  if (domain != null && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(domain)) bad("domain", "domain name");
+  if (unused.length === 0 && mismatches.length === 0) return null;
+  return { error: "invalid_parameters", missing_parameters: [], unused_parameters: unused, type_mismatches: mismatches };
+}
+
+const kpi = (metric_id, label, value, unit, delta = null) => ({ metric_id, label, value, unit, delta });
+
+function shape(r, params) {
+  const windowDays = params.window_days ?? 30;
+  const providers = params.providers ?? ["openai", "anthropic", "perplexity"];
+  const out = { series: [], kpi_summary: [], table: { columns: [], rows: [] }, x: ["x", "X", "category"], y: ["y", "Y", "number"] };
+
+  if (r.recipe_id === "provider_sov_comparison") {
+    const brand = windowDays === 7 ? 61.5 : windowDays === 90 ? 38 : 45.2;
+    out.x = ["provider", "Provider", "category"];
+    out.y = ["sov", "Share of voice", "percent"];
+    out.series = [
+      { id: "brand", label: "Acme", points: providers.map((p, i) => ({ x: p, y: brand + i })) },
+      { id: "competitor:Globex", label: "Globex", points: providers.map((p, i) => ({ x: p, y: 100 - brand - i })) },
+    ];
+    out.kpi_summary = [kpi("share_of_voice", "Share of voice", brand, "percent", 2.5)];
+    out.table = {
+      columns: ["provider", "entity", "mention_runs", "share_of_voice"],
+      rows: providers.map((p, i) => [p, "Acme", 12, brand + i]),
+    };
+  } else if (r.recipe_id === "citation_drop_diagnostics" || BILLING_RECIPES.has(r.recipe_id)) {
+    const credits = BILLING_RECIPES.has(r.recipe_id);
+    const points = (base) => [0, 1, 2, 3, 4].map((i) => ({ x: i, date: `2026-05-2${i}`, y: i === 2 && !credits ? null : base + i }));
+    out.x = ["day_offset", "Day of period", "integer"];
+    out.y = credits ? ["credits", "Credits", "number"] : ["citations", "Citations", "number"];
+    out.series = credits
+      ? [{ id: "consumed", label: "Run Credits consumed", points: points(3) }]
+      : [
+          { id: "current", label: "Current period", points: points(5) },
+          { id: "previous", label: "Previous period", points: points(8) },
+        ];
+    out.kpi_summary = [kpi(r.metrics[0], credits ? "Run Credits consumed" : "Citations", windowDays * 3, "count", credits ? null : -7)];
+    out.table = { columns: ["dimension", "key", "previous", "current", "delta"], rows: [["provider", "openai", 20, 13, -7]] };
+  } else if (r.recipe_id === "readiness_vs_citation_correlation") {
+    out.x = ["readiness_score", "Readiness score", "number"];
+    out.y = ["citation_rate", "Citation rate", "percent"];
+    out.series = [{ id: "domains", label: "Audited domains", points: [{ x: 72, y: 34, domain: "example.com" }, { x: 88, y: 61, domain: "docs.example.org" }] }];
+    out.kpi_summary = [kpi("readiness_score", "Average readiness", 80, "score")];
+    out.table = { columns: ["domain", "readiness_score", "citation_rate"], rows: [["example.com", 72, 34], ["docs.example.org", 88, 61]] };
+  } else if (r.recipe_id === "claim_fact_check_gaps") {
+    out.kpi_summary = [kpi("claim_gap_count", "Claim gaps", 2, "claims")];
+    out.table = {
+      columns: ["claim", "provider", "support", "fact_key"],
+      rows: [
+        ["Acme has no free tier.", "openai", "contradicted", "pricing.free_tier"],
+        ["Acme was founded in 2009.", "perplexity", "unsupported", null],
+      ],
+    };
+  } else {
+    out.kpi_summary = [kpi("competitor_domain_citations", "Competitor citations", 17, "count")];
+    out.table = { columns: ["domain", "Globex", "total"], rows: [["news.example.net", 11, 11], ["reviews.example.io", 6, 6]] };
+  }
+  return out;
+}
+
+function widgetSpec(r, params) {
+  const shaped = shape(r, params);
+  const echoed = Object.fromEntries(Object.entries(params).filter(([k, v]) => r.params.includes(k) && v != null));
+  return {
+    widget_spec_version: 1,
+    recipe_id: r.recipe_id,
+    recipe_version: 1,
+    catalog_version: CATALOG_VERSION,
+    title: r.title,
+    chart_type: r.chart_type,
+    axes: {
+      x: { field: shaped.x[0], label: shaped.x[1], type: shaped.x[2] },
+      y: { field: shaped.y[0], label: shaped.y[1], type: shaped.y[2] },
+    },
+    series: shaped.series,
+    kpi_summary: shaped.kpi_summary,
+    table: shaped.table,
+    lineage: {
+      metrics: r.metrics,
+      sources: ["prompt_runs.id", "mentions.entity"],
+      definitions: r.metrics.map((id) => ({ metric_id: id, version: 1, definition: METRICS[id], grain: "org x brand x provider x day" })),
+    },
+    freshness: { as_of: AS_OF, rule: r.rule },
+    parameters: echoed,
+    provenance: { sql_hashes: ["sha256:mock"], row_count: 3, truncated: false, executed_at: new Date().toISOString() },
+    status: "ok",
+  };
+}
+
+function unavailableSpec(widget) {
+  const axis = { field: "", label: "", type: "category" };
+  return {
+    widget_spec_version: 1,
+    recipe_id: widget.recipe_id,
+    recipe_version: widget.recipe_version,
+    catalog_version: CATALOG_VERSION,
+    title: widget.recipe_id,
+    chart_type: "table",
+    axes: { x: axis, y: axis },
+    series: [],
+    kpi_summary: [],
+    table: { columns: [], rows: [] },
+    lineage: { metrics: [], sources: [], definitions: [] },
+    freshness: { as_of: null, rule: "unavailable" },
+    parameters: widget.params,
+    provenance: { sql_hashes: [], row_count: 0, truncated: false, executed_at: new Date().toISOString() },
+    status: "source_unavailable",
+    message: "This recipe is not available on this deployment.",
+  };
+}
+
+function renderWidget(widget, filters) {
+  const r = findRecipe(widget.recipe_id);
+  if (!r) return unavailableSpec(widget);
+  const params = { ...widget.params };
+  for (const key of ["window_days", "end_date", "providers", "domain"]) {
+    if (filters[key] != null && r.params.includes(key)) params[key] = filters[key];
+  }
+  const spec = widgetSpec(r, params);
+  if (filters.compare && filters.compare !== "previous_period") {
+    spec.kpi_summary = spec.kpi_summary.map((k) => ({ ...k, delta: null }));
+    spec.series = spec.series.filter((s) => s.id !== "previous");
+  }
+  return spec;
+}
+
+// ─── Templates ───────────────────────────────────────────────────────────────
+
+const SOV = "provider_sov_comparison";
+const CITATIONS = "citation_drop_diagnostics";
+const READINESS = "readiness_vs_citation_correlation";
+const GAPS = "citation_source_domain_gaps";
+const CLAIMS = "claim_fact_check_gaps";
+
+const tw = (recipe_id, widget_type, title, window_days, [x, y, w, h]) => ({
+  recipe_id,
+  recipe_version: 1,
+  widget_type,
+  title,
+  params: { window_days },
+  x,
+  y,
+  w,
+  h,
+});
+
+const TEMPLATES = [
+  {
+    template_id: "executive_overview",
+    version: 1,
+    name: "Executive Overview",
+    description: "Share of voice, citations and readiness at a glance.",
+    widgets: [
+      tw(SOV, "kpi", "Share of Voice", 30, [0, 0, 4, 2]),
+      tw(CITATIONS, "kpi", "Citations", 30, [4, 0, 4, 2]),
+      tw(READINESS, "kpi", "Readiness Score", 90, [8, 0, 4, 2]),
+      tw(CITATIONS, "time_series", "Citation Trend", 30, [0, 2, 8, 4]),
+      tw(SOV, "provider_bar", "Provider Comparison", 30, [8, 2, 4, 4]),
+    ],
+  },
+  {
+    template_id: "multi_llm_sov",
+    version: 1,
+    name: "Multi-LLM Share of Voice",
+    description: "How AI providers differ in citing you and your competitors.",
+    widgets: [
+      tw(SOV, "provider_bar", "Share of Voice by Provider", 30, [0, 0, 12, 4]),
+      tw("provider_sov_trend", "time_series", "SoV Trend by Provider", 30, [0, 4, 12, 4]),
+      tw(GAPS, "citation_matrix", "Citation Matrix by Competitor", 30, [0, 8, 12, 5]),
+    ],
+  },
+  {
+    template_id: "technical_readiness_apex_parity",
+    version: 1,
+    name: "Technical Readiness & Apex Parity",
+    description: "Readiness audit scores against the citation rate of each audited domain.",
+    widgets: [
+      tw(READINESS, "kpi", "Readiness KPIs", 90, [0, 0, 12, 2]),
+      tw(READINESS, "readiness_scatter", "Readiness vs Citation Rate", 90, [0, 2, 12, 5]),
+      tw("apex_www_parity_evidence", "citation_matrix", "Apex / www Parity Evidence", 90, [0, 7, 12, 5]),
+    ],
+  },
+  {
+    template_id: "agency_client_report",
+    version: 1,
+    name: "Agency Client Report",
+    description: "A client-ready summary of visibility, source gaps and claim accuracy.",
+    widgets: [
+      tw(SOV, "kpi", "Client Summary", 30, [0, 0, 12, 2]),
+      tw(SOV, "provider_bar", "Share of Voice by Provider", 30, [0, 2, 12, 4]),
+      tw(GAPS, "citation_matrix", "Citation Source Gaps", 30, [0, 6, 12, 5]),
+      tw(CLAIMS, "claim_gap_list", "Claim Fact-Check Gaps", 30, [0, 11, 12, 5]),
+    ],
+  },
+];
+
+// ─── State and routing ───────────────────────────────────────────────────────
+
+const dashboards = new Map();
+const shareLinks = new Map();
+
+const reply = (status, body, headers = {}) => ({ status, body, headers });
+const fail = (status, error, message) => reply(status, { error, message });
+const notFound = () => fail(404, "dashboard_not_found", "dashboard not found");
+const now = () => new Date().toISOString();
+const lacksBilling = (role) => role === "operator_no_billing";
+const billingDenied = () =>
+  reply(403, { error: { code: "billing_forbidden", message: "Billing analytics are only visible to owners, admins, and billing members." } });
+const hasBillingWidget = (d) => d.widgets.some((w) => BILLING_RECIPES.has(w.recipe_id));
+
+const summary = (d) => {
+  const { widgets, ...rest } = d;
+  void widgets;
+  return rest;
+};
+
+function newWidget(values) {
+  return {
+    id: randomUUID(),
+    recipe_id: values.recipe_id,
+    recipe_version: values.recipe_version ?? 1,
+    params: values.params,
+    widget_type: values.widget_type,
+    title: values.title ?? null,
+    x: values.x,
+    y: values.y,
+    w: values.w,
+    h: values.h,
+    options: values.options ?? {},
+    created_at: now(),
+    updated_at: now(),
+  };
+}
+
+function bindParams(recipeId, params) {
+  const r = findRecipe(recipeId);
+  return r?.params.includes("brand_id") ? { brand_id: BRAND_ID, ...params } : { ...params };
+}
+
+function newDashboard({ name, description = null, template_id = null, global_filters = {}, widgets = [] }) {
+  const dashboard = {
+    id: randomUUID(),
+    name,
+    description,
+    template_id,
+    global_filters,
+    is_pinned: false,
+    pinned_at: null,
+    created_by: null,
+    updated_by: null,
+    created_at: now(),
+    updated_at: now(),
+    widgets,
+  };
+  dashboards.set(dashboard.id, dashboard);
+  return dashboard;
+}
+
+function checkFilters(filters) {
+  const allowed = ["window_days", "end_date", "providers", "domain", "compare"];
+  if (Object.keys(filters).some((k) => !allowed.includes(k))) {
+    return fail(400, "invalid_global_filters", "unknown filter or wrong type");
+  }
+  const { compare, ...params } = filters;
+  const report = parameterReport({ params: allowed }, params);
+  if (report) return reply(400, report);
+  if (compare && !["previous_period", "previous_year", "none"].includes(compare)) {
+    return fail(400, "invalid_global_filters", "unknown filter or wrong type");
+  }
+  if (filters.domain && !OWNED_DOMAINS.includes(filters.domain)) {
+    return fail(404, "domain_not_found", "domain not found");
+  }
+  return null;
+}
+
+const compareState = (filters) => {
+  const requested = filters.compare ?? "previous_period";
+  return { requested, applied: requested === "previous_period" ? requested : "none" };
+};
+
+const linkJson = ({ token, dashboard_id, ...link }) => {
+  void token;
+  void dashboard_id;
+  return { ...link, active: !link.revoked_at && Date.parse(link.expires_at) > Date.now() };
+};
+
+function dashboardRoutes(method, parts, data, role) {
+  const [root, id, action, childId] = parts;
+  if (root === "dashboard-templates") return reply(200, { templates: TEMPLATES });
+
+  if (!id) {
+    if (method === "GET") {
+      return reply(200, {
+        dashboards: [...dashboards.values()].map((d) => ({ ...summary(d), widget_count: d.widgets.length })),
+      });
+    }
+    const template = TEMPLATES.find((t) => t.template_id === data.template_id);
+    if (data.template_id && !template) return fail(400, "unknown_template", "unknown template_id");
+    const name = (data.name ?? template?.name ?? "").trim();
+    if (!name || name.length > 120) return fail(400, "invalid_name", "name must be 1 to 120 characters");
+    const widgets = (template?.widgets ?? []).map((w) => newWidget({ ...w, params: bindParams(w.recipe_id, w.params) }));
+    return reply(
+      201,
+      newDashboard({ name, description: data.description ?? template?.description ?? null, template_id: data.template_id ?? null, widgets }),
+    );
+  }
+
+  const dashboard = dashboards.get(id);
+  if (!dashboard) return notFound();
+  const touch = () => {
+    dashboard.updated_at = now();
+  };
+
+  if (!action) {
+    if (method === "GET") return reply(200, dashboard);
+    if (method === "DELETE") {
+      dashboards.delete(id);
+      return reply(204, "");
+    }
+    if (data.name !== undefined && !String(data.name).trim()) return fail(400, "invalid_name", "name must be 1 to 120 characters");
+    if (data.global_filters !== undefined) {
+      const error = checkFilters(data.global_filters);
+      if (error) return error;
+      dashboard.global_filters = data.global_filters;
+    }
+    if (data.name !== undefined) dashboard.name = data.name.trim();
+    if (data.description !== undefined) dashboard.description = data.description;
+    touch();
+    return reply(200, dashboard);
+  }
+
+  if (action === "duplicate") {
+    if (lacksBilling(role) && hasBillingWidget(dashboard)) return billingDenied();
+    return reply(
+      201,
+      newDashboard({
+        name: `${dashboard.name} (copy)`,
+        description: dashboard.description,
+        template_id: dashboard.template_id,
+        global_filters: { ...dashboard.global_filters },
+        widgets: dashboard.widgets.map((w) => newWidget(w)),
+      }),
+    );
+  }
+  if (action === "pin" || action === "unpin") {
+    dashboard.is_pinned = action === "pin";
+    dashboard.pinned_at = dashboard.is_pinned ? now() : null;
+    touch();
+    return reply(200, dashboard);
+  }
+  if (action === "data") {
+    return reply(200, {
+      dashboard_id: id,
+      global_filters: dashboard.global_filters,
+      compare: compareState(dashboard.global_filters),
+      widgets: dashboard.widgets.map((w) => ({
+        widget_id: w.id,
+        widget_type: w.widget_type,
+        title: w.title,
+        x: w.x,
+        y: w.y,
+        w: w.w,
+        h: w.h,
+        options: w.options,
+        ...(lacksBilling(role) && BILLING_RECIPES.has(w.recipe_id)
+          ? { widget: null, error: { code: "billing_forbidden" } }
+          : { widget: renderWidget(w, dashboard.global_filters) }),
+      })),
+    });
+  }
+  if (action === "layout") {
+    if (dashboard.name.includes("__fail_layout__")) {
+      return fail(500, "internal_error", "the request could not be completed");
+    }
+    if (!Array.isArray(data)) return fail(400, "invalid_request", "expected a JSON body");
+    for (const p of data) {
+      if (!(p.x >= 0 && p.w >= 1 && p.x + p.w <= 12 && p.y >= 0 && p.h >= 1 && p.h <= 24)) {
+        return fail(400, "invalid_position", "position is out of range");
+      }
+      if (!dashboard.widgets.some((w) => w.id === p.widget_id)) {
+        return fail(400, "unknown_widget", "the layout names a widget that is not on this dashboard");
+      }
+    }
+    for (const { widget_id, x, y, w, h } of data) {
+      Object.assign(dashboard.widgets.find((item) => item.id === widget_id), { x, y, w, h });
+    }
+    touch();
+    return reply(200, dashboard);
+  }
+  if (action === "widgets") {
+    if (childId) {
+      const index = dashboard.widgets.findIndex((w) => w.id === childId);
+      if (index < 0) return fail(404, "widget_not_found", "widget not found");
+      if (method === "DELETE") {
+        dashboard.widgets.splice(index, 1);
+        touch();
+        return reply(204, "");
+      }
+      Object.assign(dashboard.widgets[index], data, { updated_at: now() });
+      return reply(200, dashboard.widgets[index]);
+    }
+    if (lacksBilling(role) && BILLING_RECIPES.has(data.recipe_id)) return billingDenied();
+    const r = findRecipe(data.recipe_id);
+    if (!r) return fail(400, "unknown_recipe", "unknown recipe_id");
+    if (!WIDGET_TYPES.includes(data.widget_type)) return fail(400, "invalid_widget_type", "unknown widget_type");
+    const report = parameterReport(r, data.params ?? {});
+    if (report) return reply(400, report);
+    const widget = newWidget({
+      ...data,
+      params: bindParams(r.recipe_id, data.params ?? {}),
+      x: data.x ?? 0,
+      y: data.y ?? dashboard.widgets.reduce((max, w) => Math.max(max, w.y + w.h), 0),
+      w: data.w ?? 6,
+      h: data.h ?? 4,
+    });
+    dashboard.widgets.push(widget);
+    touch();
+    return reply(201, widget);
+  }
+  if (action === "share-links") {
+    if (childId) {
+      const link = shareLinks.get(childId);
+      if (!link || link.dashboard_id !== id || link.revoked_at) {
+        return fail(404, "share_link_not_found", "share link not found");
+      }
+      link.revoked_at = now();
+      return reply(204, "");
+    }
+    if (method === "GET") {
+      return reply(200, { share_links: [...shareLinks.values()].filter((l) => l.dashboard_id === id).map(linkJson) });
+    }
+    if (lacksBilling(role) && hasBillingWidget(dashboard)) return billingDenied();
+    const days = data.expires_in_days ?? 7;
+    if (!(days >= 1 && days <= 30)) return fail(400, "invalid_expiry", "expires_in_days must be between 1 and 30");
+    const link = {
+      id: randomUUID(),
+      dashboard_id: id,
+      token: randomBytes(32).toString("base64url"),
+      expires_at: new Date(Date.now() + days * 86_400_000).toISOString(),
+      revoked_at: null,
+      created_by: role ? randomUUID() : null,
+      created_at: now(),
+    };
+    shareLinks.set(link.id, link);
+    return reply(201, { ...linkJson(link), url: `/api/v1/shared/dashboards/${link.token}`, token: link.token }, { "Cache-Control": "no-store" });
+  }
+  return notFound();
+}
+
+function shared(token) {
+  const link = [...shareLinks.values()].find((l) => l.token === token);
+  const dashboard = link && linkJson(link).active ? dashboards.get(link.dashboard_id) : undefined;
+  const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" };
+  if (!dashboard) return reply(404, { error: "dashboard_not_found", message: "dashboard not found" }, headers);
+  return reply(
+    200,
+    {
+      name: dashboard.name,
+      description: dashboard.description,
+      global_filters: dashboard.global_filters,
+      compare: compareState(dashboard.global_filters),
+      widgets: dashboard.widgets.map((w) => {
+        const spec = renderWidget(w, dashboard.global_filters);
+        const { brand_id, ...parameters } = spec.parameters;
+        void brand_id;
+        return { widget_type: w.widget_type, title: w.title, x: w.x, y: w.y, w: w.w, h: w.h, options: w.options, widget: { ...spec, parameters } };
+      }),
+    },
+    headers,
+  );
+}
+
+function ask(data, headers) {
+  const question = typeof data.question === "string" ? data.question.trim() : "";
+  if (!question || question.length > 2000) {
+    return fail(400, "invalid_request", "expected {\"question\": string} with 1 to 2000 characters");
+  }
+  if (question.includes("__trigger_429__") || headers["x-test-fair-use-429"] === "1") {
+    return reply(
+      429,
+      {
+        error: "analytics_fair_use_limit_exceeded",
+        message: "your organization has reached its Analytics Agent question limit",
+        retry_after_seconds: 45,
+        credits_charged: 0,
+      },
+      { "Retry-After": "45" },
+    );
+  }
+  if (question.includes("__trigger_503__")) {
+    return fail(503, "analytics_llm_unavailable", "the Analytics Agent is unavailable; governed recipes can still be run directly");
+  }
+  const fair_use = { limit: 60, remaining: 59, reset_at: AS_OF, daily_limit: 500, daily_remaining: 499, daily_reset_at: AS_OF };
+  if (question.includes("xyzzy")) {
+    return reply(200, {
+      status: "no_match",
+      answer: "No governed analysis matches this question.",
+      widget: null,
+      lineage: null,
+      credits_charged: 0,
+      fair_use,
+      suggested_recipes: RECIPES.slice(0, 3).map(({ recipe_id, title }) => ({ recipe_id, title })),
+    });
+  }
+  const r = searchRecipes(question).find((x) => x.recipe_id === SOV) ?? searchRecipes(question)[0] ?? findRecipe(SOV);
+  const widget = widgetSpec(r, bindParams(r.recipe_id, { window_days: 30 }));
+  return reply(200, {
+    status: "ok",
+    answer: "Across providers, Acme holds 45.2% share of voice, up 2.5 points on the previous period.",
+    widget,
+    lineage: widget.lineage,
+    credits_charged: 0,
+    fair_use,
+    suggested_recipes: [],
+  });
+}
+
+function analyticsRoutes(method, parts, data, searchParams, headers) {
+  const [, section, id, action] = parts;
+  const noBilling = lacksBilling(headers["x-anseo-role"]);
+  if (section === "ask") {
+    if (noBilling && /billing|credit/i.test(String(data.question ?? ""))) return billingDenied();
+    return ask(data, headers);
+  }
+  if (section === "metrics") return reply(200, { catalog_version: CATALOG_VERSION, metrics: Object.keys(METRICS).map(metric) });
+  if (!id) {
+    return reply(200, { catalog_version: CATALOG_VERSION, recipes: searchRecipes(searchParams.get("query")).map(recipeSummary) });
+  }
+  const r = findRecipe(id);
+  if (!r) return fail(404, "recipe_not_found", "unknown recipe");
+  if (action !== "run") return reply(200, recipeDetail(r));
+  if (noBilling && BILLING_RECIPES.has(r.recipe_id)) return billingDenied();
+  const params = data.parameters ?? {};
+  const report = parameterReport(r, params);
+  if (report) return reply(400, report);
+  if (params.domain && !OWNED_DOMAINS.includes(params.domain)) return fail(404, "domain_not_found", "domain not found");
+  return reply(200, widgetSpec(r, bindParams(r.recipe_id, params)));
+}
+
+/**
+ * Handle a dashboards or governed-analytics request. Returns
+ * `{ status, body, headers }`, or undefined for any other path.
+ */
+export function handleDashboards({ method, pathname, searchParams, headers, body }) {
+  const parts = pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  if (parts.shift() !== "v1") return undefined;
+  if (parts[0] === "shared") return shared(parts[2]);
+  const analytics = parts[0] === "analytics" && ["ask", "recipes", "metrics"].includes(parts[1]);
+  if (!analytics && parts[0] !== "dashboards" && parts[0] !== "dashboard-templates") return undefined;
+
+  let data = {};
+  if (body) {
+    try {
+      data = JSON.parse(body);
+    } catch {
+      return fail(400, "invalid_request", "expected a JSON body");
+    }
+  }
+  if (analytics) return analyticsRoutes(method, parts, data, searchParams, headers);
+
+  const role = headers["x-anseo-role"];
+  const readOnly = role === "viewer" || role === "billing";
+  const result =
+    method !== "GET" && readOnly
+      ? fail(403, "forbidden", "your role cannot change dashboards")
+      : dashboardRoutes(method, parts, data, role);
+  if (role) {
+    result.headers = { ...result.headers, "X-Anseo-Role": lacksBilling(role) ? "operator" : role };
+  }
+  return result;
+}

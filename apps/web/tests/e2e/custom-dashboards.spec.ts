@@ -1,0 +1,450 @@
+// Story 69.3 — Citation Intelligence custom dashboards and the pin flow.
+// Runs against the stateful mock in mock-dashboards.mjs. The mock is shared by
+// parallel workers, so every test creates its own uniquely named dashboards.
+
+import type { APIRequestContext, Page } from "@playwright/test";
+
+import { expect, test } from "./fixtures";
+
+const unique = (label: string) => `${label} ${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6)}`;
+
+const LEAKS = [/\bsk-[A-Za-z0-9_-]{8,}/, /\bBearer\s+[A-Za-z0-9._-]{8,}/, /\bSELECT\b[\s\S]*\bFROM\b/, /e2e-test-key/];
+
+async function createDashboard(request: APIRequestContext, body: { name: string; template_id?: string }) {
+  const response = await request.post("/api/dashboards", { data: body });
+  expect(response.status()).toBe(201);
+  return (await response.json()) as { id: string };
+}
+
+const card = (page: Page, name: string) =>
+  page.getByTestId("dashboard-card").filter({ has: page.getByRole("link", { name, exact: true }) });
+
+const items = (page: Page) => page.getByTestId("dash-item");
+
+async function positions(page: Page) {
+  return items(page).evaluateAll((nodes) =>
+    nodes.map((n) => {
+      const d = (n as HTMLElement).dataset;
+      return `${d.widgetId}:${d.x},${d.y},${d.w},${d.h}`;
+    }),
+  );
+}
+
+test.describe("AC1 library, templates and sharing", () => {
+  test("creates all four templates", async ({ page }) => {
+    const templates = [
+      ["Executive Overview", 5],
+      ["Multi-LLM Share of Voice", 3],
+      ["Technical Readiness & Apex Parity", 3],
+      ["Agency Client Report", 4],
+    ] as const;
+    for (const [name, count] of templates) {
+      await page.goto("/app/dashboards");
+      await page.getByRole("button", { name: `Use template ${name}` }).click();
+      await page.waitForURL(/\/app\/dashboards\/[0-9a-f-]{36}$/);
+      await expect(items(page)).toHaveCount(count);
+    }
+  });
+
+  test("lists pinned first, duplicates, unpins and deletes with confirmation", async ({ page, request }) => {
+    const first = unique("Alpha");
+    const second = unique("Recent");
+    await createDashboard(request, { name: first });
+    await createDashboard(request, { name: second });
+    await page.goto("/app/dashboards");
+
+    await page.getByRole("button", { name: `Pin ${first}` }).click();
+    await expect(card(page, first)).toContainText("Pinned ·");
+    const names = await page.getByTestId("dashboard-card").locator("h3").allTextContents();
+    expect(names.indexOf(first)).toBeLessThan(names.indexOf(second));
+    await page.getByRole("button", { name: `Unpin ${first}` }).click();
+    await expect(card(page, first)).not.toContainText("Pinned ·");
+
+    await page.getByRole("button", { name: `Duplicate ${first}` }).click();
+    await expect(card(page, `${first} (copy)`)).toBeVisible();
+
+    await page.getByLabel("Search dashboards").fill(second);
+    await expect(page.getByTestId("dashboard-card")).toHaveCount(1);
+    await page.getByRole("button", { name: `Delete ${second}` }).click();
+    await page.getByTestId("delete-dialog").getByRole("button", { name: "Delete dashboard" }).click();
+    await expect(card(page, second)).toHaveCount(0);
+  });
+
+  test("shares a read-only view and reports a revoked link honestly", async ({ page, request }) => {
+    const name = unique("Shared");
+    await createDashboard(request, { name, template_id: "executive_overview" });
+    await page.goto("/app/dashboards");
+    await page.getByRole("button", { name: `Share ${name}` }).click();
+    const dialog = page.getByTestId("share-dialog");
+    await dialog.getByRole("button", { name: "Create share link" }).click();
+    const url = await dialog.getByTestId("share-url").inputValue();
+    expect(url).toMatch(/\/shared\/dashboards\/[A-Za-z0-9_-]{43}$/);
+
+    const reader = await page.context().newPage();
+    await reader.goto(url);
+    await expect(reader.getByRole("heading", { level: 1, name })).toBeVisible();
+    await expect(items(reader)).toHaveCount(5);
+    await expect(reader.getByTestId("app-sidebar")).toHaveCount(0);
+    await expect(reader.getByRole("button", { name: /Edit|Share|Pin|Add widget|Remove/ })).toHaveCount(0);
+
+    await dialog.getByRole("button", { name: "Revoke" }).click();
+    await expect(dialog.getByTestId("share-link")).toContainText("Revoked");
+    await reader.reload();
+    await expect(reader.getByTestId("shared-not-found")).toBeVisible();
+  });
+});
+
+test.describe("AC2 layout editing", () => {
+  test("keyboard, drag and resize persist across reload", async ({ page, request }) => {
+    const { id } = await createDashboard(request, { name: unique("Layout"), template_id: "executive_overview" });
+    // Tall enough that pointer drags never leave the viewport.
+    await page.setViewportSize({ width: 1280, height: 1400 });
+    await page.goto(`/app/dashboards/${id}`);
+    await expect(items(page)).toHaveCount(5);
+    await page.getByRole("button", { name: "Edit layout" }).click();
+
+    const saved = () => page.waitForResponse((r) => r.url().endsWith("/layout") && r.ok());
+    let done = saved();
+    await page.getByRole("button", { name: "Narrower: Citation Trend" }).click();
+    await done;
+    await expect(page.getByTestId("layout-announcer")).toContainText("7 wide");
+
+    done = saved();
+    await page.getByRole("button", { name: "Move down: Citation Trend" }).click();
+    await done;
+
+    const trend = items(page).filter({ has: page.getByRole("region", { name: "Citation Trend" }) });
+    const resize = trend.getByTestId("resize-handle");
+    await resize.scrollIntoViewIfNeeded();
+    const box = (await resize.boundingBox())!;
+    done = saved();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 110, { steps: 5 });
+    await page.mouse.up();
+    await done;
+    await expect(trend).toHaveAttribute("data-h", "5");
+
+    const handle = trend.getByTestId("drag-handle");
+    await handle.scrollIntoViewIfNeeded();
+    const grip = (await handle.boundingBox())!;
+    done = saved();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2 + 210, { steps: 8 });
+    await page.mouse.up();
+    await done;
+
+    const before = await positions(page);
+    await page.reload();
+    await expect(items(page)).toHaveCount(5);
+    expect(await positions(page)).toEqual(before);
+  });
+
+  test("rolls back a failed layout save", async ({ page, request }) => {
+    const { id } = await createDashboard(request, {
+      name: unique("__fail_layout__"),
+      template_id: "executive_overview",
+    });
+    await page.goto(`/app/dashboards/${id}`);
+    await expect(items(page)).toHaveCount(5);
+    const before = await positions(page);
+    await page.getByRole("button", { name: "Edit layout" }).click();
+    await page.getByRole("button", { name: "Move down: Citation Trend" }).click();
+    await expect(page.getByTestId("toast")).toContainText("has been restored");
+    expect(await positions(page)).toEqual(before);
+  });
+
+  test("adds a widget from the library and shows unavailable sources", async ({ page, request }) => {
+    const { id } = await createDashboard(request, { name: unique("Library"), template_id: "multi_llm_sov" });
+    await page.goto(`/app/dashboards/${id}`);
+    await expect(page.getByText("Source unavailable")).toBeVisible();
+
+    await page.getByRole("button", { name: "Add widget" }).click();
+    const dialog = page.getByTestId("add-widget-dialog");
+    await expect(dialog.getByRole("radio")).toHaveCount(6);
+    await dialog.getByRole("button", { name: /Claim fact-check gaps/ }).click();
+    await dialog.getByLabel("Widget title").fill("Claims to fix");
+    await dialog.getByRole("button", { name: "Add to dashboard" }).click();
+    await expect(page.getByRole("region", { name: "Claims to fix" })).toContainText("no free tier");
+  });
+});
+
+test.describe("AC3 global filters", () => {
+  test("applies filters, saves the preset and survives reload", async ({ page, request }) => {
+    const { id } = await createDashboard(request, { name: unique("Filters"), template_id: "executive_overview" });
+    await page.goto(`/app/dashboards/${id}`);
+    const sov = page.getByRole("region", { name: "Share of Voice", exact: true });
+    await expect(sov.getByTestId("kpi-value")).toHaveText("45.2%");
+    await expect(sov.getByTestId("delta-badge")).toContainText("+2.5 pts");
+
+    const filters = page.getByRole("region", { name: "Global filters" });
+    await filters.getByRole("button", { name: "7d" }).click();
+    await expect(sov.getByTestId("kpi-value")).toHaveText("61.5%");
+    await filters.getByRole("button", { name: "Anthropic" }).click();
+    await filters.getByLabel("Domain").fill("example.com");
+    await filters.getByRole("button", { name: "Apply domain" }).click();
+    await filters.getByLabel("Compare").selectOption("none");
+    await expect(sov.getByTestId("kpi-value")).toHaveText("61.5%");
+    await expect(sov.getByTestId("delta-badge")).toHaveCount(0);
+
+    await filters.getByRole("button", { name: "Save preset" }).click();
+    await expect(filters.getByRole("button", { name: "Save preset" })).toBeDisabled();
+    await page.reload();
+    await expect(sov.getByTestId("kpi-value")).toHaveText("61.5%");
+    await expect(filters.getByRole("button", { name: "7d" })).toHaveAttribute("aria-pressed", "true");
+    await expect(filters.getByRole("button", { name: "Anthropic" })).toHaveAttribute("aria-pressed", "true");
+    await expect(filters.getByLabel("Domain")).toHaveValue("example.com");
+    await expect(filters.getByLabel("Compare")).toHaveValue("none");
+
+    await filters.getByRole("button", { name: "Custom" }).click();
+    await filters.getByLabel("Start date").fill("2026-05-01");
+    await filters.getByLabel("End date").fill("2026-05-10");
+    await filters.getByRole("button", { name: "Apply range" }).click();
+    await expect(filters.getByRole("button", { name: "Save preset" })).toBeEnabled();
+
+    await filters.getByLabel("Domain").fill("not a domain");
+    await filters.getByRole("button", { name: "Apply domain" }).click();
+    await filters.getByRole("button", { name: "Save preset" }).click();
+    await expect(filters.getByRole("alert")).toContainText("domain must be");
+  });
+});
+
+test.describe("AC4 and AC7 Ask Citation Intelligence", () => {
+  test("asks, shows lineage and pins to another dashboard", async ({ page, request }) => {
+    const source = await createDashboard(request, { name: unique("Source") });
+    const targetName = unique("Target");
+    const target = await createDashboard(request, { name: targetName });
+
+    const bodies: Promise<string>[] = [];
+    const logs: string[] = [];
+    page.on("console", (message) => logs.push(message.text()));
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname.startsWith("/api/")) {
+        bodies.push(response.text().catch(() => ""));
+      }
+    });
+
+    await page.goto(`/app/dashboards/${source.id}`);
+    await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
+    const drawer = page.getByTestId("ask-drawer");
+    await expect(drawer.getByTestId("credit-badge")).toHaveText("0 Run Credits (included fair-use)");
+    await drawer.getByLabel("Your question").fill("compare my share of voice across providers");
+    await drawer.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(drawer.getByTestId("answer-text")).toContainText("share of voice");
+    await expect(drawer.getByTestId("credit-badge")).toBeVisible();
+    await expect(drawer.getByTestId("recipe-panel").getByTestId("lineage-badge")).toContainText(
+      "provider_sov_comparison v1",
+    );
+
+    await drawer.getByRole("button", { name: "Pin to Dashboard" }).click();
+    await drawer.getByLabel("Dashboard", { exact: true }).selectOption(target.id);
+    await drawer.getByLabel("Widget title").fill("Pinned answer");
+    await drawer.getByRole("button", { name: "Pin widget" }).click();
+    await expect(drawer.getByText(`Pinned to ${targetName}.`)).toBeVisible();
+
+    await page.goto(`/app/dashboards/${target.id}`);
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Pinned answer" })).toBeVisible();
+
+    const everything = [await page.content(), ...(await Promise.all(bodies)), ...logs].join("\n");
+    for (const leak of LEAKS) expect(everything).not.toMatch(leak);
+  });
+
+  test("handles no-match, 429 and 503 without losing work", async ({ page }) => {
+    const asks: string[] = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/api/analytics/ask")) asks.push(r.url());
+    });
+    await page.goto("/app/dashboards");
+    await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
+    const drawer = page.getByTestId("ask-drawer");
+    const question = drawer.getByLabel("Your question");
+    const ask = drawer.getByRole("button", { name: "Ask", exact: true });
+
+    await question.fill("xyzzy unknown metric");
+    await ask.click();
+    await expect(drawer.getByText("No governed analysis matches")).toBeVisible();
+
+    await question.fill("__trigger_503__");
+    await ask.click();
+    await expect(drawer.getByTestId("unavailable-notice")).toBeVisible();
+
+    await question.fill("__trigger_429__");
+    await ask.click();
+    await expect(drawer.getByTestId("fair-use-notice")).toContainText("about 45 seconds");
+    await expect(question).toHaveValue("__trigger_429__");
+    await expect(ask).toBeDisabled();
+    await expect(drawer.getByText("No governed analysis matches")).toBeVisible();
+    await expect(drawer.getByTestId("credit-badge")).toBeVisible();
+
+    await drawer.getByRole("button", { name: "Browse governed recipes" }).click();
+    await drawer.getByRole("button", { name: /Share of voice by provider/ }).first().click();
+    await drawer.getByRole("button", { name: "Run recipe" }).click();
+    await expect(drawer.getByTestId("widget-preview")).toBeVisible();
+    expect(asks).toHaveLength(3);
+  });
+});
+
+test("viewer gets a read-only dashboard with session filters and questions", async ({ page, request, context, baseURL }) => {
+  const name = unique("Viewer");
+  const { id } = await createDashboard(request, { name, template_id: "executive_overview" });
+  await context.addCookies([{ name: "anseo_role", value: "viewer", url: baseURL! }]);
+
+  await page.goto("/app/dashboards");
+  await expect(card(page, name)).toBeVisible();
+  await expect(page.getByRole("button", { name: /New dashboard|Use template|Share|Delete|Pin |Duplicate/ })).toHaveCount(0);
+
+  await page.goto(`/app/dashboards/${id}`);
+  await expect(items(page)).toHaveCount(5);
+  await expect(page.getByRole("button", { name: /Edit layout|Add widget|^Share$/ })).toHaveCount(0);
+  const filters = page.getByRole("region", { name: "Global filters" });
+  await filters.getByRole("button", { name: "7d" }).click();
+  await expect(filters.getByText(/this session only/)).toBeVisible();
+  await expect(filters.getByRole("button", { name: "Save preset" })).toHaveCount(0);
+  await expect(
+    page.getByRole("region", { name: "Share of Voice", exact: true }).getByTestId("kpi-value"),
+  ).toHaveText("61.5%");
+
+  await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
+  const drawer = page.getByTestId("ask-drawer");
+  await drawer.getByLabel("Your question").fill("compare my share of voice across providers");
+  await drawer.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(drawer.getByText(/cannot be pinned/)).toBeVisible();
+  await expect(drawer.getByRole("button", { name: "Pin to Dashboard" })).toHaveCount(0);
+
+  const denied = await page.request.post(`/api/dashboards/${id}/pin`);
+  expect(denied.status()).toBe(403);
+});
+
+test("without owners, admins, and billing members, billing data is withheld and billing actions are denied inline", async ({
+  page,
+  request,
+  context,
+  baseURL,
+}) => {
+  const name = unique("Billing");
+  const { id } = await createDashboard(request, { name });
+  for (const [recipe_id, title] of [
+    ["provider_sov_comparison", "Visibility"],
+    ["credit_burn_and_margin_forecast", "Credit burn"],
+  ]) {
+    const added = await request.post(`/api/dashboards/${id}/widgets`, {
+      data: { recipe_id, recipe_version: 1, widget_type: "kpi", title, params: { window_days: 30 } },
+    });
+    expect(added.status()).toBe(201);
+  }
+  await context.addCookies([{ name: "anseo_role", value: "operator_no_billing", url: baseURL! }]);
+  const denial = "Billing analytics are only visible to owners, admins, and billing members.";
+
+  await page.goto(`/app/dashboards/${id}`);
+  const billing = page.getByRole("region", { name: "Credit burn", exact: true });
+  const expectWithheld = async () => {
+    await expect(billing.getByTestId("widget-withheld")).toContainText(denial);
+    await expect(billing.getByTestId("kpi-value")).toHaveCount(0);
+    await expect(billing.getByTestId("lineage-badge")).toHaveCount(0);
+  };
+  await expectWithheld();
+  const visibility = page.getByRole("region", { name: "Visibility", exact: true });
+  await expect(visibility.getByTestId("kpi-value")).toHaveText("45.2%");
+  await page.getByRole("region", { name: "Global filters" }).getByRole("button", { name: "7d" }).click();
+  await expect(visibility.getByTestId("kpi-value")).toHaveText("61.5%");
+  await expectWithheld();
+
+  await page.getByRole("button", { name: "Add widget" }).click();
+  const dialog = page.getByTestId("add-widget-dialog");
+  await dialog.getByRole("button", { name: /Run Credit burn and margin forecast/ }).click();
+  await dialog.getByRole("button", { name: "Add to dashboard" }).click();
+  await expect(dialog.getByRole("alert")).toHaveText(denial);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(items(page)).toHaveCount(2);
+
+  await page.goto("/app/dashboards");
+  await page.getByRole("button", { name: `Duplicate ${name}` }).click();
+  await expect(page.getByRole("alert").filter({ hasText: denial })).toBeVisible();
+  await expect(card(page, `${name} (copy)`)).toHaveCount(0);
+
+  await page.getByRole("button", { name: `Share ${name}` }).click();
+  const share = page.getByTestId("share-dialog");
+  await share.getByRole("button", { name: "Create share link" }).click();
+  await expect(share.getByRole("alert")).toHaveText(denial);
+  await expect(share.getByTestId("share-url")).toHaveCount(0);
+  await share.getByRole("button", { name: "Close" }).click();
+
+  await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
+  const drawer = page.getByTestId("ask-drawer");
+  const question = drawer.getByLabel("Your question");
+  await question.fill("how many run credits did we burn");
+  await drawer.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(drawer.getByRole("alert")).toHaveText(denial);
+  await expect(question).toHaveValue("how many run credits did we burn");
+  await expect(drawer.getByTestId("answer-text")).toHaveCount(0);
+  await expect(drawer.getByTestId("widget-preview")).toHaveCount(0);
+});
+
+test.describe("AC5 design system and accessibility", () => {
+  for (const theme of ["light", "dark"] as const) {
+    test(`tokens and fonts in ${theme}`, async ({ page }) => {
+      await page.addInitScript((t) => window.localStorage.setItem("anseo-theme", t), theme);
+      await page.goto("/app/dashboards");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const computed = await page.evaluate(() => {
+        const root = getComputedStyle(document.documentElement);
+        return {
+          bg: root.getPropertyValue("--bg").trim().toLowerCase(),
+          accent: root.getPropertyValue("--accent").trim().toLowerCase(),
+          heading: getComputedStyle(document.querySelector("h1")!).fontFamily,
+          body: getComputedStyle(document.body).fontFamily,
+          all: `${root.getPropertyValue("--font-mono")} ${root.getPropertyValue("--font-body")}`,
+        };
+      });
+      expect(computed.bg).toBe(theme === "light" ? "#fafaf7" : "#08090a");
+      expect(computed.accent).toBe(theme === "light" ? "#0071a6" : "#46afec");
+      expect(computed.heading).toMatch(/Instrument.?Serif/i);
+      expect(computed.body).toMatch(/Plus.?Jakarta/i);
+      expect(computed.all).toMatch(/IBM.?Plex.?Mono/i);
+      expect(computed.all).not.toMatch(/JetBrains/i);
+    });
+
+    for (const width of [375, 768, 1440]) {
+      test(`axe and no horizontal overflow in ${theme} at ${width}px`, async ({ page, request, axe }) => {
+        const { id } = await createDashboard(request, {
+          name: unique("Axe"),
+          template_id: "agency_client_report",
+        });
+        await page.setViewportSize({ width, height: 900 });
+        await page.addInitScript((t) => window.localStorage.setItem("anseo-theme", t), theme);
+
+        const noOverflow = async () => {
+          const overflow = await page.evaluate(
+            () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          );
+          expect(overflow).toBeLessThanOrEqual(0);
+        };
+
+        await page.goto("/app/dashboards");
+        await expect(page.getByTestId("dashboard-card").first()).toBeVisible();
+        await noOverflow();
+        await axe();
+
+        await page.goto(`/app/dashboards/${id}`);
+        await expect(items(page)).toHaveCount(4);
+        await expect(page.getByTestId("lineage-badge")).toHaveCount(4);
+        await noOverflow();
+        await axe();
+        if (width < 768) {
+          const lefts = await items(page).evaluateAll((n) => n.map((e) => Math.round(e.getBoundingClientRect().left)));
+          expect(new Set(lefts).size).toBe(1);
+        }
+
+        await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
+        const drawer = page.getByTestId("ask-drawer");
+        await drawer.getByLabel("Your question").fill("compare my share of voice across providers");
+        await drawer.getByRole("button", { name: "Ask", exact: true }).click();
+        await expect(drawer.getByTestId("widget-preview")).toBeVisible();
+        await noOverflow();
+        await axe();
+      });
+    }
+  }
+});
