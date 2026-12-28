@@ -47,6 +47,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::middleware::auth::AuthenticatedProject;
+use crate::routes::operator_plane1::org_ids;
 use crate::AppState;
 
 /// Upper bound on the number of verdicts returned by one list call.
@@ -197,12 +198,25 @@ fn storage_error(brand_id: Uuid, e: &sqlx::Error) -> ApiError {
     )
 }
 
+/// The organization owning a brand. `projects` is under forced row security, so
+/// each organization is asked in turn (Story 66.1).
+async fn find_brand_org(state: &AppState, brand_id: Uuid) -> Result<Option<Uuid>, sqlx::Error> {
+    for org_id in org_ids(&state.storage).await? {
+        let query = sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1 AND org_id = $2")
+            .bind(brand_id)
+            .bind(org_id)
+            .fetch_optional(state.storage.tenant_pool());
+        if let Some(found) = anseo_storage::tenant::with_org(org_id, query).await? {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
 /// Resolve the brand's org, then read its verdicts under that org's RLS scope.
 async fn list_for_brand(state: &AppState, brand_id: Uuid) -> Result<VerdictsResponse, ApiError> {
     let pool = state.storage.pool();
-    let org_id: Option<Uuid> = sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
-        .bind(brand_id)
-        .fetch_optional(state.storage.tenant_pool())
+    let org_id = find_brand_org(state, brand_id)
         .await
         .map_err(|e| storage_error(brand_id, &e))?;
     let Some(org_id) = org_id else {

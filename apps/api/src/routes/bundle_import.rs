@@ -140,8 +140,8 @@ async fn import_bundle(
         // Idempotent insert — ON CONFLICT DO NOTHING by natural PK.
         let inserted = sqlx::query(
             r#"
-            INSERT INTO projects (id, name, organization_id, created_at)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO projects (id, name, organization_id, org_id, created_at)
+            VALUES ($1, $2, $3, $3, $4)
             ON CONFLICT (id) DO NOTHING
             "#,
         )
@@ -172,11 +172,11 @@ async fn import_bundle(
                 )
             })?;
 
-            let tags_json = serde_json::to_value(&prompt.tags).unwrap_or_default();
             let p_inserted = sqlx::query(
                 r#"
-                INSERT INTO prompts (id, project_id, name, text, tags, organization_id, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                INSERT INTO prompts
+                    (id, project_id, name, text, tags, organization_id, org_id, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
                 ON CONFLICT (id) DO NOTHING
                 "#,
             )
@@ -184,7 +184,7 @@ async fn import_bundle(
             .bind(proj_uuid)
             .bind(&prompt.name)
             .bind(&prompt.text)
-            .bind(&tags_json)
+            .bind(&prompt.tags)
             .bind(org_id)
             .bind(prompt.created_at)
             .execute(pool)
@@ -216,8 +216,8 @@ async fn import_bundle(
                         (id, prompt_id, provider, provider_model_version,
                          status, started_at, finished_at,
                          raw_response, request_parameters,
-                         organization_id, created_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', '{}', $8, $9)
+                         organization_id, org_id, created_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', '{}', $8, $8, $9)
                     ON CONFLICT (id) DO NOTHING
                     "#,
                 )

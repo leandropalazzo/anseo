@@ -12,8 +12,12 @@ use anseo_api::middleware::workos_auth::{is_known_role, role_permits, AccessToke
 use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
-use anseo_core::{project_id_for_name, ProjectId, PromptId, PromptRunId};
+use anseo_core::{project_id_for_name, ProjectId, PromptId, PromptRunId, ProviderName};
+use anseo_providers::mock::MockProvider;
+use anseo_providers::{Provider, ProviderRegistry};
+use anseo_scheduler::worker::{claim_tick, ClaimOutcome};
 use anseo_storage::models::{ProjectRow, PromptRow, PromptRunRow};
+use anseo_storage::repositories::entities::EntityProjectMapping;
 use anseo_storage::{tenant, Storage};
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -1188,4 +1192,265 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
     .expect("boot under the restricted role");
     assert_eq!(parts.state.project_id, project);
     assert_eq!(parts.state.readiness_failure, None);
+}
+
+// ── Restricted-role coverage for API-key and operator paths ─────────────────
+
+const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
+
+/// The operator-credential surfaces read their key from the environment.
+fn configure_operator_key() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY));
+}
+
+async fn operator_call(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, String) {
+    let credential = ("x-anseo-api-key", OPERATOR_KEY);
+    send(app, method, uri, credential, None, body).await
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn manual_schedule_run_is_tenant_scoped(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let key = api_key(&admin, &a).await;
+    let schedule = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO schedules (id, project_id, name, cron, prompts, providers, org_id) \
+         VALUES ($1, $2, 'nightly', 'daily', $3, $4, $5)",
+    )
+    .bind(schedule)
+    .bind(a.project)
+    .bind(json!(["prompt-aaa"]))
+    .bind(json!(["openai"]))
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let (_idp, pool, state) = app(&admin).await;
+    let now = chrono::Utc::now();
+
+    // Without a tenant scope the claim is refused; with one it succeeds.
+    let unscoped = claim_tick(&pool, schedule, now, "test").await;
+    let refused = format!("{unscoped:?}");
+    assert!(refused.contains("row-level security"), "{refused}");
+    let storage = state.storage.clone();
+    let claimed = tenant::with_org(
+        a.org,
+        claim_tick(storage.tenant_pool(), schedule, now, "test"),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(claimed, ClaimOutcome::Claimed { .. }));
+
+    let config = anseo_core::Config::from_yaml_str(
+        "schema_version: \"0.1\"\nbrand:\n  name: brand-aaa\n\
+         prompts:\n  - name: prompt-aaa\n    text: q\nproviders:\n  - name: openai\n",
+    )
+    .unwrap();
+    let mock = MockProvider::new(ProviderName::Openai)
+        .accept_model("gpt-4o-mini")
+        .accept_model("gpt-4o")
+        .queue_response("brand-aaa is a good choice");
+    let mut registry = ProviderRegistry::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    let api = router(
+        state
+            .with_config(Some(Arc::new(config)))
+            .with_provider_registry(Some(Arc::new(registry))),
+    );
+
+    let uri = format!("/v1/schedules/{schedule}/run");
+    let (status, body) = call_with_key(&api, "POST", &uri, &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"prompt_run_count\":1"), "{body}");
+
+    let (org, tick_status): (Uuid, String) = sqlx::query_as(
+        "SELECT r.org_id, t.status FROM prompt_runs r \
+         JOIN schedule_ticks t ON t.id = r.schedule_tick_id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!((org, tick_status.as_str()), (a.org, "completed"));
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let org = a.org;
+
+    // Bundle import writes projects, prompts and runs into the path's org.
+    let (project, prompt, run) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let at = "2026-01-01T00:00:00Z";
+    let bundle = json!({"bundle_version": "1.0", "exported_at": at, "projects": [{
+        "id": project, "name": "imported", "created_at": at, "prompts": [{
+            "id": prompt, "name": "imported-prompt", "text": "q", "tags": ["t"],
+            "created_at": at, "runs": [{
+                "id": run, "provider": "openai", "provider_model_version": "gpt-4o",
+                "status": "ok", "started_at": at, "finished_at": at, "created_at": at,
+            }],
+        }],
+    }]});
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    std::io::Write::write_all(&mut gzip, bundle.to_string().as_bytes()).unwrap();
+    let request = Request::builder()
+        .method("POST")
+        .uri(format!("/v1/orgs/{org}/import/bundle"))
+        .header("x-anseo-api-key", OPERATOR_KEY)
+        .body(Body::from(gzip.finish().unwrap()))
+        .unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    let body = String::from_utf8_lossy(&body);
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("\"runs_imported\":1"), "{body}");
+    let owners: (Uuid, Uuid, Uuid) = sqlx::query_as(
+        "SELECT p.org_id, q.org_id, r.org_id FROM projects p \
+         JOIN prompts q ON q.project_id = p.id JOIN prompt_runs r ON r.prompt_id = q.id \
+         WHERE p.id = $1",
+    )
+    .bind(project)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(owners, (org, org, org));
+    assert_eq!(residual_app_org(&pool).await, "");
+
+    // Routes over other forced-RLS tables write and read back their own rows.
+    let connector = json!({
+        "provider": "generic_oidc", "client_id": "cid", "client_secret_ref": "ref",
+        "issuer_url": "https://idp.example", "redirect_uri": "https://app.example/cb",
+    });
+    let dsar = json!({"kind": "access", "subject_email": "s@acme.test", "legal_basis": "art15"});
+    for (uri, body, marker) in [
+        (format!("/v1/orgs/{org}/sso"), connector, "generic_oidc"),
+        (format!("/v1/admin/orgs/{org}/dsar"), dsar, "s@acme.test"),
+    ] {
+        let (status, text) = operator_call(&api, "POST", &uri, Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED, "{uri}: {text}");
+        let (status, text) = operator_call(&api, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        assert!(text.contains(marker), "{uri}: {text}");
+    }
+
+    // The audit append that accompanies org creation is scoped to the new org.
+    let new_org = json!({"slug": "newco", "name": "Newco"});
+    let (status, text) = operator_call(&api, "POST", "/v1/orgs", Some(new_org)).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let audited: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM org_audit_events WHERE action = 'org.create'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(audited, 1);
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn operator_reads_span_organizations(admin: PgPool) {
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    let domain = "acme.example";
+    sqlx::query("INSERT INTO entities (domain, display_name, role) VALUES ($1, $1, 'brand')")
+        .bind(domain)
+        .execute(&admin)
+        .await
+        .unwrap();
+    for t in [&a, &b] {
+        let consent: Uuid = sqlx::query_scalar(
+            "INSERT INTO benchmark_consent (id, project_id, event, tier, terms_version, org_id) \
+             VALUES (gen_random_uuid(), $1, 'optin', 'brand_visibility', 'v1', $2) RETURNING id",
+        )
+        .bind(t.project)
+        .bind(t.org)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        // Only A has an identified contribution.
+        if t.org == a.org {
+            sqlx::query(
+                "INSERT INTO contributions (project_id, project_hmac, consent_record_id, \
+                 verification_token, terms_version, entity_domain, org_id) \
+                 VALUES ($1, 'h', $2, 't', 'v1', $3, $4)",
+            )
+            .bind(t.project)
+            .bind(consent)
+            .bind(domain)
+            .bind(t.org)
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    }
+    let (_idp, pool, state) = app(&admin).await;
+    let storage = state.storage.clone();
+    let api = router(state);
+
+    let (status, body) = operator_call(&api, "GET", "/v1/operator/consent/kek-status", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["count"], 2, "{body}");
+    let status_of = |project: ProjectId| {
+        body["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["project_id"] == project.to_string())
+            .map(|p| p["status"].clone())
+    };
+    // No KEK is provisioned: the contribution is what tells the two apart.
+    assert_eq!(status_of(a.project), Some(json!("shredded")));
+    assert_eq!(status_of(b.project), Some(json!("pending")));
+
+    for (uri, field) in [
+        ("/v1/operator/consent/records", "records"),
+        ("/v1/operator/consent/events", "events"),
+    ] {
+        let (status, body) = operator_call(&api, "GET", uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let all: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(all["count"], 2, "{uri}: {all}");
+        let second = format!("{uri}?limit=1&offset=1");
+        let (_, body) = operator_call(&api, "GET", &second, None).await;
+        let second: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(second["count"], 1, "{uri}: {second}");
+        assert_eq!(second[field][0], all[field][1], "{uri}");
+    }
+
+    for t in [&a, &b] {
+        let brand = Uuid::from_bytes(t.project.into_ulid().to_bytes());
+        let uri = format!("/v1/operator/brands/{brand}/accuracy");
+        let (status, body) = operator_call(&api, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    // Erase finds the owning project (so its KEK is shredded) and de-links the
+    // contribution before deleting the entity.
+    assert!(matches!(
+        storage.entities().project_for_domain(domain).await.unwrap(),
+        EntityProjectMapping::Unique(_)
+    ));
+    let counts = storage.entities().erase(domain).await.unwrap();
+    assert_eq!(counts.entity_rows, 1);
+    let linked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM contributions WHERE entity_domain IS NOT NULL")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(linked, 0);
+    assert_eq!(residual_app_org(&pool).await, "");
 }

@@ -145,12 +145,9 @@ async fn create_org(
         .and_then(|axum::extract::Extension(o)| o.actor)
         .unwrap_or_else(|| "system".into());
     let meta = serde_json::json!({ "slug": org.slug, "name": org.name });
-    if let Err(e) = state
-        .storage
-        .org_audit()
-        .append(org.id, None, &actor, "org.create", None, Some(&meta))
-        .await
-    {
+    let audit = state.storage.org_audit();
+    let append = audit.append(org.id, None, &actor, "org.create", None, Some(&meta));
+    if let Err(e) = anseo_storage::tenant::with_org(org.id, append).await {
         tracing::warn!(error = %e, org_id = %org.id, "org audit append failed");
     }
 

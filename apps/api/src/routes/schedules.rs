@@ -399,7 +399,7 @@ async fn run_schedule_now(
 
     let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
     let outcome = anseo_scheduler::dispatch::run_schedule_now(
-        state.storage.pool(),
+        state.storage.tenant_pool(),
         &state.storage,
         config,
         registry,

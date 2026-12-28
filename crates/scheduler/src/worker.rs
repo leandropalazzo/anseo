@@ -16,6 +16,7 @@ use crate::events::{LifecycleEvent, SchedulePayload};
 use crate::{
     parse_recurrence, Cadence, CalendarCadence, CalendarSpec, Recurrence, ScheduleValidationError,
 };
+use anseo_storage::tenant::TenantPool;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use sqlx::{PgPool, Row};
@@ -57,8 +58,8 @@ pub enum ClaimOutcome {
 ///
 /// Returns `Claimed` when this worker inserted the row, `AlreadyClaimed` when
 /// the unique constraint rejected the insert. Never panics; never retries.
-pub async fn claim_tick(
-    pool: &PgPool,
+pub async fn claim_tick<'a>(
+    pool: impl Into<TenantPool<'a>>,
     schedule_id: Uuid,
     tick_ts: DateTime<Utc>,
     claimed_by: &str,
@@ -77,7 +78,7 @@ pub async fn claim_tick(
     .bind(schedule_id)
     .bind(tick_ts)
     .bind(claimed_by)
-    .fetch_optional(pool)
+    .fetch_optional(pool.into())
     .await?;
 
     Ok(match row {

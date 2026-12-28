@@ -30,12 +30,14 @@ use anseo_benchmark::ProjectKek;
 use anseo_core::ids::ProjectId;
 use anseo_storage::repositories::benchmark_consent::{ConsentReadFilters, ConsentRow, ConsentTier};
 use anseo_storage::repositories::benchmark_gate::GateConfig;
+use anseo_storage::{tenant, Storage};
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use std::collections::BTreeSet;
 
 use crate::AppState;
 
@@ -123,6 +125,48 @@ fn parse_project(raw: Option<&str>) -> Result<Option<ProjectId>, ApiError> {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Cross-organization reads (Story 66.1)
+//
+// Tenant tables are under forced row security, so an operator read visits one
+// organization at a time. A role that bypasses row security sees every row on
+// each visit, hence the de-duplication.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// Every organization id (`organizations` itself carries no row security).
+pub(crate) async fn org_ids(storage: &Storage) -> Result<Vec<uuid::Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(storage.pool())
+        .await
+}
+
+/// `list_records` over all organizations, ordered and paginated as one ledger.
+async fn list_consent_across_orgs(
+    state: &AppState,
+    filters: &ConsentReadFilters,
+) -> Result<Vec<ConsentRow>, ApiError> {
+    let per_org = ConsentReadFilters {
+        limit: filters.offset.saturating_add(filters.limit),
+        offset: 0,
+        ..filters.clone()
+    };
+    let mut rows = Vec::new();
+    for org_id in org_ids(&state.storage).await.map_err(storage_err)? {
+        let repo = state.storage.benchmark_consent();
+        let found = tenant::with_org(org_id, repo.list_records(&per_org))
+            .await
+            .map_err(storage_err)?;
+        rows.extend(found);
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse((r.created_at, r.id)));
+    rows.dedup_by_key(|r| r.id);
+    Ok(rows
+        .into_iter()
+        .skip(usize::try_from(filters.offset).unwrap_or(usize::MAX))
+        .take(usize::try_from(filters.limit).unwrap_or(0))
+        .collect())
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Consent views
 // ─────────────────────────────────────────────────────────────────────────────
 
@@ -189,12 +233,7 @@ async fn consent_records(
     Query(q): Query<ConsentRecordsQuery>,
 ) -> Result<Json<ConsentRecordsResponse>, ApiError> {
     let filters = build_filters(&q)?;
-    let rows = state
-        .storage
-        .benchmark_consent()
-        .list_records(&filters)
-        .await
-        .map_err(storage_err)?;
+    let rows = list_consent_across_orgs(&state, &filters).await?;
     let records: Vec<ConsentRecordView> = rows.into_iter().map(ConsentRecordView::from).collect();
     Ok(Json(ConsentRecordsResponse {
         count: records.len(),
@@ -233,12 +272,7 @@ async fn consent_events(
     Query(q): Query<ConsentRecordsQuery>,
 ) -> Result<Json<ConsentEventsResponse>, ApiError> {
     let filters = build_filters(&q)?;
-    let rows = state
-        .storage
-        .benchmark_consent()
-        .list_records(&filters)
-        .await
-        .map_err(storage_err)?;
+    let rows = list_consent_across_orgs(&state, &filters).await?;
     let events: Vec<ConsentEventView> = rows
         .into_iter()
         .map(|r| ConsentEventView {
@@ -295,32 +329,37 @@ pub fn derive_kek_status(kek_present: bool, has_identified_contributions: bool) 
 }
 
 async fn kek_status(State(state): State<AppState>) -> Result<Json<KekStatusResponse>, ApiError> {
-    // The set of projects to report on comes from OSS-owned consent data.
-    let projects = state
-        .storage
-        .benchmark_consent()
-        .distinct_projects()
+    // The set of projects to report on comes from OSS-owned consent data; the
+    // identified-contribution signal is gathered in the same pass.
+    let mut consented = BTreeSet::new();
+    let mut contributors = BTreeSet::new();
+    for org_id in org_ids(&state.storage).await.map_err(storage_err)? {
+        let repo = state.storage.benchmark_consent();
+        let projects = tenant::with_org(org_id, repo.distinct_projects())
+            .await
+            .map_err(storage_err)?;
+        consented.extend(projects.into_iter().map(|p| p.to_string()));
+        let found: Vec<ProjectId> = tenant::with_org(
+            org_id,
+            sqlx::query_scalar("SELECT DISTINCT project_id FROM contributions")
+                .fetch_all(state.storage.tenant_pool()),
+        )
         .await
         .map_err(storage_err)?;
+        contributors.extend(found.into_iter().map(|p| p.to_string()));
+    }
 
     let store = anseo_core::default_chain();
-    let mut out = Vec::with_capacity(projects.len());
-    for pid in projects {
-        let pid_str = pid.to_string();
-        // Presence check ONLY — we never construct/return the KEK value.
-        let kek_present = ProjectKek::load(&store, &pid_str).is_ok();
-        let has_contribs: i64 = sqlx::query_scalar(
-            r#"SELECT COUNT(*)::bigint FROM contributions WHERE project_id = $1"#,
-        )
-        .bind(pid)
-        .fetch_one(state.storage.tenant_pool())
-        .await
-        .map_err(storage_err)?;
-        out.push(KekStatusView {
-            project_id: pid_str.clone(),
-            status: derive_kek_status(kek_present, has_contribs > 0).to_string(),
-        });
-    }
+    let out: Vec<KekStatusView> = consented
+        .into_iter()
+        .map(|project_id| {
+            // Presence check ONLY — we never construct/return the KEK value.
+            let kek_present = ProjectKek::load(&store, &project_id).is_ok();
+            let status =
+                derive_kek_status(kek_present, contributors.contains(&project_id)).to_string();
+            KekStatusView { project_id, status }
+        })
+        .collect();
     Ok(Json(KekStatusResponse {
         count: out.len(),
         projects: out,

@@ -499,6 +499,9 @@ pub fn router_with(
         .fold(v1_operator_admin_surface, |routes, ext| {
             routes.merge(ext.operator_admin_routes())
         })
+        .route_layer(axum::middleware::from_fn(
+            middleware::org_guc::scope_to_path_org,
+        ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     // Organization administration: per-org impersonation grants, portal
@@ -544,6 +547,9 @@ pub fn router_with(
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             middleware::caller::populate_caller,
+        ))
+        .route_layer(axum::middleware::from_fn(
+            middleware::org_guc::scope_to_path_org,
         ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 

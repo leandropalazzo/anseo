@@ -50,6 +50,14 @@ the migrations built into it. Otherwise it tries to apply them and, under the
 runtime role, fails to start. Boot reads and seeds run in the `default`
 organization, so keep the deployment's configured project there.
 
+Under the runtime role, API requests set `app.org` as follows:
+
+- Access-token and API-key requests use the caller's organization.
+- Operator-key routes with an organization id in the path (`/v1/orgs/:org_id/…`,
+  `/v1/admin/orgs/:org_id/…`) use that organization.
+- Operator reads and entity erasure that span tenants (consent records and
+  events, KEK status, brand accuracy) visit one organization at a time.
+
 Not covered by Story 66.1; resolve these before relying on them under the
 runtime role:
 
