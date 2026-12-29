@@ -1,7 +1,5 @@
--- Story 69.2 — a share link is also pinned to the brands of the brand-scoped
--- widgets present when it was created. Rendering never shows a brand outside
--- that set, so a widget for another brand added or re-pointed later is
--- withheld (brand_forbidden). Links that already exist hold no brands.
+-- Story 69.2 — adds dashboard_share_links.authorized_brand_ids for the
+-- brands stored on a share link. Existing rows default to none.
 --
 -- Row-level security on dashboard_share_links is unchanged (ENABLE + FORCE).
 

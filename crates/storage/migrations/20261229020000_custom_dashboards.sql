@@ -94,9 +94,7 @@ CREATE POLICY rls_org_dashboard_share_links ON dashboard_share_links
     USING      (org_id = NULLIF(current_setting('app.org', true), '')::uuid)
     WITH CHECK (org_id = NULLIF(current_setting('app.org', true), '')::uuid);
 
--- FORCE ROW LEVEL SECURITY also binds the table owner, so SECURITY DEFINER
--- alone returns no row unless the owner is a superuser or has BYPASSRLS (see
--- 20261227160000). This SELECT-only policy exposes exactly the live link
+-- This SELECT-only policy exposes exactly the live link
 -- whose SHA-256 hash the transaction already holds, and nothing else.
 CREATE POLICY rls_share_token_dashboard_share_links ON dashboard_share_links
     FOR SELECT
@@ -151,6 +149,4 @@ BEGIN
 END
 $$;
 
--- A runtime role that does not own the function needs an explicit
--- GRANT EXECUTE, like the table privileges revoked above.
 REVOKE ALL ON FUNCTION resolve_dashboard_share_link(BYTEA) FROM PUBLIC;

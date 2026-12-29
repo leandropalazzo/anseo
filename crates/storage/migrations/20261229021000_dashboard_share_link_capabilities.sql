@@ -1,9 +1,5 @@
--- Story 69.2 — a share link is pinned to the recipe capabilities required by
--- the widgets present when it was created, limited to those the creator held
--- (for example `billing:read`). Rendering never exceeds them, so later edits
--- never widen the capabilities a link can reach. A widget added later still
--- appears when it stays inside those pinned capabilities and the brands pinned by 20261229022000. Links that already
--- exist hold none.
+-- Story 69.2 — adds dashboard_share_links.authorized_capabilities for the
+-- recipe capabilities stored on a share link. Existing rows default to none.
 --
 -- Row-level security on dashboard_share_links is unchanged (ENABLE + FORCE).
 
@@ -57,6 +53,4 @@ BEGIN
 END
 $$;
 
--- A runtime role that does not own the function needs an explicit
--- GRANT EXECUTE, and any earlier grant must be repeated after the DROP.
 REVOKE ALL ON FUNCTION resolve_dashboard_share_link(BYTEA) FROM PUBLIC;

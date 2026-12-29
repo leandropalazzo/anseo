@@ -27,10 +27,20 @@
 //!
 //! A recipe's `required_capability` is checked on top of that: when a widget is
 //! bound or copied, when a dashboard is shared, and each time it is rendered.
-//! A share link carries only the capabilities and brands of the widgets present
-//! when it was created. Later edits never widen the brands or capabilities a
-//! link can reach. A capability-gated widget added later is always withheld;
-//! another widget added later appears when it stays inside the pinned brands.
+//!
+//! Creating a share link stores, from the dashboard under its row lock: the
+//! capabilities its widgets require, the ids of those capability-gated
+//! widgets, its brands, and its global filters. The shared view then renders
+//! as follows:
+//! - A capability-gated widget renders only when its id was stored and its
+//!   capability is among the stored ones. Otherwise, for example when it was
+//!   added later, it is withheld with `billing_forbidden` even if the link
+//!   holds that capability.
+//! - A brand-scoped widget on a brand outside the stored brands is withheld
+//!   with `brand_forbidden`. Any other widget added later renders.
+//! - The stored global filters apply. A link with no stored filters uses the
+//!   live filters without `domain`.
+//! - A withheld widget returns `title: null`, `options: {}` and `widget: null`.
 
 use anseo_analytics::semantic::catalog::Recipe;
 use anseo_analytics::semantic::widget::{
@@ -764,7 +774,7 @@ fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
 
 /// `None` when the creator may not see some widget. Otherwise the declared
 /// capabilities required by the widgets present now, limited to those the
-/// creator holds, so a widget added later that needs a capability outside this set stays withheld.
+/// creator holds.
 fn pinned_capabilities(
     catalog: &Catalog,
     widgets: &[WidgetRow],
@@ -1501,9 +1511,7 @@ async fn shared(
         .get(org_id, dashboard_id)
         .await
         .map_err(storage_error)?;
-    // Render with the filters captured when the link was created. A link
-    // without a snapshot (created before snapshots existed) does not disclose
-    // or apply the live domain, so results may be broader than the filtered dashboard.
+    // Filter choice follows the share-link rules in the module documentation.
     let shared_filters = match snapshot {
         Some(value) => value,
         None => {
@@ -1524,7 +1532,7 @@ async fn shared(
             "x": w.x, "y": w.y, "w": w.w, "h": w.h,
             "options": w.options,
         });
-        // Only the gated widgets present at creation use the pinned capabilities.
+        // Capability choice follows the share-link rules in the module documentation.
         let capabilities: &[String] = if pinned_widgets.contains(&w.id) {
             &granted
         } else {

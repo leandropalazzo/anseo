@@ -1,20 +1,7 @@
--- Story 69.2 — governed analytics reads for an RLS-subject runtime role.
---
--- The repository write paths record a project's organization in
--- projects.organization_id and leave org_id at default_org_id() on projects
--- and on the prompts, runs, mentions, citations and audit runs under them.
--- The policies from 20260617220000_rls_enable.sql match org_id alone, so a
--- non-owner role sees none of those rows for any other organization.
---
--- These SELECT-only policies expose that organization's rows to the
--- org-scoped, read-only analytics transaction, which sets
--- app.analytics_read transaction-locally. Ownership follows the same rules
--- as the recipe predicates: a row belongs to its project's organization
--- unless the row or a parent names another organization. Unlabelled
--- accuracy rows are owned through their parent in the same way.
---
--- Existing policies are unchanged, nothing here permits a write, and no
--- function is created.
+-- Story 69.2 — adds SELECT-only row-level security policies to the tables
+-- the analytics recipes read. They apply while app.analytics_read is 'on' and
+-- expose rows owned by app.org through projects, including rows whose org_id
+-- is the default organization.
 
 CREATE POLICY rls_analytics_projects ON projects FOR SELECT USING (
     current_setting('app.analytics_read', true) = 'on'

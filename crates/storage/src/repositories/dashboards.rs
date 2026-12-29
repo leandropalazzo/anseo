@@ -182,7 +182,7 @@ pub struct NewShareLink<'a> {
     pub ttl_days: i32,
     /// Capabilities required by the widgets present at creation.
     pub pinned_capabilities: &'a [String],
-    /// Capability-gated widgets present at creation.
+    /// Ids of the capability-gated widgets present at creation.
     pub pinned_widget_ids: &'a [Uuid],
     /// Brands of the widgets present at creation.
     pub pinned_brand_ids: &'a [Uuid],
@@ -674,7 +674,7 @@ impl<'a> DashboardsRepo<'a> {
 
     /// Locks the dashboard (FOR UPDATE) and returns the open transaction with
     /// its widgets, so the caller can authorize them before the link is written.
-    /// Widget additions take the same lock and wait until this commits.
+    /// Widget inserts and updates take the same lock and wait until this commits.
     pub async fn lock_for_share_link(
         &self,
         org_id: Uuid,

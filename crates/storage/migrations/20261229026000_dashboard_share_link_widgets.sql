@@ -1,7 +1,5 @@
--- Story 69.2 — a share link also pins the capability-gated widgets present
--- when it was created. A later widget that needs a capability is withheld
--- even when the link holds that capability. Links that already exist pin no
--- widgets, so their capability-gated widgets are withheld.
+-- Story 69.2 — adds dashboard_share_links.authorized_widget_ids for the
+-- widget ids stored on a share link. Existing rows default to none.
 --
 -- Row-level security on dashboard_share_links is unchanged (ENABLE + FORCE).
 
@@ -9,8 +7,7 @@ ALTER TABLE dashboard_share_links
     ADD COLUMN authorized_widget_ids UUID[] NOT NULL DEFAULT '{}';
 
 -- The return type changes, so the resolver is dropped and recreated as
--- SECURITY INVOKER, as 20261229024000 set it. PUBLIC may execute it because
--- it runs with the caller's privileges.
+-- SECURITY INVOKER.
 DROP FUNCTION resolve_dashboard_share_link(BYTEA);
 
 CREATE FUNCTION resolve_dashboard_share_link(p_token_hash BYTEA)
