@@ -4,7 +4,8 @@
 //
 // Triggers: a dashboard name containing `__fail_layout__` makes layout saves
 // return 500; a question containing `__trigger_429__` / `__trigger_503__`
-// exercises the fair-use and unavailable paths.
+// exercises the fair-use and unavailable paths. `__leak__` in a question makes
+// the response expose a fake key and SQL, which the BFF must strip.
 //
 // Test-only caller simulation, by dashboard name. Responses carry the same
 // `permissions` field and 403 envelope as the API.
@@ -470,9 +471,12 @@ const compareState = (filters) => {
   return { requested, applied: requested };
 };
 
-const linkJson = ({ token, dashboard_id, ...link }) => {
+const brandsOf = (d) => new Set(d.widgets.map((w) => w.params?.brand_id).filter(Boolean));
+
+const linkJson = ({ token, dashboard_id, pins, ...link }) => {
   void token;
   void dashboard_id;
+  void pins;
   return { ...link, active: !link.revoked_at && Date.parse(link.expires_at) > Date.now() };
 };
 
@@ -667,8 +671,12 @@ function dashboardRoutes(method, parts, data, searchParams) {
       revoked_at: null,
       created_by: null,
       created_at: now(),
-      // Filters are snapshotted when the link is created.
-      global_filters: structuredClone(dashboard.global_filters),
+      // Pinned when the link is created, as the API does.
+      pins: {
+        global_filters: structuredClone(dashboard.global_filters),
+        gated_widget_ids: new Set(dashboard.widgets.filter((w) => BILLING_RECIPES.has(w.recipe_id)).map((w) => w.id)),
+        brand_ids: brandsOf(dashboard),
+      },
     };
     shareLinks.set(link.id, link);
     return reply(201, { ...linkJson(link), url: `/api/v1/shared/dashboards/${link.token}`, token: link.token }, { "Cache-Control": "no-store" });
@@ -693,13 +701,19 @@ function shared(token) {
     {
       name: dashboard.name,
       description: dashboard.description,
-      global_filters: link.global_filters ?? dashboard.global_filters,
-      compare: compareState(link.global_filters ?? dashboard.global_filters),
+      global_filters: link.pins.global_filters,
+      compare: compareState(link.pins.global_filters),
       widgets: dashboard.widgets.map((w) => {
-        const filters = link.global_filters ?? dashboard.global_filters;
-        if (dashboard.name.includes("__shared_withheld__") && BILLING_RECIPES.has(w.recipe_id)) {
-          // Incoming 69.2 contract: withheld shared widgets send title null, options {}, widget null.
-          return { widget_type: w.widget_type, title: null, x: w.x, y: w.y, w: w.w, h: w.h, options: {}, widget: null, error: { code: "billing_forbidden" } };
+        const filters = link.pins.global_filters;
+        const recipe = findRecipe(w.recipe_id);
+        const code =
+          BILLING_RECIPES.has(w.recipe_id) && !link.pins.gated_widget_ids.has(w.id)
+            ? "billing_forbidden"
+            : recipe?.params.includes("brand_id") && !link.pins.brand_ids.has(w.params.brand_id)
+              ? "brand_forbidden"
+              : null;
+        if (code) {
+          return { widget_type: w.widget_type, title: null, x: w.x, y: w.y, w: w.w, h: w.h, options: {}, widget: null, error: { code } };
         }
         const spec = renderWidget(w, filters);
         const { brand_id, ...parameters } = spec.parameters;
@@ -760,8 +774,12 @@ function analyticsRoutes(method, parts, data, searchParams, headers) {
   const [, section, id, action] = parts;
   if (section === "ask") {
     const question = String(data.question ?? "");
-    if (question.includes("__no_billing__") && /billing|credit/i.test(question)) return forbidden(DENIED.answer);
-    return ask(data, headers);
+    const out = question.includes("__no_billing__") && /billing|credit/i.test(question) ? forbidden(DENIED.answer) : ask(data, headers);
+    if (!question.includes("__leak__")) return out;
+    // Simulates an upstream that exposes a key and raw SQL.
+    const leaked = " key sk-mockmockmockmock query SELECT secret FROM prompt_runs";
+    const field = out.status === 200 ? "answer" : "message";
+    return { ...out, body: { ...out.body, [field]: out.body[field] + leaked, sql: "SELECT secret FROM prompt_runs" } };
   }
   if (section === "metrics") return reply(200, { catalog_version: CATALOG_VERSION, metrics: Object.keys(METRICS).map(metric) });
   if (!id) {

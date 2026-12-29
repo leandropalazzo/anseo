@@ -252,7 +252,7 @@ export function AskDrawer({
         <div role="status" aria-live="polite">
           {waiting && (
             <div data-testid="fair-use-notice" className={`${CARD} p-[10px]`}>
-              <p className="m-0 font-semibold">You have reached the question limit for now.</p>
+              <p className="m-0 font-semibold">Your organization has reached its fair-use limit for now.</p>
               <p className="m-0">
                 {cooldown?.seconds
                   ? `You can ask again in ${formatDuration(cooldown.seconds)}.`

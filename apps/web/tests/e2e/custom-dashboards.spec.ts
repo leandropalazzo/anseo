@@ -370,6 +370,38 @@ test.describe("AC4 and AC7 Ask Citation Intelligence", () => {
     await expect(drawer.getByTestId("widget-preview")).toBeVisible();
     expect(asks).toHaveLength(3);
   });
+
+  test("exposes no keys or SQL on success, denial, unavailability or the fair-use limit", async ({ page, request }) => {
+    const direct = await request.post("http://127.0.0.1:8787/v1/analytics/ask", { data: { question: "__leak__" } });
+    expect(await direct.text()).toContain("sk-mockmockmockmock");
+
+    const seen: Promise<string>[] = [];
+    page.on("console", (message) => seen.push(Promise.resolve(message.text())));
+    page.on("response", (response) => {
+      if (new URL(response.url()).pathname.startsWith("/api/")) seen.push(response.text().catch(() => ""));
+    });
+    await page.goto("/app/dashboards");
+    await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
+    const drawer = page.getByTestId("ask-drawer");
+    for (const [status, text] of [
+      [200, "compare my share of voice across providers"],
+      [403, "credit billing __no_billing__"],
+      [503, "__trigger_503__"],
+      [429, "__trigger_429__"],
+    ] as const) {
+      await drawer.getByLabel("Your question").fill(text + " __leak__");
+      const answered = page.waitForResponse("**/api/analytics/ask");
+      await drawer.getByRole("button", { name: "Ask", exact: true }).click();
+      const response = await answered;
+      expect(response.status()).toBe(status);
+      await expect(drawer.getByRole("button", { name: "Ask", exact: true })).toBeVisible();
+      seen.push(Promise.resolve(await drawer.innerText()));
+    }
+    await expect(drawer.getByTestId("fair-use-notice")).toContainText("fair-use limit");
+    const storage = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
+    const everything = [storage, await page.content(), ...(await Promise.all(seen))].join("\n");
+    for (const leak of [...LEAKS, /prompt_runs/]) expect(everything).not.toMatch(leak);
+  });
 });
 
 test("viewer gets a read-only dashboard with session filters and questions", async ({ page, request }) => {
@@ -672,15 +704,16 @@ test("a rate-limited share link keeps its status and retry time", async ({ page,
 
 test("a withheld widget on a shared dashboard has one neutral notice", async ({ page, request }) => {
   const { id } = await createDashboard(request, {
-    name: unique("Shared hidden __shared_withheld__"),
+    name: unique("Shared hidden"),
     template_id: "executive_overview",
   });
+  // A billing widget added after the link was created is withheld on that link.
+  const link = await request.post("/api/dashboards/" + id + "/share-links", { data: {} });
+  const { token } = await link.json();
   const added = await request.post("/api/dashboards/" + id + "/widgets", {
     data: { recipe_id: "credit_burn_and_margin_forecast", recipe_version: 1, widget_type: "kpi", title: "Credit burn", params: { window_days: 30 } },
   });
   expect(added.status()).toBe(201);
-  const link = await request.post("/api/dashboards/" + id + "/share-links", { data: {} });
-  const { token } = await link.json();
 
   await page.goto("/shared/dashboards/" + token);
   const notice = "This widget isn't available on this shared dashboard.";
