@@ -43,16 +43,20 @@ pub const DEFAULT_PROVIDER_TIMEOUT_SECONDS: u64 = 60;
 pub const DEFAULT_CONCURRENCY: u32 = 4;
 
 /// Default OpenAI model when a provider entry omits `model` (PRD FR-7).
-pub const DEFAULT_OPENAI_MODEL: &str = "gpt-4o-2024-08-06";
+/// Story 60.4: pinned to GPT-6 Luna (Tier 1 allowlist; ≥80% GM).
+pub const DEFAULT_OPENAI_MODEL: &str = "gpt-6-luna";
 
 /// Default Anthropic model when a provider entry omits `model` (PRD FR-8).
-pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-3-5-sonnet-20241022";
+/// Story 60.4: pinned to Claude Haiku 5.5 (Tier 1 allowlist; ≥80% GM).
+pub const DEFAULT_ANTHROPIC_MODEL: &str = "claude-haiku-5-5";
 
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-1.5-pro-002";
+/// Story 60.4: pinned to Gemini 3.1 Flash-Lite (Tier 1; protected from 2027 Gemini price increase).
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.1-flash-lite";
 pub const DEFAULT_PERPLEXITY_MODEL: &str = "sonar-large-online-128k";
 pub const DEFAULT_GROK_MODEL: &str = "grok-2-1212";
 pub const DEFAULT_MISTRAL_MODEL: &str = "mistral-large-2411";
-pub const DEFAULT_OPENROUTER_MODEL: &str = "openrouter/auto";
+/// Story 60.4: `openrouter/auto` is rejected (dynamic router; no cost ceiling). Use explicit model.
+pub const DEFAULT_OPENROUTER_MODEL: &str = "openai/gpt-6-luna";
 
 /// Default debounce window for schedule declarations.
 pub const DEFAULT_SCHEDULE_DEBOUNCE_MINUTES: u32 = 5;

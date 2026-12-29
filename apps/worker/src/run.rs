@@ -32,6 +32,11 @@ pub const POLL_INTERVAL_SECONDS: u64 = 5;
 /// (nightly rollup + retention). Daily cadence, same as re-verification.
 pub const SITE_MAINT_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Story 60.2 — minimum interval between billing maintenance sweeps.
+/// Top-up expiry and monthly renewal run once per hour so allocations expire
+/// within one hour of their `expires_at` timestamp.
+pub const BILLING_MAINT_INTERVAL: Duration = Duration::from_secs(60 * 60);
+
 /// Story 47.1 — raw `site_events` rows older than this are deleted by the
 /// retention job (the aggregate rollup table is preserved).
 pub const SITE_EVENT_RETENTION_DAYS: i64 = 30;
@@ -49,6 +54,10 @@ pub struct DispatchContext {
     /// threaded through `fan_out_dispatch` each tick. Story 57.14 replaces
     /// this with `anseo_core::quota::Unlimited` for OSS deployments.
     pub run_quota: Arc<dyn anseo_core::quota::RunQuota>,
+    /// Story 60.3 — optional credit-gate hook. When `Some`, a pre-flight
+    /// debit is committed before each LLM provider call during schedule
+    /// dispatch. `None` means no credit gating (OSS / degraded mode).
+    pub credit_gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
 }
 
 /// Run the worker poll loop until `shutdown` resolves.
@@ -83,6 +92,14 @@ pub async fn run_poll_loop(
     // in-process daily cadence as re-verification; gated by `last_site_maint`.
     let mut last_site_maint: Option<Instant> = None;
 
+    // Story 60.2 — hourly billing maintenance: each job has its own independent
+    // timer (D9: shared timer caused jobs 2 and 3 to always skip).
+    let mut last_topup_expiry: Option<Instant> = None;
+    let mut last_monthly_renewal: Option<Instant> = None;
+    let mut last_cancellation_downgrade: Option<Instant> = None;
+    // Story 60.3 — pending-refund reconciliation sweep (crash-recovery).
+    let mut last_pending_refund_recon: Option<Instant> = None;
+
     tokio::pin!(shutdown);
 
     let mut poll = tokio::time::interval(Duration::from_secs(POLL_INTERVAL_SECONDS));
@@ -101,6 +118,10 @@ pub async fn run_poll_loop(
                 run_tick(storage, &pool, dispatch, &http_client).await;
                 maybe_run_reverification(storage, &reverify_resolver, &mut last_reverify).await;
                 maybe_run_site_event_maintenance(storage, &mut last_site_maint).await;
+                maybe_run_topup_expiry(storage, &mut last_topup_expiry).await;
+                maybe_run_monthly_renewal(storage, &mut last_monthly_renewal).await;
+                maybe_run_scheduled_cancellation_downgrade(storage, &mut last_cancellation_downgrade).await;
+                maybe_run_pending_refund_reconciliation(storage, &mut last_pending_refund_recon).await;
             }
         }
     }
@@ -269,6 +290,7 @@ async fn run_tick(
             chrono::Utc::now(),
             crate::dispatch::DEFAULT_MAX_PROJECT_CONCURRENCY,
             Arc::clone(&ctx.run_quota),
+            ctx.credit_gate.clone(),
         )
         .await
         {
@@ -361,6 +383,424 @@ async fn run_tick(
     }
 }
 
+/// Story 60.2 — Hourly top-up expiry sweep (AC7).
+///
+/// Iterates all organizations (D9: query on `organizations`, not FORCE RLS tables,
+/// so the sweep works under NOSUPERUSER NOBYPASSRLS), then opens a per-org
+/// transaction and calls `BillingRepo::expire_due_topups_in_tx` for each. The
+/// repository method returns 0 quickly when nothing is due.
+///
+/// Errors are logged and do not wedge the loop — the sweep retries next due tick.
+/// Gated to at most once per [`BILLING_MAINT_INTERVAL`] to avoid hammering the DB.
+pub async fn maybe_run_topup_expiry(storage: &Storage, last_run: &mut Option<Instant>) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last_run = Some(Instant::now());
+
+    let pool = storage.pool();
+    let repo = storage.billing();
+
+    // D9: Query `organizations` (no RLS) instead of FORCE RLS tables that return
+    // 0 rows under NOSUPERUSER NOBYPASSRLS when app.org is unset.
+    let org_ids: Vec<uuid::Uuid> = match sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.topup_expiry_failed",
+                error = %err,
+                "topup expiry sweep: failed to query organizations; will retry"
+            );
+            return;
+        }
+    };
+
+    if org_ids.is_empty() {
+        return;
+    }
+
+    let mut total_orgs_swept = 0u32;
+    let mut total_qcr_expired: i64 = 0;
+
+    for org_id in org_ids {
+        match repo.expire_due_topups(org_id).await {
+            Ok(expired) if expired > 0 => {
+                total_orgs_swept += 1;
+                total_qcr_expired += i64::from(expired);
+                tracing::info!(
+                    event = "billing.topup_expired",
+                    %org_id,
+                    expired_qcr = expired,
+                    "expired due top-up allocations"
+                );
+            }
+            Ok(_) => {
+                // Nothing expired for this org.
+            }
+            Err(err) => tracing::warn!(
+                event = "billing.topup_expiry_failed",
+                %org_id,
+                error = %err,
+                "topup expiry: query failed for org; skipping"
+            ),
+        }
+    }
+
+    if total_qcr_expired > 0 {
+        tracing::info!(
+            event = "billing.topup_expiry_swept",
+            total_orgs_swept,
+            total_qcr_expired,
+            "topup expiry sweep complete"
+        );
+    }
+}
+
+/// Story 60.2 — Hourly monthly-credit renewal sweep.
+///
+/// Iterates all organizations (D9: query on `organizations`, not FORCE RLS
+/// tables) and delegates renewal logic to `lazy_apply_monthly_renewal_in_tx`
+/// per org.  That method checks `billing_interval = 'year'` and
+/// `monthly_reset_at <= now()` inside the per-org transaction (D10).
+///
+/// Errors are logged and do not wedge the loop.
+pub async fn maybe_run_monthly_renewal(storage: &Storage, last_run: &mut Option<Instant>) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last_run = Some(Instant::now());
+
+    let pool = storage.pool();
+
+    // D9: Query `organizations` (no RLS) instead of FORCE RLS join query.
+    let org_ids: Vec<uuid::Uuid> = match sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.monthly_renewal_failed",
+                error = %err,
+                "monthly renewal sweep: failed to query organizations; will retry"
+            );
+            return;
+        }
+    };
+
+    if org_ids.is_empty() {
+        return;
+    }
+
+    let mut renewed = 0usize;
+    for org_id in &org_ids {
+        let result: Result<bool, Box<dyn std::error::Error + Send + Sync>> = async {
+            let mut tx = storage.begin_in_org(*org_id).await?;
+            // D10: lazy_apply_monthly_renewal_in_tx handles all filtering and
+            // dedup internally (checks billing_interval='year', anchor-based reset).
+            let did_renew = storage
+                .billing()
+                .lazy_apply_monthly_renewal_in_tx(&mut tx, *org_id)
+                .await?;
+            if did_renew {
+                tx.commit().await?;
+            } else {
+                tx.rollback().await.ok();
+            }
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(did_renew)
+        }
+        .await;
+
+        match result {
+            Ok(true) => renewed += 1,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    event = "billing.monthly_renewal_error",
+                    org_id = %org_id,
+                    error = %err,
+                );
+            }
+        }
+    }
+
+    if renewed > 0 {
+        tracing::info!(
+            event = "billing.monthly_renewal_complete",
+            orgs_renewed = renewed,
+            "monthly credit renewal: {} orgs renewed",
+            renewed
+        );
+    }
+}
+
+/// Story 60.2 — Hourly scheduled-cancellation downgrade sweep.
+///
+/// Iterates all organizations (D9: query on `organizations`, not FORCE RLS
+/// tables) and applies the Free-plan downgrade for orgs where
+/// `cancel_at_period_end = true AND current_period_end <= now()`.
+/// The per-org transaction re-checks the condition with a row lock before mutating.
+///
+/// Errors are logged and do not wedge the loop.
+pub async fn maybe_run_scheduled_cancellation_downgrade(
+    storage: &Storage,
+    last_run: &mut Option<Instant>,
+) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last_run = Some(Instant::now());
+
+    let pool = storage.pool();
+
+    // D9: Query `organizations` (no RLS) instead of FORCE RLS org_entitlements.
+    // The per-org transaction will re-check the cancellation condition safely.
+    let org_ids: Vec<uuid::Uuid> = match sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(rows) => rows,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.cancellation_downgrade_failed",
+                error = %err,
+                "cancellation downgrade sweep: failed to query organizations; will retry"
+            );
+            return;
+        }
+    };
+
+    // Alias for readability in the loop below.
+    let overdue = org_ids;
+
+    if overdue.is_empty() {
+        return;
+    }
+
+    let mut downgraded = 0usize;
+    for org_id in &overdue {
+        let result: Result<bool, Box<dyn std::error::Error + Send + Sync>> = async {
+            let mut tx = storage.begin_in_org(*org_id).await?;
+
+            // Re-check condition inside transaction with a row lock to handle races.
+            let still_pending: bool = sqlx::query_scalar(
+                "SELECT cancel_at_period_end FROM org_entitlements \
+                 WHERE org_id = $1 \
+                   AND stripe_subscription_id IS NOT NULL \
+                   AND current_period_end <= now() \
+                 FOR UPDATE",
+            )
+            .bind(*org_id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .unwrap_or(false);
+
+            if !still_pending {
+                tx.rollback().await.ok();
+                return Ok(false);
+            }
+
+            // Write compensating ledger row BEFORE zeroing the balance.
+            sqlx::query(
+                "INSERT INTO credit_ledger (org_id, delta_qcr, bucket, reason) \
+                 SELECT $1, -monthly_remaining_qcr, 'monthly', 'subscription_canceled' \
+                 FROM org_credit_balances \
+                 WHERE org_id = $1 AND monthly_remaining_qcr > 0",
+            )
+            .bind(*org_id)
+            .execute(&mut *tx)
+            .await?;
+
+            // Zero the monthly balance.
+            sqlx::query(
+                "UPDATE org_credit_balances \
+                 SET monthly_remaining_qcr = 0, updated_at = now() \
+                 WHERE org_id = $1",
+            )
+            .bind(*org_id)
+            .execute(&mut *tx)
+            .await?;
+
+            // Downgrade to free and clear all subscription fields.
+            sqlx::query(
+                "UPDATE org_entitlements \
+                 SET plan = 'free', seat_count = 0, \
+                     stripe_subscription_id = NULL, \
+                     auto_topup_sku = NULL, \
+                     cancel_at_period_end = false, \
+                     current_period_end = NULL, \
+                     synced_at = now() \
+                 WHERE org_id = $1 \
+                   AND cancel_at_period_end = true \
+                   AND current_period_end <= now()",
+            )
+            .bind(*org_id)
+            .execute(&mut *tx)
+            .await?;
+
+            tx.commit().await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(true)
+        }
+        .await;
+
+        match result {
+            Ok(true) => {
+                downgraded += 1;
+                tracing::info!(
+                    event = "billing.cancellation_downgrade_applied",
+                    %org_id,
+                    "applied scheduled cancellation Free downgrade"
+                );
+            }
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(
+                    event = "billing.cancellation_downgrade_error",
+                    %org_id,
+                    error = %err,
+                    "cancellation downgrade failed for org; skipping"
+                );
+            }
+        }
+    }
+
+    if downgraded > 0 {
+        tracing::info!(
+            event = "billing.cancellation_downgrade_complete",
+            orgs_downgraded = downgraded,
+            "scheduled cancellation downgrade sweep complete"
+        );
+    }
+}
+
+/// Story 60.3 — Hourly pending-refund reconciliation sweep (AC7).
+///
+/// Minimum age of a pending-refund row before the reconciliation sweep will
+/// attempt to refund it. Must exceed the maximum provider call timeout (60s)
+/// by a wide margin to avoid refunding in-flight runs.
+pub const PENDING_REFUND_MIN_AGE_SECS: i64 = 600;
+
+/// Re-issues any compensating refunds that were written to `pending_refunds`
+/// before a provider call but never consumed (crash-recovery). Uses
+/// `RefundTarget` (explicit split, no ledger IDs required) so the sweep works
+/// even without the original `DebitReceipt`.  Idempotent: `RefundConflict`
+/// (already refunded) is treated as success and the pending row is consumed.
+///
+/// Queries `organizations` without a GUC to list orgs, then sets the GUC per
+/// org via `list_pending_refunds(org_id)` — safe under NOSUPERUSER NOBYPASSRLS.
+pub async fn maybe_run_pending_refund_reconciliation(
+    storage: &Storage,
+    last_run: &mut Option<Instant>,
+) {
+    let due = match last_run {
+        Some(last) => last.elapsed() >= BILLING_MAINT_INTERVAL,
+        None => true,
+    };
+    if !due {
+        return;
+    }
+    *last_run = Some(Instant::now());
+
+    let pool = storage.pool();
+
+    let org_ids: Vec<Uuid> = match sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_all(pool)
+        .await
+    {
+        Ok(ids) => ids,
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.pending_refund_recon_failed",
+                error = %err,
+                "pending-refund reconciliation: failed to query organizations; will retry"
+            );
+            return;
+        }
+    };
+
+    use anseo_storage::repositories::credits::{CreditError, RefundTarget};
+
+    let credits = storage.credits();
+    let mut total_refunded = 0u32;
+
+    for org_id in org_ids {
+        let pending = match credits
+            .list_pending_refunds(org_id, PENDING_REFUND_MIN_AGE_SECS)
+            .await
+        {
+            Ok(rows) => rows,
+            Err(err) => {
+                tracing::warn!(
+                    event = "billing.pending_refund_recon_list_failed",
+                    %org_id,
+                    error = %err,
+                    "pending-refund reconciliation: failed to list pending refunds; skipping org"
+                );
+                continue;
+            }
+        };
+
+        for row in pending {
+            let target = RefundTarget {
+                org_id: row.org_id,
+                monthly_qcr: row.monthly_qcr,
+                topup_qcr: row.topup_qcr,
+                ref_id: row.ref_id.clone(),
+            };
+
+            let refund_result = credits.refund_credits_atomic(org_id, target).await;
+            match refund_result {
+                Ok(()) | Err(CreditError::RefundConflict(_)) => {
+                    // Success or already-refunded (idempotent): consume the pending row.
+                    if let Err(e) = credits.consume_pending_refund(org_id, &row.ref_id).await {
+                        tracing::warn!(
+                            event = "billing.pending_refund_recon_consume_failed",
+                            %org_id,
+                            ref_id = %row.ref_id,
+                            error = %e,
+                            "pending-refund reconciliation: failed to consume row (non-fatal)"
+                        );
+                    } else {
+                        total_refunded += 1;
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        event = "billing.pending_refund_recon_refund_failed",
+                        %org_id,
+                        ref_id = %row.ref_id,
+                        error = %err,
+                        "pending-refund reconciliation: refund failed; will retry next sweep"
+                    );
+                }
+            }
+        }
+    }
+
+    if total_refunded > 0 {
+        tracing::info!(
+            event = "billing.pending_refund_recon_swept",
+            refunded = total_refunded,
+            "pending-refund reconciliation sweep complete"
+        );
+    }
+}
+
 /// Build the [`DispatchContext`] from the deployment's `anseo.yaml`, the live
 /// provider registry, and the supplied `run_quota`. Returns `None` when the
 /// config is unreadable or the registry can't be built (degraded mode: reaper +
@@ -413,5 +853,6 @@ pub fn load_dispatch_context(
         registry,
         worker_id: format!("anseo-worker-{}", ulid::Ulid::new()),
         run_quota,
+        credit_gate: None,
     })
 }

@@ -78,6 +78,40 @@ impl Provider for MockProvider {
     }
 }
 
+/// Placeholder provider for BYO-only runs where the managed registry has no
+/// entry. `validate_model` is a passthrough (the BYO-resolved provider will
+/// validate at runtime). `run` returns an error — if called, it means BYO
+/// resolution failed upstream, which the orchestrator already handled.
+pub struct ByoPlaceholderProvider {
+    name: anseo_core::ProviderName,
+}
+
+impl ByoPlaceholderProvider {
+    pub fn new(name: anseo_core::ProviderName) -> Self {
+        Self { name }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::Provider for ByoPlaceholderProvider {
+    fn name(&self) -> anseo_core::ProviderName {
+        self.name.clone()
+    }
+
+    fn validate_model(&self, model: &str) -> Result<String, crate::ProviderError> {
+        Ok(model.to_string())
+    }
+
+    async fn run(
+        &self,
+        _request: crate::ProviderRequest,
+    ) -> Result<crate::ProviderResponse, crate::ProviderError> {
+        Err(crate::ProviderError::network(
+            "BYO key was not resolved before provider call; this is a bug in the orchestrator",
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

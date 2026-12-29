@@ -20,9 +20,11 @@ pub mod entitlements;
 pub mod error;
 pub mod ids;
 pub mod quota;
+pub mod search;
 pub mod secret;
 pub mod secret_store;
 pub mod telemetry;
+pub mod vault_cipher;
 
 pub mod api_key;
 pub mod hallucination;
@@ -47,6 +49,7 @@ pub use error::{ExitCode, OpenGeoError, ProviderErrorKind};
 pub use ids::{
     CitationId, ClaimId, GroundTruthFactId, MentionId, ProjectId, PromptId, PromptRunId, RequestId,
 };
+pub use search::{request_enables_web_search_or_grounding, sanitize_request_parameters};
 pub use secret::Secret;
 pub use secret_store::{
     default_chain, forbid_keyring, get_provider_secret, keyring_forbidden, provider_secret_key,

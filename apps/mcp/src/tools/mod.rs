@@ -7,6 +7,7 @@
 use crate::error::McpToolError;
 use crate::http_client::ApiClient;
 
+pub mod analytics;
 pub mod audit;
 pub mod compare_brands;
 pub mod get_citations;
@@ -41,7 +42,7 @@ pub trait Tool: Send + Sync {
     }
 }
 
-/// Build the canonical 12-tool registry. The first six match PRD §6.11
+/// Build the canonical 20-tool registry. The first six match PRD §6.11
 /// FR-46..FR-51; the next five are the Story 19.7 `recommend.*` tools; the
 /// last is the Roadmap Epic-32 `audit` tool. The set is still closed — there
 /// is no registration API, so plugins cannot add tools.
@@ -67,6 +68,12 @@ pub fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(plugins::ListPlugins),
         Box::new(plugins::InstallPlugin),
         Box::new(list_suite_prompts::ListSuitePrompts),
+        // Story 69.1 — governed Citation Intelligence analytics. No LLM, no
+        // Run Credits, no free-form SQL.
+        Box::new(analytics::SearchRecipes),
+        Box::new(analytics::GetRecipe),
+        Box::new(analytics::RunRecipe),
+        Box::new(analytics::ListMetrics),
     ]
 }
 
@@ -131,6 +138,10 @@ mod tests {
                 "list_plugins",
                 "install_plugin",
                 "list_suite_prompts",
+                "search_recipes",
+                "get_recipe",
+                "run_recipe",
+                "list_metrics",
             ]
         );
     }

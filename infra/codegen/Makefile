@@ -28,13 +28,17 @@ ts:
 	fi
 	@echo "Regenerating TypeScript SDK with orval@$(ORVAL_VERSION)…"
 	npx -y orval@$(ORVAL_VERSION) --config ./orval.config.cjs
+	python3 ./fix_ts_null_union.py $(TS_DIR)/src
 
 py:
 	@echo "Regenerating Python SDK with openapi-python-client@$(OPENAPI_PYTHON_VERSION)…"
-	@if command -v uvx >/dev/null 2>&1; then \
-		uvx openapi-python-client@$(OPENAPI_PYTHON_VERSION) generate --path $(SPEC) --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
+	@tmp="$$(mktemp -d "$${TMPDIR:-/tmp}/anseo-python-openapi.XXXXXX")" || exit 1; \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	python3 ./python_nullable_refs.py $(SPEC) "$$tmp/openapi.json" || exit 1; \
+	if command -v uvx >/dev/null 2>&1; then \
+		uvx openapi-python-client@$(OPENAPI_PYTHON_VERSION) generate --path "$$tmp/openapi.json" --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
 	elif command -v openapi-python-client >/dev/null 2>&1; then \
-		openapi-python-client generate --path $(SPEC) --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
+		openapi-python-client generate --path "$$tmp/openapi.json" --config ./openapi-python.yaml --meta none --output-path $(PY_DIR)/anseo --overwrite; \
 	else \
 		echo "warning: neither uvx nor openapi-python-client available; install with: pipx install openapi-python-client==$(OPENAPI_PYTHON_VERSION)"; \
 		exit 1; \

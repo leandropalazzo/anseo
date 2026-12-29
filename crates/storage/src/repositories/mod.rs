@@ -6,15 +6,19 @@
 //! features that need them.
 
 pub mod alert_rules;
+pub mod analytics_agent;
 pub mod anonymous_contributions;
 pub mod api_keys;
 pub mod audit;
 pub mod benchmark_consent;
 pub mod benchmark_gate;
+pub mod billing;
 pub mod brand_accuracy;
 pub mod citations;
 pub mod contributions;
 pub mod cost;
+pub mod credits;
+pub mod dashboards;
 pub mod disputes;
 pub mod dsar;
 pub mod entities;
@@ -27,6 +31,7 @@ pub mod org_audit;
 pub mod org_branding;
 pub mod org_dunning;
 pub mod org_entitlements;
+pub mod org_provider_keys;
 pub(crate) mod org_scope;
 pub mod organizations;
 pub mod plugin_installs;

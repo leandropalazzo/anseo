@@ -4,8 +4,18 @@
  */
 import type {
   AccuracyVerdictList,
+  AnalyticsAskRequest,
+  AnalyticsAskResponse,
+  AnalyticsByokConfig,
+  AnalyticsByokRequest,
+  AnalyticsFairUseError,
   AnalyticsFunnels200,
   AnalyticsFunnelsParams,
+  AnalyticsMetricListResponse,
+  AnalyticsParameterError,
+  AnalyticsRecipe,
+  AnalyticsRecipeSearchResponse,
+  AnalyticsRunRequest,
   AnalyticsSiteOverview200,
   AnalyticsSiteOverviewParams,
   AuditReport,
@@ -27,12 +37,34 @@ import type {
   CrawlerMetricsParams,
   CrawlerMetricsResponse,
   CrawlerRatioParams,
+  CreateBillingCheckout200,
+  CreateBillingCheckoutBody,
+  CreateBillingPortal200,
+  CreateBillingPortalBody,
+  CreateCreditPackCheckout200,
+  CreateCreditPackCheckoutBody,
   CreateProjectRequest,
   CreateProjectResponse,
   CreatePromptRunRequest,
   CreatePromptRunResponse,
+  Dashboard,
+  DashboardCreateRequest,
+  DashboardData,
+  DashboardLayout,
+  DashboardList,
+  DashboardShareLinkCreated,
+  DashboardShareLinkList,
+  DashboardShareLinkRequest,
+  DashboardTemplateList,
+  DashboardUpdateRequest,
+  DashboardWidget,
+  DashboardWidgetCreateRequest,
+  DashboardWidgetUpdateRequest,
+  DeleteBYOKeyParams,
   Error,
   GenerateRecommendationsAccepted,
+  GetBillingCredits200,
+  GetDashboardDataParams,
   GrafanaCrawlerQuery,
   GrafanaCrawlerSeries,
   IngestRunRequest,
@@ -40,7 +72,9 @@ import type {
   IngestSiteEventBody,
   InstallPlugin200,
   InstallPluginBody,
+  ListAnalyticsMetricsParams,
   ListAuditRunsParams,
+  ListBYOKeys200,
   ListMarketplacePlugins200,
   ListRecommendationsParams,
   ListRunsParams,
@@ -72,21 +106,660 @@ import type {
   RecommendationIntelligence,
   RecommendationListResponse,
   RunListResponse,
+  SearchAnalyticsRecipesParams,
   SetupStatus,
+  SharedDashboard,
   Sm14MetricResponse,
+  StripeWebhookGlobalBody,
   SuitePromptSummary,
   TransitionRecommendationRequest,
   TransitionRecommendationResponse,
   UnauthorizedResponse,
   UpgradePlugin200,
   UpgradeRequired,
+  UpsertBYOKey200,
+  UpsertBYOKey201,
+  UpsertBYOKeyBody,
+  UseManagedAnalyticsDefault200,
   VisibilitySentimentParams,
   VisibilitySentimentResponse,
   VisibilityTrendParams,
-  VisibilityTrendResponse
+  VisibilityTrendResponse,
+  WidgetSpec
 } from './schemas';
 
 import { fetchClient } from './runtime';
+
+export type askAnalyticsResponse200 = {
+  data: AnalyticsAskResponse
+  status: 200
+}
+
+export type askAnalyticsResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type askAnalyticsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type askAnalyticsResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type askAnalyticsResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type askAnalyticsResponse429 = {
+  data: AnalyticsFairUseError
+  status: 429
+}
+
+export type askAnalyticsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type askAnalyticsResponse502 = {
+  data: Error
+  status: 502
+}
+
+export type askAnalyticsResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type askAnalyticsResponseSuccess = (askAnalyticsResponse200) & {
+  headers: Headers;
+};
+export type askAnalyticsResponseError = (askAnalyticsResponse400 | askAnalyticsResponse401 | askAnalyticsResponse403 | askAnalyticsResponse404 | askAnalyticsResponse429 | askAnalyticsResponse500 | askAnalyticsResponse502 | askAnalyticsResponse503) & {
+  headers: Headers;
+};
+
+export type askAnalyticsResponse = (askAnalyticsResponseSuccess | askAnalyticsResponseError)
+
+export const getAskAnalyticsUrl = () => {
+
+
+
+
+  return `/v1/analytics/ask`
+}
+
+/**
+ * Also served at `/api/v1/analytics/ask` with identical authentication and schemas.
+ * @summary Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL.
+ */
+export const askAnalytics = async (analyticsAskRequest: AnalyticsAskRequest, options?: RequestInit): Promise<askAnalyticsResponse> => {
+
+  return fetchClient<askAnalyticsResponse>(getAskAnalyticsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(analyticsAskRequest)
+  }
+);}
+
+
+
+export type deleteAnalyticsByokResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteAnalyticsByokResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteAnalyticsByokResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type deleteAnalyticsByokResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type deleteAnalyticsByokResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type deleteAnalyticsByokResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type deleteAnalyticsByokResponseSuccess = (deleteAnalyticsByokResponse204) & {
+  headers: Headers;
+};
+export type deleteAnalyticsByokResponseError = (deleteAnalyticsByokResponse401 | deleteAnalyticsByokResponse403 | deleteAnalyticsByokResponse404 | deleteAnalyticsByokResponse500 | deleteAnalyticsByokResponse503) & {
+  headers: Headers;
+};
+
+export type deleteAnalyticsByokResponse = (deleteAnalyticsByokResponseSuccess | deleteAnalyticsByokResponseError)
+
+export const getDeleteAnalyticsByokUrl = () => {
+
+
+
+
+  return `/v1/analytics/byok`
+}
+
+/**
+ * Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
+ * @summary Delete the BYOK endpoint and key (Agency and Enterprise).
+ */
+export const deleteAnalyticsByok = async ( options?: RequestInit): Promise<deleteAnalyticsByokResponse> => {
+
+  return fetchClient<deleteAnalyticsByokResponse>(getDeleteAnalyticsByokUrl(),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export type getAnalyticsByokResponse200 = {
+  data: AnalyticsByokConfig
+  status: 200
+}
+
+export type getAnalyticsByokResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getAnalyticsByokResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type getAnalyticsByokResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type getAnalyticsByokResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type getAnalyticsByokResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type getAnalyticsByokResponseSuccess = (getAnalyticsByokResponse200) & {
+  headers: Headers;
+};
+export type getAnalyticsByokResponseError = (getAnalyticsByokResponse401 | getAnalyticsByokResponse403 | getAnalyticsByokResponse404 | getAnalyticsByokResponse500 | getAnalyticsByokResponse503) & {
+  headers: Headers;
+};
+
+export type getAnalyticsByokResponse = (getAnalyticsByokResponseSuccess | getAnalyticsByokResponseError)
+
+export const getGetAnalyticsByokUrl = () => {
+
+
+
+
+  return `/v1/analytics/byok`
+}
+
+/**
+ * Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
+ * @summary BYOK endpoint metadata (Agency and Enterprise). Never returns the key.
+ */
+export const getAnalyticsByok = async ( options?: RequestInit): Promise<getAnalyticsByokResponse> => {
+
+  return fetchClient<getAnalyticsByokResponse>(getGetAnalyticsByokUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type putAnalyticsByokResponse200 = {
+  data: AnalyticsByokConfig
+  status: 200
+}
+
+export type putAnalyticsByokResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type putAnalyticsByokResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type putAnalyticsByokResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type putAnalyticsByokResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type putAnalyticsByokResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type putAnalyticsByokResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type putAnalyticsByokResponseSuccess = (putAnalyticsByokResponse200) & {
+  headers: Headers;
+};
+export type putAnalyticsByokResponseError = (putAnalyticsByokResponse400 | putAnalyticsByokResponse401 | putAnalyticsByokResponse403 | putAnalyticsByokResponse404 | putAnalyticsByokResponse500 | putAnalyticsByokResponse503) & {
+  headers: Headers;
+};
+
+export type putAnalyticsByokResponse = (putAnalyticsByokResponseSuccess | putAnalyticsByokResponseError)
+
+export const getPutAnalyticsByokUrl = () => {
+
+
+
+
+  return `/v1/analytics/byok`
+}
+
+/**
+ * Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
+ * @summary Create or rotate the BYOK endpoint (Agency and Enterprise).
+ */
+export const putAnalyticsByok = async (analyticsByokRequest: AnalyticsByokRequest, options?: RequestInit): Promise<putAnalyticsByokResponse> => {
+
+  return fetchClient<putAnalyticsByokResponse>(getPutAnalyticsByokUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(analyticsByokRequest)
+  }
+);}
+
+
+
+export type useManagedAnalyticsDefaultResponse200 = {
+  data: UseManagedAnalyticsDefault200
+  status: 200
+}
+
+export type useManagedAnalyticsDefaultResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type useManagedAnalyticsDefaultResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type useManagedAnalyticsDefaultResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type useManagedAnalyticsDefaultResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type useManagedAnalyticsDefaultResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type useManagedAnalyticsDefaultResponseSuccess = (useManagedAnalyticsDefaultResponse200) & {
+  headers: Headers;
+};
+export type useManagedAnalyticsDefaultResponseError = (useManagedAnalyticsDefaultResponse401 | useManagedAnalyticsDefaultResponse403 | useManagedAnalyticsDefaultResponse404 | useManagedAnalyticsDefaultResponse500 | useManagedAnalyticsDefaultResponse503) & {
+  headers: Headers;
+};
+
+export type useManagedAnalyticsDefaultResponse = (useManagedAnalyticsDefaultResponseSuccess | useManagedAnalyticsDefaultResponseError)
+
+export const getUseManagedAnalyticsDefaultUrl = () => {
+
+
+
+
+  return `/v1/analytics/byok/use-managed-default`
+}
+
+/**
+ * Also served at `/api/v1/analytics/byok/use-managed-default` with identical authentication and schemas.
+ * @summary Route future questions to the managed default without reading the stored key.
+ */
+export const useManagedAnalyticsDefault = async ( options?: RequestInit): Promise<useManagedAnalyticsDefaultResponse> => {
+
+  return fetchClient<useManagedAnalyticsDefaultResponse>(getUseManagedAnalyticsDefaultUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export type listAnalyticsMetricsResponse200 = {
+  data: AnalyticsMetricListResponse
+  status: 200
+}
+
+export type listAnalyticsMetricsResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type listAnalyticsMetricsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listAnalyticsMetricsResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type listAnalyticsMetricsResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type listAnalyticsMetricsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type listAnalyticsMetricsResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type listAnalyticsMetricsResponseSuccess = (listAnalyticsMetricsResponse200) & {
+  headers: Headers;
+};
+export type listAnalyticsMetricsResponseError = (listAnalyticsMetricsResponse400 | listAnalyticsMetricsResponse401 | listAnalyticsMetricsResponse403 | listAnalyticsMetricsResponse404 | listAnalyticsMetricsResponse500 | listAnalyticsMetricsResponse503) & {
+  headers: Headers;
+};
+
+export type listAnalyticsMetricsResponse = (listAnalyticsMetricsResponseSuccess | listAnalyticsMetricsResponseError)
+
+export const getListAnalyticsMetricsUrl = (params?: ListAnalyticsMetricsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/analytics/metrics?${stringifiedParams}` : `/v1/analytics/metrics`
+}
+
+/**
+ * Also served at `/api/v1/analytics/metrics` with identical authentication and schemas.
+ * @summary Governed metric definitions.
+ */
+export const listAnalyticsMetrics = async (params?: ListAnalyticsMetricsParams, options?: RequestInit): Promise<listAnalyticsMetricsResponse> => {
+
+  return fetchClient<listAnalyticsMetricsResponse>(getListAnalyticsMetricsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type searchAnalyticsRecipesResponse200 = {
+  data: AnalyticsRecipeSearchResponse
+  status: 200
+}
+
+export type searchAnalyticsRecipesResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type searchAnalyticsRecipesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type searchAnalyticsRecipesResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type searchAnalyticsRecipesResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type searchAnalyticsRecipesResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type searchAnalyticsRecipesResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type searchAnalyticsRecipesResponseSuccess = (searchAnalyticsRecipesResponse200) & {
+  headers: Headers;
+};
+export type searchAnalyticsRecipesResponseError = (searchAnalyticsRecipesResponse400 | searchAnalyticsRecipesResponse401 | searchAnalyticsRecipesResponse403 | searchAnalyticsRecipesResponse404 | searchAnalyticsRecipesResponse500 | searchAnalyticsRecipesResponse503) & {
+  headers: Headers;
+};
+
+export type searchAnalyticsRecipesResponse = (searchAnalyticsRecipesResponseSuccess | searchAnalyticsRecipesResponseError)
+
+export const getSearchAnalyticsRecipesUrl = (params?: SearchAnalyticsRecipesParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/analytics/recipes?${stringifiedParams}` : `/v1/analytics/recipes`
+}
+
+/**
+ * Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.
+ * @summary Search governed Citation Intelligence recipes.
+ */
+export const searchAnalyticsRecipes = async (params?: SearchAnalyticsRecipesParams, options?: RequestInit): Promise<searchAnalyticsRecipesResponse> => {
+
+  return fetchClient<searchAnalyticsRecipesResponse>(getSearchAnalyticsRecipesUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type getAnalyticsRecipeResponse200 = {
+  data: AnalyticsRecipe
+  status: 200
+}
+
+export type getAnalyticsRecipeResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type getAnalyticsRecipeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getAnalyticsRecipeResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type getAnalyticsRecipeResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type getAnalyticsRecipeResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type getAnalyticsRecipeResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type getAnalyticsRecipeResponseSuccess = (getAnalyticsRecipeResponse200) & {
+  headers: Headers;
+};
+export type getAnalyticsRecipeResponseError = (getAnalyticsRecipeResponse400 | getAnalyticsRecipeResponse401 | getAnalyticsRecipeResponse403 | getAnalyticsRecipeResponse404 | getAnalyticsRecipeResponse500 | getAnalyticsRecipeResponse503) & {
+  headers: Headers;
+};
+
+export type getAnalyticsRecipeResponse = (getAnalyticsRecipeResponseSuccess | getAnalyticsRecipeResponseError)
+
+export const getGetAnalyticsRecipeUrl = (recipeId: string,) => {
+
+
+
+
+  return `/v1/analytics/recipes/${encodeURIComponent(String(recipeId))}`
+}
+
+/**
+ * Also served at `/api/v1/analytics/recipes/{recipe_id}` with identical authentication and schemas.
+ * @summary One governed recipe with parameter schema and lineage.
+ */
+export const getAnalyticsRecipe = async (recipeId: string, options?: RequestInit): Promise<getAnalyticsRecipeResponse> => {
+
+  return fetchClient<getAnalyticsRecipeResponse>(getGetAnalyticsRecipeUrl(recipeId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type runAnalyticsRecipeResponse200 = {
+  data: WidgetSpec
+  status: 200
+}
+
+export type runAnalyticsRecipeResponse400 = {
+  data: AnalyticsParameterError
+  status: 400
+}
+
+export type runAnalyticsRecipeResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type runAnalyticsRecipeResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type runAnalyticsRecipeResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type runAnalyticsRecipeResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type runAnalyticsRecipeResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type runAnalyticsRecipeResponseSuccess = (runAnalyticsRecipeResponse200) & {
+  headers: Headers;
+};
+export type runAnalyticsRecipeResponseError = (runAnalyticsRecipeResponse400 | runAnalyticsRecipeResponse401 | runAnalyticsRecipeResponse403 | runAnalyticsRecipeResponse404 | runAnalyticsRecipeResponse500 | runAnalyticsRecipeResponse503) & {
+  headers: Headers;
+};
+
+export type runAnalyticsRecipeResponse = (runAnalyticsRecipeResponseSuccess | runAnalyticsRecipeResponseError)
+
+export const getRunAnalyticsRecipeUrl = (recipeId: string,) => {
+
+
+
+
+  return `/v1/analytics/recipes/${encodeURIComponent(String(recipeId))}/run`
+}
+
+/**
+ * Also served at `/api/v1/analytics/recipes/{recipe_id}/run` with identical authentication and schemas.
+ * @summary Run a governed recipe. No LLM call, no Run Credits.
+ */
+export const runAnalyticsRecipe = async (recipeId: string,
+    analyticsRunRequest: AnalyticsRunRequest, options?: RequestInit): Promise<runAnalyticsRecipeResponse> => {
+
+  return fetchClient<runAnalyticsRecipeResponse>(getRunAnalyticsRecipeUrl(recipeId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(analyticsRunRequest)
+  }
+);}
+
+
 
 export type analyticsFunnelsResponse200 = {
   data: AnalyticsFunnels200
@@ -286,6 +959,1563 @@ export const listAuditRuns = async (params?: ListAuditRunsParams, options?: Requ
     method: 'GET'
 
 
+  }
+);}
+
+
+
+export type getBillingCreditsResponse200 = {
+  data: GetBillingCredits200
+  status: 200
+}
+
+export type getBillingCreditsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getBillingCreditsResponse403 = {
+  data: void
+  status: 403
+}
+
+export type getBillingCreditsResponseSuccess = (getBillingCreditsResponse200) & {
+  headers: Headers;
+};
+export type getBillingCreditsResponseError = (getBillingCreditsResponse401 | getBillingCreditsResponse403) & {
+  headers: Headers;
+};
+
+export type getBillingCreditsResponse = (getBillingCreditsResponseSuccess | getBillingCreditsResponseError)
+
+export const getGetBillingCreditsUrl = () => {
+
+
+
+
+  return `/v1/billing/credits`
+}
+
+/**
+ * @summary Story 60.2 — Returns the current credit balance and plan limits for the authenticated org. Lazily expires due top-up allocations before returning.
+ */
+export const getBillingCredits = async ( options?: RequestInit): Promise<getBillingCreditsResponse> => {
+
+  return fetchClient<getBillingCreditsResponse>(getGetBillingCreditsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type createBillingCheckoutResponse200 = {
+  data: CreateBillingCheckout200
+  status: 200
+}
+
+export type createBillingCheckoutResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createBillingCheckoutResponse403 = {
+  data: void
+  status: 403
+}
+
+export type createBillingCheckoutResponse422 = {
+  data: void
+  status: 422
+}
+
+export type createBillingCheckoutResponse503 = {
+  data: void
+  status: 503
+}
+
+export type createBillingCheckoutResponseSuccess = (createBillingCheckoutResponse200) & {
+  headers: Headers;
+};
+export type createBillingCheckoutResponseError = (createBillingCheckoutResponse401 | createBillingCheckoutResponse403 | createBillingCheckoutResponse422 | createBillingCheckoutResponse503) & {
+  headers: Headers;
+};
+
+export type createBillingCheckoutResponse = (createBillingCheckoutResponseSuccess | createBillingCheckoutResponseError)
+
+export const getCreateBillingCheckoutUrl = () => {
+
+
+
+
+  return `/v1/billing/checkout`
+}
+
+/**
+ * @summary Story 60.2 — Creates a Stripe Checkout Session for a subscription upgrade. Returns 503 when billing is not configured.
+ */
+export const createBillingCheckout = async (createBillingCheckoutBody: CreateBillingCheckoutBody, options?: RequestInit): Promise<createBillingCheckoutResponse> => {
+
+  return fetchClient<createBillingCheckoutResponse>(getCreateBillingCheckoutUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(createBillingCheckoutBody)
+  }
+);}
+
+
+
+export type createCreditPackCheckoutResponse200 = {
+  data: CreateCreditPackCheckout200
+  status: 200
+}
+
+export type createCreditPackCheckoutResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createCreditPackCheckoutResponse403 = {
+  data: void
+  status: 403
+}
+
+export type createCreditPackCheckoutResponse422 = {
+  data: void
+  status: 422
+}
+
+export type createCreditPackCheckoutResponse503 = {
+  data: void
+  status: 503
+}
+
+export type createCreditPackCheckoutResponseSuccess = (createCreditPackCheckoutResponse200) & {
+  headers: Headers;
+};
+export type createCreditPackCheckoutResponseError = (createCreditPackCheckoutResponse401 | createCreditPackCheckoutResponse403 | createCreditPackCheckoutResponse422 | createCreditPackCheckoutResponse503) & {
+  headers: Headers;
+};
+
+export type createCreditPackCheckoutResponse = (createCreditPackCheckoutResponseSuccess | createCreditPackCheckoutResponseError)
+
+export const getCreateCreditPackCheckoutUrl = () => {
+
+
+
+
+  return `/v1/billing/credit-packs/checkout`
+}
+
+/**
+ * @summary Story 60.2 — Creates a Stripe Checkout Session for a one-time credit pack purchase. SKU validation runs before billing-client checks.
+ */
+export const createCreditPackCheckout = async (createCreditPackCheckoutBody: CreateCreditPackCheckoutBody, options?: RequestInit): Promise<createCreditPackCheckoutResponse> => {
+
+  return fetchClient<createCreditPackCheckoutResponse>(getCreateCreditPackCheckoutUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(createCreditPackCheckoutBody)
+  }
+);}
+
+
+
+export type createBillingPortalResponse200 = {
+  data: CreateBillingPortal200
+  status: 200
+}
+
+export type createBillingPortalResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createBillingPortalResponse403 = {
+  data: void
+  status: 403
+}
+
+export type createBillingPortalResponse409 = {
+  data: void
+  status: 409
+}
+
+export type createBillingPortalResponse503 = {
+  data: void
+  status: 503
+}
+
+export type createBillingPortalResponseSuccess = (createBillingPortalResponse200) & {
+  headers: Headers;
+};
+export type createBillingPortalResponseError = (createBillingPortalResponse401 | createBillingPortalResponse403 | createBillingPortalResponse409 | createBillingPortalResponse503) & {
+  headers: Headers;
+};
+
+export type createBillingPortalResponse = (createBillingPortalResponseSuccess | createBillingPortalResponseError)
+
+export const getCreateBillingPortalUrl = () => {
+
+
+
+
+  return `/v1/billing/portal`
+}
+
+/**
+ * @summary Story 60.2 — Creates a Stripe Billing Portal session for the authenticated org. The return URL is taken from BILLING_PORTAL_RETURN_URL config.
+ */
+export const createBillingPortal = async (createBillingPortalBody?: CreateBillingPortalBody, options?: RequestInit): Promise<createBillingPortalResponse> => {
+
+  return fetchClient<createBillingPortalResponse>(getCreateBillingPortalUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(createBillingPortalBody)
+  }
+);}
+
+
+
+export type listDashboardTemplatesResponse200 = {
+  data: DashboardTemplateList
+  status: 200
+}
+
+export type listDashboardTemplatesResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listDashboardTemplatesResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type listDashboardTemplatesResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type listDashboardTemplatesResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type listDashboardTemplatesResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type listDashboardTemplatesResponseSuccess = (listDashboardTemplatesResponse200) & {
+  headers: Headers;
+};
+export type listDashboardTemplatesResponseError = (listDashboardTemplatesResponse401 | listDashboardTemplatesResponse403 | listDashboardTemplatesResponse404 | listDashboardTemplatesResponse500 | listDashboardTemplatesResponse503) & {
+  headers: Headers;
+};
+
+export type listDashboardTemplatesResponse = (listDashboardTemplatesResponseSuccess | listDashboardTemplatesResponseError)
+
+export const getListDashboardTemplatesUrl = () => {
+
+
+
+
+  return `/v1/dashboard-templates`
+}
+
+/**
+ * Also served at `/api/v1/dashboard-templates` with identical authentication and schemas.
+ * @summary The four starter templates.
+ */
+export const listDashboardTemplates = async ( options?: RequestInit): Promise<listDashboardTemplatesResponse> => {
+
+  return fetchClient<listDashboardTemplatesResponse>(getListDashboardTemplatesUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type listDashboardsResponse200 = {
+  data: DashboardList
+  status: 200
+}
+
+export type listDashboardsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listDashboardsResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type listDashboardsResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type listDashboardsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type listDashboardsResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type listDashboardsResponseSuccess = (listDashboardsResponse200) & {
+  headers: Headers;
+};
+export type listDashboardsResponseError = (listDashboardsResponse401 | listDashboardsResponse403 | listDashboardsResponse404 | listDashboardsResponse500 | listDashboardsResponse503) & {
+  headers: Headers;
+};
+
+export type listDashboardsResponse = (listDashboardsResponseSuccess | listDashboardsResponseError)
+
+export const getListDashboardsUrl = () => {
+
+
+
+
+  return `/v1/dashboards`
+}
+
+/**
+ * Also served at `/api/v1/dashboards` with identical authentication and schemas.
+ * @summary List dashboards, pinned first.
+ */
+export const listDashboards = async ( options?: RequestInit): Promise<listDashboardsResponse> => {
+
+  return fetchClient<listDashboardsResponse>(getListDashboardsUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type createDashboardResponse201 = {
+  data: Dashboard
+  status: 201
+}
+
+export type createDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type createDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type createDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type createDashboardResponse413 = {
+  data: Error
+  status: 413
+}
+
+export type createDashboardResponse422 = {
+  data: Error
+  status: 422
+}
+
+export type createDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type createDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type createDashboardResponseSuccess = (createDashboardResponse201) & {
+  headers: Headers;
+};
+export type createDashboardResponseError = (createDashboardResponse400 | createDashboardResponse401 | createDashboardResponse403 | createDashboardResponse404 | createDashboardResponse413 | createDashboardResponse422 | createDashboardResponse500 | createDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type createDashboardResponse = (createDashboardResponseSuccess | createDashboardResponseError)
+
+export const getCreateDashboardUrl = () => {
+
+
+
+
+  return `/v1/dashboards`
+}
+
+/**
+ * Also served at `/api/v1/dashboards` with identical authentication and schemas.
+ * @summary Create an empty dashboard or one from a starter template.
+ */
+export const createDashboard = async (dashboardCreateRequest: DashboardCreateRequest, options?: RequestInit): Promise<createDashboardResponse> => {
+
+  return fetchClient<createDashboardResponse>(getCreateDashboardUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dashboardCreateRequest)
+  }
+);}
+
+
+
+export type deleteDashboardResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type deleteDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type deleteDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type deleteDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type deleteDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type deleteDashboardResponseSuccess = (deleteDashboardResponse204) & {
+  headers: Headers;
+};
+export type deleteDashboardResponseError = (deleteDashboardResponse400 | deleteDashboardResponse401 | deleteDashboardResponse403 | deleteDashboardResponse404 | deleteDashboardResponse500 | deleteDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type deleteDashboardResponse = (deleteDashboardResponseSuccess | deleteDashboardResponseError)
+
+export const getDeleteDashboardUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.
+ * @summary Soft delete.
+ */
+export const deleteDashboard = async (id: string, options?: RequestInit): Promise<deleteDashboardResponse> => {
+
+  return fetchClient<deleteDashboardResponse>(getDeleteDashboardUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export type getDashboardResponse200 = {
+  data: Dashboard
+  status: 200
+}
+
+export type getDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type getDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type getDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type getDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type getDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type getDashboardResponseSuccess = (getDashboardResponse200) & {
+  headers: Headers;
+};
+export type getDashboardResponseError = (getDashboardResponse400 | getDashboardResponse401 | getDashboardResponse403 | getDashboardResponse404 | getDashboardResponse500 | getDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type getDashboardResponse = (getDashboardResponseSuccess | getDashboardResponseError)
+
+export const getGetDashboardUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.
+ * @summary A dashboard with its widgets and filter preset.
+ */
+export const getDashboard = async (id: string, options?: RequestInit): Promise<getDashboardResponse> => {
+
+  return fetchClient<getDashboardResponse>(getGetDashboardUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type updateDashboardResponse200 = {
+  data: Dashboard
+  status: 200
+}
+
+export type updateDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type updateDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type updateDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type updateDashboardResponse413 = {
+  data: Error
+  status: 413
+}
+
+export type updateDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type updateDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type updateDashboardResponseSuccess = (updateDashboardResponse200) & {
+  headers: Headers;
+};
+export type updateDashboardResponseError = (updateDashboardResponse400 | updateDashboardResponse401 | updateDashboardResponse403 | updateDashboardResponse404 | updateDashboardResponse413 | updateDashboardResponse500 | updateDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type updateDashboardResponse = (updateDashboardResponseSuccess | updateDashboardResponseError)
+
+export const getUpdateDashboardUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.
+ * @summary Rename, describe or change the filter preset.
+ */
+export const updateDashboard = async (id: string,
+    dashboardUpdateRequest: DashboardUpdateRequest, options?: RequestInit): Promise<updateDashboardResponse> => {
+
+  return fetchClient<updateDashboardResponse>(getUpdateDashboardUrl(id),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dashboardUpdateRequest)
+  }
+);}
+
+
+
+export type getDashboardDataResponse200 = {
+  data: DashboardData
+  status: 200
+}
+
+export type getDashboardDataResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type getDashboardDataResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type getDashboardDataResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type getDashboardDataResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type getDashboardDataResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type getDashboardDataResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type getDashboardDataResponseSuccess = (getDashboardDataResponse200) & {
+  headers: Headers;
+};
+export type getDashboardDataResponseError = (getDashboardDataResponse400 | getDashboardDataResponse401 | getDashboardDataResponse403 | getDashboardDataResponse404 | getDashboardDataResponse500 | getDashboardDataResponse503) & {
+  headers: Headers;
+};
+
+export type getDashboardDataResponse = (getDashboardDataResponseSuccess | getDashboardDataResponseError)
+
+export const getGetDashboardDataUrl = (id: string,
+    params?: GetDashboardDataParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/dashboards/${encodeURIComponent(String(id))}/data?${stringifiedParams}` : `/v1/dashboards/${encodeURIComponent(String(id))}/data`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/data` with identical authentication and schemas.
+ * @summary Run every widget through the guarded recipe executor.
+ */
+export const getDashboardData = async (id: string,
+    params?: GetDashboardDataParams, options?: RequestInit): Promise<getDashboardDataResponse> => {
+
+  return fetchClient<getDashboardDataResponse>(getGetDashboardDataUrl(id,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type duplicateDashboardResponse201 = {
+  data: Dashboard
+  status: 201
+}
+
+export type duplicateDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type duplicateDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type duplicateDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type duplicateDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type duplicateDashboardResponse422 = {
+  data: Error
+  status: 422
+}
+
+export type duplicateDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type duplicateDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type duplicateDashboardResponseSuccess = (duplicateDashboardResponse201) & {
+  headers: Headers;
+};
+export type duplicateDashboardResponseError = (duplicateDashboardResponse400 | duplicateDashboardResponse401 | duplicateDashboardResponse403 | duplicateDashboardResponse404 | duplicateDashboardResponse422 | duplicateDashboardResponse500 | duplicateDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type duplicateDashboardResponse = (duplicateDashboardResponseSuccess | duplicateDashboardResponseError)
+
+export const getDuplicateDashboardUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/duplicate`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/duplicate` with identical authentication and schemas.
+ * @summary Deep copy a dashboard and its widgets.
+ */
+export const duplicateDashboard = async (id: string, options?: RequestInit): Promise<duplicateDashboardResponse> => {
+
+  return fetchClient<duplicateDashboardResponse>(getDuplicateDashboardUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export type setDashboardLayoutResponse200 = {
+  data: Dashboard
+  status: 200
+}
+
+export type setDashboardLayoutResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type setDashboardLayoutResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setDashboardLayoutResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type setDashboardLayoutResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type setDashboardLayoutResponse413 = {
+  data: Error
+  status: 413
+}
+
+export type setDashboardLayoutResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type setDashboardLayoutResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type setDashboardLayoutResponseSuccess = (setDashboardLayoutResponse200) & {
+  headers: Headers;
+};
+export type setDashboardLayoutResponseError = (setDashboardLayoutResponse400 | setDashboardLayoutResponse401 | setDashboardLayoutResponse403 | setDashboardLayoutResponse404 | setDashboardLayoutResponse413 | setDashboardLayoutResponse500 | setDashboardLayoutResponse503) & {
+  headers: Headers;
+};
+
+export type setDashboardLayoutResponse = (setDashboardLayoutResponseSuccess | setDashboardLayoutResponseError)
+
+export const getSetDashboardLayoutUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/layout`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/layout` with identical authentication and schemas.
+ * @summary Atomically move widgets.
+ */
+export const setDashboardLayout = async (id: string,
+    dashboardLayout: DashboardLayout, options?: RequestInit): Promise<setDashboardLayoutResponse> => {
+
+  return fetchClient<setDashboardLayoutResponse>(getSetDashboardLayoutUrl(id),
+  {
+    ...options,
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dashboardLayout)
+  }
+);}
+
+
+
+export type pinDashboardResponse200 = {
+  data: Dashboard
+  status: 200
+}
+
+export type pinDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type pinDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type pinDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type pinDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type pinDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type pinDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type pinDashboardResponseSuccess = (pinDashboardResponse200) & {
+  headers: Headers;
+};
+export type pinDashboardResponseError = (pinDashboardResponse400 | pinDashboardResponse401 | pinDashboardResponse403 | pinDashboardResponse404 | pinDashboardResponse500 | pinDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type pinDashboardResponse = (pinDashboardResponseSuccess | pinDashboardResponseError)
+
+export const getPinDashboardUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/pin`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/pin` with identical authentication and schemas.
+ * @summary Pin a dashboard.
+ */
+export const pinDashboard = async (id: string, options?: RequestInit): Promise<pinDashboardResponse> => {
+
+  return fetchClient<pinDashboardResponse>(getPinDashboardUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export type listDashboardShareLinksResponse200 = {
+  data: DashboardShareLinkList
+  status: 200
+}
+
+export type listDashboardShareLinksResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type listDashboardShareLinksResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listDashboardShareLinksResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type listDashboardShareLinksResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type listDashboardShareLinksResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type listDashboardShareLinksResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type listDashboardShareLinksResponseSuccess = (listDashboardShareLinksResponse200) & {
+  headers: Headers;
+};
+export type listDashboardShareLinksResponseError = (listDashboardShareLinksResponse400 | listDashboardShareLinksResponse401 | listDashboardShareLinksResponse403 | listDashboardShareLinksResponse404 | listDashboardShareLinksResponse500 | listDashboardShareLinksResponse503) & {
+  headers: Headers;
+};
+
+export type listDashboardShareLinksResponse = (listDashboardShareLinksResponseSuccess | listDashboardShareLinksResponseError)
+
+export const getListDashboardShareLinksUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/share-links`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/share-links` with identical authentication and schemas.
+ * @summary Share link metadata. Never tokens or hashes.
+ */
+export const listDashboardShareLinks = async (id: string, options?: RequestInit): Promise<listDashboardShareLinksResponse> => {
+
+  return fetchClient<listDashboardShareLinksResponse>(getListDashboardShareLinksUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type createDashboardShareLinkResponse201 = {
+  data: DashboardShareLinkCreated
+  status: 201
+}
+
+export type createDashboardShareLinkResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type createDashboardShareLinkResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type createDashboardShareLinkResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type createDashboardShareLinkResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type createDashboardShareLinkResponse409 = {
+  data: Error
+  status: 409
+}
+
+export type createDashboardShareLinkResponse413 = {
+  data: Error
+  status: 413
+}
+
+export type createDashboardShareLinkResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type createDashboardShareLinkResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type createDashboardShareLinkResponseSuccess = (createDashboardShareLinkResponse201) & {
+  headers: Headers;
+};
+export type createDashboardShareLinkResponseError = (createDashboardShareLinkResponse400 | createDashboardShareLinkResponse401 | createDashboardShareLinkResponse403 | createDashboardShareLinkResponse404 | createDashboardShareLinkResponse409 | createDashboardShareLinkResponse413 | createDashboardShareLinkResponse500 | createDashboardShareLinkResponse503) & {
+  headers: Headers;
+};
+
+export type createDashboardShareLinkResponse = (createDashboardShareLinkResponseSuccess | createDashboardShareLinkResponseError)
+
+export const getCreateDashboardShareLinkUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/share-links`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/share-links` with identical authentication and schemas.
+ * @summary Create a read-only expiring link. The token is returned once.
+ */
+export const createDashboardShareLink = async (id: string,
+    dashboardShareLinkRequest?: DashboardShareLinkRequest, options?: RequestInit): Promise<createDashboardShareLinkResponse> => {
+
+  return fetchClient<createDashboardShareLinkResponse>(getCreateDashboardShareLinkUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dashboardShareLinkRequest)
+  }
+);}
+
+
+
+export type revokeDashboardShareLinkResponse204 = {
+  data: void
+  status: 204
+}
+
+export type revokeDashboardShareLinkResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type revokeDashboardShareLinkResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type revokeDashboardShareLinkResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type revokeDashboardShareLinkResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type revokeDashboardShareLinkResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type revokeDashboardShareLinkResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type revokeDashboardShareLinkResponseSuccess = (revokeDashboardShareLinkResponse204) & {
+  headers: Headers;
+};
+export type revokeDashboardShareLinkResponseError = (revokeDashboardShareLinkResponse400 | revokeDashboardShareLinkResponse401 | revokeDashboardShareLinkResponse403 | revokeDashboardShareLinkResponse404 | revokeDashboardShareLinkResponse500 | revokeDashboardShareLinkResponse503) & {
+  headers: Headers;
+};
+
+export type revokeDashboardShareLinkResponse = (revokeDashboardShareLinkResponseSuccess | revokeDashboardShareLinkResponseError)
+
+export const getRevokeDashboardShareLinkUrl = (id: string,
+    linkId: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/share-links/${encodeURIComponent(String(linkId))}`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/share-links/{link_id}` with identical authentication and schemas.
+ * @summary Revoke a share link.
+ */
+export const revokeDashboardShareLink = async (id: string,
+    linkId: string, options?: RequestInit): Promise<revokeDashboardShareLinkResponse> => {
+
+  return fetchClient<revokeDashboardShareLinkResponse>(getRevokeDashboardShareLinkUrl(id,linkId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export type unpinDashboardResponse200 = {
+  data: Dashboard
+  status: 200
+}
+
+export type unpinDashboardResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type unpinDashboardResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type unpinDashboardResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type unpinDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type unpinDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type unpinDashboardResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type unpinDashboardResponseSuccess = (unpinDashboardResponse200) & {
+  headers: Headers;
+};
+export type unpinDashboardResponseError = (unpinDashboardResponse400 | unpinDashboardResponse401 | unpinDashboardResponse403 | unpinDashboardResponse404 | unpinDashboardResponse500 | unpinDashboardResponse503) & {
+  headers: Headers;
+};
+
+export type unpinDashboardResponse = (unpinDashboardResponseSuccess | unpinDashboardResponseError)
+
+export const getUnpinDashboardUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/unpin`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/unpin` with identical authentication and schemas.
+ * @summary Unpin a dashboard.
+ */
+export const unpinDashboard = async (id: string, options?: RequestInit): Promise<unpinDashboardResponse> => {
+
+  return fetchClient<unpinDashboardResponse>(getUnpinDashboardUrl(id),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+export type addDashboardWidgetResponse201 = {
+  data: DashboardWidget
+  status: 201
+}
+
+export type addDashboardWidgetResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type addDashboardWidgetResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type addDashboardWidgetResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type addDashboardWidgetResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type addDashboardWidgetResponse413 = {
+  data: Error
+  status: 413
+}
+
+export type addDashboardWidgetResponse422 = {
+  data: Error
+  status: 422
+}
+
+export type addDashboardWidgetResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type addDashboardWidgetResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type addDashboardWidgetResponseSuccess = (addDashboardWidgetResponse201) & {
+  headers: Headers;
+};
+export type addDashboardWidgetResponseError = (addDashboardWidgetResponse400 | addDashboardWidgetResponse401 | addDashboardWidgetResponse403 | addDashboardWidgetResponse404 | addDashboardWidgetResponse413 | addDashboardWidgetResponse422 | addDashboardWidgetResponse500 | addDashboardWidgetResponse503) & {
+  headers: Headers;
+};
+
+export type addDashboardWidgetResponse = (addDashboardWidgetResponseSuccess | addDashboardWidgetResponseError)
+
+export const getAddDashboardWidgetUrl = (id: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/widgets`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/widgets` with identical authentication and schemas.
+ * @summary Bind a governed recipe as a widget.
+ */
+export const addDashboardWidget = async (id: string,
+    dashboardWidgetCreateRequest: DashboardWidgetCreateRequest, options?: RequestInit): Promise<addDashboardWidgetResponse> => {
+
+  return fetchClient<addDashboardWidgetResponse>(getAddDashboardWidgetUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dashboardWidgetCreateRequest)
+  }
+);}
+
+
+
+export type deleteDashboardWidgetResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteDashboardWidgetResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type deleteDashboardWidgetResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteDashboardWidgetResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type deleteDashboardWidgetResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type deleteDashboardWidgetResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type deleteDashboardWidgetResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type deleteDashboardWidgetResponseSuccess = (deleteDashboardWidgetResponse204) & {
+  headers: Headers;
+};
+export type deleteDashboardWidgetResponseError = (deleteDashboardWidgetResponse400 | deleteDashboardWidgetResponse401 | deleteDashboardWidgetResponse403 | deleteDashboardWidgetResponse404 | deleteDashboardWidgetResponse500 | deleteDashboardWidgetResponse503) & {
+  headers: Headers;
+};
+
+export type deleteDashboardWidgetResponse = (deleteDashboardWidgetResponseSuccess | deleteDashboardWidgetResponseError)
+
+export const getDeleteDashboardWidgetUrl = (id: string,
+    widgetId: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/widgets/${encodeURIComponent(String(widgetId))}`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.
+ * @summary Remove a widget.
+ */
+export const deleteDashboardWidget = async (id: string,
+    widgetId: string, options?: RequestInit): Promise<deleteDashboardWidgetResponse> => {
+
+  return fetchClient<deleteDashboardWidgetResponse>(getDeleteDashboardWidgetUrl(id,widgetId),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export type updateDashboardWidgetResponse200 = {
+  data: DashboardWidget
+  status: 200
+}
+
+export type updateDashboardWidgetResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type updateDashboardWidgetResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type updateDashboardWidgetResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type updateDashboardWidgetResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type updateDashboardWidgetResponse413 = {
+  data: Error
+  status: 413
+}
+
+export type updateDashboardWidgetResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type updateDashboardWidgetResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type updateDashboardWidgetResponseSuccess = (updateDashboardWidgetResponse200) & {
+  headers: Headers;
+};
+export type updateDashboardWidgetResponseError = (updateDashboardWidgetResponse400 | updateDashboardWidgetResponse401 | updateDashboardWidgetResponse403 | updateDashboardWidgetResponse404 | updateDashboardWidgetResponse413 | updateDashboardWidgetResponse500 | updateDashboardWidgetResponse503) & {
+  headers: Headers;
+};
+
+export type updateDashboardWidgetResponse = (updateDashboardWidgetResponseSuccess | updateDashboardWidgetResponseError)
+
+export const getUpdateDashboardWidgetUrl = (id: string,
+    widgetId: string,) => {
+
+
+
+
+  return `/v1/dashboards/${encodeURIComponent(String(id))}/widgets/${encodeURIComponent(String(widgetId))}`
+}
+
+/**
+ * Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.
+ * @summary Change a widget's title, widget_type, parameters, options or position.
+ */
+export const updateDashboardWidget = async (id: string,
+    widgetId: string,
+    dashboardWidgetUpdateRequest: DashboardWidgetUpdateRequest, options?: RequestInit): Promise<updateDashboardWidgetResponse> => {
+
+  return fetchClient<updateDashboardWidgetResponse>(getUpdateDashboardWidgetUrl(id,widgetId),
+  {
+    ...options,
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(dashboardWidgetUpdateRequest)
+  }
+);}
+
+
+
+export type getSharedDashboardResponse200 = {
+  data: SharedDashboard
+  status: 200
+}
+
+export type getSharedDashboardResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type getSharedDashboardResponse429 = {
+  data: Error
+  status: 429
+}
+
+export type getSharedDashboardResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type getSharedDashboardResponseSuccess = (getSharedDashboardResponse200) & {
+  headers: Headers;
+};
+export type getSharedDashboardResponseError = (getSharedDashboardResponse404 | getSharedDashboardResponse429 | getSharedDashboardResponse500) & {
+  headers: Headers;
+};
+
+export type getSharedDashboardResponse = (getSharedDashboardResponseSuccess | getSharedDashboardResponseError)
+
+export const getGetSharedDashboardUrl = (token: string,) => {
+
+
+
+
+  return `/v1/shared/dashboards/${encodeURIComponent(String(token))}`
+}
+
+/**
+ * Also served at `/api/v1/shared/dashboards/{token}`. Every response carries `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`.
+ * @summary Public read-only view of a shared dashboard.
+ */
+export const getSharedDashboard = async (token: string, options?: RequestInit): Promise<getSharedDashboardResponse> => {
+
+  return fetchClient<getSharedDashboardResponse>(getGetSharedDashboardUrl(token),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type stripeWebhookGlobalResponse200 = {
+  data: void
+  status: 200
+}
+
+export type stripeWebhookGlobalResponse400 = {
+  data: void
+  status: 400
+}
+
+export type stripeWebhookGlobalResponse503 = {
+  data: void
+  status: 503
+}
+
+export type stripeWebhookGlobalResponseSuccess = (stripeWebhookGlobalResponse200) & {
+  headers: Headers;
+};
+export type stripeWebhookGlobalResponseError = (stripeWebhookGlobalResponse400 | stripeWebhookGlobalResponse503) & {
+  headers: Headers;
+};
+
+export type stripeWebhookGlobalResponse = (stripeWebhookGlobalResponseSuccess | stripeWebhookGlobalResponseError)
+
+export const getStripeWebhookGlobalUrl = () => {
+
+
+
+
+  return `/v1/webhooks/stripe`
+}
+
+/**
+ * @summary Story 60.2 — Global Stripe webhook endpoint. Authenticated by Stripe-Signature HMAC-SHA256 header; no API key required. Idempotent: duplicate events are silently acknowledged.
+ */
+export const stripeWebhookGlobal = async (stripeWebhookGlobalBody: StripeWebhookGlobalBody, options?: RequestInit): Promise<stripeWebhookGlobalResponse> => {
+
+  return fetchClient<stripeWebhookGlobalResponse>(getStripeWebhookGlobalUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(stripeWebhookGlobalBody)
   }
 );}
 
@@ -2087,6 +4317,175 @@ export const subscribeEvents = async (projectId: string, options?: RequestInit):
 
 
 
+export type deleteBYOKeyResponse204 = {
+  data: void
+  status: 204
+}
+
+export type deleteBYOKeyResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type deleteBYOKeyResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type deleteBYOKeyResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type deleteBYOKeyResponseSuccess = (deleteBYOKeyResponse204) & {
+  headers: Headers;
+};
+export type deleteBYOKeyResponseError = (deleteBYOKeyResponse401 | deleteBYOKeyResponse403 | deleteBYOKeyResponse404) & {
+  headers: Headers;
+};
+
+export type deleteBYOKeyResponse = (deleteBYOKeyResponseSuccess | deleteBYOKeyResponseError)
+
+export const getDeleteBYOKeyUrl = (projectId: string,
+    params: DeleteBYOKeyParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/projects/${encodeURIComponent(String(projectId))}/providers/byo-key?${stringifiedParams}` : `/v1/projects/${encodeURIComponent(String(projectId))}/providers/byo-key`
+}
+
+/**
+ * @summary Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan. Returns 204 on success, 404 when no key exists for the given provider.
+ */
+export const deleteBYOKey = async (projectId: string,
+    params: DeleteBYOKeyParams, options?: RequestInit): Promise<deleteBYOKeyResponse> => {
+
+  return fetchClient<deleteBYOKeyResponse>(getDeleteBYOKeyUrl(projectId,params),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+export type listBYOKeysResponse200 = {
+  data: ListBYOKeys200
+  status: 200
+}
+
+export type listBYOKeysResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type listBYOKeysResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type listBYOKeysResponseSuccess = (listBYOKeysResponse200) & {
+  headers: Headers;
+};
+export type listBYOKeysResponseError = (listBYOKeysResponse401 | listBYOKeysResponse403) & {
+  headers: Headers;
+};
+
+export type listBYOKeysResponse = (listBYOKeysResponseSuccess | listBYOKeysResponseError)
+
+export const getListBYOKeysUrl = (projectId: string,) => {
+
+
+
+
+  return `/v1/projects/${encodeURIComponent(String(projectId))}/providers/byo-key`
+}
+
+/**
+ * @summary Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or Enterprise plan.
+ */
+export const listBYOKeys = async (projectId: string, options?: RequestInit): Promise<listBYOKeysResponse> => {
+
+  return fetchClient<listBYOKeysResponse>(getListBYOKeysUrl(projectId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type upsertBYOKeyResponse200 = {
+  data: UpsertBYOKey200
+  status: 200
+}
+
+export type upsertBYOKeyResponse201 = {
+  data: UpsertBYOKey201
+  status: 201
+}
+
+export type upsertBYOKeyResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type upsertBYOKeyResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type upsertBYOKeyResponse503 = {
+  data: Error
+  status: 503
+}
+
+export type upsertBYOKeyResponseSuccess = (upsertBYOKeyResponse200 | upsertBYOKeyResponse201) & {
+  headers: Headers;
+};
+export type upsertBYOKeyResponseError = (upsertBYOKeyResponse401 | upsertBYOKeyResponse403 | upsertBYOKeyResponse503) & {
+  headers: Headers;
+};
+
+export type upsertBYOKeyResponse = (upsertBYOKeyResponseSuccess | upsertBYOKeyResponseError)
+
+export const getUpsertBYOKeyUrl = (projectId: string,) => {
+
+
+
+
+  return `/v1/projects/${encodeURIComponent(String(projectId))}/providers/byo-key`
+}
+
+/**
+ * @summary Story 60.3 — Create or rotate a BYO provider API key for a project. Returns 201 on create, 200 on rotate. Requires Agency or Enterprise plan. Fails 503 if ANSEO_PROVIDER_KEY_MASTER_KEY is not configured.
+ */
+export const upsertBYOKey = async (projectId: string,
+    upsertBYOKeyBody: UpsertBYOKeyBody, options?: RequestInit): Promise<upsertBYOKeyResponse> => {
+
+  return fetchClient<upsertBYOKeyResponse>(getUpsertBYOKeyUrl(projectId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(upsertBYOKeyBody)
+  }
+);}
+
+
+
 export type createPromptRunResponse202 = {
   data: CreatePromptRunResponse
   status: 202
@@ -2102,10 +4501,20 @@ export type createPromptRunResponse401 = {
   status: 401
 }
 
+export type createPromptRunResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type createPromptRunResponse422 = {
+  data: Error
+  status: 422
+}
+
 export type createPromptRunResponseSuccess = (createPromptRunResponse202) & {
   headers: Headers;
 };
-export type createPromptRunResponseError = (createPromptRunResponse400 | createPromptRunResponse401) & {
+export type createPromptRunResponseError = (createPromptRunResponse400 | createPromptRunResponse401 | createPromptRunResponse403 | createPromptRunResponse422) & {
   headers: Headers;
 };
 

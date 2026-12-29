@@ -1,76 +1,68 @@
-/* OpenGEO Signal design tokens — Chunk UX-A foundation.
+/* Anseo design tokens — Citation Intelligence.
  *
- * Two themes (Signal-dark default, Signal-light) selected via
- * `<html data-theme="dark" | "light">`. All component CSS reads
- * `var(--name)` only — never raw hex.
- *
- * Source of truth: _bmad-output/planning-artifacts/ux-redesign-2026-05-29/
- *   project/src/tokens.jsx (Signal sections).
+ * Two themes, selected via `<html data-theme="light" | "dark">`. Light is the
+ * default; dark has parity. All component CSS reads `var(--name)` only —
+ * never raw hex.
  *
  * A11y rule (UX-DR): every provider color MUST be paired with the `█`
  * density glyph in `<ProviderDot>` so color-blind operators can read it.
  */
 
 :root,
-:root[data-theme="dark"] {
+:root[data-theme="light"] {
   /* Typography */
-  --font-display: var(--font-jetbrains-mono), "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
-  --font-body:    var(--font-jetbrains-mono), "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
-  --font-mono:    var(--font-jetbrains-mono), "JetBrains Mono", "IBM Plex Mono", ui-monospace, monospace;
-  --font-serif:   var(--font-jetbrains-mono), "JetBrains Mono", monospace;
-  --display-tracking: -0.02em;
+  --font-display: var(--font-instrument-serif), "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --font-body:    var(--font-plus-jakarta-sans), "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono:    var(--font-ibm-plex-mono), "IBM Plex Mono", ui-monospace, monospace;
+  --font-serif:   var(--font-instrument-serif), "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --display-tracking: -0.01em;
   --ui-tracking:      0.01em;
   --label-transform:  uppercase;
 
   /* Surfaces */
-  --bg:        #08090A;
-  --bg-elev:   #0E1012;
-  --bg-elev-2: #15181B;
-  --bg-sunken: #050506;
+  --bg:        #fafaf7;
+  --bg-elev:   #ffffff;
+  --bg-elev-2: #f2f0ea;
+  --bg-sunken: #f2f0ea;
 
   /* Text */
-  --text:       #E8E8E3;
-  --text-muted: #8B8C86;
-  /* WCAG 2.1 AA (1.4.3): faint labels (.label-eyebrow, table headers) must
-   * clear 4.5:1 against every elevation. #54564F was 2.39–2.68:1 — fails.
-   * #828379 is 4.64–5.19:1 across --bg / --bg-elev / --bg-elev-2. */
-  --text-faint: #828379;
+  --text:       #101012;
+  --text-muted: #5a5b57;
+  --text-faint: #6b6c65;
 
-  /* Borders */
-  --border:        rgba(255, 255, 255, 0.07);
-  --border-strong: rgba(255, 255, 255, 0.36);
-  --hairline:      rgba(255, 255, 255, 0.04);
+  /* Borders. --border-strong is 0.42 (not 0.40) so structural borders clear
+   * the 3:1 non-text contrast gate in scripts/check-contrast.mjs. */
+  --border:        rgba(0, 0, 0, 0.14);
+  --border-strong: rgba(0, 0, 0, 0.42);
+  --hairline:      rgba(0, 0, 0, 0.14);
 
-  /* Accent — signal yellow */
-  --accent:      oklch(0.86 0.17 95);
-  --accent-ink:  #0A0A0A;
-  --accent-soft: oklch(0.86 0.17 95 / 0.12);
+  /* Accent */
+  --accent:      #0071a6;
+  --accent-ink:  #ffffff;
+  --accent-soft: rgba(0, 113, 166, 0.1);
 
-  /* Chart ramp — the single source of categorical series color.
-   * Stops 1–3 match the public-web design-system ramp (mono bars).
-   * Stops 4–7 extend it for multi-series charts (e.g. share-of-voice)
-   * so no component hand-rolls its own palette. Each stop is a distinct
-   * hue for color-blind separability; pair with a label/glyph per UX-DR. */
-  --chart-1: oklch(0.86 0.17 95);
-  --chart-2: oklch(0.74 0.14 165);
-  --chart-3: oklch(0.70 0.17 255);
-  --chart-4: oklch(0.72 0.14 50);
-  --chart-5: oklch(0.66 0.10 215);
-  --chart-6: oklch(0.78 0.16 70);
-  --chart-7: color-mix(in oklch, var(--text-muted) 70%, transparent);
+  /* Chart ramp — the single source of categorical series color. Every stop
+   * clears 4.5:1 against each light surface. */
+  --chart-1: oklch(0.50 0.11 240);
+  --chart-2: oklch(0.50 0.11 165);
+  --chart-3: oklch(0.50 0.17 265);
+  --chart-4: oklch(0.52 0.14 50);
+  --chart-5: oklch(0.50 0.09 215);
+  --chart-6: oklch(0.52 0.11 70);
+  --chart-7: color-mix(in oklch, var(--text-muted) 85%, transparent);
 
   /* Semantic */
-  --ok:     oklch(0.74 0.14 155);
-  --warn:   oklch(0.78 0.16 70);
-  --danger: oklch(0.66 0.20 25);
-  --info:   oklch(0.70 0.13 230);
+  --ok:     #00713d;
+  --warn:   #8c5500;
+  --danger: #c21725;
+  --info:   #0071a6;
 
   /* Metrics */
-  --radius:     0px;
-  --radius-sm:  0px;
-  --radius-lg:  0px;
+  --radius:     8px;
+  --radius-sm:  6px;
+  --radius-lg:  8px;
   --shadow:     none;
-  --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --shadow-pop: 0 0 0 1px rgba(0, 0, 0, 0.08);
   --row-h:        28px;
   --row-h-tight:  24px;
   --density-x:    10px;
@@ -78,54 +70,67 @@
   --font-size-base: 12px;
   --font-size-sm:   11px;
   --font-size-xs:   10px;
-  /* Display sizes — used by page titles / large metric numerals. Tokenized
-   * so the ad-hoc text-[length:18..28px] page headers stay on one scale. */
+  /* Display sizes — used by page titles / large metric numerals. */
   --font-size-lg:   14px;
   --font-size-xl:   18px;
   --font-size-2xl:  22px;
   --font-size-3xl:  28px;
 
-  /* Provider colors (constant across themes). Pair with `█` glyph. */
-  --p-openai:     oklch(0.74 0.14 165);
-  --p-anthropic:  oklch(0.72 0.14 50);
-  --p-gemini:     oklch(0.70 0.17 255);
-  --p-perplexity: oklch(0.66 0.10 215);
-  --p-grok:       oklch(0.66 0.02 250);
-  --p-mistral:    oklch(0.72 0.16 30);
-  --p-openrouter: oklch(0.70 0.13 300);
-  --p-deepseek:   oklch(0.70 0.14 225);
+  /* Provider colors. Pair with `█` glyph. */
+  --p-openai:     oklch(0.50 0.11 165);
+  --p-anthropic:  oklch(0.52 0.14 50);
+  --p-gemini:     oklch(0.50 0.17 265);
+  --p-perplexity: oklch(0.50 0.09 215);
+  --p-grok:       oklch(0.50 0.02 250);
+  --p-mistral:    oklch(0.52 0.17 30);
+  --p-openrouter: oklch(0.50 0.15 300);
+  --p-deepseek:   oklch(0.50 0.11 240);
   /* Neutral fallback for unknown provider identities. */
-  --p-unknown:    oklch(0.60 0.01 250);
+  --p-unknown:    oklch(0.50 0.01 250);
 }
 
-:root[data-theme="light"] {
-  --bg:        #FAFAF7;
-  --bg-elev:   #FFFFFF;
-  --bg-elev-2: #F2F0EA;
-  --bg-sunken: #F2EFE8;
+:root[data-theme="dark"] {
+  --bg:        #08090a;
+  --bg-elev:   #0e1012;
+  --bg-elev-2: #15181b;
+  --bg-sunken: #050506;
 
-  --text:       #101012;
-  --text-muted: #5A5B57;
-  /* AA fix (was #9A9B95 = 2.46–2.80:1). #6B6C65 is 4.66–5.31:1 across
-   * the light --bg / --bg-elev / --bg-elev-2 surfaces. */
-  --text-faint: #6B6C65;
+  --text:       #e8e8e3;
+  --text-muted: #8b8c86;
+  --text-faint: #828379;
 
-  --border:        rgba(0, 0, 0, 0.14);
-  --border-strong: rgba(0, 0, 0, 0.42);
-  --hairline:      rgba(0, 0, 0, 0.05);
+  /* 0.36 (not 0.30) keeps structural borders at >= 3:1 on --bg. */
+  --border:        rgba(255, 255, 255, 0.1);
+  --border-strong: rgba(255, 255, 255, 0.36);
+  --hairline:      rgba(255, 255, 255, 0.1);
 
-  /* Signal yellow dimmed for legibility on cream: ~3.4:1 vs #FAFAF7,
-   * keeps focus/accent affordance visible without losing the brand hue. */
-  --accent:      oklch(0.62 0.16 95);
-  --accent-soft: oklch(0.62 0.16 95 / 0.22);
-  --chart-1: oklch(0.62 0.16 95);
-  --chart-2: oklch(0.58 0.13 165);
-  --chart-3: oklch(0.55 0.16 255);
-  --chart-4: oklch(0.58 0.14 50);
-  --chart-5: oklch(0.54 0.10 215);
-  --chart-6: oklch(0.64 0.16 70);
-  --chart-7: color-mix(in oklch, var(--text-muted) 70%, transparent);
-  --shadow-pop:  0 0 0 1px rgba(0, 0, 0, 0.08);
+  --accent:      #46afec;
+  --accent-ink:  #08090a;
+  --accent-soft: rgba(70, 175, 236, 0.14);
+
+  --chart-1: oklch(0.74 0.12 240);
+  --chart-2: oklch(0.74 0.14 165);
+  --chart-3: oklch(0.70 0.15 265);
+  --chart-4: oklch(0.72 0.14 50);
+  --chart-5: oklch(0.70 0.10 215);
+  --chart-6: oklch(0.78 0.15 75);
+  --chart-7: color-mix(in oklch, var(--text-muted) 85%, transparent);
+
+  --ok:     #55c483;
+  --warn:   #f7a224;
+  --danger: #f4514f;
+  --info:   #46afec;
+  --shadow-pop: 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+  --p-openai:     oklch(0.74 0.14 165);
+  --p-anthropic:  oklch(0.72 0.14 50);
+  --p-gemini:     oklch(0.70 0.15 265);
+  --p-perplexity: oklch(0.70 0.10 215);
+  --p-grok:       oklch(0.70 0.02 250);
+  --p-mistral:    oklch(0.72 0.16 30);
+  --p-openrouter: oklch(0.72 0.13 300);
+  --p-deepseek:   oklch(0.70 0.14 225);
+  --p-unknown:    oklch(0.65 0.01 250);
 }
 
 /* `prefers-reduced-motion` gate — components opt into pulses through

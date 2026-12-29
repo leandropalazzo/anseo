@@ -26,7 +26,7 @@ use anseo_api::boot::{build_api, serve_with_shutdown, ApiBootConfig};
 use anseo_api::routes::serve_status::ServeInfo;
 use anseo_core::OpenGeoError;
 use anseo_storage::Storage;
-use anseo_worker::dispatch::default_run_quota;
+use anseo_worker::dispatch::{default_run_quota, BillingCreditGate};
 use anseo_worker::run::{load_dispatch_context, run_poll_loop};
 use clap::Args;
 
@@ -184,12 +184,19 @@ pub async fn run(args: ServeArgs) -> Result<(), OpenGeoError> {
     // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
     // in Unlimited when the OSS binary no longer enforces plan-based caps.
     let run_quota = default_run_quota(Arc::clone(&worker_storage));
-    let dispatch = load_dispatch_context(&config_path, run_quota);
+    let mut dispatch = load_dispatch_context(&config_path, run_quota);
     if dispatch.is_none() {
         tracing::warn!(
             event = "serve.dispatch_disabled",
             "no readable config or provider registry; schedule dispatch is inert (reaper + webhooks + ETL still run)"
         );
+    }
+
+    // Story 60.3 — wire the billing credit gate into the dispatch context.
+    if let Some(ref mut ctx) = dispatch {
+        ctx.credit_gate = Some(Arc::new(BillingCreditGate::new(Arc::clone(
+            &worker_storage,
+        ))));
     }
 
     // SUPERVISED worker task. Running the loop in its own task means a panic in

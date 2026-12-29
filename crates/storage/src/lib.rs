@@ -37,7 +37,8 @@ pub mod models;
 pub mod repositories;
 
 use sqlx::postgres::PgPoolOptions;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 pub use error::Error;
 
@@ -74,6 +75,15 @@ impl Storage {
         &self.pool
     }
 
+    /// Begin a transaction scoped to `org_id` (sets `app.org` GUC transaction-locally).
+    /// Used by API handlers that need to run RLS-gated mutations outside the storage crate.
+    pub async fn begin_in_org(
+        &self,
+        org_id: Uuid,
+    ) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        repositories::org_scope::begin_in_org(&self.pool, org_id).await
+    }
+
     pub fn projects(&self) -> repositories::projects::ProjectRepo<'_> {
         repositories::projects::ProjectRepo::new(&self.pool)
     }
@@ -84,6 +94,17 @@ impl Storage {
 
     pub fn org_entitlements(&self) -> repositories::org_entitlements::OrgEntitlementsRepo<'_> {
         repositories::org_entitlements::OrgEntitlementsRepo::new(&self.pool)
+    }
+
+    /// Story 60.1 — atomic run-credit ledger (balances, debits, refunds, Stripe idempotency).
+    pub fn credits(&self) -> repositories::credits::CreditsRepo<'_> {
+        repositories::credits::CreditsRepo::new(&self.pool)
+    }
+
+    /// Story 60.2 — Stripe billing lifecycle (customer binding, payment dedup,
+    /// trial grants, top-up allocation lifecycle, subscription upsert, dunning).
+    pub fn billing(&self) -> repositories::billing::BillingRepo<'_> {
+        repositories::billing::BillingRepo::new(&self.pool)
     }
 
     /// Story 26.1 — actor-attributed append-only org management audit trail.
@@ -237,5 +258,21 @@ impl Storage {
     /// Story 21.2 — per-org OIDC SSO connector config store ([mock-OK]).
     pub fn oidc_sso(&self) -> repositories::oidc_sso::OidcSsoRepo<'_> {
         repositories::oidc_sso::OidcSsoRepo::new(&self.pool)
+    }
+
+    /// Story 69.2 — Citation Intelligence custom dashboards, widgets, and share links.
+    pub fn dashboards(&self) -> repositories::dashboards::DashboardsRepo<'_> {
+        repositories::dashboards::DashboardsRepo::new(&self.pool)
+    }
+
+    /// Story 69.1 — Analytics Agent fair-use counters and BYOK endpoint.
+    pub fn analytics_agent(&self) -> repositories::analytics_agent::AnalyticsAgentRepo<'_> {
+        repositories::analytics_agent::AnalyticsAgentRepo::new(&self.pool)
+    }
+
+    /// Story 60.3 — Encrypted BYO provider API key vault.  Keys are AES-256-GCM
+    /// encrypted at rest; the master key is sourced from `ANSEO_PROVIDER_KEY_MASTER_KEY`.
+    pub fn org_provider_keys(&self) -> repositories::org_provider_keys::OrgProviderKeysRepo<'_> {
+        repositories::org_provider_keys::OrgProviderKeysRepo::new(&self.pool)
     }
 }

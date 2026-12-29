@@ -9,6 +9,15 @@
         "schema": {
           "type": "string"
         }
+      },
+      "ResolvedProjectHeader": {
+        "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`. If the header is omitted and there is not exactly one active project, the request also returns 404 `project_not_found`.",
+        "in": "header",
+        "name": "X-Anseo-Project",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "responses": {
@@ -24,6 +33,1676 @@
       }
     },
     "schemas": {
+      "AnalyticsAskRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "type": "object"
+      },
+      "AnalyticsAskResponse": {
+        "properties": {
+          "answer": {
+            "type": "string"
+          },
+          "credits_charged": {
+            "enum": [
+              0
+            ],
+            "type": "integer"
+          },
+          "fair_use": {
+            "properties": {
+              "daily_limit": {
+                "type": "integer"
+              },
+              "daily_remaining": {
+                "type": "integer"
+              },
+              "daily_reset_at": {
+                "format": "date-time",
+                "type": "string"
+              },
+              "limit": {
+                "type": "integer"
+              },
+              "remaining": {
+                "type": "integer"
+              },
+              "reset_at": {
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "lineage": {
+            "description": "Null when no recipe matched.",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AnalyticsLineage"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "no_match"
+            ],
+            "type": "string"
+          },
+          "suggested_recipes": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "widget": {
+            "description": "Null when no recipe matched.",
+            "nullable": true,
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WidgetSpec"
+              },
+              {
+                "enum": [
+                  null
+                ],
+                "nullable": true
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "answer",
+          "widget",
+          "lineage",
+          "credits_charged",
+          "fair_use",
+          "suggested_recipes"
+        ],
+        "type": "object"
+      },
+      "AnalyticsByokConfig": {
+        "properties": {
+          "base_url": {
+            "type": "string"
+          },
+          "configured": {
+            "type": "boolean"
+          },
+          "key_hint": {
+            "nullable": true,
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "use_managed_default": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured"
+        ],
+        "type": "object"
+      },
+      "AnalyticsByokRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "format": "password",
+            "type": "string",
+            "writeOnly": true
+          },
+          "base_url": {
+            "description": "Public https URL ending in /v1.",
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "base_url",
+          "api_key",
+          "model"
+        ],
+        "type": "object"
+      },
+      "AnalyticsFairUseError": {
+        "properties": {
+          "credits_charged": {
+            "enum": [
+              0
+            ],
+            "type": "integer"
+          },
+          "error": {
+            "enum": [
+              "analytics_fair_use_limit_exceeded"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "retry_after_seconds": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "error",
+          "message",
+          "retry_after_seconds",
+          "credits_charged"
+        ],
+        "type": "object"
+      },
+      "AnalyticsLineage": {
+        "properties": {
+          "definitions": {
+            "items": {
+              "properties": {
+                "definition": {
+                  "type": "string"
+                },
+                "grain": {
+                  "type": "string"
+                },
+                "metric_id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "metric_id",
+                "version",
+                "definition",
+                "grain"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "metrics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "metrics",
+          "sources",
+          "definitions"
+        ],
+        "type": "object"
+      },
+      "AnalyticsMetricListResponse": {
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "metrics": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalog_version",
+          "metrics"
+        ],
+        "type": "object"
+      },
+      "AnalyticsParameterError": {
+        "properties": {
+          "error": {
+            "enum": [
+              "invalid_parameters"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "missing_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type_mismatches": {
+            "items": {
+              "properties": {
+                "expected": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "parameter": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "unused_parameters": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "error",
+          "message",
+          "missing_parameters",
+          "unused_parameters",
+          "type_mismatches"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRecipe": {
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "defaults": {
+            "type": "object"
+          },
+          "description": {
+            "type": "string"
+          },
+          "freshness_rule": {
+            "type": "string"
+          },
+          "lineage": {
+            "$ref": "#/components/schemas/AnalyticsLineage"
+          },
+          "output_shape": {
+            "type": "object"
+          },
+          "parameter_schema": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "required_capability": {
+            "nullable": true,
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "catalog_version",
+          "recipe_id",
+          "version",
+          "title",
+          "description",
+          "parameter_schema",
+          "defaults",
+          "output_shape",
+          "lineage",
+          "freshness_rule"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRecipeSearchResponse": {
+        "properties": {
+          "catalog_version": {
+            "type": "string"
+          },
+          "recipes": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsRecipeSummary"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "catalog_version",
+          "recipes"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRecipeSummary": {
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "matched_topics": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "version",
+          "title",
+          "description",
+          "matched_topics"
+        ],
+        "type": "object"
+      },
+      "AnalyticsRunRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "parameters": {
+            "type": "object"
+          }
+        },
+        "type": "object"
+      },
+      "AnalyticsAxis": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "type"
+        ],
+        "type": "object"
+      },
+      "AnalyticsSeries": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "points": {
+            "items": {
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "points"
+        ],
+        "type": "object"
+      },
+      "AnalyticsKpi": {
+        "additionalProperties": false,
+        "properties": {
+          "delta": {
+            "nullable": true,
+            "type": "number"
+          },
+          "label": {
+            "type": "string"
+          },
+          "metric_id": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "value": {
+            "nullable": true,
+            "type": "number"
+          }
+        },
+        "required": [
+          "metric_id",
+          "label",
+          "value",
+          "unit",
+          "delta"
+        ],
+        "type": "object"
+      },
+      "AnalyticsTable": {
+        "additionalProperties": false,
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rows": {
+            "items": {
+              "items": {},
+              "type": "array"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "columns",
+          "rows"
+        ],
+        "type": "object"
+      },
+      "AnalyticsProvenance": {
+        "additionalProperties": false,
+        "properties": {
+          "executed_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "row_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "sql_hashes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sql_hashes",
+          "row_count",
+          "truncated",
+          "executed_at"
+        ],
+        "type": "object"
+      },
+      "Dashboard": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardItemPermissions"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "template_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "widgets": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardWidget"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "created_at",
+          "created_by",
+          "description",
+          "global_filters",
+          "id",
+          "is_pinned",
+          "name",
+          "permissions",
+          "pinned_at",
+          "template_id",
+          "updated_at",
+          "updated_by",
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "DashboardCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          },
+          "template_id": {
+            "enum": [
+              "executive_overview",
+              "multi_llm_sov",
+              "technical_readiness_apex_parity",
+              "agency_client_report"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardData": {
+        "properties": {
+          "compare": {
+            "properties": {
+              "applied": {
+                "enum": [
+                  "previous_period",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "requested": {
+                "enum": [
+                  "previous_period",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "applied",
+              "requested"
+            ],
+            "type": "object"
+          },
+          "dashboard_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "widgets": {
+            "items": {
+              "properties": {
+                "error": {
+                  "description": "Present when `widget` is null.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "billing_forbidden",
+                        "brand_forbidden",
+                        "brand_not_found",
+                        "domain_not_found",
+                        "invalid_parameters",
+                        "recipe_timeout",
+                        "recipe_failed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                },
+                "h": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "options": {
+                  "type": "object"
+                },
+                "title": {
+                  "maxLength": 120,
+                  "nullable": true,
+                  "type": "string"
+                },
+                "w": {
+                  "description": "x + w must not exceed 12.",
+                  "maximum": 12,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "widget": {
+                  "nullable": true,
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/WidgetSpec"
+                    },
+                    {
+                      "enum": [
+                        null
+                      ],
+                      "nullable": true
+                    }
+                  ]
+                },
+                "widget_id": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "widget_type": {
+                  "enum": [
+                    "kpi",
+                    "time_series",
+                    "provider_bar",
+                    "citation_matrix",
+                    "readiness_scatter",
+                    "claim_gap_list"
+                  ],
+                  "type": "string"
+                },
+                "x": {
+                  "maximum": 11,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 10000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "h",
+                "options",
+                "title",
+                "w",
+                "widget",
+                "widget_id",
+                "widget_type",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "compare",
+          "dashboard_id",
+          "global_filters",
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "DashboardGlobalFilters": {
+        "additionalProperties": false,
+        "properties": {
+          "compare": {
+            "description": "Compare with the previous period (the default), or `none` to remove the comparison.",
+            "enum": [
+              "previous_period",
+              "none"
+            ],
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "end_date": {
+            "format": "date",
+            "type": "string"
+          },
+          "providers": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "window_days": {
+            "maximum": 366,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardLayout": {
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "h": {
+              "maximum": 24,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "w": {
+              "description": "x + w must not exceed 12.",
+              "maximum": 12,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "widget_id": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "x": {
+              "maximum": 11,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "y": {
+              "maximum": 10000,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "widget_id",
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        },
+        "type": "array"
+      },
+      "DashboardList": {
+        "properties": {
+          "dashboards": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardSummary"
+            },
+            "type": "array"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardPermissions"
+          }
+        },
+        "required": [
+          "dashboards",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "DashboardPermissions": {
+        "properties": {
+          "can_view_billing": {
+            "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative.",
+            "type": "boolean"
+          },
+          "can_write": {
+            "description": "The caller may create and change dashboards.",
+            "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may create a share link for it."
+          },
+          "can_duplicate": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may duplicate it."
+          }
+        },
+        "required": [
+          "can_view_billing",
+          "can_write"
+        ],
+        "type": "object"
+      },
+      "DashboardItemPermissions": {
+        "properties": {
+          "can_view_billing": {
+            "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative.",
+            "type": "boolean"
+          },
+          "can_write": {
+            "description": "The caller may create and change dashboards.",
+            "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may create a share link for it."
+          },
+          "can_duplicate": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may duplicate it."
+          },
+          "permissions_unavailable": {
+            "type": "boolean",
+            "description": "A permission check could not be completed, so a `false` above may not be a denial. Retry later."
+          }
+        },
+        "required": [
+          "can_duplicate",
+          "can_share",
+          "can_view_billing",
+          "can_write",
+          "permissions_unavailable"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLink": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "id",
+          "revoked_at"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLinkCreated": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "token": {
+            "description": "Returned only here.",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "active",
+          "created_at",
+          "created_by",
+          "expires_at",
+          "id",
+          "revoked_at",
+          "token",
+          "url"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLinkList": {
+        "properties": {
+          "share_links": {
+            "items": {
+              "$ref": "#/components/schemas/DashboardShareLink"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "share_links"
+        ],
+        "type": "object"
+      },
+      "DashboardShareLinkRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_in_days": {
+            "default": 7,
+            "maximum": 30,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardSummary": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "created_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "is_pinned": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pinned_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "template_id": {
+            "nullable": true,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "updated_by": {
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "widget_count": {
+            "type": "integer"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardItemPermissions"
+          }
+        },
+        "required": [
+          "created_at",
+          "created_by",
+          "description",
+          "global_filters",
+          "id",
+          "is_pinned",
+          "name",
+          "permissions",
+          "pinned_at",
+          "template_id",
+          "updated_at",
+          "updated_by",
+          "widget_count"
+        ],
+        "type": "object"
+      },
+      "DashboardTemplateList": {
+        "properties": {
+          "templates": {
+            "items": {
+              "properties": {
+                "description": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "template_id": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer"
+                },
+                "widgets": {
+                  "items": {
+                    "properties": {
+                      "h": {
+                        "maximum": 24,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "params": {
+                        "type": "object"
+                      },
+                      "recipe_id": {
+                        "type": "string"
+                      },
+                      "recipe_version": {
+                        "type": "integer"
+                      },
+                      "title": {
+                        "type": "string"
+                      },
+                      "w": {
+                        "description": "x + w must not exceed 12.",
+                        "maximum": 12,
+                        "minimum": 1,
+                        "type": "integer"
+                      },
+                      "widget_type": {
+                        "enum": [
+                          "kpi",
+                          "time_series",
+                          "provider_bar",
+                          "citation_matrix",
+                          "readiness_scatter",
+                          "claim_gap_list"
+                        ],
+                        "type": "string"
+                      },
+                      "x": {
+                        "maximum": 11,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "y": {
+                        "maximum": 10000,
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "h",
+                      "params",
+                      "recipe_id",
+                      "recipe_version",
+                      "title",
+                      "w",
+                      "widget_type",
+                      "x",
+                      "y"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "description",
+                "name",
+                "template_id",
+                "version",
+                "widgets"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
+        ],
+        "type": "object"
+      },
+      "DashboardUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "name": {
+            "maxLength": 120,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "DashboardWidget": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "h": {
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "options": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "recipe_version": {
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "nullable": true,
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "w": {
+            "description": "x + w must not exceed 12.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "widget_type": {
+            "enum": [
+              "kpi",
+              "time_series",
+              "provider_bar",
+              "citation_matrix",
+              "readiness_scatter",
+              "claim_gap_list"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maximum": 11,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "created_at",
+          "h",
+          "id",
+          "options",
+          "params",
+          "recipe_id",
+          "recipe_version",
+          "title",
+          "updated_at",
+          "w",
+          "widget_type",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "DashboardWidgetCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "options": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "recipe_version": {
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 120,
+            "nullable": true,
+            "type": "string"
+          },
+          "w": {
+            "description": "x + w must not exceed 12.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "widget_type": {
+            "enum": [
+              "kpi",
+              "time_series",
+              "provider_bar",
+              "citation_matrix",
+              "readiness_scatter",
+              "claim_gap_list"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maximum": 11,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "recipe_id",
+          "widget_type"
+        ],
+        "type": "object"
+      },
+      "DashboardWidgetUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "h": {
+            "maximum": 24,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "options": {
+            "type": "object"
+          },
+          "params": {
+            "type": "object"
+          },
+          "title": {
+            "maxLength": 120,
+            "nullable": true,
+            "type": "string"
+          },
+          "w": {
+            "description": "x + w must not exceed 12.",
+            "maximum": 12,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "widget_type": {
+            "enum": [
+              "kpi",
+              "time_series",
+              "provider_bar",
+              "citation_matrix",
+              "readiness_scatter",
+              "claim_gap_list"
+            ],
+            "type": "string"
+          },
+          "x": {
+            "maximum": 11,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "y": {
+            "maximum": 10000,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "SharedDashboard": {
+        "properties": {
+          "compare": {
+            "properties": {
+              "applied": {
+                "enum": [
+                  "previous_period",
+                  "none"
+                ],
+                "type": "string"
+              },
+              "requested": {
+                "enum": [
+                  "previous_period",
+                  "none"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "applied",
+              "requested"
+            ],
+            "type": "object"
+          },
+          "description": {
+            "maxLength": 1000,
+            "nullable": true,
+            "type": "string"
+          },
+          "global_filters": {
+            "$ref": "#/components/schemas/DashboardGlobalFilters"
+          },
+          "name": {
+            "type": "string"
+          },
+          "widgets": {
+            "items": {
+              "properties": {
+                "error": {
+                  "description": "Present when `widget` is null.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "billing_forbidden",
+                        "brand_forbidden",
+                        "brand_not_found",
+                        "domain_not_found",
+                        "invalid_parameters",
+                        "recipe_timeout",
+                        "recipe_failed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code"
+                  ],
+                  "type": "object"
+                },
+                "h": {
+                  "maximum": 24,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "options": {
+                  "type": "object"
+                },
+                "title": {
+                  "maxLength": 120,
+                  "nullable": true,
+                  "type": "string"
+                },
+                "w": {
+                  "description": "x + w must not exceed 12.",
+                  "maximum": 12,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "widget": {
+                  "nullable": true,
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/WidgetSpec"
+                    },
+                    {
+                      "enum": [
+                        null
+                      ],
+                      "nullable": true
+                    }
+                  ]
+                },
+                "widget_type": {
+                  "enum": [
+                    "kpi",
+                    "time_series",
+                    "provider_bar",
+                    "citation_matrix",
+                    "readiness_scatter",
+                    "claim_gap_list"
+                  ],
+                  "type": "string"
+                },
+                "x": {
+                  "maximum": 11,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "y": {
+                  "maximum": 10000,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "h",
+                "options",
+                "title",
+                "w",
+                "widget",
+                "widget_type",
+                "x",
+                "y"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "compare",
+          "description",
+          "global_filters",
+          "name",
+          "widgets"
+        ],
+        "type": "object"
+      },
+      "WidgetSpec": {
+        "properties": {
+          "axes": {
+            "additionalProperties": false,
+            "properties": {
+              "x": {
+                "$ref": "#/components/schemas/AnalyticsAxis"
+              },
+              "y": {
+                "$ref": "#/components/schemas/AnalyticsAxis"
+              }
+            },
+            "required": [
+              "x",
+              "y"
+            ],
+            "type": "object"
+          },
+          "catalog_version": {
+            "type": "string"
+          },
+          "chart_type": {
+            "enum": [
+              "bar",
+              "line",
+              "area",
+              "kpi",
+              "table",
+              "scatter",
+              "list"
+            ],
+            "type": "string"
+          },
+          "freshness": {
+            "properties": {
+              "as_of": {
+                "format": "date-time",
+                "nullable": true,
+                "type": "string"
+              },
+              "rule": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "as_of",
+              "rule"
+            ],
+            "type": "object"
+          },
+          "kpi_summary": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsKpi"
+            },
+            "type": "array"
+          },
+          "lineage": {
+            "$ref": "#/components/schemas/AnalyticsLineage"
+          },
+          "message": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": "object"
+          },
+          "provenance": {
+            "$ref": "#/components/schemas/AnalyticsProvenance"
+          },
+          "recipe_id": {
+            "type": "string"
+          },
+          "recipe_version": {
+            "type": "integer"
+          },
+          "series": {
+            "items": {
+              "$ref": "#/components/schemas/AnalyticsSeries"
+            },
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "empty",
+              "source_unavailable"
+            ],
+            "type": "string"
+          },
+          "table": {
+            "$ref": "#/components/schemas/AnalyticsTable"
+          },
+          "title": {
+            "type": "string"
+          },
+          "widget_spec_version": {
+            "enum": [
+              1
+            ],
+            "type": "integer"
+          }
+        },
+        "required": [
+          "widget_spec_version",
+          "recipe_id",
+          "recipe_version",
+          "catalog_version",
+          "title",
+          "chart_type",
+          "axes",
+          "series",
+          "kpi_summary",
+          "table",
+          "lineage",
+          "freshness",
+          "parameters",
+          "provenance",
+          "status"
+        ],
+        "type": "object"
+      },
       "AccuracyVerdict": {
         "type": "object",
         "description": "One stored brand-accuracy verdict: how a claim an AI engine made about the brand compares with the registered ground truth.",
@@ -439,7 +2118,7 @@
         }
       },
       "ClickHouseInstallAccepted": {
-        "description": "Story 15.1 — 202 response from POST /v1/setup/clickhouse/install. `install_id` is a ULID the caller can use to subscribe to the SSE progress stream. MOCK in 15.1; real Docker calls land in Story 15.3.",
+        "description": "Story 15.1 \u2014 202 response from POST /v1/setup/clickhouse/install. `install_id` is a ULID the caller can use to subscribe to the SSE progress stream. MOCK in 15.1; real Docker calls land in Story 15.3.",
         "properties": {
           "install_id": {
             "description": "ULID identifying the install.",
@@ -457,7 +2136,7 @@
         "type": "object"
       },
       "ClickHouseInstallEvent": {
-        "description": "Story 15.1 — one frame of the SSE install stream. Step ordering: docker_detected → image_pulling → container_starting → provisioning_user → applying_migrations → running_parity_test → complete.",
+        "description": "Story 15.1 \u2014 one frame of the SSE install stream. Step ordering: docker_detected \u2192 image_pulling \u2192 container_starting \u2192 provisioning_user \u2192 applying_migrations \u2192 running_parity_test \u2192 complete.",
         "properties": {
           "at": {
             "format": "date-time",
@@ -541,7 +2220,7 @@
         "type": "object"
       },
       "ComparisonsResponse": {
-        "description": "Story 0.8 `GET /v1/comparisons` matrix payload — mirrors the MCP CompareBrandsOutput shape (architecture-phase3-mcp-server.md §3.3). Determinism contract: rows ordered (prompt_name ASC, provider ASC); cells ordered [brand, ...competitors_in_caller_order]; absent subjects carry ranking:null (NOT omitted).",
+        "description": "Story 0.8 `GET /v1/comparisons` matrix payload \u2014 mirrors the MCP CompareBrandsOutput shape (architecture-phase3-mcp-server.md \u00a73.3). Determinism contract: rows ordered (prompt_name ASC, provider ASC); cells ordered [brand, ...competitors_in_caller_order]; absent subjects carry ranking:null (NOT omitted).",
         "properties": {
           "brand": {
             "type": "string"
@@ -865,6 +2544,16 @@
       },
       "CreatePromptRunRequest": {
         "properties": {
+          "credential_mode": {
+            "description": "`auto` (default, same as omitting this field) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing; fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise only); fails if no key is stored.",
+            "enum": [
+              "auto",
+              "managed",
+              "byo_key"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
           "prompt_name": {
             "description": "Slug-safe prompt identifier declared in anseo.yaml.",
             "type": "string"
@@ -881,6 +2570,11 @@
               "mock"
             ],
             "type": "string"
+          },
+          "request_parameters": {
+            "additionalProperties": true,
+            "description": "Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one.",
+            "type": "object"
           },
           "triggered_by": {
             "nullable": true,
@@ -994,7 +2688,7 @@
         }
       },
       "GenerateRecommendationsAccepted": {
-        "description": "Story 19.6 — 202 response from POST /v1/recommendations/generate. Per the Phase 2 async-write pattern, `status_url` points at the list endpoint where the results are readable.",
+        "description": "Story 19.6 \u2014 202 response from POST /v1/recommendations/generate. Per the Phase 2 async-write pattern, `status_url` points at the list endpoint where the results are readable.",
         "properties": {
           "generated_count": {
             "minimum": 0,
@@ -1064,10 +2758,14 @@
         "description": "One externally-executed prompt run submitted for ingestion.",
         "anyOf": [
           {
-            "required": ["raw_response"]
+            "required": [
+              "raw_response"
+            ]
           },
           {
-            "required": ["response_text"]
+            "required": [
+              "response_text"
+            ]
           }
         ],
         "properties": {
@@ -1239,8 +2937,60 @@
         }
       },
       "OperatorEntity": {
-        "type": "object",
         "description": "Story 48.4 \u2014 an entity (claimed brand) as seen by the operator entity-admin surface.",
+        "properties": {
+          "claim_status": {
+            "enum": [
+              "unclaimed",
+              "pending",
+              "verified",
+              "revoked",
+              "pending_conflict"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "grace_period_start": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "brand",
+              "source",
+              "both"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "verification_method": {
+            "enum": [
+              "dns_txt",
+              "email_magic_link",
+              "manual_override"
+            ],
+            "nullable": true,
+            "type": "string"
+          },
+          "verified_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          }
+        },
         "required": [
           "domain",
           "display_name",
@@ -1249,63 +2999,35 @@
           "created_at",
           "updated_at"
         ],
-        "properties": {
-          "domain": {
-            "type": "string"
-          },
-          "display_name": {
-            "type": "string"
-          },
-          "role": {
-            "type": "string",
-            "enum": [
-              "brand",
-              "source",
-              "both"
-            ]
-          },
-          "claim_status": {
-            "type": "string",
-            "enum": [
-              "unclaimed",
-              "pending",
-              "verified",
-              "revoked",
-              "pending_conflict"
-            ]
-          },
-          "verified_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "verification_method": {
-            "type": "string",
-            "enum": [
-              "dns_txt",
-              "email_magic_link",
-              "manual_override"
-            ],
-            "nullable": true
-          },
-          "grace_period_start": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
+        "type": "object"
       },
       "OperatorVerificationAttempt": {
-        "type": "object",
         "description": "Story 48.4 \u2014 one row of an entity's append-only verification attempt history.",
+        "properties": {
+          "consumed_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
         "required": [
           "id",
           "method",
@@ -1313,81 +3035,57 @@
           "expires_at",
           "created_at"
         ],
-        "properties": {
-          "id": {
-            "type": "string",
-            "format": "uuid"
-          },
-          "method": {
-            "type": "string"
-          },
-          "state": {
-            "type": "string"
-          },
-          "expires_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "consumed_at": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
+        "type": "object"
       },
       "OperatorEntityDetail": {
-        "type": "object",
         "description": "Story 48.4 \u2014 entity detail: the OperatorEntity fields plus its verification_attempts (newest-first).",
-        "required": [
-          "domain",
-          "verification_attempts"
-        ],
         "properties": {
-          "domain": {
+          "claim_status": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
             "type": "string"
           },
           "display_name": {
             "type": "string"
           },
+          "domain": {
+            "type": "string"
+          },
+          "grace_period_start": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
           "role": {
             "type": "string"
           },
-          "claim_status": {
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "verification_attempts": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorVerificationAttempt"
+            },
+            "type": "array"
+          },
+          "verification_method": {
+            "nullable": true,
             "type": "string"
           },
           "verified_at": {
-            "type": "string",
             "format": "date-time",
-            "nullable": true
-          },
-          "verification_method": {
-            "type": "string",
-            "nullable": true
-          },
-          "grace_period_start": {
-            "type": "string",
-            "format": "date-time",
-            "nullable": true
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "verification_attempts": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/OperatorVerificationAttempt"
-            }
+            "nullable": true,
+            "type": "string"
           }
-        }
+        },
+        "required": [
+          "domain",
+          "verification_attempts"
+        ],
+        "type": "object"
       },
       "OperatorConsentRecord": {
         "description": "Story 49.0 \u2014 one row of the OSS-owned benchmark_consent ledger as seen by the Plane-1 operator read.",
@@ -1511,7 +3209,7 @@
         "type": "object"
       },
       "PluginStatus": {
-        "description": "Story 41.2 — runtime activation status of one installed plugin, as resolved at `anseo serve` boot. `anseo plugin list` renders the same fields.",
+        "description": "Story 41.2 \u2014 runtime activation status of one installed plugin, as resolved at `anseo serve` boot. `anseo plugin list` renders the same fields.",
         "properties": {
           "id": {
             "description": "Plugin id (`namespace/name`).",
@@ -1552,15 +3250,15 @@
         "type": "object"
       },
       "SuitePromptSummary": {
-        "description": "Story 40.5 — one canonical GEO benchmark prompt slug exposed for instrumentation parity helpers.",
+        "description": "Story 40.5 \u2014 one canonical GEO benchmark prompt slug exposed for instrumentation parity helpers.",
         "properties": {
+          "description": {
+            "type": "string"
+          },
           "slug": {
             "type": "string"
           },
           "version": {
-            "type": "string"
-          },
-          "description": {
             "type": "string"
           }
         },
@@ -1607,7 +3305,7 @@
         }
       },
       "Recommendation": {
-        "description": "Story 19.6 — a stored GEO Recommendation (architecture-phase3-geo-recommendations.md §8 wire shape) plus its DB lifecycle `state`.",
+        "description": "Story 19.6 \u2014 a stored GEO Recommendation (architecture-phase3-geo-recommendations.md \u00a78 wire shape) plus its DB lifecycle `state`.",
         "properties": {
           "confidence_band": {
             "type": "string"
@@ -1708,7 +3406,7 @@
         }
       },
       "RecommendationListResponse": {
-        "description": "Story 19.6 — cursor-paginated active recommendations. `next_cursor` is null on the last page.",
+        "description": "Story 19.6 \u2014 cursor-paginated active recommendations. `next_cursor` is null on the last page.",
         "properties": {
           "items": {
             "items": {
@@ -1739,8 +3437,186 @@
         },
         "type": "object"
       },
+      "RunNowResponse": {
+        "description": "Story 60.3 \u2014 outcome of a manual schedule run-now trigger.",
+        "type": "object",
+        "required": [
+          "tick_id",
+          "prompt_run_count",
+          "failed_run_count",
+          "paused_count"
+        ],
+        "properties": {
+          "tick_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "prompt_run_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "failed_run_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "paused_count": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Number of runs paused due to insufficient credits."
+          }
+        }
+      },
+      "ScheduleSummary": {
+        "description": "Story 10.4 \u2014 a declared schedule with its latest tick metadata.",
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "cron",
+          "prompts",
+          "providers",
+          "debounce_minutes",
+          "paused",
+          "created_at",
+          "credential_mode"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "prompts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "debounce_minutes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "projected_monthly_usd": {
+            "type": "number",
+            "format": "double",
+            "nullable": true
+          },
+          "projection_acknowledged_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "credential_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "managed",
+              "byo_key"
+            ],
+            "description": "Story 60.3 \u2014 `auto` (default) uses a BYO key if one is stored, otherwise managed; `managed` forces managed pricing; `byo_key` requires a stored BYO key (Agency/Enterprise only)."
+          },
+          "last_tick_at": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "last_tick_status": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "CreateScheduleRequest": {
+        "description": "Story 10.4 \u2014 declare a new schedule.",
+        "type": "object",
+        "required": [
+          "name",
+          "cron",
+          "prompts",
+          "providers"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "cron": {
+            "type": "string"
+          },
+          "prompts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "debounce_minutes": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "allow_expensive": {
+            "type": "boolean"
+          },
+          "credential_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "managed",
+              "byo_key"
+            ],
+            "nullable": true,
+            "description": "Story 60.3 \u2014 `auto` | `managed` | `byo_key`. Defaults to `auto` when omitted."
+          }
+        }
+      },
+      "UpdateScheduleRequest": {
+        "description": "Story 10.4 \u2014 update a schedule's paused state, projection ack, or credential mode.",
+        "type": "object",
+        "properties": {
+          "paused": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "acknowledge_projection": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "credential_mode": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "managed",
+              "byo_key"
+            ],
+            "nullable": true,
+            "description": "Story 60.3 \u2014 `auto` | `managed` | `byo_key`. Defaults to `auto` when omitted."
+          }
+        }
+      },
       "SetupStatus": {
-        "description": "Story 15.1 — best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: \"unknown\"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).",
+        "description": "Story 15.1 \u2014 best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: \"unknown\"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).",
         "properties": {
           "api_keys": {
             "items": {
@@ -1909,7 +3785,7 @@
         "type": "object"
       },
       "Sm14MetricResponse": {
-        "description": "Story 19.5 — SM-14 adoption metric. `rate` is null when the denominator is zero.",
+        "description": "Story 19.5 \u2014 SM-14 adoption metric. `rate` is null when the denominator is zero.",
         "properties": {
           "denominator": {
             "type": "integer"
@@ -1929,7 +3805,7 @@
         "type": "object"
       },
       "TransitionRecommendationRequest": {
-        "description": "Story 19.6 — lifecycle transition (Story 19.4 state machine). Illegal edges return 409.",
+        "description": "Story 19.6 \u2014 lifecycle transition (Story 19.4 state machine). Illegal edges return 409.",
         "properties": {
           "evidence_url": {
             "nullable": true,
@@ -2090,88 +3966,843 @@
     }
   },
   "info": {
-    "description": "Phase 2 v1 surface — read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `ogeo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header — Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate).",
+    "description": "Phase 2 v1 surface \u2014 read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `ogeo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header \u2014 Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate).",
     "title": "Anseo Public REST API",
     "version": "0.3.1"
   },
   "openapi": "3.0.3",
   "paths": {
-    "/v1/analytics/funnels": {
-      "get": {
-        "operationId": "analyticsFunnels",
-        "summary": "Story 47.4 — operator analytics: contribute funnel step counts + per-step drop-off (start → step → complete), verify funnel start/complete/fail counts by method (dns | email) with success rate, and daily badge-embed serves (last 30 d). Read entirely from the aggregate site-event rollups (privacy-safe by construction). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing).",
+    "/v1/analytics/ask": {
+      "post": {
+        "description": "Also served at `/api/v1/analytics/ask` with identical authentication and schemas.",
+        "operationId": "askAnalytics",
         "parameters": [
           {
-            "name": "period",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "7d",
-                "30d"
-              ]
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsAskRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsAskResponse"
+                }
+              }
             },
-            "description": "Trailing window for the contribute + verify funnels. Defaults to 7d; any unsupported value clamps to 7d. Badge embeds are always last 30 d."
+            "description": "Answer."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid question."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsFairUseError"
+                }
+              }
+            },
+            "description": "Per-organization fair-use cap; see Retry-After."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`analytics_llm_error`: unusable model response."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability, plan, or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Ask the Citation Intelligence Analytics Agent. Zero Run Credits; no free-form SQL."
+      }
+    },
+    "/v1/analytics/byok": {
+      "delete": {
+        "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
+        "operationId": "deleteAnalyticsByok",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed."
+          }
+        },
+        "summary": "Delete the BYOK endpoint and key (Agency and Enterprise)."
+      },
+      "get": {
+        "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
+        "operationId": "getAnalyticsByok",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsByokConfig"
+                }
+              }
+            },
+            "description": "Configuration."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed."
+          }
+        },
+        "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
+      },
+      "post": {
+        "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
+        "operationId": "putAnalyticsByok",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsByokRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsByokConfig"
+                }
+              }
+            },
+            "description": "Configuration."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid endpoint, model or key."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Key vault unavailable, or service_unavailable when a capability, plan, caller-resolution, or brand access check could not be completed."
+          }
+        },
+        "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise)."
+      }
+    },
+    "/v1/analytics/byok/use-managed-default": {
+      "post": {
+        "description": "Also served at `/api/v1/analytics/byok/use-managed-default` with identical authentication and schemas.",
+        "operationId": "useManagedAnalyticsDefault",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "use_managed_default": {
+                      "type": "boolean"
+                    }
+                  },
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Switched."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
+          }
+        },
+        "summary": "Route future questions to the managed default without reading the stored key."
+      }
+    },
+    "/v1/analytics/metrics": {
+      "get": {
+        "description": "Also served at `/api/v1/analytics/metrics` with identical authentication and schemas.",
+        "operationId": "listAnalyticsMetrics",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsMetricListResponse"
+                }
+              }
+            },
+            "description": "Metrics."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid query parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Governed metric definitions."
+      }
+    },
+    "/v1/analytics/recipes": {
+      "get": {
+        "description": "Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.",
+        "operationId": "searchAnalyticsRecipes",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "query",
+            "name": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "topic",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsRecipeSearchResponse"
+                }
+              }
+            },
+            "description": "Ranked recipes."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid query parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Search governed Citation Intelligence recipes."
+      }
+    },
+    "/v1/analytics/recipes/{recipe_id}": {
+      "get": {
+        "description": "Also served at `/api/v1/analytics/recipes/{recipe_id}` with identical authentication and schemas.",
+        "operationId": "getAnalyticsRecipe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "recipe_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsRecipe"
+                }
+              }
+            },
+            "description": "Recipe."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown recipe, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "One governed recipe with parameter schema and lineage."
+      }
+    },
+    "/v1/analytics/recipes/{recipe_id}/run": {
+      "post": {
+        "description": "Also served at `/api/v1/analytics/recipes/{recipe_id}/run` with identical authentication and schemas.",
+        "operationId": "runAnalyticsRecipe",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "recipe_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalyticsRunRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WidgetSpec"
+                }
+              }
+            },
+            "description": "Pin-ready widget."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalyticsParameterError"
+                }
+              }
+            },
+            "description": "Preflight validation failed; no query ran."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability, or the recipe or brand is not permitted."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed."
+          }
+        },
+        "summary": "Run a governed recipe. No LLM call, no Run Credits."
+      }
+    },
+    "/v1/analytics/funnels": {
+      "get": {
+        "operationId": "analyticsFunnels",
+        "parameters": [
+          {
+            "description": "Trailing window for the contribute + verify funnels. Defaults to 7d; any unsupported value clamps to 7d. Badge embeds are always last 30 d.",
+            "in": "query",
+            "name": "period",
+            "required": false,
+            "schema": {
+              "enum": [
+                "7d",
+                "30d"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object"
                 }
               }
-            }
+            },
+            "description": "OK"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "summary": "Story 47.4 \u2014 operator analytics: contribute funnel step counts + per-step drop-off (start \u2192 step \u2192 complete), verify funnel start/complete/fail counts by method (dns | email) with success rate, and daily badge-embed serves (last 30 d). Read entirely from the aggregate site-event rollups (privacy-safe by construction). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing)."
       }
     },
     "/v1/analytics/site-overview": {
       "get": {
         "operationId": "analyticsSiteOverview",
-        "summary": "Story 47.4 — operator analytics: public-site overview from the aggregate rollups — unique sessions per day, top-5 pages, and top-5 referrer domains over the selected window. Privacy-safe (no raw per-visitor rows). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing).",
         "parameters": [
           {
-            "name": "period",
+            "description": "Trailing window. Defaults to 7d; any unsupported value clamps to 7d.",
             "in": "query",
+            "name": "period",
             "required": false,
             "schema": {
-              "type": "string",
               "enum": [
                 "7d",
                 "30d"
-              ]
-            },
-            "description": "Trailing window. Defaults to 7d; any unsupported value clamps to 7d."
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object"
                 }
               }
-            }
+            },
+            "description": "OK"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           }
-        }
+        },
+        "summary": "Story 47.4 \u2014 operator analytics: public-site overview from the aggregate rollups \u2014 unique sessions per day, top-5 pages, and top-5 referrer domains over the selected window. Privacy-safe (no raw per-visitor rows). Operator-scoped; not gated by X-Anseo-Project. No MCP parity (operator-internal, not agent-facing)."
       }
     },
     "/v1/audit": {
       "post": {
         "operationId": "runAudit",
-        "summary": "Roadmap Epic 32 — crawl a URL/sitemap and score citation-readiness against in-tree heuristics (Identity, Extractability, Corroboration). Optional CI-gate thresholds.",
+        "summary": "Roadmap Epic 32 \u2014 crawl a URL/sitemap and score citation-readiness against in-tree heuristics (Identity, Extractability, Corroboration). Optional CI-gate thresholds.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -2227,7 +4858,7 @@
     "/v1/audit/runs": {
       "get": {
         "operationId": "listAuditRuns",
-        "summary": "Roadmap Epic 32 — persisted site-audit history for the project, newest first.",
+        "summary": "Roadmap Epic 32 \u2014 persisted site-audit history for the project, newest first.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -2256,6 +4887,2023 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          }
+        }
+      }
+    },
+    "/v1/billing/credits": {
+      "get": {
+        "operationId": "getBillingCredits",
+        "summary": "Story 60.2 \u2014 Returns the current credit balance and plan limits for the authenticated org. Lazily expires due top-up allocations before returning.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "monthly_remaining_qcr",
+                    "topup_remaining_qcr",
+                    "total_remaining_qcr",
+                    "monthly_remaining_credits",
+                    "topup_remaining_credits",
+                    "total_remaining_credits",
+                    "plan",
+                    "byok_enabled"
+                  ],
+                  "properties": {
+                    "monthly_remaining_qcr": {
+                      "type": "integer"
+                    },
+                    "topup_remaining_qcr": {
+                      "type": "integer"
+                    },
+                    "total_remaining_qcr": {
+                      "type": "integer"
+                    },
+                    "monthly_remaining_credits": {
+                      "type": "number"
+                    },
+                    "topup_remaining_credits": {
+                      "type": "number"
+                    },
+                    "total_remaining_credits": {
+                      "type": "number"
+                    },
+                    "monthly_reset_at": {
+                      "type": "string",
+                      "format": "date-time",
+                      "nullable": true
+                    },
+                    "plan": {
+                      "type": "string"
+                    },
+                    "byok_enabled": {
+                      "type": "boolean"
+                    },
+                    "byo_multiplier": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "auto_topup_sku": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden \u2014 org context required."
+          }
+        }
+      }
+    },
+    "/v1/billing/checkout": {
+      "post": {
+        "operationId": "createBillingCheckout",
+        "summary": "Story 60.2 \u2014 Creates a Stripe Checkout Session for a subscription upgrade. Returns 503 when billing is not configured.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "plan",
+                  "interval",
+                  "success_url",
+                  "cancel_url"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "plan": {
+                    "type": "string",
+                    "description": "Target plan slug (e.g. 'starter', 'pro', 'agency')."
+                  },
+                  "interval": {
+                    "type": "string",
+                    "enum": [
+                      "month",
+                      "year"
+                    ]
+                  },
+                  "success_url": {
+                    "type": "string",
+                    "format": "uri"
+                  },
+                  "cancel_url": {
+                    "type": "string",
+                    "format": "uri"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "checkout_url"
+                  ],
+                  "properties": {
+                    "checkout_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden \u2014 org context required."
+          },
+          "422": {
+            "description": "Unprocessable \u2014 unknown plan or interval."
+          },
+          "503": {
+            "description": "Service Unavailable \u2014 billing not configured."
+          }
+        }
+      }
+    },
+    "/v1/billing/credit-packs/checkout": {
+      "post": {
+        "operationId": "createCreditPackCheckout",
+        "summary": "Story 60.2 \u2014 Creates a Stripe Checkout Session for a one-time credit pack purchase. SKU validation runs before billing-client checks.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "pack_sku"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "pack_sku": {
+                    "type": "string",
+                    "enum": [
+                      "boost_750",
+                      "growth_2400",
+                      "agency_6800"
+                    ]
+                  },
+                  "auto_topup": {
+                    "type": "boolean",
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "checkout_url"
+                  ],
+                  "properties": {
+                    "checkout_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden \u2014 org context required."
+          },
+          "422": {
+            "description": "Unprocessable \u2014 unknown SKU."
+          },
+          "503": {
+            "description": "Service Unavailable \u2014 billing not configured."
+          }
+        }
+      }
+    },
+    "/v1/billing/portal": {
+      "post": {
+        "operationId": "createBillingPortal",
+        "summary": "Story 60.2 \u2014 Creates a Stripe Billing Portal session for the authenticated org. The return URL is taken from BILLING_PORTAL_RETURN_URL config.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "portal_url"
+                  ],
+                  "properties": {
+                    "portal_url": {
+                      "type": "string",
+                      "format": "uri"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden \u2014 org context required."
+          },
+          "409": {
+            "description": "Conflict \u2014 no Stripe customer associated with this org."
+          },
+          "503": {
+            "description": "Service Unavailable \u2014 billing not configured."
+          }
+        }
+      }
+    },
+    "/v1/dashboard-templates": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboard-templates` with identical authentication and schemas.",
+        "operationId": "listDashboardTemplates",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardTemplateList"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "The four starter templates."
+      }
+    },
+    "/v1/dashboards": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboards` with identical authentication and schemas.",
+        "operationId": "listDashboards",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardList"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "List dashboards, pinned first."
+      },
+      "post": {
+        "description": "Also served at `/api/v1/dashboards` with identical authentication and schemas.",
+        "operationId": "createDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown template, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "brand_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_limit_exceeded."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Create an empty dashboard or one from a starter template."
+      }
+    },
+    "/v1/dashboards/{id}": {
+      "delete": {
+        "description": "Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.",
+        "operationId": "deleteDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Soft delete."
+      },
+      "get": {
+        "description": "Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.",
+        "operationId": "getDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "A dashboard with its widgets and filter preset."
+      },
+      "patch": {
+        "description": "Also served at `/api/v1/dashboards/{id}` with identical authentication and schemas.",
+        "operationId": "updateDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, invalid path parameter, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Rename, describe or change the filter preset."
+      }
+    },
+    "/v1/dashboards/{id}/data": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboards/{id}/data` with identical authentication and schemas.",
+        "operationId": "getDashboardData",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "name": "window_days",
+            "in": "query",
+            "required": false,
+            "description": "Session-only override of the saved window. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 366
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "description": "Session-only override of the saved end date. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "providers",
+            "in": "query",
+            "required": false,
+            "description": "Session-only comma-separated provider override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "description": "Session-only domain override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "description": "Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "previous_period",
+                "none"
+              ]
+            }
+          },
+          {
+            "name": "override",
+            "in": "query",
+            "required": false,
+            "description": "Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. With override=false and no filter keys, or with no query, the saved filters are used. A non-empty set of filter keys also replaces the saved set for this read, unless override=false, which is rejected. Nothing is stored.",
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardData"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter, invalid filter override, or invalid_parameters."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Run every widget through the guarded recipe executor."
+      }
+    },
+    "/v1/dashboards/{id}/duplicate": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/duplicate` with identical authentication and schemas.",
+        "operationId": "duplicateDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_limit_exceeded."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Deep copy a dashboard and its widgets."
+      }
+    },
+    "/v1/dashboards/{id}/layout": {
+      "put": {
+        "description": "Also served at `/api/v1/dashboards/{id}/layout` with identical authentication and schemas.",
+        "operationId": "setDashboardLayout",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardLayout"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, invalid path parameter, unknown_widget, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Atomically move widgets."
+      }
+    },
+    "/v1/dashboards/{id}/pin": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/pin` with identical authentication and schemas.",
+        "operationId": "pinDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Pin a dashboard."
+      }
+    },
+    "/v1/dashboards/{id}/share-links": {
+      "get": {
+        "description": "Also served at `/api/v1/dashboards/{id}/share-links` with identical authentication and schemas.",
+        "operationId": "listDashboardShareLinks",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardShareLinkList"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Share link metadata. Never tokens or hashes."
+      },
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/share-links` with identical authentication and schemas.",
+        "operationId": "createDashboardShareLink",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardShareLinkRequest"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardShareLinkCreated"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, invalid path parameter, invalid_expiry, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability, or brand_forbidden when a widget brand is not visible to this operator."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "share_conflict: the dashboard changed while the share link was being created; retry."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Create a read-only expiring link. The token is returned once."
+      }
+    },
+    "/v1/dashboards/{id}/share-links/{link_id}": {
+      "delete": {
+        "description": "Also served at `/api/v1/dashboards/{id}/share-links/{link_id}` with identical authentication and schemas.",
+        "operationId": "revokeDashboardShareLink",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "link_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found, share_link_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Revoke a share link."
+      }
+    },
+    "/v1/dashboards/{id}/unpin": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/unpin` with identical authentication and schemas.",
+        "operationId": "unpinDashboard",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Dashboard"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Unpin a dashboard."
+      }
+    },
+    "/v1/dashboards/{id}/widgets": {
+      "post": {
+        "description": "Also served at `/api/v1/dashboards/{id}/widgets` with identical authentication and schemas.",
+        "operationId": "addDashboardWidget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWidgetCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardWidget"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe, invalid path parameter, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "widget_limit_exceeded."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Bind a governed recipe as a widget."
+      }
+    },
+    "/v1/dashboards/{id}/widgets/{widget_id}": {
+      "delete": {
+        "description": "Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.",
+        "operationId": "deleteDashboardWidget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "widget_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid path parameter."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found, widget_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Remove a widget."
+      },
+      "patch": {
+        "description": "Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and schemas.",
+        "operationId": "updateDashboardWidget",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "widget_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DashboardWidgetUpdateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardWidget"
+                }
+              }
+            },
+            "description": "Success."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Invalid input, unknown recipe, invalid path parameter, or a SQL field."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing capability."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "payload_too_large: the request body exceeds the size limit."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+          }
+        },
+        "summary": "Change a widget's title, widget_type, parameters, options or position."
+      }
+    },
+    "/v1/shared/dashboards/{token}": {
+      "get": {
+        "description": "Also served at `/api/v1/shared/dashboards/{token}`. Every response carries `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`.",
+        "operationId": "getSharedDashboard",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedDashboard"
+                }
+              }
+            },
+            "description": "Dashboard and widget data."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "rate_limited: too many renders for this share link or its organization. No widget was rendered; retry after the number of seconds in `Retry-After`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "internal_error: the request could not be completed."
+          }
+        },
+        "security": [],
+        "summary": "Public read-only view of a shared dashboard."
+      }
+    },
+    "/v1/webhooks/stripe": {
+      "post": {
+        "operationId": "stripeWebhookGlobal",
+        "summary": "Story 60.2 \u2014 Global Stripe webhook endpoint. Authenticated by Stripe-Signature HMAC-SHA256 header; no API key required. Idempotent: duplicate events are silently acknowledged.",
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK \u2014 event processed or already seen."
+          },
+          "400": {
+            "description": "Bad Request \u2014 missing or invalid Stripe-Signature."
+          },
+          "503": {
+            "description": "Service Unavailable \u2014 STRIPE_WEBHOOK_SECRET not configured."
           }
         }
       }
@@ -2465,13 +7113,13 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Phase 3 Story 0.8 — deterministic brand-vs-competitors comparison matrix (substrate for MCP `compare_brands`)."
+        "summary": "Phase 3 Story 0.8 \u2014 deterministic brand-vs-competitors comparison matrix (substrate for MCP `compare_brands`)."
       }
     },
     "/v1/crawlers/ingest": {
       "post": {
         "operationId": "crawlerIngest",
-        "summary": "Roadmap Epic 31 — ingest raw web-server access-log lines, normalize + verify bot identity, and write crawler events for this project.",
+        "summary": "Roadmap Epic 31 \u2014 ingest raw web-server access-log lines, normalize + verify bot identity, and write crawler events for this project.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -2565,7 +7213,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Roadmap Epic 31 — crawler frequency, top paths, stuck/error pages, and trend. Verified-only by default."
+        "summary": "Roadmap Epic 31 \u2014 crawler frequency, top paths, stuck/error pages, and trend. Verified-only by default."
       }
     },
     "/v1/crawlers/ratio": {
@@ -2611,7 +7259,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Roadmap Epic 33 — crawl-to-refer ratio by verified bot, degraded to crawls_only until referral attribution exists."
+        "summary": "Roadmap Epic 33 \u2014 crawl-to-refer ratio by verified bot, degraded to crawls_only until referral attribution exists."
       }
     },
     "/v1/grafana/crawlers/query": {
@@ -2660,7 +7308,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Roadmap Epic 31 — Grafana JSON datasource query for crawler trends."
+        "summary": "Roadmap Epic 31 \u2014 Grafana JSON datasource query for crawler trends."
       }
     },
     "/v1/healthz": {
@@ -2780,7 +7428,7 @@
     "/v1/plugins": {
       "get": {
         "operationId": "listPlugins",
-        "summary": "Story 41.2 — list installed plugins with their runtime activation status (loaded | skipped | load_error), as resolved at serve boot. Operator-scoped; not gated by X-Anseo-Project.",
+        "summary": "Story 41.2 \u2014 list installed plugins with their runtime activation status (loaded | skipped | load_error), as resolved at serve boot. Operator-scoped; not gated by X-Anseo-Project.",
         "responses": {
           "200": {
             "content": {
@@ -2804,7 +7452,7 @@
     "/v1/suite/prompts": {
       "get": {
         "operationId": "listSuitePrompts",
-        "summary": "Story 40.5 — list the canonical GEO benchmark prompt slugs (`slug`, `version`, `description`) external instrumentation should reuse for comparable contribution cohorts. Operator-scoped global metadata; not gated by X-Anseo-Project.",
+        "summary": "Story 40.5 \u2014 list the canonical GEO benchmark prompt slugs (`slug`, `version`, `description`) external instrumentation should reuse for comparable contribution cohorts. Operator-scoped global metadata; not gated by X-Anseo-Project.",
         "responses": {
           "200": {
             "description": "OK",
@@ -2828,10 +7476,10 @@
     "/v1/marketplace/plugins": {
       "get": {
         "operationId": "listMarketplacePlugins",
-        "summary": "Story 41.3 — live plugin registry catalog merged with installed state (drives the dashboard /marketplace page). Degrades to an empty list when the registry is offline so the UI renders its zero-state. Operator-scoped; not gated by X-Anseo-Project.",
+        "summary": "Story 41.3 \u2014 live plugin registry catalog merged with installed state (drives the dashboard /marketplace page). Degrades to an empty list when the registry is offline so the UI renders its zero-state. Operator-scoped; not gated by X-Anseo-Project.",
         "responses": {
           "200": {
-            "description": "OK — { plugins: MarketplacePlugin[] }",
+            "description": "OK \u2014 { plugins: MarketplacePlugin[] }",
             "content": {
               "application/json": {
                 "schema": {
@@ -3797,7 +8445,7 @@
     "/v1/plugins/install": {
       "post": {
         "operationId": "installPlugin",
-        "summary": "Story 41.3 — verify (checksum + Ed25519 signature) and record a plugin install from the live registry by id. Operator-scoped; not gated by X-Anseo-Project.",
+        "summary": "Story 41.3 \u2014 verify (checksum + Ed25519 signature) and record a plugin install from the live registry by id. Operator-scoped; not gated by X-Anseo-Project.",
         "requestBody": {
           "required": true,
           "content": {
@@ -3849,7 +8497,7 @@
     "/v1/plugins/{id}": {
       "delete": {
         "operationId": "removePlugin",
-        "summary": "Story 41.3 — soft-remove an installed plugin (worker unloads on next restart). Operator-scoped; not gated by X-Anseo-Project.",
+        "summary": "Story 41.3 \u2014 soft-remove an installed plugin (worker unloads on next restart). Operator-scoped; not gated by X-Anseo-Project.",
         "parameters": [
           {
             "name": "id",
@@ -3883,7 +8531,7 @@
     "/v1/plugins/{id}/upgrade": {
       "post": {
         "operationId": "upgradePlugin",
-        "summary": "Story 41.3 — re-install the registry-current version of a plugin (no semver resolution; the registry declares the current version). Operator-scoped; not gated by X-Anseo-Project.",
+        "summary": "Story 41.3 \u2014 re-install the registry-current version of a plugin (no semver resolution; the registry declares the current version). Operator-scoped; not gated by X-Anseo-Project.",
         "parameters": [
           {
             "name": "id",
@@ -4109,6 +8757,289 @@
         "summary": "Server-Sent Events stream of ARCH-17 lifecycle events for one project."
       }
     },
+    "/v1/projects/{project_id}/providers/byo-key": {
+      "delete": {
+        "operationId": "deleteBYOKey",
+        "summary": "Story 60.3 \u2014 Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan. Returns 204 on success, 404 when no key exists for the given provider.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "provider",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scope",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "project",
+                "organization"
+              ],
+              "default": "project",
+              "description": "Key scope to delete: 'project' (default) or 'organization' (org-wide key; requires ORG_UPDATE)"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Key deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Key or project not found"
+          }
+        }
+      },
+      "get": {
+        "operationId": "listBYOKeys",
+        "summary": "Story 60.3 \u2014 List BYO provider API key metadata for a project (no plaintext). Requires Agency or Enterprise plan.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "provider": {
+                            "type": "string"
+                          },
+                          "project_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "nullable": true
+                          },
+                          "key_hint": {
+                            "type": "string"
+                          },
+                          "created_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          },
+                          "updated_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "description": "BYO key metadata list"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          }
+        }
+      },
+      "post": {
+        "operationId": "upsertBYOKey",
+        "summary": "Story 60.3 \u2014 Create or rotate a BYO provider API key for a project. Returns 201 on create, 200 on rotate. Requires Agency or Enterprise plan. Fails 503 if ANSEO_PROVIDER_KEY_MASTER_KEY is not configured.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "provider",
+                  "api_key"
+                ],
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "description": "Provider name (openai, anthropic, gemini, perplexity, grok, mistral, openrouter)"
+                  },
+                  "api_key": {
+                    "type": "string",
+                    "description": "Plaintext API key (8\u20134096 printable ASCII, no whitespace)"
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": [
+                      "project",
+                      "organization"
+                    ],
+                    "description": "Key scope: `project` (default) scopes to this project; `organization` applies org-wide as a default."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "nullable": true
+                    },
+                    "key_hint": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Key rotated (existing key replaced)"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "provider": {
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "nullable": true
+                    },
+                    "key_hint": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "updated_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Key created"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Missing agency/enterprise plan or missing OrgContext"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "ANSEO_PROVIDER_KEY_MASTER_KEY not configured"
+          }
+        }
+      }
+    },
     "/v1/prompt-runs": {
       "post": {
         "operationId": "createPromptRun",
@@ -4150,6 +9081,26 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`frontier_model_requires_byok` (frontier model in managed mode) or `byok_requires_agency_or_enterprise`. No credits are debited."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`unsupported_model`: the model, or web search on this provider, is not supported. No credits are debited and no run is persisted."
           }
         },
         "summary": "Dispatch a one-shot prompt run for an already-declared Prompt and Provider."
@@ -4206,7 +9157,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Story 19.6 — cursor-paginated active recommendations for the project, newest first."
+        "summary": "Story 19.6 \u2014 cursor-paginated active recommendations for the project, newest first."
       }
     },
     "/v1/recommendations/generate": {
@@ -4242,13 +9193,13 @@
             "description": "No anseo.yaml loaded; cannot assemble recommendation inputs."
           }
         },
-        "summary": "Story 19.6 — assemble an EngineInput from the project's live prompts/runs/citations, run the in-process engine, and persist the result. Returns 202 + a status_url per the Phase 2 async-write pattern."
+        "summary": "Story 19.6 \u2014 assemble an EngineInput from the project's live prompts/runs/citations, run the in-process engine, and persist the result. Returns 202 + a status_url per the Phase 2 async-write pattern."
       }
     },
     "/v1/recommendations/intelligence": {
       "get": {
         "operationId": "recommendationIntelligence",
-        "summary": "Story 19.5+ — per-kind adoption: surfaced / acted / dismissed counts (the what-works-vs-what-doesn't loop). First-party only.",
+        "summary": "Story 19.5+ \u2014 per-kind adoption: surfaced / acted / dismissed counts (the what-works-vs-what-doesn't loop). First-party only.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -4294,7 +9245,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Story 19.5 — SM-14 adoption metric for the project (Acted∨Measured / Surfaced∨later, first-party Kinds only)."
+        "summary": "Story 19.5 \u2014 SM-14 adoption metric for the project (Acted\u2228Measured / Surfaced\u2228later, first-party Kinds only)."
       }
     },
     "/v1/recommendations/{id}": {
@@ -4339,7 +9290,7 @@
             "description": "Recommendation not found."
           }
         },
-        "summary": "Story 19.6 — one recommendation + full traceability. 404 when the row is absent or owned by another project."
+        "summary": "Story 19.6 \u2014 one recommendation + full traceability. 404 when the row is absent or owned by another project."
       }
     },
     "/v1/recommendations/{id}/state": {
@@ -4414,7 +9365,7 @@
             "description": "Illegal lifecycle transition."
           }
         },
-        "summary": "Story 19.6 — apply a lifecycle transition (Story 19.4 state machine). Illegal transitions return 409."
+        "summary": "Story 19.6 \u2014 apply a lifecycle transition (Story 19.4 state machine). Illegal transitions return 409."
       }
     },
     "/v1/runs": {
@@ -4553,7 +9504,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Story 15.1 — kick off (MOCK) ClickHouse local-install state machine. Returns 202 with a ULID and an SSE stream URL. Real Docker calls land in Story 15.3."
+        "summary": "Story 15.1 \u2014 kick off (MOCK) ClickHouse local-install state machine. Returns 202 with a ULID and an SSE stream URL. Real Docker calls land in Story 15.3."
       }
     },
     "/v1/setup/clickhouse/install-stream": {
@@ -4582,7 +9533,7 @@
                 }
               }
             },
-            "description": "text/event-stream — each frame is a ClickHouseInstallEvent serialised as the SSE `data:` field."
+            "description": "text/event-stream \u2014 each frame is a ClickHouseInstallEvent serialised as the SSE `data:` field."
           },
           "400": {
             "content": {
@@ -4605,10 +9556,10 @@
                 }
               }
             },
-            "description": "Unknown install `id` — POST /v1/setup/clickhouse/install first."
+            "description": "Unknown install `id` \u2014 POST /v1/setup/clickhouse/install first."
           }
         },
-        "summary": "Story 15.1 — SSE stream of install progress events keyed by `id` (the ULID returned from POST /v1/setup/clickhouse/install). Closes when state reaches `complete` or `failed`."
+        "summary": "Story 15.1 \u2014 SSE stream of install progress events keyed by `id` (the ULID returned from POST /v1/setup/clickhouse/install). Closes when state reaches `complete` or `failed`."
       }
     },
     "/v1/setup/status": {
@@ -4634,7 +9585,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Story 15.1 — synchronous status probe across Postgres, ClickHouse, worker, webhook target, API keys, and Docker. Always returns 200; individual sections report `state: \"unknown\"` on probe failure or timeout."
+        "summary": "Story 15.1 \u2014 synchronous status probe across Postgres, ClickHouse, worker, webhook target, API keys, and Docker. Always returns 200; individual sections report `state: \"unknown\"` on probe failure or timeout."
       }
     },
     "/v1/visibility/sentiment": {
@@ -4670,7 +9621,7 @@
             "$ref": "#/components/responses/Unauthorized"
           }
         },
-        "summary": "Roadmap Epic 30 — sentiment aggregate under the existing visibility resource."
+        "summary": "Roadmap Epic 30 \u2014 sentiment aggregate under the existing visibility resource."
       }
     },
     "/v1/site-events": {
@@ -4722,7 +9673,7 @@
           }
         },
         "security": [],
-        "summary": "Story 47.1 — public, unauthenticated privacy-safe site-event ingest. No API key required (the public site posts directly). No PII stored: no IP column, no user IDs; session_id is an ephemeral per-visit UUID. Unknown event_type values are silently dropped with 204 to prevent allowlist enumeration. Rate-limited 60/min per IP at the edge (IP never persisted).",
+        "summary": "Story 47.1 \u2014 public, unauthenticated privacy-safe site-event ingest. No API key required (the public site posts directly). No PII stored: no IP column, no user IDs; session_id is an ephemeral per-visit UUID. Unknown event_type values are silently dropped with 204 to prevent allowlist enumeration. Rate-limited 60/min per IP at the edge (IP never persisted).",
         "x-anseo-public": true
       }
     },

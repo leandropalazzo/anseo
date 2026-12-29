@@ -5,11 +5,26 @@
 //! difference is the model list (Sonar variants) and that responses include
 //! a `citations` array we surface in `raw_response` for the citation
 //! extractor downstream.
+//!
+//! # Perplexity endpoint status (checked 2026-12-28)
+//!
+//! **Endpoint used by this adapter:** `POST {base_url}/chat/completions`,
+//! `Authorization: Bearer <key>`.
+//!
+//! Sonar Chat Completions support ended on 2026-09-27. Synchronous requests
+//! are currently reformulated to the Agent API by Perplexity; this adapter
+//! still depends on that behaviour and has not been migrated.
+//!
+//! Official documentation:
+//! - <https://docs.perplexity.ai/docs/agent-api/migrate-from-sonar/overview>
+//! - <https://docs.perplexity.ai/api-reference/legacy/sonar-post>
+//! - <https://docs.perplexity.ai/docs/getting-started/pricing>
 
 use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret, DEFAULT_PERPLEXITY_MODEL};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
@@ -110,22 +125,18 @@ impl Provider for PerplexityProvider {
 }
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    // Sonar always searches, so there is no search tool to attach.
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
+    let mut obj = wire.params;
+    obj.insert("model".into(), wire.model.into());
     obj.insert(
         "messages".into(),
         serde_json::json!([
             {"role": "user", "content": request.prompt_text}
         ]),
     );
-    body
+    serde_json::Value::Object(obj)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {
@@ -192,5 +203,155 @@ mod tests {
             classify_status(429, "slow").kind,
             ProviderErrorKind::ProviderRateLimited
         );
+    }
+
+    // -----------------------------------------------------------------------
+    // Mock-server contract tests (AC5 — Perplexity endpoint verification)
+    // -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn mock_server_uses_exact_chat_completions_endpoint() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": "cmpl-1",
+                "model": "sonar-large-online-128k",
+                "choices": [{"message": {"role": "assistant", "content": "hello"}}],
+                "citations": ["https://example.com/1"],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("test-key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k")
+            .with_parameters(serde_json::json!({"temperature": 0.2}));
+        let res = p.run(req).await.expect("mock server must respond 200");
+        assert_eq!(res.message_text, "hello");
+        // Citations array is preserved in raw_response
+        assert_eq!(
+            res.raw_response.get("citations"),
+            Some(&serde_json::json!(["https://example.com/1"]))
+        );
+        let usage = res
+            .raw_response
+            .get("usage")
+            .expect("usage must be present in raw_response");
+        assert_eq!(usage["prompt_tokens"], 5);
+        assert_eq!(usage["completion_tokens"], 3);
+        assert_eq!(usage["total_tokens"], 8);
+
+        // Exact outgoing request: auth header and the whole JSON body.
+        let received = server
+            .received_requests()
+            .await
+            .expect("request recording is enabled");
+        assert_eq!(received.len(), 1);
+        assert_eq!(
+            received[0]
+                .headers
+                .get("authorization")
+                .and_then(|v| v.to_str().ok()),
+            Some("Bearer test-key")
+        );
+        let body: serde_json::Value =
+            serde_json::from_slice(&received[0].body).expect("JSON request body");
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "model": "sonar-large-online-128k",
+                "messages": [{"role": "user", "content": "test"}],
+                "temperature": 0.2,
+                "max_tokens": 1024
+            })
+        );
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_sends_bearer_auth_header() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .and(header("authorization", "Bearer my-secret-key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"role": "assistant", "content": "ok"}}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("my-secret-key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        p.run(req).await.ok();
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_401_fails_without_silent_retry() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("Unauthorized"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("bad-key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let err = p.run(req).await.unwrap_err();
+        assert_eq!(err.kind, ProviderErrorKind::ProviderUnauthorized);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_429_fails_without_double_debit_risk() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(429).set_body_string("Rate limited"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let err = p.run(req).await.unwrap_err();
+        assert_eq!(err.kind, ProviderErrorKind::ProviderRateLimited);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn mock_server_500_fails_without_double_debit_risk() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(500).set_body_string("Internal Server Error"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let p = PerplexityProvider::with_base_url(Secret::new("key"), server.uri());
+        let req = ProviderRequest::new("test", "sonar-large-online-128k");
+        let err = p.run(req).await.unwrap_err();
+        assert_eq!(err.kind, ProviderErrorKind::Provider5xx);
+        server.verify().await;
     }
 }

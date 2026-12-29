@@ -2,11 +2,15 @@
 //! (FR-17..FR-20). Phase 1 keeps the API tightly scoped to what `apps/web`
 //! consumes; the public REST surface (Phase 2) builds on these handlers.
 
+pub mod analytics_agent;
+pub mod billing_gate;
 pub mod boot;
 pub mod color_validator;
+pub mod dashboards;
 pub mod extension;
 pub mod extractors;
 pub mod middleware;
+pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
 
@@ -162,6 +166,22 @@ pub struct AppState {
     /// Optional secret-store override for setup API-key handlers. Defaults to
     /// `None`, which uses [`anseo_core::default_chain`] on every call.
     pub secret_store: Option<Arc<dyn anseo_core::SecretStore>>,
+    /// Story 60.2 — Stripe billing client for Checkout, portal, and customer
+    /// management. `None` when STRIPE_SECRET_KEY is not configured (handlers
+    /// return 503 when unset).
+    pub billing_client: Option<Arc<anseo_billing::BillingClient>>,
+    /// Story 60.3 — pre-flight credit gate for hosted LLM runs. Wired
+    /// unconditionally in production boot (optional BYO cipher sourced from
+    /// `ANSEO_PROVIDER_KEY_MASTER_KEY`); `None` in self-host / OSS mode.
+    /// Handlers that call the orchestrator for hosted orgs must gate on this
+    /// field — if `OrgContext` is present but the gate is `None`, the run is
+    /// rejected (fail-closed).
+    pub credit_gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
+    /// Story 69.1 — Analytics Agent configuration. Unconfigured by default:
+    /// `/analytics/ask` answers 503 while governed recipes keep working.
+    pub analytics_agent: Arc<analytics_agent::AnalyticsAgentConfig>,
+    /// Render limits of the public dashboard share route (Story 69.2).
+    pub share_rate_limit: dashboards::share_limit::ShareRateLimiter,
 }
 
 impl AppState {
@@ -196,6 +216,10 @@ impl AppState {
             caller_resolver: Arc::new(NoCaller),
             entitlements: plan_entitlements,
             secret_store: None,
+            billing_client: None,
+            credit_gate: None,
+            analytics_agent: Arc::default(),
+            share_rate_limit: Default::default(),
         }
     }
 
@@ -265,10 +289,45 @@ impl AppState {
         self
     }
 
+    /// Replace the render limits of the public dashboard share route.
+    pub fn with_share_limits(mut self, limits: dashboards::share_limit::ShareLimits) -> Self {
+        self.share_rate_limit = dashboards::share_limit::ShareRateLimiter::new(limits);
+        self
+    }
+
+    /// Set the Analytics Agent configuration (Story 69.1).
+    pub fn with_analytics_agent(
+        mut self,
+        config: Arc<analytics_agent::AnalyticsAgentConfig>,
+    ) -> Self {
+        self.analytics_agent = config;
+        self
+    }
+
     /// Override the secret store used by the setup API-key set/revoke handlers
     /// (default `None`, which resolves [`anseo_core::default_chain`]).
     pub fn with_secret_store(mut self, store: Arc<dyn anseo_core::SecretStore>) -> Self {
         self.secret_store = Some(store);
+        self
+    }
+
+    /// Set the Stripe billing client (Story 60.2). `None` leaves billing
+    /// endpoints returning 503; set via `BillingClient::from_env()` at boot.
+    pub fn with_billing_client(
+        mut self,
+        client: Option<Arc<anseo_billing::BillingClient>>,
+    ) -> Self {
+        self.billing_client = client;
+        self
+    }
+
+    /// Set the pre-flight credit gate (Story 60.3). `None` in self-host mode;
+    /// wired by `BillingCreditGate::new` when billing is configured.
+    pub fn with_credit_gate(
+        mut self,
+        gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
+    ) -> Self {
+        self.credit_gate = gate;
         self
     }
 }
@@ -344,6 +403,7 @@ pub fn router_with(
         .merge(routes::setup::v1_router())
         .merge(routes::prompts_similarity::v1_router())
         .merge(routes::providers::v1_router())
+        .merge(routes::providers::byo_key_router())
         .merge(routes::recommendations::v1_router())
         .merge(routes::mcp::v1_router())
         .merge(routes::entities::v1_router())
@@ -356,46 +416,38 @@ pub fn router_with(
         .iter()
         .fold(v1_routes, |routes, ext| routes.merge(ext.tenant_routes()));
 
-    let v1_surface = v1_routes
-        // Story 27.4 — Per-org token-bucket rate limiter. Applied FIRST (outermost)
-        // so requests from a flooded org are rejected before any downstream work.
-        // Only org-scoped paths (/orgs/:org_id/…) are limited; global paths pass through.
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.rate_limit.clone(),
-            middleware::rate_limit::org_rate_limit,
-        ))
-        // Story 22.2 — RBAC capability check (single policy point).
-        // Runs AFTER auth (has OrgContext); BEFORE the project-header guard.
-        // Routes that need a specific capability inject `RequiredCapability`
-        // into extensions; routes without it pass through (API-key self-host).
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            middleware::authz::check_authz,
-        ))
-        // Story 44.4 — Geo-gating for identified-tier (class-c) endpoints.
-        // Applied BEFORE auth so jurisdiction rejections are visible without
-        // a valid API key. Only identified-tier paths are blocked; the
-        // middleware fast-paths anonymous/aggregate endpoints.
-        .route_layer(axum::middleware::from_fn(geo_gate_middleware))
-        // Story 0.11 — X-Anseo-Project header substrate. Layered
-        // INSIDE the auth gate so unauthenticated callers still get a
-        // 401 before any project-header consideration. Each layer is
-        // applied bottom-up by Axum, so this guard runs AFTER
-        // `require_api_key` on each request.
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            extractors::project_header_guard,
-        ))
-        // Story 57.2 — Caller resolution. Runs after auth (has AuthenticatedProject)
-        // and before project_header_guard / check_authz.
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            middleware::caller::populate_caller,
-        ))
-        .route_layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            require_api_key,
-        ));
+    let v1_surface = gate_tenant_surface(v1_routes, &state)
+        .merge(
+            gate_tenant_surface(routes::analytics_agent::byok_router(), &state).layer(
+                axum::middleware::from_fn(routes::dashboards::json_unauthorized),
+            ),
+        )
+        .merge(
+            gate_governed_analytics(&state).layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            )),
+        )
+        .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
+            routes::dashboards::json_unauthorized,
+        )));
+    // Story 69.1 and 69.2 — the governed analytics API, BYOK routes and
+    // authenticated dashboard routes are also served at `/api/v1`, behind the
+    // identical layer stack.
+    let analytics_alias_surface =
+        gate_tenant_surface(routes::analytics_agent::byok_router(), &state)
+            .layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            ))
+            .merge(
+                gate_governed_analytics(&state).layer(axum::middleware::from_fn(
+                    routes::dashboards::json_unauthorized,
+                )),
+            )
+            .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            )))
+            // Story 69.2 — public share view, authorized by its token alone.
+            .merge(routes::dashboards::public_router());
 
     // Story 36.3 — operator-scoped project registry. These endpoints manage
     // the *set* of projects, so they are project-agnostic: gated by
@@ -534,7 +586,9 @@ pub fn router_with(
     let v1_public_surface = routes::badge::v1_router()
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
-        .merge(routes::site_events::v1_router());
+        .merge(routes::site_events::v1_router())
+        // Story 69.2 — public share view, authorized by its token alone.
+        .merge(routes::dashboards::public_router());
     let v1_public_surface = merge_family(
         v1_public_surface,
         legacy,
@@ -558,13 +612,32 @@ pub fn router_with(
         routes.merge(ext.public_routes())
     });
 
+    // Story 60.2 — customer-facing billing surface. Auth: require_api_key →
+    // populate_caller → check_authz. No project_header_guard (billing is
+    // org-scoped, not project-scoped). Webhook on public_router.
+    let v1_billing_self_serve = routes::billing::self_serve_router()
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::authz::check_authz,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::caller::populate_caller,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key,
+        ));
+
     let mut base = Router::new()
         .merge(phase_1_at_root_gated)
         .nest("/v1", v1_public_surface)
         .nest("/v1", v1_operator_surface)
         .nest("/v1", v1_operator_admin_surface)
         .nest("/v1", v1_org_admin_surface)
+        .nest("/v1", v1_billing_self_serve)
         .nest("/v1", v1_surface)
+        .nest("/api/v1", analytics_alias_surface)
         // Story 43.7 — public, unauthenticated comms preference center +
         // one-click unsubscribe. No API key: authority is the opaque token in
         // the URL (resolves to one recipient). NOT under the /v1 auth gate.
@@ -587,6 +660,95 @@ pub fn router_with(
             .allow_methods([Method::GET, Method::POST])
             .allow_headers(Any),
     )
+}
+
+/// The tenant-surface layer stack: API key, caller resolution, project guard,
+/// geo gate, capability check and per-org rate limit.
+fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
+    gate_authenticated(routes, state, ProjectGuard::Brand)
+}
+
+/// Story 69.1 — the governed analytics reads: the tenant stack, except that the
+/// project is resolved without requiring brand visibility. Brand-scoped data is
+/// checked by the handlers.
+fn gate_governed_analytics(state: &AppState) -> Router<AppState> {
+    gate_authenticated(
+        routes::analytics_agent::governed_router(),
+        state,
+        ProjectGuard::ResolveOnly,
+    )
+}
+
+/// Story 69.2 — dashboards are organization-wide, so they use the same stack as
+/// the governed analytics reads; handlers check capabilities and brand access.
+fn gate_dashboards(state: &AppState) -> Router<AppState> {
+    gate_authenticated(
+        routes::dashboards::router(),
+        state,
+        ProjectGuard::ResolveOnly,
+    )
+}
+
+#[derive(Clone, Copy)]
+enum ProjectGuard {
+    /// Resolve the project and require the caller to see its brand.
+    Brand,
+    /// Resolve the project only.
+    ResolveOnly,
+}
+
+fn gate_authenticated(
+    routes: Router<AppState>,
+    state: &AppState,
+    guard: ProjectGuard,
+) -> Router<AppState> {
+    let routes = routes
+        // Story 27.4 — Per-org token-bucket rate limiter. Applied FIRST (outermost)
+        // so requests from a flooded org are rejected before any downstream work.
+        // Only org-scoped paths (/orgs/:org_id/…) are limited; global paths pass through.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.rate_limit.clone(),
+            middleware::rate_limit::org_rate_limit,
+        ))
+        // Story 22.2 — RBAC capability check (single policy point).
+        // Runs AFTER auth (has OrgContext); BEFORE the project-header guard.
+        // Routes that need a specific capability inject `RequiredCapability`
+        // into extensions; routes without it pass through (API-key self-host).
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::authz::check_authz,
+        ))
+        // Story 44.4 — Geo-gating for identified-tier (class-c) endpoints.
+        // Applied BEFORE auth so jurisdiction rejections are visible without
+        // a valid API key. Only identified-tier paths are blocked; the
+        // middleware fast-paths anonymous/aggregate endpoints.
+        .route_layer(axum::middleware::from_fn(geo_gate_middleware));
+    // Story 0.11 — X-Anseo-Project header substrate. Layered
+    // INSIDE the auth gate so unauthenticated callers still get a
+    // 401 before any project-header consideration. Each layer is
+    // applied bottom-up by Axum, so this guard runs AFTER
+    // `require_api_key` on each request.
+    let routes = match guard {
+        ProjectGuard::Brand => routes.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            extractors::project_header_guard,
+        )),
+        ProjectGuard::ResolveOnly => routes.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            extractors::project_scope_guard,
+        )),
+    };
+    routes
+        // Story 57.2 — Caller resolution. Runs after auth (has AuthenticatedProject)
+        // and before project_header_guard / check_authz.
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            middleware::caller::populate_caller,
+        ))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key,
+        ))
 }
 
 /// Parse a hex/ULID string into a `ProjectId`. Helper used by main + tests.

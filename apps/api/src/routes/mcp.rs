@@ -181,6 +181,30 @@ const TOOLS: &[McpToolInfo] = &[
         doc: "List the canonical GEO benchmark prompt slugs used for comparable benchmark cohorts.",
         category: "search",
     },
+    McpToolInfo {
+        id: "search_recipes",
+        sig: "(query?: string, topic?: string, limit?: number)",
+        doc: "Search governed analytics recipes.",
+        category: "analytics",
+    },
+    McpToolInfo {
+        id: "get_recipe",
+        sig: "(recipe_id: string)",
+        doc: "Show one governed recipe with parameters and lineage.",
+        category: "analytics",
+    },
+    McpToolInfo {
+        id: "run_recipe",
+        sig: "(recipe_id: string, parameters?: object)",
+        doc: "Run a governed recipe and return a WidgetSpec. Uses no Run Credits.",
+        category: "analytics",
+    },
+    McpToolInfo {
+        id: "list_metrics",
+        sig: "(query?: string)",
+        doc: "List governed metric definitions.",
+        category: "analytics",
+    },
 ];
 
 // ─────────────────────────────────────────────────────────────────────────────

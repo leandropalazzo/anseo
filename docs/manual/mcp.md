@@ -54,7 +54,7 @@ anseo mcp serve --transport http+sse --bind 127.0.0.1:7071 --allow-public  # req
 
 ---
 
-## The tool set (closed — 16 tools)
+## The tool set (closed — 20 tools)
 
 The registry is a **closed set**: there is no tool-registration API, so plugins cannot add tools. Plugins surface namespaced values through existing tools (e.g. a plugin trend appears as `trend_kind = plugin:<name>:<kind>` via `list_trends`). All typed inputs use `deny_unknown_fields`; `search_benchmarks` and `list_suite_prompts` are the project-less exceptions. The shared `window` enum serializes as `"7d" | "30d" | "all"`. Every response embeds a ULID `trace_id` correlating to `/v1` logs.
 
@@ -88,6 +88,17 @@ The registry is a **closed set**: there is no tool-registration API, so plugins 
 |---|---|---|---|
 | **`list_plugins`** | `GET /v1/plugins` | — | Currently-installed plugins with `id`, `version`, `kind`, and `signature_status`. *"What plugins are loaded?"* |
 | **`install_plugin`** | `POST /v1/plugins/install` | `id` (req, e.g. `namespace/name`), `acknowledge_unsigned?` (default false) | Install result with `id`, `version`, `install_dir`, `signature_status`. Verifies artifact checksum + signature; set `acknowledge_unsigned` to allow unsigned plugins. *"Install a plugin from the registry."* |
+
+### Governed analytics (Citation Intelligence)
+
+Deterministic recipes over your own data. No LLM is called, no Run Credits are used, and no free-form SQL is accepted. Results match the REST responses.
+
+| Tool | Backs | Input | Returns / use case |
+|---|---|---|---|
+| **`search_recipes`** | `GET /v1/analytics/recipes` | `query?`, `topic?`, `limit?` (10, max 50) | Ranked recipes. *"Which analysis explains a citation drop?"* |
+| **`get_recipe`** | `GET /v1/analytics/recipes/{recipe_id}` | `recipe_id` (req) | Parameter schema, defaults, output shape, lineage, freshness rule. |
+| **`run_recipe`** | `POST /v1/analytics/recipes/{recipe_id}/run` | `recipe_id` (req), `parameters?` | A `WidgetSpec`: series, KPI summary, table, lineage, freshness. |
+| **`list_metrics`** | `GET /v1/analytics/metrics` | `query?` | Governed metric definitions. |
 
 ### Recommendations lifecycle (`recommend.*`)
 Each item is the engine wire envelope passed through **verbatim** (tags, `reproducibility.class`, `non_deterministic_pipeline` reach the LLM unchanged); every description carries the best-effort/non-deterministic caveat.

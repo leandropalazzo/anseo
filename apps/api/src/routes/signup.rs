@@ -239,6 +239,16 @@ async fn verify_email(
         .await
         .map_err(|e| internal(e.to_string()))?;
 
+    // Story 60.2 — AC6: one-time free-trial credit grant on email verification.
+    // D13: Propagate the error — a failed grant should not silently succeed.
+    // The grant is idempotent (ON CONFLICT DO NOTHING) so retries are safe.
+    state
+        .storage
+        .billing()
+        .grant_trial_credits_on_email_verify(saga.org_id, anseo_billing::FREE_TRIAL_CREDITS_QCR)
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+
     tracing::info!(
         event = "signup.email_verified",
         saga_id = %saga.id,

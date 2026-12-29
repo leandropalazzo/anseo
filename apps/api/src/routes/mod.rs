@@ -1,6 +1,7 @@
 pub mod account;
 pub mod alert_rules;
 pub mod analytics;
+pub mod analytics_agent;
 pub mod anomalies;
 pub mod audit;
 pub mod badge;
@@ -15,6 +16,7 @@ pub mod comparisons;
 pub mod contributions;
 pub mod cost;
 pub mod crawlers;
+pub mod dashboards;
 pub mod density_check;
 pub mod disputes;
 pub mod dsar;

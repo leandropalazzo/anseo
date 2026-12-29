@@ -8,14 +8,17 @@ use async_trait::async_trait;
 
 use anseo_core::{ProviderName, Secret, DEFAULT_MISTRAL_MODEL};
 
+use crate::wire::WireRequest;
 use crate::{
     map_reqwest_err, HttpClient, Provider, ProviderError, ProviderRequest, ProviderResponse,
 };
 
 pub const DEFAULT_MISTRAL_BASE_URL: &str = "https://api.mistral.ai";
 
+/// Story 60.4: added "mistral-large" non-floating alias (Tier 1 exact allowlist).
 pub const SUPPORTED_MODELS: &[&str] = &[
-    DEFAULT_MISTRAL_MODEL,
+    DEFAULT_MISTRAL_MODEL, // "mistral-large-2411"
+    "mistral-large",       // non-floating alias; Tier 1 exact allowlist
     "mistral-large-latest",
     "mistral-medium-latest",
     "mistral-small-latest",
@@ -43,6 +46,10 @@ impl MistralProvider {
 impl Provider for MistralProvider {
     fn name(&self) -> ProviderName {
         ProviderName::Mistral
+    }
+
+    fn supports_web_search(&self) -> bool {
+        false
     }
 
     fn validate_model(&self, model: &str) -> Result<String, ProviderError> {
@@ -105,20 +112,19 @@ impl Provider for MistralProvider {
 }
 
 fn build_chat_body(request: &ProviderRequest) -> serde_json::Value {
-    let mut body = match &request.request_parameters {
-        serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
-        _ => serde_json::json!({}),
-    };
-    let obj = body.as_object_mut().expect("seeded as Object");
-    obj.insert(
-        "model".into(),
-        serde_json::Value::String(request.model.clone()),
-    );
+    let mut wire = WireRequest::new(request);
+    wire.default_output_limit();
+    let mut obj = wire.params;
+    obj.remove("top_k");
+    if let Some(seed) = obj.remove("seed") {
+        obj.insert("random_seed".into(), seed);
+    }
+    obj.insert("model".into(), wire.model.into());
     obj.insert(
         "messages".into(),
         serde_json::json!([{"role": "user", "content": request.prompt_text}]),
     );
-    body
+    serde_json::Value::Object(obj)
 }
 
 fn extract_message_text(raw: &serde_json::Value) -> Option<String> {
@@ -164,5 +170,13 @@ mod tests {
             classify_status(429, "slow").kind,
             ProviderErrorKind::ProviderRateLimited
         );
+    }
+
+    #[test]
+    fn build_chat_body_applies_default_max_tokens_cap() {
+        let req = ProviderRequest::new("hello", DEFAULT_MISTRAL_MODEL);
+        let body = build_chat_body(&req);
+        assert_eq!(body["max_tokens"], serde_json::json!(1024));
+        assert_eq!(body["model"], serde_json::json!(DEFAULT_MISTRAL_MODEL));
     }
 }

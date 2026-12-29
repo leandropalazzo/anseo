@@ -8,6 +8,6 @@
 pub mod project;
 
 pub use project::{
-    project_header_guard, resolve_project, EffectiveProject, ProjectId, ProjectScope, ResolveError,
-    PROJECT_HEADER,
+    project_header_guard, project_scope_guard, resolve_project, EffectiveProject, ProjectId,
+    ProjectScope, ResolveError, PROJECT_HEADER,
 };

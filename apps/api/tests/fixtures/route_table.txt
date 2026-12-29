@@ -1,14 +1,20 @@
 # Committed (METHOD, path) table of the public anseo-api router.
-# Proven in both directions by tests/org_admin_surface_guard.rs; regenerate
-# with ANSEO_UPDATE_ROUTE_TABLE=1 (see tests/support/route_table.rs).
+# Proven in both directions by tests/org_admin_surface_guard.rs and
+# tests/extension_seam.rs; regenerate with ANSEO_UPDATE_ROUTE_TABLE=1
+# (see tests/support/route_table.rs).
 DELETE /v1/account/mfa
 DELETE /v1/account/sessions/:session_id
 DELETE /v1/admin/orgs/:org_id/impersonate/:grant_id
 DELETE /v1/alert-rules/:name
+DELETE /v1/analytics/byok
+DELETE /v1/dashboards/:id
+DELETE /v1/dashboards/:id/share-links/:link_id
+DELETE /v1/dashboards/:id/widgets/:widget_id
 DELETE /v1/orgs/:org_id/branding/domain
 DELETE /v1/orgs/:org_id/brands/:brand_id/portal-grants/:operator_id
 DELETE /v1/orgs/:org_id/sso/:connector_id
 DELETE /v1/plugins/:id
+DELETE /v1/projects/:project_id/providers/byo-key
 DELETE /v1/prompts/:id
 DELETE /v1/schedules/:id
 GET /api/citations/summary
@@ -32,9 +38,13 @@ GET /v1/admin/orgs/:org_id/dsar/:request_id/export
 GET /v1/admin/orgs/:org_id/impersonate
 GET /v1/admin/orgs/:org_id/offboard
 GET /v1/alert-rules
+GET /v1/analytics/byok
 GET /v1/analytics/citation-graph
 GET /v1/analytics/funnels
 GET /v1/analytics/heatmap
+GET /v1/analytics/metrics
+GET /v1/analytics/recipes
+GET /v1/analytics/recipes/:recipe_id
 GET /v1/analytics/site-overview
 GET /v1/analytics/volatility
 GET /v1/anomalies
@@ -47,6 +57,7 @@ GET /v1/benchmark/brands/leaderboard
 GET /v1/benchmark/density-check
 GET /v1/benchmark/leaderboard
 GET /v1/benchmark/profile/:domain
+GET /v1/billing/credits
 GET /v1/brands
 GET /v1/brands/:brand_id/accuracy
 GET /v1/citations/summary
@@ -54,6 +65,11 @@ GET /v1/citations/trend
 GET /v1/comparisons
 GET /v1/crawlers/metrics
 GET /v1/crawlers/ratio
+GET /v1/dashboard-templates
+GET /v1/dashboards
+GET /v1/dashboards/:id
+GET /v1/dashboards/:id/data
+GET /v1/dashboards/:id/share-links
 GET /v1/disputes
 GET /v1/disputes/:id
 GET /v1/disputes/:id/events
@@ -91,6 +107,7 @@ GET /v1/plugins
 GET /v1/projects
 GET /v1/projects/:id
 GET /v1/projects/:project_id/events
+GET /v1/projects/:project_id/providers/byo-key
 GET /v1/prompts
 GET /v1/prompts/kpi-trend
 GET /v1/prompts/run-summary
@@ -114,12 +131,15 @@ GET /v1/setup/brand
 GET /v1/setup/clickhouse/install-stream
 GET /v1/setup/clickhouse/status
 GET /v1/setup/status
+GET /v1/shared/dashboards/:token
 GET /v1/suite/prompts
 GET /v1/verify/:token
 GET /v1/visibility/overall
 GET /v1/visibility/sentiment
 GET /v1/visibility/trend
 PATCH /v1/alert-rules/:name
+PATCH /v1/dashboards/:id
+PATCH /v1/dashboards/:id/widgets/:widget_id
 PATCH /v1/orgs/:org_id/notifications/:notif_id/read
 PATCH /v1/recommendations/:id/state
 POST /preferences/:token
@@ -131,12 +151,25 @@ POST /v1/admin/orgs/:org_id/offboard
 POST /v1/admin/orgs/:org_id/offboard/complete
 POST /v1/admin/orgs/:org_id/offboard/shred
 POST /v1/alert-rules
+POST /v1/analytics/ask
+POST /v1/analytics/byok
+POST /v1/analytics/byok/use-managed-default
+POST /v1/analytics/recipes/:recipe_id/run
 POST /v1/audit
 POST /v1/auth/signup
 POST /v1/auth/verify-email
 POST /v1/benchmark/contributions
+POST /v1/billing/checkout
+POST /v1/billing/credit-packs/checkout
+POST /v1/billing/portal
 POST /v1/brands/:brand_id/accuracy/evaluate
 POST /v1/crawlers/ingest
+POST /v1/dashboards
+POST /v1/dashboards/:id/duplicate
+POST /v1/dashboards/:id/pin
+POST /v1/dashboards/:id/share-links
+POST /v1/dashboards/:id/unpin
+POST /v1/dashboards/:id/widgets
 POST /v1/disputes
 POST /v1/disputes/:id/adjudicate
 POST /v1/disputes/:id/approve
@@ -160,6 +193,7 @@ POST /v1/plugins/:id/upgrade
 POST /v1/plugins/install
 POST /v1/projects
 POST /v1/projects/:id/archive
+POST /v1/projects/:project_id/providers/byo-key
 POST /v1/prompt-runs
 POST /v1/prompts
 POST /v1/prompts/suggest
@@ -177,6 +211,8 @@ POST /v1/site-events
 POST /v1/verification/check
 POST /v1/verification/start
 POST /v1/verify/:token
+POST /v1/webhooks/stripe
+PUT /v1/dashboards/:id/layout
 PUT /v1/operator/config/benchmark-gate
 PUT /v1/orgs/:org_id/branding
 PUT /v1/orgs/:org_id/branding/domain

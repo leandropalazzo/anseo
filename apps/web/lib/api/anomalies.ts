@@ -41,7 +41,7 @@ export interface AnomalyTimelineProps {
 /** Detection window for the anomaly feed. */
 export type AnomalyWindow = "1d" | "7d" | "30d";
 
-/** Backend `GET /anomalies` envelope. */
+/** Backend `GET /v1/anomalies` envelope. */
 interface AnomaliesResponse {
   items: AnomalyItem[];
   trace_id: string;
@@ -50,7 +50,7 @@ interface AnomaliesResponse {
 /**
  * Anomaly feed for the Overview AnomalyTimeline.
  *
- * `GET /anomalies?window=<window>` (apps/api `anomalies.rs`). Returns the
+ * `GET /v1/anomalies?window=<window>` (apps/api `anomalies.rs`). Returns the
  * `items` array straight from the envelope; the caller passes it through the
  * frozen `AnomalyTimelineProps` contract above.
  */
@@ -58,7 +58,7 @@ export async function fetchAnomalies(
   window: AnomalyWindow = "7d",
 ): Promise<AnomalyItem[]> {
   const { items } = await getJson<AnomaliesResponse>(
-    `/anomalies?window=${window}`,
+    `/v1/anomalies?window=${window}`,
   );
   return items;
 }

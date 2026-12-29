@@ -145,6 +145,10 @@ pub const CANONICAL_MCP_TOOLS: &[&str] = &[
     "list_plugins",
     "install_plugin",
     "list_suite_prompts",
+    "search_recipes",
+    "get_recipe",
+    "run_recipe",
+    "list_metrics",
 ];
 
 /// Read-only mirror of the `/v1` paths declared by the `gen-openapi`
@@ -175,6 +179,10 @@ pub const KNOWN_V1_PATHS: &[&str] = &[
     "/v1/marketplace/plugins",
     "/v1/analytics/site-overview",
     "/v1/analytics/funnels",
+    "/v1/analytics/recipes",
+    "/v1/analytics/recipes/{recipe_id}",
+    "/v1/analytics/recipes/{recipe_id}/run",
+    "/v1/analytics/metrics",
     "/v1/operator/entities",
     "/v1/operator/entities/{domain}",
     "/v1/operator/entities/{domain}/revoke",
@@ -331,6 +339,58 @@ pub const REGISTRY: &[Capability] = &[
             SurfaceCoverage::Mcp("recommend.mark_acted"),
         ],
         exception: None,
+    },
+    Capability {
+        id: "search_recipes",
+        summary: "Search the governed analytics recipes.",
+        coverage: &[
+            SurfaceCoverage::WebApi("/v1/analytics/recipes"),
+            SurfaceCoverage::Mcp("search_recipes"),
+        ],
+        exception: Some(SingleSurfaceException {
+            absent_from: &[Surface::Cli],
+            decision_ref: "Epic 69 Story 69.1 AC2",
+            rationale: "Governed analytics ships on REST and MCP; a CLI verb is not in scope.",
+        }),
+    },
+    Capability {
+        id: "get_recipe",
+        summary: "Show one governed recipe with parameters and lineage.",
+        coverage: &[
+            SurfaceCoverage::WebApi("/v1/analytics/recipes/{recipe_id}"),
+            SurfaceCoverage::Mcp("get_recipe"),
+        ],
+        exception: Some(SingleSurfaceException {
+            absent_from: &[Surface::Cli],
+            decision_ref: "Epic 69 Story 69.1 AC2",
+            rationale: "Governed analytics ships on REST and MCP; a CLI verb is not in scope.",
+        }),
+    },
+    Capability {
+        id: "run_recipe",
+        summary: "Run a governed recipe and return a WidgetSpec.",
+        coverage: &[
+            SurfaceCoverage::WebApi("/v1/analytics/recipes/{recipe_id}/run"),
+            SurfaceCoverage::Mcp("run_recipe"),
+        ],
+        exception: Some(SingleSurfaceException {
+            absent_from: &[Surface::Cli],
+            decision_ref: "Epic 69 Story 69.1 AC2",
+            rationale: "Governed analytics ships on REST and MCP; a CLI verb is not in scope.",
+        }),
+    },
+    Capability {
+        id: "list_metrics",
+        summary: "List governed metric definitions.",
+        coverage: &[
+            SurfaceCoverage::WebApi("/v1/analytics/metrics"),
+            SurfaceCoverage::Mcp("list_metrics"),
+        ],
+        exception: Some(SingleSurfaceException {
+            absent_from: &[Surface::Cli],
+            decision_ref: "Epic 69 Story 69.1 AC2",
+            rationale: "Governed analytics ships on REST and MCP; a CLI verb is not in scope.",
+        }),
     },
     // ---- Annotated single-surface exceptions -------------------------------
     Capability {

@@ -260,11 +260,66 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     let (events_tx, _rx) = event_channel();
     spawn_notify_bridge(database_url.clone(), events_tx.clone());
 
+    // D1: Wire BillingClient at production boot.  Logs at WARN on misconfiguration
+    // so the API starts successfully even without Stripe credentials (billing
+    // endpoints return 503 when billing_client is None).
+    let billing_client = match anseo_billing::BillingConfig::from_env() {
+        Ok(cfg) => {
+            tracing::info!(
+                event = "billing.client_initialized",
+                "Stripe billing client ready"
+            );
+            Some(Arc::new(anseo_billing::BillingClient::new(cfg)))
+        }
+        Err(err) => {
+            tracing::warn!(
+                event = "billing.client_unavailable",
+                error = %err,
+                "Stripe billing not configured; billing endpoints will return 503"
+            );
+            None
+        }
+    };
+
+    // Story 60.3 — always wire the credit gate (AC7: must NEVER be left None
+    // in production). The gate itself short-circuits at zero cost for non-LLM
+    // calls, so wiring it unconditionally is safe for self-host too.
+    // Also try to load the BYO vault cipher; a missing/invalid key leaves
+    // cipher disabled so BYO routes fail closed (503) while the credit gate
+    // remains fully active.
+    let credit_gate: Option<std::sync::Arc<dyn anseo_providers::PreFlightHook>> =
+        Some(std::sync::Arc::new(
+            crate::billing_gate::BillingCreditGate::new(Arc::clone(&storage)),
+        ));
+    // Log whether the vault cipher is available so operators can diagnose a
+    // missing ANSEO_PROVIDER_KEY_MASTER_KEY without decrypting anything.
+    match anseo_core::vault_cipher::master_key_from_env() {
+        Ok(_) => tracing::info!(
+            event = "vault.cipher_ready",
+            "BYO vault cipher loaded from ANSEO_PROVIDER_KEY_MASTER_KEY"
+        ),
+        Err(e) => tracing::warn!(
+            event = "vault.cipher_unavailable",
+            error = %e,
+            "ANSEO_PROVIDER_KEY_MASTER_KEY missing or invalid; \
+             BYO key routes will return 503 until the env var is set"
+        ),
+    }
+
     let state = AppState::new(storage, project_id, events_tx.clone(), configured_project)
         .with_config(loaded_config)
         .with_provider_registry(provider_registry)
         .with_serve_info(serve_info)
-        .with_loaded_plugins(loaded_plugins);
+        .with_loaded_plugins(loaded_plugins)
+        .with_billing_client(billing_client)
+        .with_credit_gate(credit_gate)
+        .with_analytics_agent(Arc::new(
+            crate::analytics_agent::AnalyticsAgentConfig::from_env(),
+        ))
+        .with_share_limits(crate::dashboards::share_limit::ShareLimits::from_env());
+    // A malformed embedded catalog is a build defect: refuse to boot.
+    anseo_analytics::semantic::catalog()
+        .map_err(|e| anyhow::anyhow!("semantic catalog is invalid: {e}"))?;
 
     Ok(BootedParts {
         socket,

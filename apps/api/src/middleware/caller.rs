@@ -67,7 +67,7 @@ pub async fn populate_caller(
             tracing::error!(error = %e, "caller resolution failed");
             (
                 StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "service_unavailable", "detail": "caller resolution failed"})),
+                Json(json!({"error": "service_unavailable", "message": "caller resolution failed", "detail": "caller resolution failed"})),
             )
                 .into_response()
         })?;

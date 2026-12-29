@@ -62,7 +62,7 @@ function parseTokens(css) {
     const themes = [];
     if (selector.includes(`[data-theme="light"]`)) themes.push("light");
     if (selector.includes(`[data-theme="dark"]`)) themes.push("dark");
-    if (selector.match(/:root(?!\[)/)) themes.push("dark"); // bare :root → dark default
+    if (selector.match(/:root(?!\[)/)) themes.push("light"); // bare :root → light default
     const declRe = /--([\w-]+):\s*([^;]+);/g;
     let d;
     while ((d = declRe.exec(body)) !== null) {
@@ -74,10 +74,10 @@ function parseTokens(css) {
       }
     }
   }
-  // Light inherits any token not redefined in its block from dark.
+  // Dark inherits any token not redefined in its block from the light default.
   if (blocks.dark && blocks.light) {
-    for (const [k, v] of Object.entries(blocks.dark)) {
-      if (!(k in blocks.light)) blocks.light[k] = v;
+    for (const [k, v] of Object.entries(blocks.light)) {
+      if (!(k in blocks.dark)) blocks.dark[k] = v;
     }
   }
   return blocks;
