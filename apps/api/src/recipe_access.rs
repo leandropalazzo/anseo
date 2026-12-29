@@ -1,5 +1,6 @@
-//! Who may see a governed recipe's data. Every path that can execute a recipe
-//! checks the recipe's `required_capability` here first; brand grants are a
+//! Who may see a governed recipe's data. Authenticated paths take their
+//! capabilities from this module before executing a recipe. Share links render
+//! with the capabilities pinned when the link was created. Brand grants are a
 //! separate check.
 
 use anseo_analytics::semantic::{recipe_capabilities, Gate, Recipe};

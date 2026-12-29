@@ -120,6 +120,7 @@ export * from './dashboardGlobalFiltersCompare';
 export * from './dashboardLayout';
 export * from './dashboardLayoutItem';
 export * from './dashboardList';
+export * from './dashboardProjectHeaderParameter';
 export * from './dashboardShareLink';
 export * from './dashboardShareLinkCreated';
 export * from './dashboardShareLinkList';

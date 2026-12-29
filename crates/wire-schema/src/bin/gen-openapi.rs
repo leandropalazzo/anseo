@@ -48,6 +48,13 @@ fn build_spec() -> serde_json::Value {
         ],
         "components": {
             "parameters": {
+                "DashboardProjectHeader": {
+                    "name": "X-Anseo-Project",
+                    "in": "header",
+                    "required": false,
+                    "schema": { "type": "string" },
+                    "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`."
+                },
                 "ProjectHeader": {
                     "name": "X-Anseo-Project",
                     "in": "header",
@@ -1545,20 +1552,36 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
         "403",
         "Missing capability, or the recipe or brand is not permitted.",
     );
+    add(
+        spec,
+        "/v1/analytics/byok/use-managed-default",
+        "post",
+        "503",
+        "service_unavailable: a capability, caller-resolution, or brand access check could not be completed.",
+    );
     for (path, method) in [
-        ("/v1/analytics/recipes", "get"),
-        ("/v1/analytics/recipes/{recipe_id}", "get"),
-        ("/v1/analytics/metrics", "get"),
         ("/v1/analytics/byok", "get"),
         ("/v1/analytics/byok", "delete"),
-        ("/v1/analytics/byok/use-managed-default", "post"),
     ] {
         add(
             spec,
             path,
             method,
             "503",
-            "service_unavailable: a capability, caller-resolution, or brand access check could not be completed.",
+            "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed.",
+        );
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/recipes/{recipe_id}", "get"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "503",
+            "service_unavailable: a capability or caller-resolution check could not be completed.",
         );
     }
     for (path, method) in [
@@ -1926,7 +1949,8 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     ];
 
     for (path, method, operation_id, summary, body, status, response) in OPERATIONS {
-        let mut parameters = vec![json!({ "$ref": "#/components/parameters/ProjectHeader" })];
+        let mut parameters =
+            vec![json!({ "$ref": "#/components/parameters/DashboardProjectHeader" })];
         for name in ["id", "widget_id", "link_id"] {
             if path.contains(&format!("{{{name}}}")) {
                 parameters
@@ -2067,7 +2091,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 responses.insert(
                     "503".into(),
                     json!({
-                        "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed.",
+                        "description": "service_unavailable: a capability or caller-resolution check could not be completed.",
                         "content": content(reference("Error"))
                     }),
                 );
@@ -2209,6 +2233,20 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         "404",
         "dashboard_not_found, share_link_not_found, or project_not_found.",
     );
+    for operation_id in [
+        "createDashboard",
+        "addDashboardWidget",
+        "updateDashboardWidget",
+        "getDashboardData",
+        "createDashboardShareLink",
+    ] {
+        set_desc(
+            spec,
+            operation_id,
+            "503",
+            "service_unavailable: a capability, brand, or caller-resolution check could not be completed.",
+        );
+    }
 
     spec["paths"]["/v1/shared/dashboards/{token}"]["get"] = json!({
         "operationId": "getSharedDashboard",

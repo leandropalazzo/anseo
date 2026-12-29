@@ -9,6 +9,15 @@
         "schema": {
           "type": "string"
         }
+      },
+      "DashboardProjectHeader": {
+        "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`.",
+        "in": "header",
+        "name": "X-Anseo-Project",
+        "required": false,
+        "schema": {
+          "type": "string"
+        }
       }
     },
     "responses": {
@@ -4058,7 +4067,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
+            "description": "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "Delete the BYOK endpoint and key (Agency and Enterprise)."
@@ -4123,7 +4132,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
+            "description": "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed."
           }
         },
         "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
@@ -4365,7 +4374,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Governed metric definitions."
@@ -4466,7 +4475,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Search governed Citation Intelligence recipes."
@@ -4551,7 +4560,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, caller-resolution, or brand access check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "One governed recipe with parameter schema and lineage."
@@ -5110,7 +5119,7 @@
         "operationId": "listDashboardTemplates",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           }
         ],
         "responses": {
@@ -5165,7 +5174,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "The four starter templates."
@@ -5177,7 +5186,7 @@
         "operationId": "listDashboards",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           }
         ],
         "responses": {
@@ -5232,7 +5241,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "List dashboards, pinned first."
@@ -5242,7 +5251,7 @@
         "operationId": "createDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           }
         ],
         "requestBody": {
@@ -5349,7 +5358,7 @@
         "operationId": "deleteDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5416,7 +5425,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Soft delete."
@@ -5426,7 +5435,7 @@
         "operationId": "getDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5500,7 +5509,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "A dashboard with its widgets and filter preset."
@@ -5510,7 +5519,7 @@
         "operationId": "updateDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5604,7 +5613,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Rename, describe or change the filter preset."
@@ -5616,7 +5625,7 @@
         "operationId": "getDashboardData",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5702,7 +5711,7 @@
         "operationId": "duplicateDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5786,7 +5795,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Deep copy a dashboard and its widgets."
@@ -5798,7 +5807,7 @@
         "operationId": "setDashboardLayout",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5892,7 +5901,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Atomically move widgets."
@@ -5904,7 +5913,7 @@
         "operationId": "pinDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -5978,7 +5987,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Pin a dashboard."
@@ -5990,7 +5999,7 @@
         "operationId": "listDashboardShareLinks",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -6064,7 +6073,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Share link metadata. Never tokens or hashes."
@@ -6074,7 +6083,7 @@
         "operationId": "createDashboardShareLink",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -6190,7 +6199,7 @@
         "operationId": "revokeDashboardShareLink",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -6266,7 +6275,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Revoke a share link."
@@ -6278,7 +6287,7 @@
         "operationId": "unpinDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -6352,7 +6361,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Unpin a dashboard."
@@ -6364,7 +6373,7 @@
         "operationId": "addDashboardWidget",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -6480,7 +6489,7 @@
         "operationId": "deleteDashboardWidget",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
@@ -6556,7 +6565,7 @@
                 }
               }
             },
-            "description": "service_unavailable: a capability, brand, or caller-resolution check could not be completed."
+            "description": "service_unavailable: a capability or caller-resolution check could not be completed."
           }
         },
         "summary": "Remove a widget."
@@ -6566,7 +6575,7 @@
         "operationId": "updateDashboardWidget",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/DashboardProjectHeader"
           },
           {
             "in": "path",
