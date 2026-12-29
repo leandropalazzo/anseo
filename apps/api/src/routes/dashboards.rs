@@ -608,58 +608,52 @@ fn widget_json(w: &WidgetRow) -> Value {
 /// name. Same policy call as enforcement; anything but an explicit allow is
 /// reported as `false`. Without a caller context (self-host single-tenant)
 /// every capability is held.
-async fn caller_permissions(
-    state: &AppState,
-    caller: Option<CallerContext>,
-) -> Result<(bool, bool), Response> {
-    match caller {
-        None => Ok((true, true)),
-        Some(ctx) => {
-            let decide = |cap: &'static str| async move {
-                match state.policy.authorize(&ctx, cap).await {
-                    Decision::Allow { .. } => Ok(true),
-                    Decision::Deny { .. } => Ok(false),
-                    Decision::Unavailable => Ok(false),
-                }
-            };
-            Ok((decide(WRITE).await?, decide(caps::BILLING_READ).await?))
-        }
+struct CallerPermissions {
+    can_write: bool,
+    can_view_billing: bool,
+    /// A check could not be completed, so a `false` above may not be a denial.
+    unavailable: bool,
+}
+
+async fn caller_permissions(state: &AppState, caller: Option<CallerContext>) -> CallerPermissions {
+    let Some(ctx) = caller else {
+        return CallerPermissions {
+            can_write: true,
+            can_view_billing: true,
+            unavailable: false,
+        };
+    };
+    let write = state.policy.authorize(&ctx, WRITE).await;
+    let billing = state.policy.authorize(&ctx, caps::BILLING_READ).await;
+    CallerPermissions {
+        can_write: matches!(write, Decision::Allow { .. }),
+        can_view_billing: matches!(billing, Decision::Allow { .. }),
+        unavailable: matches!(write, Decision::Unavailable)
+            || matches!(billing, Decision::Unavailable),
     }
 }
 
-async fn permissions_json(
-    state: &AppState,
-    caller: Option<CallerContext>,
-) -> Result<Value, Response> {
-    let (can_write, can_view_billing) = caller_permissions(state, caller).await?;
-    Ok(json!({"can_write": can_write, "can_view_billing": can_view_billing}))
+async fn permissions_json(state: &AppState, caller: Option<CallerContext>) -> Value {
+    let permissions = caller_permissions(state, caller).await;
+    json!({
+        "can_write": permissions.can_write,
+        "can_view_billing": permissions.can_view_billing,
+    })
 }
 
 struct CallerGrants {
-    can_write: bool,
-    can_view_billing: bool,
+    permissions: CallerPermissions,
     granted: Vec<String>,
     grants_known: bool,
 }
 
-async fn caller_grants(
-    state: &AppState,
-    caller: Option<CallerContext>,
-) -> Result<CallerGrants, Response> {
-    let (can_write, can_view_billing) = caller_permissions(state, caller).await?;
-    match granted_capabilities(state, caller).await {
-        Ok(granted) => Ok(CallerGrants {
-            can_write,
-            can_view_billing,
-            granted,
-            grants_known: true,
-        }),
-        Err(_) => Ok(CallerGrants {
-            can_write,
-            can_view_billing,
-            granted: Vec::new(),
-            grants_known: false,
-        }),
+async fn caller_grants(state: &AppState, caller: Option<CallerContext>) -> CallerGrants {
+    let permissions = caller_permissions(state, caller).await;
+    let granted = granted_capabilities(state, caller).await;
+    CallerGrants {
+        permissions,
+        grants_known: granted.is_ok(),
+        granted: granted.unwrap_or_default(),
     }
 }
 
@@ -688,7 +682,7 @@ async fn dashboard_permissions(
     grants: &CallerGrants,
     recipe_ids: &[String],
     brands: &[Uuid],
-    brand_cache: &mut std::collections::HashMap<Uuid, bool>,
+    brand_cache: &mut std::collections::HashMap<Uuid, Option<bool>>,
 ) -> Result<Value, Response> {
     let catalog = catalog()?;
     let holds_widgets = grants.grants_known
@@ -696,28 +690,31 @@ async fn dashboard_permissions(
             .iter()
             .all(|recipe_id| may_hold(catalog, recipe_id, &grants.granted));
     let mut holds_brands = true;
+    let mut unavailable = grants.permissions.unavailable || !grants.grants_known;
     for brand in brands {
+        // `None` when the brand check could not be completed.
         let allowed = if let Some(allowed) = brand_cache.get(brand) {
             *allowed
         } else {
-            let allowed = matches!(
-                brand_decision(state, caller, *brand).await,
-                Decision::Allow { .. }
-            );
+            let allowed = match brand_decision(state, caller, *brand).await {
+                Decision::Allow { .. } => Some(true),
+                Decision::Deny { .. } => Some(false),
+                Decision::Unavailable => None,
+            };
             brand_cache.insert(*brand, allowed);
             allowed
         };
-        if !allowed {
-            holds_brands = false;
-        }
+        holds_brands &= allowed == Some(true);
+        unavailable |= allowed.is_none();
     }
-    let can_duplicate = grants.can_write && holds_widgets;
+    let can_duplicate = grants.permissions.can_write && holds_widgets;
     let can_share = can_duplicate && holds_brands;
     Ok(json!({
-        "can_write": grants.can_write,
-        "can_view_billing": grants.can_view_billing,
+        "can_write": grants.permissions.can_write,
+        "can_view_billing": grants.permissions.can_view_billing,
         "can_share": can_share,
         "can_duplicate": can_duplicate,
+        "permissions_unavailable": unavailable,
     }))
 }
 
@@ -730,7 +727,7 @@ async fn dashboard_json(
     out["widgets"] = widgets.iter().map(widget_json).collect();
     let recipe_ids: Vec<String> = widgets.iter().map(|w| w.recipe_id.clone()).collect();
     let brands = widget_brands(widgets);
-    let grants = caller_grants(state, caller).await?;
+    let grants = caller_grants(state, caller).await;
     let mut brand_cache = std::collections::HashMap::new();
     out["permissions"] = dashboard_permissions(
         state,
@@ -781,7 +778,7 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
         .widget_recipes(actor.org_id)
         .await
         .map_err(storage_error)?;
-    let grants = caller_grants(&state, actor.caller).await?;
+    let grants = caller_grants(&state, actor.caller).await;
     let mut brand_cache = std::collections::HashMap::new();
     let mut dashboards = Vec::with_capacity(rows.len());
     for r in &rows {
@@ -809,7 +806,7 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
         .await?;
         dashboards.push(out);
     }
-    let permissions = permissions_json(&state, actor.caller).await?;
+    let permissions = permissions_json(&state, actor.caller).await;
     Ok(ok(
         json!({ "dashboards": dashboards, "permissions": permissions }),
     ))

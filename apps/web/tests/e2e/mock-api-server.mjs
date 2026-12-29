@@ -361,7 +361,7 @@ const ALERT_RULES = {
   ],
 };
 
-// /anomalies -> { items: AnomalyItem[], trace_id }
+// /v1/anomalies -> { items: AnomalyItem[], trace_id }
 const ANOMALIES = {
   items: [
     {
@@ -692,7 +692,6 @@ function routeGet(pathname, searchParams, projectHeader) {
       return PROMPTS;
     case "/v1/alert-rules":
       return ALERT_RULES;
-    case "/anomalies":
     case "/v1/anomalies":
       return ANOMALIES;
     case "/comparisons":
@@ -895,6 +894,8 @@ const server = http.createServer((req, res) => {
         );
         return;
       }
+      // The API serves anomalies only under /v1.
+      if (pathname === "/anomalies") return send(res, 404, { error: "not_found" });
       // Unmatched read path: empty object, never 500.
       return send(res, 200, {});
     }

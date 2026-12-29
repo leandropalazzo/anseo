@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { widgetTypeFor } from "@/components/dashboards/add-widget-dialog";
-import { initialParams, ParamEditor } from "@/components/dashboards/param-editor";
+import { initialParams, ParamEditor, paramsKey } from "@/components/dashboards/param-editor";
 import { BUTTON, BUTTON_PRIMARY, CARD, Dialog, ErrorNote, INPUT, KICKER } from "@/components/dashboards/ui";
 import { LineageBadge } from "@/components/dashboards/widgets/lineage-badge";
 import { WidgetBody } from "@/components/dashboards/widgets/widget-card";
@@ -45,6 +45,8 @@ interface Selection {
   recipe: RecipeDetail;
   params: WidgetParams;
   spec: WidgetSpec | null;
+  /** The parameters `spec` was produced with; later edits are not applied to it. */
+  applied?: WidgetParams;
 }
 
 interface Cooldown {
@@ -131,7 +133,7 @@ export function AskDrawer({
         pickParams(Object.keys(recipe.parameter_schema.properties), params),
       );
       if (id !== generation.current) return;
-      setSelection({ recipe, params, spec });
+      setSelection({ recipe, params, spec, applied: params });
     } catch (e) {
       if (id === generation.current) setRecipeError(errorMessage(e));
     } finally {
@@ -175,7 +177,7 @@ export function AskDrawer({
         const spec = out.widget;
         try {
           const recipe = await getRecipe(spec.recipe_id);
-          nextSelection = { recipe, params: spec.parameters, spec };
+          nextSelection = { recipe, params: spec.parameters, spec, applied: spec.parameters };
         } catch (e) {
           nextRecipeError = "The answer arrived, but its recipe could not be loaded. " + errorMessage(e);
         }
@@ -208,6 +210,11 @@ export function AskDrawer({
       finish(id);
     }
   };
+
+  const unapplied =
+    selection?.spec != null &&
+    selection.applied !== undefined &&
+    paramsKey(selection.recipe, selection.params) !== paramsKey(selection.recipe, selection.applied);
 
   const tabButton = (id: "ask" | "browse", label: string) => (
     <button type="button" aria-pressed={tab === id} className={tab === id ? BUTTON_PRIMARY : BUTTON} onClick={() => setTab(id)}>
@@ -328,6 +335,9 @@ export function AskDrawer({
               <button type="submit" className={`${BUTTON} self-start`} disabled={running}>
                 {running ? "Running…" : "Run recipe"}
               </button>
+              <p role="status" className={unapplied ? "m-0 font-semibold" : "sr-only"}>
+                {unapplied ? "Changes not applied yet. Run the recipe to update the result." : ""}
+              </p>
             </form>
             {selection.spec && (
               <>
@@ -347,7 +357,7 @@ export function AskDrawer({
       {selection?.spec && !pending && (
         <div
           data-testid="ask-drawer-footer"
-          className="sticky bottom-0 -mx-[16px] mt-[12px] border-t border-[color:var(--border)] bg-[color:var(--bg-elev)] px-[16px] py-[10px]"
+          className="sticky bottom-[-12px] z-10 -mx-[16px] -mb-[12px] mt-[12px] border-t border-[color:var(--border)] bg-[color:var(--bg-elev)] px-[16px] py-[10px]"
         >
           <PinControl
             isCurrent={() => pinAllowed.current && generation.current === settled}

@@ -1815,7 +1815,7 @@ async fn reads_report_the_callers_permissions(pool: PgPool) {
         let app = member_app(&pool, org, role, false).await;
         assert_eq!(
             read_permissions(&app, &dashboard, role).await,
-            json!({"can_write": can_write, "can_view_billing": can_view_billing, "can_share": can_write, "can_duplicate": can_write}),
+            json!({"can_write": can_write, "can_view_billing": can_view_billing, "can_share": can_write, "can_duplicate": can_write, "permissions_unavailable": false}),
             "{role}"
         );
     }
@@ -1858,8 +1858,91 @@ async fn unknown_permissions_are_reported_as_false(pool: PgPool) {
     );
     assert_eq!(
         read_permissions(&app, &dashboard, "unavailable").await,
-        json!({"can_write": false, "can_view_billing": false, "can_share": false, "can_duplicate": false})
+        json!({"can_write": false, "can_view_billing": false, "can_share": false, "can_duplicate": false, "permissions_unavailable": true})
     );
+}
+
+/// Allows everything except `failing`, which cannot be decided. Brand checks
+/// answer with `brand`.
+struct PartialLookup {
+    failing: &'static [&'static str],
+    brand: fn() -> anseo_core::access::Decision,
+}
+
+#[async_trait::async_trait]
+impl anseo_core::access::AccessPolicy for PartialLookup {
+    async fn authorize(
+        &self,
+        _ctx: &anseo_core::access::CallerContext,
+        cap: &str,
+    ) -> anseo_core::access::Decision {
+        if self.failing.contains(&cap) {
+            anseo_core::access::Decision::Unavailable
+        } else {
+            anseo_core::access::Decision::Allow { role: None }
+        }
+    }
+
+    async fn can_access_brand(
+        &self,
+        _ctx: &anseo_core::access::CallerContext,
+        _brand_id: Uuid,
+    ) -> anseo_core::access::Decision {
+        (self.brand)()
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unavailable_check_is_reported_apart_from_a_denial(pool: PgPool) {
+    use anseo_core::access::{caps, Decision};
+
+    let org = seed(&pool).await;
+    let owner = app(&pool, org);
+    let dashboard = create(&owner, json!({"name": "d"})).await;
+    let (status, widget) = call(
+        &owner,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(json!({"recipe_id": "provider_sov_comparison", "widget_type": "provider_bar"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{widget}");
+
+    let allow: fn() -> Decision = || Decision::Allow { role: None };
+    let unavailable: fn() -> Decision = || Decision::Unavailable;
+    let deny: fn() -> Decision = || Decision::Deny {
+        detail: "brand denied".into(),
+    };
+    for (who, failing, brand, can_share, can_duplicate, flagged) in [
+        ("all decided", &[][..], allow, true, true, false),
+        ("brand denied", &[][..], deny, false, true, false),
+        ("brand unavailable", &[][..], unavailable, false, true, true),
+        // Billing is also a recipe capability, so the grants lookup fails too.
+        (
+            "billing unavailable",
+            &[caps::BILLING_READ][..],
+            allow,
+            false,
+            false,
+            true,
+        ),
+    ] {
+        let app = router(
+            state(&pool)
+                .with_policy(Arc::new(PartialLookup { failing, brand }))
+                .with_caller_resolver(caller(org, None)),
+        );
+        let permissions = read_permissions(&app, &dashboard, who).await;
+        assert_eq!(permissions["can_share"], can_share, "{who}: {permissions}");
+        assert_eq!(
+            permissions["can_duplicate"], can_duplicate,
+            "{who}: {permissions}"
+        );
+        assert_eq!(
+            permissions["permissions_unavailable"], flagged,
+            "{who}: {permissions}"
+        );
+    }
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -1869,7 +1952,7 @@ async fn self_host_api_key_holds_every_permission(pool: PgPool) {
     let dashboard = create(&app, json!({"name": "d"})).await;
     assert_eq!(
         read_permissions(&app, &dashboard, "api key").await,
-        json!({"can_write": true, "can_view_billing": true, "can_share": true, "can_duplicate": true})
+        json!({"can_write": true, "can_view_billing": true, "can_share": true, "can_duplicate": true, "permissions_unavailable": false})
     );
 }
 

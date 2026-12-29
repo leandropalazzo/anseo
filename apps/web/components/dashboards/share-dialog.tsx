@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 
 import { BUTTON, BUTTON_DANGER, BUTTON_PRIMARY, Dialog, ErrorNote, INPUT } from "@/components/dashboards/ui";
 import { ApiError, createShareLink, errorMessage, listShareLinks, revokeShareLink } from "@/lib/api/dashboards";
@@ -13,20 +13,25 @@ export const SHARE_CONFLICT_MESSAGE =
 /** Only rendered for write-capable roles. */
 export function ShareDialog({
   dashboardId,
+  blockedReason = null,
   onClose,
 }: {
   /** Null keeps the dialog closed. */
   dashboardId: string | null;
+  /** Why a new link cannot be created; existing links stay listed and revocable. */
+  blockedReason?: string | null;
   onClose: () => void;
 }) {
   return (
     <Dialog open={dashboardId !== null} onClose={onClose} title="Share dashboard" kicker="Read-only links" testId="share-dialog">
-      {dashboardId !== null && <ShareBody key={dashboardId} dashboardId={dashboardId} />}
+      {dashboardId !== null && <ShareBody key={dashboardId} dashboardId={dashboardId} blockedReason={blockedReason} />}
     </Dialog>
   );
 }
 
-function ShareBody({ dashboardId }: { dashboardId: string }) {
+function ShareBody({ dashboardId, blockedReason }: { dashboardId: string; blockedReason: string | null }) {
+  const reasonId = useId();
+  const blocked = blockedReason !== null;
   const [links, setLinks] = useState<ShareLink[] | null>(null);
   const [days, setDays] = useState(7);
   const [url, setUrl] = useState<string | null>(null);
@@ -96,12 +101,23 @@ function ShareBody({ dashboardId }: { dashboardId: string }) {
       <div className="flex flex-wrap items-end gap-[8px]">
         <label className="flex flex-col gap-[2px]">
           Expires after (days)
-          <input type="number" min={1} max={30} className={INPUT} value={days} onChange={(e) => setDays(Number(e.target.value))} />
+          <input type="number" min={1} max={30} disabled={blocked} className={INPUT} value={days} onChange={(e) => setDays(Number(e.target.value))} />
         </label>
-        <button type="button" className={BUTTON_PRIMARY} disabled={busy} onClick={() => void create()}>
+        <button
+          type="button"
+          className={BUTTON_PRIMARY}
+          disabled={busy || blocked}
+          aria-describedby={blocked ? reasonId : undefined}
+          onClick={() => void create()}
+        >
           Create share link
         </button>
       </div>
+      {blocked && (
+        <p id={reasonId} className="m-0 text-[color:var(--text-muted)]">
+          {blockedReason}
+        </p>
+      )}
       {url && (
         <div className="flex flex-col gap-[4px]">
           <label className="flex flex-col gap-[2px]">

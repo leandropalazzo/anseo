@@ -18,12 +18,15 @@ class DashboardItemPermissions:
         can_write (bool): The caller may create and change dashboards.
         can_share (bool): Present on a dashboard: the caller may create a share link for it.
         can_duplicate (bool): Present on a dashboard: the caller may duplicate it.
+        permissions_unavailable (bool): A permission check could not be completed, so a `false` above may not be a
+            denial. Retry later.
     """
 
     can_view_billing: bool
     can_write: bool
     can_share: bool
     can_duplicate: bool
+    permissions_unavailable: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -35,6 +38,8 @@ class DashboardItemPermissions:
 
         can_duplicate = self.can_duplicate
 
+        permissions_unavailable = self.permissions_unavailable
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -43,6 +48,7 @@ class DashboardItemPermissions:
                 "can_write": can_write,
                 "can_share": can_share,
                 "can_duplicate": can_duplicate,
+                "permissions_unavailable": permissions_unavailable,
             }
         )
 
@@ -59,11 +65,14 @@ class DashboardItemPermissions:
 
         can_duplicate = d.pop("can_duplicate")
 
+        permissions_unavailable = d.pop("permissions_unavailable")
+
         dashboard_item_permissions = cls(
             can_view_billing=can_view_billing,
             can_write=can_write,
             can_share=can_share,
             can_duplicate=can_duplicate,
+            permissions_unavailable=permissions_unavailable,
         )
 
         dashboard_item_permissions.additional_properties = d

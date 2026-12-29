@@ -1,8 +1,24 @@
 "use client";
 
+import { useId } from "react";
+
 import { INPUT } from "@/components/dashboards/ui";
 import { humanize, providerLabel } from "@/components/dashboards/widgets/shared";
 import type { RecipeDetail, WidgetParams } from "@/lib/dashboards/types";
+
+const HINT = "m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]";
+
+/** Order-independent form of the parameters a recipe accepts, for comparison. */
+export function paramsKey(recipe: RecipeDetail, params: WidgetParams): string {
+  const names = Object.keys(recipe.parameter_schema.properties).sort();
+  return JSON.stringify(
+    names.map((name) => {
+      const value = params[name];
+      if (Array.isArray(value)) return [name, value.length > 0 ? [...value].sort() : null];
+      return [name, value === "" || value == null ? null : value];
+    }),
+  );
+}
 
 /** Form fields generated from a recipe's parameter schema. */
 export function ParamEditor({
@@ -14,6 +30,7 @@ export function ParamEditor({
   value: WidgetParams;
   onChange: (params: WidgetParams) => void;
 }) {
+  const hintId = useId();
   const set = (name: string, next: unknown) => {
     const params = { ...value };
     if (next === "" || next === undefined || (Array.isArray(next) && next.length === 0)) {
@@ -33,7 +50,11 @@ export function ParamEditor({
           if (schema.type === "array") {
             const selected = Array.isArray(value[name]) ? (value[name] as string[]) : [];
             return (
-              <fieldset key={name} className="m-0 border-0 p-0">
+              <fieldset
+                key={name}
+                className="m-0 border-0 p-0"
+                aria-describedby={name === "providers" ? `${hintId}-${name}` : undefined}
+              >
                 <legend>{humanize(name)}</legend>
                 <div className="flex flex-wrap gap-[8px]">
                   {(schema.items?.enum ?? []).map((option) => (
@@ -54,25 +75,39 @@ export function ParamEditor({
                     </label>
                   ))}
                 </div>
+                {name === "providers" && (
+                  <p id={`${hintId}-${name}`} className={HINT}>
+                    Select none to include all providers.
+                  </p>
+                )}
               </fieldset>
             );
           }
           const integer = schema.type === "integer";
+          const hinted = name === "end_date";
           return (
-            <label key={name} className="flex flex-col gap-[2px]">
-              {name === "window_days" ? "Window (days)" : humanize(name)}
-              <input
-                className={INPUT}
-                type={integer ? "number" : schema.format === "date" ? "date" : "text"}
-                min={schema.minimum}
-                max={schema.maximum}
-                placeholder={schema.default !== undefined ? String(schema.default) : undefined}
-                value={String(value[name] ?? "")}
-                onChange={(e) =>
-                  set(name, integer && e.target.value !== "" ? Number(e.target.value) : e.target.value)
-                }
-              />
-            </label>
+            <div key={name} className="flex flex-col gap-[2px]">
+              <label className="flex flex-col gap-[2px]">
+                {name === "window_days" ? "Window (days)" : humanize(name)}
+                <input
+                  className={INPUT}
+                  type={integer ? "number" : schema.format === "date" ? "date" : "text"}
+                  min={schema.minimum}
+                  max={schema.maximum}
+                  placeholder={schema.default !== undefined ? String(schema.default) : undefined}
+                  value={String(value[name] ?? "")}
+                  aria-describedby={hinted ? `${hintId}-${name}` : undefined}
+                  onChange={(e) =>
+                    set(name, integer && e.target.value !== "" ? Number(e.target.value) : e.target.value)
+                  }
+                />
+              </label>
+              {hinted && (
+                <p id={`${hintId}-${name}`} className={HINT}>
+                  Leave blank to use today.
+                </p>
+              )}
+            </div>
           );
         })}
     </div>

@@ -2,8 +2,9 @@
 // (custom dashboards) API. Shapes mirror apps/api/src/routes/dashboards.rs,
 // apps/api/src/routes/analytics_agent.rs and crates/analytics/src/semantic.
 //
-// Triggers: a dashboard name containing `__fail_layout__` makes layout saves
-// return 500; a question containing `__trigger_429__` / `__trigger_503__`
+// Triggers: a dashboard name containing `__sparse__` renders time-series points
+// that alternate between a value and null; one containing `__fail_layout__`
+// makes layout saves return 500; a question containing `__trigger_429__` / `__trigger_503__`
 // exercises the fair-use and unavailable paths. `__leak__` in a question makes
 // the response expose a fake key and SQL, which the BFF must strip.
 //
@@ -286,6 +287,12 @@ function unavailableSpec(widget) {
   };
 }
 
+/** Every other day had no runs, as the API reports it: `y: null`. */
+const sparse = (spec) => ({
+  ...spec,
+  series: spec.series.map((s) => ({ ...s, points: s.points.map((p, i) => (i % 2 ? { ...p, y: null } : p)) })),
+});
+
 function renderWidget(widget, filters) {
   const r = findRecipe(widget.recipe_id);
   if (!r) return unavailableSpec(widget);
@@ -387,6 +394,7 @@ const DENIED = {
   billing: "role operator is not permitted to perform billing_read",
   copy: "the dashboard includes a widget this operator is not permitted to copy or share",
   answer: "the answer needs data this operator is not permitted to read",
+  share: "the dashboard includes a widget that needs a capability you lack",
 };
 
 const isViewer = (d) => d.name.includes("__viewer__");
@@ -395,7 +403,7 @@ const permissionsFor = (d) => {
   const can_write = !isViewer(d);
   const can_view_billing = !lacksBilling(d);
   const allowed = can_write && (can_view_billing || !hasBillingWidget(d));
-  return { can_write, can_view_billing, can_share: allowed, can_duplicate: allowed };
+  return { can_write, can_view_billing, can_share: allowed, can_duplicate: allowed, permissions_unavailable: false };
 };
 /** A dashboard as the API returns it. */
 const view = (d) => (d.name.includes("__no_permissions__") ? d : { ...d, permissions: permissionsFor(d) });
@@ -592,7 +600,12 @@ function dashboardRoutes(method, parts, data, searchParams) {
         options: w.options,
         ...(lacksBilling(dashboard) && BILLING_RECIPES.has(w.recipe_id)
           ? { widget: null, error: { code: "billing_forbidden" } }
-          : { widget: renderWidget(w, filters) }),
+          : {
+              widget:
+                dashboard.name.includes("__sparse__") && w.widget_type === "time_series"
+                  ? sparse(renderWidget(w, filters))
+                  : renderWidget(w, filters),
+            }),
       })),
     });
   }
@@ -657,7 +670,7 @@ function dashboardRoutes(method, parts, data, searchParams) {
     if (method === "GET") {
       return reply(200, { share_links: [...shareLinks.values()].filter((l) => l.dashboard_id === id).map(linkJson) });
     }
-    if (lacksBilling(dashboard) && hasBillingWidget(dashboard)) return forbidden(DENIED.copy);
+    if (lacksBilling(dashboard) && hasBillingWidget(dashboard)) return forbidden(DENIED.share);
     if (dashboard.name.includes("__share_conflict__")) {
       return fail(409, "share_conflict", "the dashboard changed while the share link was being created; retry");
     }

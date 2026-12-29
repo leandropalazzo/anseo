@@ -255,6 +255,8 @@ export interface DashboardPermissions {
   can_view_billing: boolean;
   can_share?: boolean;
   can_duplicate?: boolean;
+  /** A check could not be completed, so a `false` may not be a denial. */
+  permissions_unavailable?: boolean;
 }
 
 export interface Dashboard extends DashboardBase {

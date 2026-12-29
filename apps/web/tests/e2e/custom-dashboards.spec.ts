@@ -21,6 +21,9 @@ const card = (page: Page, name: string) =>
 
 const items = (page: Page) => page.getByTestId("dash-item");
 
+const openMoveControl = (page: Page, title: string) =>
+  page.getByRole("button", { name: `Move or resize ${title}`, exact: true }).click();
+
 /** Rewrite what the BFF returns, to simulate a caller the mock cannot name. */
 async function rewriteList(page: Page, change: (body: Record<string, unknown>) => unknown) {
   await page.route("**/api/dashboards", async (route) => {
@@ -136,6 +139,7 @@ test.describe("AC2 layout editing", () => {
 
     const saved = () => page.waitForResponse((r) => r.url().endsWith("/layout") && r.ok());
     let done = saved();
+    await openMoveControl(page, "Citation Trend");
     await page.getByRole("button", { name: "Narrower: Citation Trend" }).click();
     await done;
     await expect(page.getByTestId("layout-announcer")).toContainText("7 wide");
@@ -213,8 +217,13 @@ test.describe("AC2 layout editing", () => {
 
     const titles = () => page.getByTestId("widget-card").evaluateAll((n) => n.map((e) => e.getAttribute("aria-label")));
     const [first, second] = await titles();
-    await page.getByRole("button", { name: `Move down: ${first}` }).click();
+    const toggle = page.getByRole("button", { name: `Move or resize ${first}`, exact: true });
+    await toggle.press("Enter");
+    await page.getByRole("button", { name: `Move down: ${first}` }).press("Enter");
     await expect.poll(async () => (await titles()).slice(0, 2)).toEqual([second, first]);
+    await expect(page.getByRole("button", { name: `Move down: ${first}` })).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(toggle).toBeFocused();
   });
 
   test("rolls back a failed layout save", async ({ page, request }) => {
@@ -226,6 +235,7 @@ test.describe("AC2 layout editing", () => {
     await expect(items(page)).toHaveCount(5);
     const before = await positions(page);
     await page.getByRole("button", { name: "Edit layout" }).click();
+    await openMoveControl(page, "Citation Trend");
     await page.getByRole("button", { name: "Move down: Citation Trend" }).click();
     await expect(page.getByTestId("toast")).toContainText("has been restored");
     expect(await positions(page)).toEqual(before);
@@ -504,8 +514,12 @@ test("without owners, admins, and billing members, billing data is withheld and 
   await expect(page.getByRole("button", { name: `Duplicate ${name}` })).toBeDisabled();
   await expect(card(page, `${name} (copy)`)).toHaveCount(0);
 
-  await expect(page.getByRole("button", { name: `Share ${name}` })).toBeDisabled();
-  await expect(card(page, name).getByText("Share and Duplicate are unavailable because you do not have permission to access all analytics on this dashboard")).toBeVisible();
+  await expect(card(page, name).getByText("Duplicate and new share links are unavailable because you do not have permission")).toBeVisible();
+  await page.getByRole("button", { name: `Share ${name}` }).click();
+  const share = page.getByTestId("share-dialog");
+  await expect(share.getByRole("button", { name: "Create share link" })).toBeDisabled();
+  await expect(share.getByText("No share links yet.")).toBeVisible();
+  await share.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
   const drawer = page.getByTestId("ask-drawer");
@@ -677,6 +691,51 @@ test.describe("session filter regressions", () => {
   });
 });
 
+test("rejects a cross-origin write and allows a same-origin one", async ({ request, baseURL }) => {
+  const name = unique("CrossOrigin");
+  const rejected = await request.post("/api/dashboards", {
+    data: { name },
+    headers: { Origin: "http://attacker.example" },
+  });
+  expect(rejected.status()).toBe(403);
+  expect((await rejected.json()).error).toBe("cross_origin_forbidden");
+  expect(rejected.headers()["cache-control"]).toContain("no-store");
+  const list = await (await request.get("/api/dashboards")).json();
+  expect(list.dashboards.map((d: { name: string }) => d.name)).not.toContain(name);
+
+  const accepted = await request.post("/api/dashboards", {
+    data: { name },
+    headers: { Origin: new URL(baseURL!).origin },
+  });
+  expect(accepted.status()).toBe(201);
+});
+
+test("shows single points and a scale for a sparse time series", async ({ page, request }) => {
+  const { id } = await createDashboard(request, { name: unique("__sparse__"), template_id: "executive_overview" });
+  await page.goto(`/app/dashboards/${id}`);
+  const trend = page.getByRole("region", { name: "Citation Trend" });
+  const markers = trend.getByTestId("point-marker");
+  await expect(markers.first()).toBeVisible();
+  const box = (await markers.first().boundingBox())!;
+  expect(box.width).toBeCloseTo(box.height, 0);
+  await expect(trend.getByTestId("y-tick").first()).toHaveText("0");
+});
+
+test("keeps the project switcher usable in the mobile menu", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  await page.goto("/app/dashboards");
+  const menu = page.getByTestId("mobile-nav");
+  await menu.getByText("Menu").click();
+  await menu.getByTestId("project-switcher").click();
+  const options = menu.getByTestId("project-switcher-menu");
+  await expect(options).toBeVisible();
+  const box = (await options.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  // Trial click: fails if the dropdown is clipped or covered.
+  await options.getByRole("option").first().click({ trial: true });
+});
+
 test("a rate-limited share link keeps its status and retry time", async ({ page, request }) => {
   const { id } = await createDashboard(request, { name: unique("Busy __share_rate_limited__") });
   const link = await request.post("/api/dashboards/" + id + "/share-links", { data: {} });
@@ -721,4 +780,10 @@ test("a withheld widget on a shared dashboard has one neutral notice", async ({ 
   await expect(withheld).toHaveText(notice);
   await expect(withheld.getByRole("heading")).toHaveCount(0);
   await expect(page.getByText(/Billing analytics|Widget withheld|Credit burn/)).toHaveCount(0);
+});
+
+test("the mock serves anomalies only under /v1, like the API", async ({ request }) => {
+  expect((await request.get("http://127.0.0.1:8787/anomalies?window=7d")).status()).toBe(404);
+  expect((await request.get("http://127.0.0.1:8787/v1/anomalies?window=7d")).status()).toBe(200);
+  expect((await request.get("/api/analytics/anomalies?window=7d")).status()).toBe(200);
 });

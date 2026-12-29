@@ -12,4 +12,6 @@ export interface DashboardItemPermissions {
   can_share: boolean;
   /** Present on a dashboard: the caller may duplicate it. */
   can_duplicate: boolean;
+  /** A permission check could not be completed, so a `false` above may not be a denial. Retry later. */
+  permissions_unavailable: boolean;
 }

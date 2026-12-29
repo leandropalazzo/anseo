@@ -85,6 +85,56 @@ describe("AskDrawer", () => {
     expect(asks()).toHaveLength(0);
   });
 
+  it("marks edits as unapplied until the recipe is rerun, and pins what was previewed", async () => {
+    const note = "Changes not applied yet. Run the recipe to update the result.";
+    open();
+    ask();
+    await screen.findByTestId("widget-preview");
+    expect(screen.queryByText(note)).toBeNull();
+    const days = screen.getByLabelText("Window (days)");
+    fireEvent.change(days, { target: { value: "7" } });
+    expect(screen.getByText(note)).toHaveAttribute("role", "status");
+    fireEvent.change(days, { target: { value: "30" } });
+    expect(screen.queryByText(note)).toBeNull();
+
+    fireEvent.change(days, { target: { value: "7" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pin to Dashboard" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pin widget" }));
+    await screen.findByText("Pinned to Board one.");
+    expect(calls.find((c) => c.path === "/api/dashboards/d1/widgets")?.body).toMatchObject({
+      params: { window_days: 30 },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Run recipe" }));
+    await screen.findByTestId("widget-preview");
+    expect(screen.queryByText(note)).toBeNull();
+  });
+
+  it("says what a blank end date and no providers mean", async () => {
+    const original = globalThis.fetch;
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (String(path).startsWith("/api/analytics/recipes/") && !String(path).endsWith("/run")) {
+        return json(200, {
+          ...RECIPE,
+          parameter_schema: {
+            ...RECIPE.parameter_schema,
+            properties: {
+              end_date: { type: "string", format: "date" },
+              providers: { type: "array", items: { type: "string", enum: ["openai"] } },
+            },
+          },
+        });
+      }
+      return original(path, init);
+    });
+    open();
+    ask();
+    expect(await screen.findByLabelText("End date")).toHaveAccessibleDescription("Leave blank to use today.");
+    expect(screen.getByRole("group", { name: "Providers" })).toHaveAccessibleDescription(
+      "Select none to include all providers.",
+    );
+  });
+
   it("pins only the recipe binding, accepted parameters and title", async () => {
     askReply = () =>
       json(200, {
@@ -411,7 +461,7 @@ describe("AskDrawer", () => {
     open();
     ask();
     const notice = await screen.findByTestId("fair-use-notice");
-    expect(notice).toHaveTextContent("about 2 hours");
+    expect(notice).toHaveTextContent("You can ask again in 1 hour 30 minutes.");
     expect(notice).not.toHaveTextContent("5400");
   });
 

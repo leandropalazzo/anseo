@@ -1,10 +1,10 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DashboardLibrary } from "@/components/dashboards/dashboard-library";
 import { DashboardWorkspace } from "@/components/dashboards/dashboard-workspace";
 import { WidgetCard } from "@/components/dashboards/widgets/widget-card";
-import { BILLING_SHARE_NOTE, BRAND_SHARE_NOTE } from "@/lib/dashboards/billing";
+import { BILLING_DENIED_NOTE, SHARE_BRAND_NOTE, SHARE_DENIED_NOTE } from "@/lib/dashboards/billing";
 import { makeSpec } from "./dashboard-fixtures";
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -70,7 +70,7 @@ describe("provider comparison delta", () => {
 });
 
 describe("billing share and duplicate", () => {
-  it("disables Share on a dashboard with a billing widget when the writer cannot view billing", async () => {
+  it("explains why new links are unavailable when the writer cannot view billing", async () => {
     vi.stubGlobal("fetch", async (path: string) => {
       if (String(path).endsWith("/data")) {
         return json(200, {
@@ -101,11 +101,12 @@ describe("billing share and duplicate", () => {
     });
     render(<DashboardWorkspace dashboardId="d1" />);
     const share = await screen.findByRole("button", { name: "Share" });
-    await waitFor(() => expect(share).toBeDisabled());
-    expect(screen.getByText(BILLING_SHARE_NOTE)).toBeInTheDocument();
+    expect(share).toBeEnabled();
+    expect(share).toHaveAccessibleDescription(SHARE_DENIED_NOTE);
+    expect(SHARE_DENIED_NOTE).not.toContain("Duplicate");
   });
 
-  it("disables library Share and Duplicate for a billing dashboard when billing is hidden", async () => {
+  it("disables library Duplicate and explains Share for a billing dashboard when billing is hidden", async () => {
     vi.stubGlobal("fetch", async (path: string) => {
       if (path === "/api/dashboard-templates") return json(200, { templates: [] });
       if (path === "/api/dashboards") {
@@ -122,9 +123,9 @@ describe("billing share and duplicate", () => {
     });
     render(<DashboardLibrary />);
     const share = await screen.findByRole("button", { name: "Share Board one" });
-    await waitFor(() => expect(share).toBeDisabled());
+    expect(share).toBeEnabled();
+    expect(share).toHaveAccessibleDescription(BILLING_DENIED_NOTE);
     expect(screen.getByRole("button", { name: "Duplicate Board one" })).toBeDisabled();
-    expect(screen.getByText(BILLING_SHARE_NOTE)).toBeInTheDocument();
   });
 });
 
@@ -184,15 +185,13 @@ describe("unregistered widget that stores a brand", () => {
 
     render(<DashboardWorkspace dashboardId="d1" />);
     expect(await screen.findByText("This recipe is not available on this deployment.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Share" })).toBeDisabled();
-    expect(screen.getByText(BRAND_SHARE_NOTE)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Share" })).toHaveAccessibleDescription(SHARE_BRAND_NOTE);
     expect(document.body).not.toHaveTextContent(brand_id);
     cleanup();
 
     render(<DashboardLibrary />);
     const share = await screen.findByRole("button", { name: "Share Board one" });
-    await waitFor(() => expect(share).toBeDisabled());
+    expect(share).toHaveAccessibleDescription(SHARE_BRAND_NOTE);
     expect(screen.getByRole("button", { name: "Duplicate Board one" })).toBeEnabled();
-    expect(screen.getByText(BRAND_SHARE_NOTE)).toBeInTheDocument();
   });
 });

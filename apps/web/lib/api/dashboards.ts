@@ -51,6 +51,7 @@ export function parsePermissions(value: unknown): DashboardPermissions {
     can_view_billing: record.can_view_billing === true,
     can_share: record.can_share === true,
     can_duplicate: record.can_duplicate === true,
+    permissions_unavailable: record.permissions_unavailable === true,
   };
 }
 
@@ -59,6 +60,7 @@ const BILLING_DENIALS: ReadonlyArray<RegExp> = [
   /not permitted to perform billing[_:]read/,
   /includes a widget this operator is not permitted to copy or share/,
   /needs data this operator is not permitted to read/,
+  /includes a widget that needs a capability you lack/,
 ];
 
 interface ErrorBody {

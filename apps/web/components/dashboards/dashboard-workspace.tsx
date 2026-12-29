@@ -29,7 +29,7 @@ import {
   updateDashboard,
 } from "@/lib/api/dashboards";
 import { normalizeFilters } from "@/lib/dashboards/filters";
-import { BILLING_SHARE_NOTE, BRAND_SHARE_NOTE } from "@/lib/dashboards/billing";
+import { shareBlockedReason, WRITE_UNAVAILABLE_NOTE } from "@/lib/dashboards/billing";
 import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
 
@@ -99,13 +99,12 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   // Read-only until the server says otherwise, and again if a load fails.
   const canWrite =
     dashboard !== null && loadError === null && parsePermissions(dashboard.permissions).can_write;
-  // The server decides whether this dashboard can be shared, from the widget
-  // capabilities and the caller's grants. Anything but true stays disabled.
+  // The server decides whether a new share link can be created. Any writer can
+  // still list and revoke existing links.
   const permissions = dashboard === null ? null : parsePermissions(dashboard.permissions);
-  const billingLocked =
-    canWrite && permissions !== null && permissions.can_share !== true;
-  const shareBlockedByBrand =
-    billingLocked && permissions !== null && permissions.can_duplicate === true;
+  const shareReason = canWrite && permissions !== null ? shareBlockedReason(permissions) : null;
+  const writeUnavailable =
+    !canWrite && loadError === null && permissions?.permissions_unavailable === true;
   const compare = (filters.compare ?? "previous_period") === "previous_period";
 
   const changeLayout = (items: GridItem[]) => {
@@ -203,34 +202,46 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         <Heading kicker="Citation Intelligence" title={dashboard.name}>
           {dashboard.description}
         </Heading>
-        <div className="flex flex-wrap gap-[8px]">
-          {canWrite && (
-            <>
-              <button type="button" className={BUTTON} onClick={() => setRenaming(true)}>
-                Edit details
-              </button>
-              <button type="button" className={editing ? BUTTON_PRIMARY : BUTTON} aria-pressed={editing} onClick={() => setEditing(!editing)}>
-                {editing ? "Done editing" : "Edit layout"}
-              </button>
-              <button type="button" className={BUTTON} onClick={() => setAdding(true)}>
-                Add widget
-              </button>
-              <button
-                type="button"
-                className={BUTTON}
-                disabled={billingLocked}
-                aria-describedby={billingLocked ? "billing-share-note" : undefined}
-                onClick={() => setSharing(true)}
-              >
-                Share
-              </button>
-            </>
+        <div className="flex min-w-0 flex-col items-start gap-[4px] sm:items-end">
+          <div className="flex flex-wrap gap-[8px]">
+            {canWrite && (
+              <>
+                <button type="button" className={BUTTON} onClick={() => setRenaming(true)}>
+                  Edit details
+                </button>
+                <button type="button" className={editing ? BUTTON_PRIMARY : BUTTON} aria-pressed={editing} onClick={() => setEditing(!editing)}>
+                  {editing ? "Done editing" : "Edit layout"}
+                </button>
+                <button type="button" className={BUTTON} onClick={() => setAdding(true)}>
+                  Add widget
+                </button>
+                <button
+                  type="button"
+                  className={BUTTON}
+                  aria-describedby={shareReason ? "share-note" : undefined}
+                  onClick={() => setSharing(true)}
+                >
+                  Share
+                </button>
+              </>
+            )}
+            <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
+              Ask Citation Intelligence
+            </button>
+          </div>
+          {shareReason && (
+            <p id="share-note" role="status" className="m-0 max-w-[48ch] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] sm:text-right">
+              {shareReason}
+            </p>
           )}
-          <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
-            Ask Citation Intelligence
-          </button>
         </div>
       </div>
+
+      {writeUnavailable && (
+        <p role="status" className={`${CARD} m-0 px-[12px] py-[8px]`}>
+          {WRITE_UNAVAILABLE_NOTE}
+        </p>
+      )}
 
       <GlobalFilterBar
         value={filters}
@@ -285,13 +296,9 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         onClose={() => setRenaming(false)}
         onSaved={() => void load()}
       />
-      {billingLocked && (
-        <p id="billing-share-note" role="status" className="m-0 text-[color:var(--text-muted)]">
-          {shareBlockedByBrand ? BRAND_SHARE_NOTE : BILLING_SHARE_NOTE}
-        </p>
-      )}
       <ShareDialog
-        dashboardId={sharing && canWrite && !billingLocked ? dashboardId : null}
+        dashboardId={sharing && canWrite ? dashboardId : null}
+        blockedReason={shareReason}
         onClose={() => setSharing(false)}
       />
       <AskDrawer

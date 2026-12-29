@@ -1,7 +1,15 @@
 "use client";
 
-import { Lock } from "lucide-react";
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import { Lock, Move } from "lucide-react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
 
 import { BUTTON, BUTTON_DANGER, CARD } from "@/components/dashboards/ui";
 import { CitationMatrixWidget } from "@/components/dashboards/widgets/citation-matrix";
@@ -144,6 +152,90 @@ export function WidgetBody({
   );
 }
 
+/**
+ * One header toggle for the keyboard move and resize buttons, so they never
+ * cover the widget until asked for. It stays open across repeated moves.
+ */
+function MoveResizeControl({ title, onOp }: { title: string; onOp: (op: KeyboardOp) => void }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const popover = useRef<HTMLDivElement>(null);
+  const popoverId = useId();
+
+  // Closed by pressing or focusing elsewhere. Blur is not used: a layout change
+  // can move this node and blur it for a moment.
+  useEffect(() => {
+    if (!open) return undefined;
+    const outside = (event: Event) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("focusin", outside);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      document.removeEventListener("focusin", outside);
+    };
+  }, [open]);
+
+  // A narrow widget at the left edge would push the popover off screen.
+  useLayoutEffect(() => {
+    const node = popover.current;
+    if (!node) return;
+    node.style.transform = "";
+    const overflow = 8 - node.getBoundingClientRect().left;
+    if (overflow > 0) node.style.transform = `translateX(${overflow}px)`;
+  });
+
+  return (
+    <div
+      ref={root}
+      className="relative"
+      onKeyDown={(event) => {
+        if (!open || event.key !== "Escape") return;
+        event.stopPropagation();
+        setOpen(false);
+        toggle.current?.focus();
+      }}
+    >
+      <button
+        ref={toggle}
+        type="button"
+        className={BUTTON}
+        aria-label={`Move or resize ${title}`}
+        title="Move or resize"
+        aria-expanded={open}
+        aria-controls={open ? popoverId : undefined}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Move aria-hidden size={14} />
+      </button>
+      {open && (
+        <div
+          ref={popover}
+          id={popoverId}
+          role="group"
+          aria-label={`Move / Resize ${title}`}
+          className="absolute right-0 top-full z-20 mt-[4px] grid w-max grid-cols-4 gap-[4px] rounded-[var(--radius-sm)] border border-[color:var(--border-strong)] bg-[color:var(--bg-elev)] p-[6px] shadow-[0_8px_24px_rgba(0,0,0,0.24)]"
+        >
+          {OPS.map(({ op, label, glyph }) => (
+            <button
+              key={op}
+              type="button"
+              className={BUTTON}
+              aria-label={`${label}: ${title}`}
+              title={label}
+              onClick={() => onOp(op)}
+            >
+              <span aria-hidden>{glyph}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function WidgetCard({
   title,
   widgetType,
@@ -189,6 +281,7 @@ export function WidgetCard({
               >
                 <span aria-hidden>⠿</span>
               </button>
+              <MoveResizeControl title={title} onOp={edit.onOp} />
               <button
                 type="button"
                 className={BUTTON_DANGER}
@@ -200,26 +293,6 @@ export function WidgetCard({
             </div>
           )}
         </header>
-      )}
-      {edit && (
-        <div
-          role="group"
-          aria-label={`Move / Resize ${title}`}
-          className="flex flex-wrap gap-[4px] border-b border-[color:var(--hairline)] px-[12px] py-[4px]"
-        >
-          {OPS.map(({ op, label, glyph }) => (
-            <button
-              key={op}
-              type="button"
-              className={BUTTON}
-              aria-label={`${label}: ${title}`}
-              title={label}
-              onClick={() => edit.onOp(op)}
-            >
-              <span aria-hidden>{glyph}</span>
-            </button>
-          ))}
-        </div>
       )}
       <div
         className="min-h-0 flex-1 overflow-auto px-[12px] py-[8px]"

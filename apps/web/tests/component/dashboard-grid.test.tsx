@@ -58,9 +58,36 @@ describe("DashboardGrid pointer and menu editing", () => {
     expect(screen.getByTestId("drag-handle")).toHaveClass("max-md:hidden");
   });
 
+  it("keeps the move popover open across moves and closes it on Escape", () => {
+    const onLayout = setup([{ ...widget("A", 0), w: 6 }]);
+    const toggle = screen.getByRole("button", { name: "Move or resize A" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const right = screen.getByRole("button", { name: "Move right: A" });
+    right.focus();
+    fireEvent.click(right);
+    fireEvent.click(right);
+    expect(onLayout).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("layout-announcer")).toHaveTextContent("column 2");
+    expect(right).toHaveFocus();
+    fireEvent.keyDown(right, { key: "Escape" });
+    expect(screen.queryByRole("button", { name: "Move right: A" })).toBeNull();
+    expect(toggle).toHaveFocus();
+  });
+
+  it("closes the move popover when pressing elsewhere", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Move or resize A" }));
+    fireEvent.pointerDown(document.body);
+    expect(screen.queryByRole("group", { name: "Move / Resize A" })).toBeNull();
+  });
+
   it("reorders with the menu in the single-column view", () => {
     setWidth(375);
     const onLayout = setup([widget("A", 0), widget("B", 4)]);
+    expect(screen.queryByRole("button", { name: "Move down: A" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Move or resize A" }));
     fireEvent.click(screen.getByRole("button", { name: "Move down: A" }));
     expect(onLayout).toHaveBeenLastCalledWith([
       { id: "A", x: 0, y: 4, w: 12, h: 4 },

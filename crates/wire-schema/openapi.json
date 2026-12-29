@@ -941,13 +941,18 @@
           "can_duplicate": {
             "type": "boolean",
             "description": "Present on a dashboard: the caller may duplicate it."
+          },
+          "permissions_unavailable": {
+            "type": "boolean",
+            "description": "A permission check could not be completed, so a `false` above may not be a denial. Retry later."
           }
         },
         "required": [
           "can_duplicate",
           "can_share",
           "can_view_billing",
-          "can_write"
+          "can_write",
+          "permissions_unavailable"
         ],
         "type": "object"
       },

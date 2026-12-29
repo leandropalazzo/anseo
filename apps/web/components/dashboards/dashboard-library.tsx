@@ -5,7 +5,14 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
-import { BILLING_SHARE_NOTE, BRAND_SHARE_NOTE } from "@/lib/dashboards/billing";
+import {
+  BILLING_DENIED_NOTE,
+  PERMISSIONS_UNAVAILABLE_NOTE,
+  SHARE_BRAND_NOTE,
+  SHARE_UNAVAILABLE_NOTE,
+  shareBlockedReason,
+  WRITE_UNAVAILABLE_NOTE,
+} from "@/lib/dashboards/billing";
 import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
 import {
@@ -86,6 +93,15 @@ export function DashboardLibrary() {
     const permissions = parsePermissions(d.permissions);
     return canWrite && permissions.can_write && permissions.can_duplicate !== true;
   };
+  const lockedNote = (d: DashboardSummary) => {
+    const unavailable = parsePermissions(d.permissions).permissions_unavailable;
+    if (duplicateLocked(d)) return unavailable ? PERMISSIONS_UNAVAILABLE_NOTE : BILLING_DENIED_NOTE;
+    return unavailable ? SHARE_UNAVAILABLE_NOTE : SHARE_BRAND_NOTE;
+  };
+  const writeUnavailable = (dashboards ?? []).some(
+    (d) => parsePermissions(d.permissions).permissions_unavailable,
+  );
+  const shared = dashboards?.find((d) => d.id === sharing);
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -142,7 +158,7 @@ export function DashboardLibrary() {
 
       {dashboards !== null && !loadError && !canWrite && (
         <p className={`${CARD} m-0 px-[12px] py-[8px]`}>
-          You have read-only access to these dashboards.
+          {writeUnavailable ? WRITE_UNAVAILABLE_NOTE : "You have read-only access to these dashboards."}
         </p>
       )}
       {loadError && (
@@ -191,7 +207,7 @@ export function DashboardLibrary() {
               {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
               {canWrite && (shareLocked(d) || duplicateLocked(d)) && (
                 <p id={`billing-note-${d.id}`} role="status" className="m-0 text-[color:var(--text-muted)]">
-                  {duplicateLocked(d) ? BILLING_SHARE_NOTE : BRAND_SHARE_NOTE}
+                  {lockedNote(d)}
                 </p>
               )}
               {canWrite && (
@@ -215,7 +231,6 @@ export function DashboardLibrary() {
                   <button
                     type="button"
                     className={BUTTON}
-                    disabled={shareLocked(d)}
                     aria-label={`Share ${d.name}`}
                     aria-describedby={shareLocked(d) ? `billing-note-${d.id}` : undefined}
                     onClick={() => setSharing(d.id)}
@@ -297,7 +312,11 @@ export function DashboardLibrary() {
         onClose={() => setEditing(null)}
         onSaved={() => void load()}
       />
-      <ShareDialog dashboardId={canWrite ? sharing : null} onClose={() => setSharing(null)} />
+      <ShareDialog
+        dashboardId={canWrite ? sharing : null}
+        blockedReason={shared ? shareBlockedReason(parsePermissions(shared.permissions)) : null}
+        onClose={() => setSharing(null)}
+      />
       <AskDrawer open={asking} onClose={() => setAsking(false)} canWrite={canWrite} onPinned={() => void load()} />
     </div>
   );

@@ -1753,7 +1753,8 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "can_write": { "type": "boolean", "description": "The caller may create and change dashboards." },
             "can_view_billing": { "type": "boolean", "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative." },
             "can_share": { "type": "boolean", "description": "Present on a dashboard: the caller may create a share link for it." },
-            "can_duplicate": { "type": "boolean", "description": "Present on a dashboard: the caller may duplicate it." }
+            "can_duplicate": { "type": "boolean", "description": "Present on a dashboard: the caller may duplicate it." },
+            "permissions_unavailable": { "type": "boolean", "description": "A permission check could not be completed, so a `false` above may not be a denial. Retry later." }
         })),
         "Dashboard": dashboard,
         "DashboardSummary": ({

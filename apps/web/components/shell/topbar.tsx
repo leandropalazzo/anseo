@@ -6,6 +6,8 @@ import { useEffect, useState, useTransition } from "react";
 
 import { ThemeToggle } from "@/app/theme-toggle";
 import { KBD } from "@/components/ui/kbd";
+import { useDeployment } from "@/components/shell/deployment-switch";
+import { ProjectSwitcher } from "@/components/shell/project-switcher";
 import { NAV_GROUPS } from "@/components/shell/sidebar";
 import { Icon, ICON_DEFAULTS, type LucideIcon } from "@/lib/icons";
 
@@ -150,18 +152,27 @@ function MobileNav() {
       <summary className="cursor-pointer list-none border border-[color:var(--border)] px-[8px] py-[3px] text-[length:var(--font-size-sm)]">
         Menu
       </summary>
-      {open && <nav
-        aria-label="Mobile"
-        className="absolute left-0 top-full z-20 mt-[4px] flex max-h-[70vh] w-[200px] flex-col overflow-y-auto border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[6px]"
-      >
-        {NAV_GROUPS.flatMap((g) => g.items).map((item) => (
-          <Link key={item.href} href={item.href} className="px-[8px] py-[6px] text-[color:var(--text)]">
-            {item.label}
-          </Link>
-        ))}
-      </nav>}
+      {open && (
+        // The panel must not clip: the project dropdown extends past the switcher.
+        <div className="absolute left-0 top-full z-20 mt-[4px] flex w-[220px] flex-col border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[6px]">
+          <MobileProjectSwitcher />
+          <nav aria-label="Mobile" className="mt-[6px] flex max-h-[60vh] flex-col overflow-y-auto">
+            {NAV_GROUPS.flatMap((g) => g.items).map((item) => (
+              <Link key={item.href} href={item.href} className="px-[8px] py-[6px] text-[color:var(--text)]">
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+      )}
     </details>
   );
+}
+
+/** Mounted with the menu, so the serve tier is only read once it is opened. */
+function MobileProjectSwitcher() {
+  const deployment = useDeployment();
+  return <ProjectSwitcher deployment={deployment} />;
 }
 
 function SearchTrigger({ onClick }: { onClick: () => void }) {

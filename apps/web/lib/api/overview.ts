@@ -61,7 +61,7 @@ export async function fetchTagSummary(
   return getJson<TagSummaryResponse>(`/v1/prompts/tag-summary${suffix}`);
 }
 
-/** Response shape of `GET /anomalies` (wire: AnomaliesResponse). */
+/** Response shape of `GET /v1/anomalies` (wire: AnomaliesResponse). */
 export interface AnomaliesResponse {
   items: AnomalyItem[];
   trace_id: string;
@@ -80,7 +80,7 @@ export async function fetchAnomalyFeed(
   window: string = "7d",
 ): Promise<AnomaliesResponse> {
   return getJson<AnomaliesResponse>(
-    `/anomalies?window=${encodeURIComponent(window)}`,
+    `/v1/anomalies?window=${encodeURIComponent(window)}`,
   );
 }
 

@@ -1,9 +1,14 @@
-const plural = (count: number, unit: string) => `about ${count} ${unit}${count === 1 ? "" : "s"}`;
+const count = (value: number, unit: string) => `${value} ${unit}${value === 1 ? "" : "s"}`;
 
-/** A wait in words: "about 45 seconds", "about 2 minutes", "about 1 hour". */
+/**
+ * A wait in words: "about 45 seconds", "about 2 minutes", "1 hour 23 minutes".
+ * Partial units round up, so a wait is never understated.
+ */
 export function formatDuration(seconds: number): string {
-  if (seconds < 60) return plural(Math.max(1, Math.ceil(seconds)), "second");
-  const minutes = Math.ceil(seconds / 60);
-  if (minutes < 60) return plural(minutes, "minute");
-  return plural(Math.max(1, Math.round(seconds / 3600)), "hour");
+  if (seconds < 60) return `about ${count(Math.max(1, Math.ceil(seconds)), "second")}`;
+  const total = Math.ceil(seconds / 60);
+  if (total < 60) return `about ${count(total, "minute")}`;
+  const minutes = total % 60;
+  const hours = count(Math.floor(total / 60), "hour");
+  return minutes === 0 ? hours : `${hours} ${count(minutes, "minute")}`;
 }
