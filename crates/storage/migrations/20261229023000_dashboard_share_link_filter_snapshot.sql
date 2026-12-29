@@ -1,7 +1,5 @@
--- Story 69.2 — a share link renders the dashboard's global filters as they
--- were when the link was created. Later filter edits (for example a domain)
--- do not reach existing links. NULL means no snapshot (links created before
--- this migration); the shared view then withholds the domain.
+-- Story 69.2 — adds dashboard_share_links.snapshot_global_filters for the
+-- global filters stored on a share link. Existing rows stay NULL.
 --
 -- Row-level security on dashboard_share_links is unchanged (ENABLE + FORCE).
 

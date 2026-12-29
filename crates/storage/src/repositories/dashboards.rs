@@ -171,6 +171,10 @@ pub struct ShareLinkRow {
     pub active: bool,
 }
 
+/// `(org_id, dashboard_id, authorized_capabilities, authorized_brand_ids,
+/// snapshot_global_filters, authorized_widget_ids)`.
+pub type ResolvedShareLink = (Uuid, Uuid, Vec<String>, Vec<Uuid>, Option<Value>, Vec<Uuid>);
+
 /// What a new share link stores.
 #[derive(Debug, Clone, Copy)]
 pub struct NewShareLink<'a> {
@@ -178,6 +182,8 @@ pub struct NewShareLink<'a> {
     pub ttl_days: i32,
     /// Capabilities required by the widgets present at creation.
     pub pinned_capabilities: &'a [String],
+    /// Ids of the capability-gated widgets present at creation.
+    pub pinned_widget_ids: &'a [Uuid],
     /// Brands of the widgets present at creation.
     pub pinned_brand_ids: &'a [Uuid],
     /// Dashboard global filters at creation.
@@ -683,7 +689,7 @@ impl<'a> DashboardsRepo<'a> {
 
     /// Locks the dashboard (FOR UPDATE) and returns the open transaction with
     /// its widgets, so the caller can authorize them before the link is written.
-    /// Widget additions take the same lock and wait until this commits.
+    /// Widget inserts and updates take the same lock and wait until this commits.
     pub async fn lock_for_share_link(
         &self,
         org_id: Uuid,
@@ -708,8 +714,8 @@ impl<'a> DashboardsRepo<'a> {
         let row = sqlx::query_as(&format!(
             "INSERT INTO dashboard_share_links \
              (org_id, dashboard_id, token_hash, expires_at, created_by, \
-              authorized_capabilities, authorized_brand_ids, snapshot_global_filters) \
-             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6, $7, $8) \
+              authorized_capabilities, authorized_brand_ids, snapshot_global_filters, authorized_widget_ids) \
+             VALUES ($1, $2, $3, now() + make_interval(days => $4), $5, $6, $7, $8, $9) \
              RETURNING {SHARE_COLUMNS}"
         ))
         .bind(org_id)
@@ -720,6 +726,7 @@ impl<'a> DashboardsRepo<'a> {
         .bind(link.pinned_capabilities)
         .bind(link.pinned_brand_ids)
         .bind(link.snapshot_global_filters)
+        .bind(link.pinned_widget_ids)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -767,14 +774,13 @@ impl<'a> DashboardsRepo<'a> {
         Ok(done.rows_affected() > 0)
     }
 
-    /// `(org_id, dashboard_id, authorized_capabilities, authorized_brand_ids,
-    /// snapshot_global_filters)` of a live link, before any organization is known.
+    /// A live link and its pins, before any organization is known.
     pub async fn resolve_share_link(
         &self,
         token_hash: &[u8],
-    ) -> Result<Option<(Uuid, Uuid, Vec<String>, Vec<Uuid>, Option<Value>)>, sqlx::Error> {
+    ) -> Result<Option<ResolvedShareLink>, sqlx::Error> {
         sqlx::query_as(
-            "SELECT org_id, dashboard_id, authorized_capabilities, authorized_brand_ids, snapshot_global_filters FROM resolve_dashboard_share_link($1)",
+            "SELECT org_id, dashboard_id, authorized_capabilities, authorized_brand_ids, snapshot_global_filters, authorized_widget_ids FROM resolve_dashboard_share_link($1)",
         )
         .bind(token_hash)
         .fetch_optional(self.pool)
