@@ -2,12 +2,15 @@
 -- organization on rows written before every insert stamped it. Forward-only
 -- and idempotent: a second run changes nothing.
 --
--- Only hosted projects are touched: owner = projects.organization_id. Rows of a
--- project whose organization_id is NULL (self-host) are left unchanged. Every
--- other row takes the owner of its project. A row is left unchanged, and
+-- Only hosted projects are touched. The owner is projects.organization_id, or
+-- projects.org_id when organization_id is NULL and org_id is not the default
+-- organization (hosted projects created through the API before this story);
+-- those projects also get organization_id = org_id. Self-host projects
+-- (organization_id NULL, org_id the default organization) are left unchanged.
+-- Every other row takes the owner of its project. A row is left unchanged, and
 -- counted, when the organization_id values along its parent chain disagree with
--- that owner, when its org_id is already a third organization, or when
--- projects.organization_id names no organization. To list such rows later, run
+-- that owner, when its org_id is already a third organization, or when the
+-- project's owner names no organization. To list such rows later, run
 -- crates/storage/verification/tenant_org_ambiguous_rows.sql.
 --
 -- Runs under a NOSUPERUSER NOBYPASSRLS table owner with FORCE ROW LEVEL
@@ -83,10 +86,12 @@ BEGIN
     SELECT p.id                                                 AS project_id,
            COALESCE(o.id, p.org_id)                             AS target,
            -- The project itself cannot be attributed, so nothing under it is.
-           (o.id IS NULL OR p.org_id NOT IN (dflt, o.id))       AS blocked
+           (o.id IS NULL OR p.org_id NOT IN (dflt, o.id))       AS blocked,
+           -- Hosted by org_id alone: organization_id has to be set as well.
+           p.organization_id IS NULL                            AS adopt
       FROM projects p
-      LEFT JOIN organizations o ON o.id = p.organization_id
-     WHERE p.organization_id IS NOT NULL;
+      LEFT JOIN organizations o ON o.id = COALESCE(p.organization_id, p.org_id)
+     WHERE p.organization_id IS NOT NULL OR p.org_id <> dflt;
 
     CREATE TEMP TABLE tenant_attribution (
         tbl      TEXT    NOT NULL,
@@ -263,6 +268,24 @@ BEGIN
         RAISE NOTICE 'tenant backfill: table=% updated=% ambiguous_unchanged=%',
             tbl, changed, ambiguous;
     END LOOP;
+
+    SELECT count(*) INTO expected FROM tenant_owner w WHERE w.adopt AND NOT w.blocked;
+
+    UPDATE projects p SET organization_id = w.target
+      FROM tenant_owner w
+     WHERE w.project_id = p.id AND w.adopt AND NOT w.blocked;
+    GET DIAGNOSTICS changed = ROW_COUNT;
+
+    SELECT count(*) INTO remaining
+      FROM projects p JOIN tenant_owner w ON w.project_id = p.id
+     WHERE w.adopt AND NOT w.blocked AND p.organization_id IS DISTINCT FROM w.target;
+
+    IF changed <> expected OR remaining <> 0 THEN
+        RAISE EXCEPTION
+            'tenant backfill: organization_id was set on % of % hosted projects (% still wrong)',
+            changed, expected, remaining;
+    END IF;
+    RAISE NOTICE 'tenant backfill: projects organization_id set=%', changed;
 
     FOR i IN 1 .. array_length(specs, 1) LOOP
         EXECUTE format('DROP POLICY tenant_backfill_70_2 ON %I', specs[i][1]);

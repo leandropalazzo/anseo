@@ -63,8 +63,14 @@ On each release, apply the migrations before starting the new API:
 sqlx migrate run --source crates/storage/migrations --database-url "$MIGRATION_DATABASE_URL"
 ```
 
-The organization backfill leaves rows it cannot attribute unchanged and reports
-their number per table. To list them afterwards:
+The organization backfill moves the rows of hosted projects to the owning
+organization: `projects.organization_id`, or `projects.org_id` when
+`organization_id` is NULL and `org_id` is not the default organization. The
+latter are hosted projects created through the API before this release; they
+also get `organization_id = org_id`, and their API keys then authenticate into
+that organization. Self-host projects are not changed. The backfill leaves rows
+it cannot attribute unchanged and reports their number per table. To list them
+afterwards:
 
 ```bash
 psql "$MIGRATION_DATABASE_URL" -f crates/storage/verification/tenant_org_ambiguous_rows.sql

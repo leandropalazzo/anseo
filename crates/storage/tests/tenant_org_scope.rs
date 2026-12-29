@@ -666,6 +666,215 @@ async fn backfill_fails_loudly_and_changes_nothing(pool: PgPool) {
     assert_eq!(snapshot(&pool).await, before);
 }
 
+/// A hosted project as `POST /v1/projects` wrote it before this story: the
+/// hosted organization in `org_id`, no `organization_id`, and every child and
+/// key still on the default organization.
+async fn api_created_project(pool: &PgPool, org: Uuid) -> Chain {
+    let chain = seed_chain(pool, default_org(pool).await, None).await;
+    sqlx::query("UPDATE projects SET org_id = $1 WHERE id = $2")
+        .bind(org)
+        .bind(chain.project)
+        .execute(pool)
+        .await
+        .expect("hosted org_id");
+    chain
+}
+
+async fn organizations_of(pool: &PgPool, project: Uuid) -> (Uuid, Option<Uuid>) {
+    sqlx::query_as("SELECT org_id, organization_id FROM projects WHERE id = $1")
+        .bind(project)
+        .fetch_one(pool)
+        .await
+        .expect("project")
+}
+
+async fn key_owner(pool: &PgPool, hash: &str) -> (Uuid, Uuid) {
+    sqlx::query_as("SELECT org_id, project_id FROM lookup_api_key_by_hash($1)")
+        .bind(hash)
+        .fetch_one(pool)
+        .await
+        .expect("key")
+}
+
+#[sqlx::test(migrations = false)]
+async fn backfill_adopts_hosted_projects_without_organization_id(pool: PgPool) {
+    migrator_through(LAST_PRE_STORY_VERSION)
+        .run(&pool)
+        .await
+        .expect("pre-story migrations");
+    let dflt = default_org(&pool).await;
+    let a = new_org(&pool, "a").await;
+    let b = new_org(&pool, "b").await;
+    let full = api_created_project(&pool, a).await;
+    let self_host = seed_chain(&pool, dflt, None).await;
+    let contested = api_created_project(&pool, a).await;
+    sqlx::query("UPDATE prompts SET organization_id = $1 WHERE id = $2")
+        .bind(b)
+        .bind(contested.prompt)
+        .execute(&pool)
+        .await
+        .expect("conflict");
+    // `rename_on_empty` is for a brand without runs, and it does not move
+    // ground-truth facts.
+    let renamable = api_created_project(&pool, a).await;
+    for sql in [
+        "DELETE FROM anonymous_contributions WHERE prompt_run_id = $1",
+        "DELETE FROM extracted_claims WHERE prompt_run_id = $1",
+        "DELETE FROM mentions WHERE prompt_run_id = $1",
+        "DELETE FROM citations WHERE prompt_run_id = $1",
+        "DELETE FROM prompt_runs WHERE id = $1",
+    ] {
+        sqlx::query(sql)
+            .bind(renamable.run)
+            .execute(&pool)
+            .await
+            .expect("no runs");
+    }
+    sqlx::query("DELETE FROM brand_ground_truth_facts WHERE project_id = $1")
+        .bind(renamable.project)
+        .execute(&pool)
+        .await
+        .expect("no facts");
+
+    transfer_ownership(&pool).await;
+    let owner = pool_as(&pool, MIGRATOR_ROLE).await;
+
+    // A project whose organization_id is not set rolls the whole run back.
+    pool.execute(
+        "CREATE FUNCTION skip_row() RETURNS trigger LANGUAGE plpgsql AS \
+         $$ BEGIN RETURN NULL; END $$; \
+         CREATE TRIGGER skip_row BEFORE UPDATE OF organization_id ON projects \
+         FOR EACH ROW EXECUTE FUNCTION skip_row()",
+    )
+    .await
+    .expect("trigger");
+    let before = snapshot(&pool).await;
+    let error = sqlx::raw_sql(BACKFILL)
+        .execute(&owner)
+        .await
+        .expect_err("the backfill must fail")
+        .to_string();
+    assert!(
+        error.contains("organization_id was set on 0 of 3"),
+        "{error}"
+    );
+    assert_eq!(snapshot(&pool).await, before);
+    pool.execute("DROP TRIGGER skip_row ON projects; DROP FUNCTION skip_row()")
+        .await
+        .expect("drop");
+
+    sqlx::migrate!("./migrations")
+        .run(&owner)
+        .await
+        .expect("story migrations under the owner");
+
+    for (table, org) in owners(&pool, &full).await {
+        assert_eq!(org, Some(a), "{table}");
+    }
+    for chain in [&full, &renamable, &contested] {
+        assert_eq!(organizations_of(&pool, chain.project).await, (a, Some(a)));
+    }
+    assert_eq!(
+        organizations_of(&pool, self_host.project).await,
+        (dflt, None)
+    );
+    for (table, org) in owners(&pool, &self_host).await {
+        let expected = (!BY_ORGANIZATION_ID.contains(&table)).then_some(dflt);
+        assert_eq!(org, expected, "self-host {table}");
+    }
+    // Same conflict rules as other hosted rows.
+    let contested_prompt: Uuid = sqlx::query_scalar("SELECT org_id FROM prompts WHERE id = $1")
+        .bind(contested.prompt)
+        .fetch_one(&pool)
+        .await
+        .expect("prompt");
+    assert_eq!(contested_prompt, dflt);
+    let report: std::collections::BTreeMap<String, i64> = sqlx::raw_sql(VERIFICATION)
+        .fetch_all(&owner)
+        .await
+        .expect("verification query")
+        .iter()
+        .map(|row| (row.get("table_name"), row.get("ambiguous_rows")))
+        .collect();
+    assert_eq!(report.get("prompts"), Some(&1), "{report:?}");
+    assert_eq!(report.get("projects"), None, "{report:?}");
+
+    let runtime = runtime_pool(&pool).await;
+    for (chain, org) in [(&full, a), (&renamable, a), (&self_host, dflt)] {
+        assert_eq!(
+            key_owner(&runtime, &chain.key_hash).await,
+            (org, chain.project)
+        );
+    }
+
+    // Running it again, now with the guard in place, changes nothing.
+    let before = snapshot(&pool).await;
+    sqlx::raw_sql(BACKFILL)
+        .execute(&owner)
+        .await
+        .expect("second run");
+    assert_eq!(snapshot(&pool).await, before);
+
+    // A brand rename succeeds in the organization's own scope.
+    let new_id = anseo_core::project_id_for_name("adopted-renamed");
+    let new_prompt = Uuid::new_v4();
+    let prompt_id = |id: Uuid| PromptId(ulid::Ulid::from_bytes(id.into_bytes()));
+    with_org(a, async {
+        ProjectRepo::new(&runtime)
+            .rename_on_empty(
+                project_id(renamable.project),
+                new_id,
+                "adopted-renamed",
+                &[],
+                &serde_json::json!([]),
+                None,
+                &[(prompt_id(renamable.prompt), prompt_id(new_prompt))],
+            )
+            .await
+    })
+    .await
+    .expect("rename");
+    let renamed = Uuid::from_bytes(new_id.0.to_bytes());
+    assert_eq!(organizations_of(&pool, renamed).await, (a, Some(a)));
+    let prompt: (Uuid, Uuid) =
+        sqlx::query_as("SELECT org_id, project_id FROM prompts WHERE id = $1")
+            .bind(new_prompt)
+            .fetch_one(&pool)
+            .await
+            .expect("re-keyed prompt");
+    assert_eq!(prompt, (a, renamed));
+    assert_eq!(key_owner(&runtime, &renamable.key_hash).await, (a, renamed));
+
+    // A rename never copies a missing organization_id forward.
+    let unset = Uuid::new_v4();
+    sqlx::query("INSERT INTO projects (id, name, org_id) VALUES ($1, 'unset', $2)")
+        .bind(unset)
+        .bind(a)
+        .execute(&pool)
+        .await
+        .expect("unset organization_id");
+    let new_id = anseo_core::project_id_for_name("stamped-on-rename");
+    with_org(a, async {
+        ProjectRepo::new(&runtime)
+            .rename_on_empty(
+                project_id(unset),
+                new_id,
+                "stamped-on-rename",
+                &[],
+                &serde_json::json!([]),
+                None,
+                &[],
+            )
+            .await
+    })
+    .await
+    .expect("rename");
+    assert_eq!(
+        organizations_of(&pool, Uuid::from_bytes(new_id.0.to_bytes())).await,
+        (a, Some(a))
+    );
+}
+
 fn rejected_by_guard(result: Result<sqlx::postgres::PgQueryResult, sqlx::Error>, what: &str) {
     let error = result.expect_err(what);
     assert_eq!(

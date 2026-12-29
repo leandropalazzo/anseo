@@ -94,13 +94,20 @@ WITH rows (table_name, project_id, owner, declared) AS (
     SELECT 'brand_ground_truth_facts', f.project_id, f.organization_id, ARRAY[]::uuid[]
       FROM brand_ground_truth_facts f
 )
+-- hosted:   each hosted project and its owner: organization_id, or org_id when
+--           organization_id is NULL and org_id is not the default organization.
+, hosted (project_id, owner) AS (
+    SELECT p.id, COALESCE(p.organization_id, p.org_id)
+      FROM projects p
+     WHERE p.organization_id IS NOT NULL
+        OR p.org_id <> (SELECT id FROM organizations WHERE slug = 'default')
+)
 SELECT r.table_name::text, count(*) AS ambiguous_rows
   FROM rows r
-  JOIN projects p ON p.id = r.project_id
- WHERE p.organization_id IS NOT NULL
-   AND (r.owner IS DISTINCT FROM p.organization_id
-        OR EXISTS (SELECT 1 FROM unnest(r.declared) d WHERE d <> p.organization_id)
-        OR NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = p.organization_id))
+  JOIN hosted h ON h.project_id = r.project_id
+ WHERE r.owner IS DISTINCT FROM h.owner
+    OR EXISTS (SELECT 1 FROM unnest(r.declared) d WHERE d <> h.owner)
+    OR NOT EXISTS (SELECT 1 FROM organizations o WHERE o.id = h.owner)
  GROUP BY r.table_name
  ORDER BY r.table_name;
 

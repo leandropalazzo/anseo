@@ -288,7 +288,12 @@ impl<'a> ProjectRepo<'a> {
         sqlx::query!(
             r#"
             INSERT INTO projects (id, name, variants, competitors, site_url, organization_id, tenant_id, created_at, org_id)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES (
+                $1, $2, $3, $4, $5,
+                -- A hosted row never leaves here without organization_id.
+                COALESCE($6, NULLIF($9, (SELECT id FROM organizations WHERE slug = 'default'))),
+                $7, $8, $9
+            )
             "#,
             new_id as ProjectId,
             new_name,
