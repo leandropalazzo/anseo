@@ -1,8 +1,9 @@
--- Story 69.2 — a share link is pinned to the recipe capabilities its creator
--- held (for example `billing:read`). Rendering never exceeds them, so later
--- edits never widen the capabilities a link can reach. A widget added later
--- still appears when it stays inside those pinned capabilities. Links that
--- already exist hold none.
+-- Story 69.2 — a share link is pinned to the recipe capabilities required by
+-- the widgets present when it was created, limited to those the creator held
+-- (for example `billing:read`). Rendering never exceeds them, so later edits
+-- never widen the capabilities a link can reach. A widget added later still
+-- appears when it stays inside those pinned capabilities. Links that already
+-- exist hold none.
 --
 -- Row-level security on dashboard_share_links is unchanged (ENABLE + FORCE).
 
