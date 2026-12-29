@@ -10,7 +10,7 @@
           "type": "string"
         }
       },
-      "DashboardProjectHeader": {
+      "ResolvedProjectHeader": {
         "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`. If the header is omitted and there is not exactly one active project, the request also returns 404 `project_not_found`.",
         "in": "header",
         "name": "X-Anseo-Project",
@@ -3912,7 +3912,7 @@
         "operationId": "askAnalytics",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "requestBody": {
@@ -3967,7 +3967,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "429": {
             "content": {
@@ -4019,7 +4019,7 @@
         "operationId": "deleteAnalyticsByok",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "responses": {
@@ -4047,7 +4047,7 @@
                 }
               }
             },
-            "description": "Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project."
+            "description": "Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4077,7 +4077,7 @@
         "operationId": "getAnalyticsByok",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "responses": {
@@ -4112,7 +4112,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4142,7 +4142,7 @@
         "operationId": "putAnalyticsByok",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "requestBody": {
@@ -4197,7 +4197,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4229,7 +4229,7 @@
         "operationId": "useManagedAnalyticsDefault",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "responses": {
@@ -4269,7 +4269,7 @@
                 }
               }
             },
-            "description": "Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project."
+            "description": "Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4301,7 +4301,7 @@
         "operationId": "listAnalyticsMetrics",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "query",
@@ -4354,7 +4354,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4386,7 +4386,7 @@
         "operationId": "searchAnalyticsRecipes",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "query",
@@ -4455,7 +4455,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4487,7 +4487,7 @@
         "operationId": "getAnalyticsRecipe",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -4540,7 +4540,7 @@
                 }
               }
             },
-            "description": "Unknown recipe, or project_not_found for an unknown or ambiguous X-Anseo-Project."
+            "description": "Unknown recipe, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -4572,7 +4572,7 @@
         "operationId": "runAnalyticsRecipe",
         "parameters": [
           {
-            "$ref": "#/components/parameters/ProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -4635,7 +4635,7 @@
                 }
               }
             },
-            "description": "Unknown recipe, brand or domain, or project_not_found for an unknown or ambiguous X-Anseo-Project."
+            "description": "Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -5119,7 +5119,7 @@
         "operationId": "listDashboardTemplates",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "responses": {
@@ -5154,7 +5154,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -5186,7 +5186,7 @@
         "operationId": "listDashboards",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "responses": {
@@ -5221,7 +5221,7 @@
                 }
               }
             },
-            "description": "project_not_found: unknown or ambiguous X-Anseo-Project."
+            "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
           "500": {
             "content": {
@@ -5251,7 +5251,7 @@
         "operationId": "createDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           }
         ],
         "requestBody": {
@@ -5306,7 +5306,7 @@
                 }
               }
             },
-            "description": "brand_not_found, domain_not_found, or project_not_found."
+            "description": "brand_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "413": {
             "content": {
@@ -5358,7 +5358,7 @@
         "operationId": "deleteDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5405,7 +5405,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -5435,7 +5435,7 @@
         "operationId": "getDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5489,7 +5489,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -5519,7 +5519,7 @@
         "operationId": "updateDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5583,7 +5583,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, domain_not_found, or project_not_found."
+            "description": "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "413": {
             "content": {
@@ -5625,7 +5625,7 @@
         "operationId": "getDashboardData",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5679,7 +5679,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -5711,7 +5711,7 @@
         "operationId": "duplicateDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5765,7 +5765,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "422": {
             "content": {
@@ -5807,7 +5807,7 @@
         "operationId": "setDashboardLayout",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5871,7 +5871,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "413": {
             "content": {
@@ -5913,7 +5913,7 @@
         "operationId": "pinDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -5967,7 +5967,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -5999,7 +5999,7 @@
         "operationId": "listDashboardShareLinks",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6053,7 +6053,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -6083,7 +6083,7 @@
         "operationId": "createDashboardShareLink",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6147,7 +6147,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "409": {
             "content": {
@@ -6199,7 +6199,7 @@
         "operationId": "revokeDashboardShareLink",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6255,7 +6255,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, share_link_not_found, or project_not_found."
+            "description": "dashboard_not_found, share_link_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -6287,7 +6287,7 @@
         "operationId": "unpinDashboard",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6341,7 +6341,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found."
+            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -6373,7 +6373,7 @@
         "operationId": "addDashboardWidget",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6437,7 +6437,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, brand_not_found, or project_not_found."
+            "description": "dashboard_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "413": {
             "content": {
@@ -6489,7 +6489,7 @@
         "operationId": "deleteDashboardWidget",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6545,7 +6545,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {
@@ -6575,7 +6575,7 @@
         "operationId": "updateDashboardWidget",
         "parameters": [
           {
-            "$ref": "#/components/parameters/DashboardProjectHeader"
+            "$ref": "#/components/parameters/ResolvedProjectHeader"
           },
           {
             "in": "path",
@@ -6648,7 +6648,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "413": {
             "content": {

@@ -48,7 +48,7 @@ fn build_spec() -> serde_json::Value {
         ],
         "components": {
             "parameters": {
-                "DashboardProjectHeader": {
+                "ResolvedProjectHeader": {
                     "name": "X-Anseo-Project",
                     "in": "header",
                     "required": false,
@@ -1169,7 +1169,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
     }
     let error = |description: &str| response(description, "Error");
     let unauthorized = json!({ "$ref": "#/components/responses/Unauthorized" });
-    let project = json!({ "$ref": "#/components/parameters/ProjectHeader" });
+    let project = json!({ "$ref": "#/components/parameters/ResolvedProjectHeader" });
     let recipe_id = json!({ "name": "recipe_id", "in": "path", "required": true, "schema": { "type": "string" } });
     let query = |name: &str, kind: &str| json!({ "name": name, "in": "query", "required": false, "schema": { "type": kind } });
     let byok_forbidden =
@@ -1443,7 +1443,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "operationId": "getAnalyticsRecipe",
                 "summary": "One governed recipe with parameter schema and lineage.",
                 "parameters": [project, recipe_id],
-                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe, or project_not_found for an unknown or ambiguous X-Anseo-Project.") }
+                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.") }
             } },
             "/v1/analytics/recipes/{recipe_id}/run": { "post": {
                 "operationId": "runAnalyticsRecipe",
@@ -1454,7 +1454,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": response("Pin-ready widget.", "WidgetSpec"),
                     "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
                     "401": unauthorized,
-                    "404": error("Unknown recipe, brand or domain, or project_not_found for an unknown or ambiguous X-Anseo-Project."),
+                    "404": error("Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."),
                     "503": error("Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed.")
                 }
             } },
@@ -1497,7 +1497,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "operationId": "deleteAnalyticsByok",
                     "summary": "Delete the BYOK endpoint and key (Agency and Enterprise).",
                     "parameters": [project],
-                    "responses": { "204": { "description": "Deleted." }, "401": unauthorized, "403": byok_forbidden, "404": error("Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project.") }
+                    "responses": { "204": { "description": "Deleted." }, "401": unauthorized, "403": byok_forbidden, "404": error("Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.") }
                 }
             },
             "/v1/analytics/byok/use-managed-default": { "post": {
@@ -1508,7 +1508,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": { "description": "Switched.", "content": { "application/json": { "schema": { "type": "object", "properties": { "use_managed_default": { "type": "boolean" } } } } } },
                     "401": unauthorized,
                     "403": error("Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."),
-                    "404": error("Not configured, or project_not_found for an unknown or ambiguous X-Anseo-Project.")
+                    "404": error("Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.")
                 }
             } }
         }),
@@ -1615,7 +1615,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             path,
             method,
             "404",
-            "project_not_found: unknown or ambiguous X-Anseo-Project.",
+            "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.",
         );
     }
     add(
@@ -1950,7 +1950,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
 
     for (path, method, operation_id, summary, body, status, response) in OPERATIONS {
         let mut parameters =
-            vec![json!({ "$ref": "#/components/parameters/DashboardProjectHeader" })];
+            vec![json!({ "$ref": "#/components/parameters/ResolvedProjectHeader" })];
         for name in ["id", "widget_id", "link_id"] {
             if path.contains(&format!("{{{name}}}")) {
                 parameters
@@ -1971,7 +1971,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 "400": error("Invalid input, unknown recipe or template, or a SQL field."),
                 "401": { "$ref": "#/components/responses/Unauthorized" },
                 "403": error("Missing capability."),
-                "404": error("dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found."),
+                "404": error("dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."),
                 "422": error("Dashboard or widget limit reached.")
             }
         });
@@ -2037,7 +2037,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
                 if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
                     operation["responses"]["404"]["description"] =
-                        json!("project_not_found: unknown or ambiguous X-Anseo-Project.");
+                        json!("project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.");
                 }
             }
         }
@@ -2123,7 +2123,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec,
         "createDashboard",
         "404",
-        "brand_not_found, domain_not_found, or project_not_found.",
+        "brand_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     for operation_id in [
         "getDashboard",
@@ -2137,14 +2137,14 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             spec,
             operation_id,
             "404",
-            "dashboard_not_found or project_not_found.",
+            "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
         );
     }
     set_desc(
         spec,
         "duplicateDashboard",
         "404",
-        "dashboard_not_found or project_not_found.",
+        "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(spec, "duplicateDashboard", "403", "Missing capability.");
     set_desc(
@@ -2159,31 +2159,31 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec,
         "addDashboardWidget",
         "404",
-        "dashboard_not_found, brand_not_found, or project_not_found.",
+        "dashboard_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(
         spec,
         "updateDashboardWidget",
         "404",
-        "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found.",
+        "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(
         spec,
         "deleteDashboardWidget",
         "404",
-        "dashboard_not_found, widget_not_found, or project_not_found.",
+        "dashboard_not_found, widget_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(
         spec,
         "updateDashboard",
         "404",
-        "dashboard_not_found, domain_not_found, or project_not_found.",
+        "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(
         spec,
         "setDashboardLayout",
         "404",
-        "dashboard_not_found or project_not_found.",
+        "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(
         spec,
@@ -2195,7 +2195,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec,
         "createDashboardShareLink",
         "404",
-        "dashboard_not_found or project_not_found.",
+        "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     set_desc(
         spec,
@@ -2231,7 +2231,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec,
         "revokeDashboardShareLink",
         "404",
-        "dashboard_not_found, share_link_not_found, or project_not_found.",
+        "dashboard_not_found, share_link_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
     );
     for operation_id in [
         "createDashboard",
