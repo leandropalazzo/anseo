@@ -92,6 +92,9 @@ describe("dashboard widgets", () => {
         expect(withheld).toHaveTextContent("Widget withheld");
         expect(withheld).toHaveTextContent(copy);
         expect(container.querySelector('[data-state="ok"]')).toBeNull();
+        expect(container.querySelector('[data-state="error"]')).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+        expect(screen.queryByRole("button", { name: /retry/i })).toBeNull();
         expect(screen.queryByTestId("lineage-badge")).toBeNull();
         expect(screen.queryByTestId("kpi-value")).toBeNull();
         expect(screen.queryByRole("img")).toBeNull();

@@ -243,6 +243,9 @@ test.describe("AC2 layout editing", () => {
     await dialog.getByLabel("Widget title").fill("Claims to fix");
     await dialog.getByRole("button", { name: "Add to dashboard" }).click();
     await expect(page.getByRole("region", { name: "Claims to fix" })).toContainText("no free tier");
+    const stored = await (await request.get("/api/dashboards/" + id)).json();
+    const added = stored.widgets.find((w: { title: string }) => w.title === "Claims to fix");
+    expect(added.options).toEqual({});
   });
 });
 
@@ -260,6 +263,7 @@ test.describe("AC3 global filters", () => {
     await filters.getByRole("button", { name: "Anthropic" }).click();
     await filters.getByLabel("Domain").fill("example.com");
     await filters.getByRole("button", { name: "Apply domain" }).click();
+    await expect(filters.getByLabel("Compare").locator("option")).toHaveText(["No comparison", "Previous period"]);
     await filters.getByLabel("Compare").selectOption("none");
     await expect(sov.getByTestId("kpi-value")).toHaveText("61.5%");
     await expect(sov.getByTestId("delta-badge")).toHaveCount(0);
@@ -272,6 +276,10 @@ test.describe("AC3 global filters", () => {
     await expect(filters.getByRole("button", { name: "Anthropic" })).toHaveAttribute("aria-pressed", "true");
     await expect(filters.getByLabel("Domain")).toHaveValue("example.com");
     await expect(filters.getByLabel("Compare")).toHaveValue("none");
+    await filters.getByLabel("Compare").selectOption("previous_period");
+    await expect(sov.getByTestId("delta-badge")).toBeVisible();
+    await filters.getByLabel("Compare").selectOption("none");
+    await expect(sov.getByTestId("delta-badge")).toHaveCount(0);
 
     await filters.getByRole("button", { name: "Custom" }).click();
     await filters.getByLabel("Start date").fill("2026-05-01");
@@ -318,6 +326,8 @@ test.describe("AC4 and AC7 Ask Citation Intelligence", () => {
     await drawer.getByLabel("Widget title").fill("Pinned answer");
     await drawer.getByRole("button", { name: "Pin widget" }).click();
     await expect(drawer.getByText(`Pinned to ${targetName}.`)).toBeVisible();
+    const pinned = await (await request.get("/api/dashboards/" + target.id)).json();
+    expect(pinned.widgets[0].options).toEqual({});
 
     await page.goto(`/app/dashboards/${target.id}`);
     await page.reload();
