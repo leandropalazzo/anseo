@@ -633,6 +633,33 @@ impl<'a> DashboardsRepo<'a> {
         dashboard_id: Uuid,
         widget_id: Uuid,
     ) -> Result<(), DashboardError> {
+        self.remove_widget(org_id, actor, dashboard_id, widget_id, false)
+            .await
+            .map(|_| ())
+    }
+
+    /// [`Self::delete_widget`] that keeps the dashboard's last widget. Returns
+    /// `false` and deletes nothing when `widget_id` is the only widget left.
+    /// The dashboard row is locked, so concurrent removals cannot empty it.
+    pub async fn delete_widget_keeping_one(
+        &self,
+        org_id: Uuid,
+        actor: Option<Uuid>,
+        dashboard_id: Uuid,
+        widget_id: Uuid,
+    ) -> Result<bool, DashboardError> {
+        self.remove_widget(org_id, actor, dashboard_id, widget_id, true)
+            .await
+    }
+
+    async fn remove_widget(
+        &self,
+        org_id: Uuid,
+        actor: Option<Uuid>,
+        dashboard_id: Uuid,
+        widget_id: Uuid,
+        keep_one: bool,
+    ) -> Result<bool, DashboardError> {
         let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let done = sqlx::query(
@@ -646,9 +673,22 @@ impl<'a> DashboardsRepo<'a> {
         if done.rows_affected() == 0 {
             return Err(DashboardError::WidgetNotFound);
         }
+        if keep_one {
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM dashboard_widgets WHERE org_id = $1 AND dashboard_id = $2",
+            )
+            .bind(org_id)
+            .bind(dashboard_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if left == 0 {
+                tx.rollback().await?;
+                return Ok(false);
+            }
+        }
         touch(&mut tx, org_id, dashboard_id, actor).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 
     /// All-or-nothing: a widget that is not on this dashboard rolls back every

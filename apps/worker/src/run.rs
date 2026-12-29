@@ -58,6 +58,15 @@ pub struct DispatchContext {
     /// debit is committed before each LLM provider call during schedule
     /// dispatch. `None` means no credit gating (OSS / degraded mode).
     pub credit_gate: Option<Arc<dyn anseo_providers::PreFlightHook>>,
+    /// Story 70.3 — a hosted deployment (`ANSEO_AUTH_PROVIDER=workos`) bills
+    /// every project's runs, including those of the default organization.
+    pub hosted: bool,
+}
+
+/// Whether `ANSEO_AUTH_PROVIDER` selects hosted mode. An unrecognised value is
+/// treated as hosted, so a typo cannot leave runs unbilled.
+pub fn hosted_from_auth_provider(value: Option<&str>) -> bool {
+    !matches!(value.map(str::trim), None | Some("") | Some("legacy"))
 }
 
 /// Run the worker poll loop until `shutdown` resolves.
@@ -282,49 +291,75 @@ async fn run_tick(
     // overlay, in bounded fault-isolated tasks. Inert when config/registry were
     // unavailable at boot.
     if let Some(ctx) = dispatch {
-        match crate::dispatch::fan_out_dispatch(
-            storage,
-            &ctx.config,
-            &ctx.registry,
-            &ctx.worker_id,
-            chrono::Utc::now(),
-            crate::dispatch::DEFAULT_MAX_PROJECT_CONCURRENCY,
-            Arc::clone(&ctx.run_quota),
-            ctx.credit_gate.clone(),
-        )
-        .await
-        {
-            Ok(report) => {
-                for event in &report.events {
-                    if let Err(err) = publish(pool, event).await {
-                        tracing::warn!(
-                            event = "worker.publish_failed",
-                            error = %err,
-                            "failed to publish schedule dispatch event"
-                        );
-                    }
-                    if let Err(err) = enqueue_lifecycle_event(storage, event).await {
-                        tracing::warn!(
-                            event = "worker.fanout_failed",
-                            error = %err,
-                            "failed to enqueue webhook deliveries for dispatch event"
-                        );
-                    }
-                }
-                if report.failed_projects > 0 {
-                    tracing::warn!(
-                        event = "worker.fanout.partial",
-                        ok_projects = report.ok_projects,
-                        failed_projects = report.failed_projects,
-                        "some project sweeps failed this tick; others proceeded"
-                    );
-                }
-            }
-            Err(err) => tracing::warn!(
-                event = "worker.dispatch_failed",
-                error = %err,
-                "project fan-out sweep failed; will retry on next tick"
+        let dispatched = match (ctx.hosted, ctx.credit_gate.clone()) {
+            (true, Some(gate)) => Some(
+                crate::dispatch::fan_out_hosted_dispatch(
+                    storage,
+                    &ctx.config,
+                    &ctx.registry,
+                    &ctx.worker_id,
+                    chrono::Utc::now(),
+                    crate::dispatch::DEFAULT_MAX_PROJECT_CONCURRENCY,
+                    Arc::clone(&ctx.run_quota),
+                    gate,
+                )
+                .await,
             ),
+            (true, None) => {
+                tracing::error!(
+                    event = "worker.dispatch.no_credit_gate",
+                    "hosted schedule dispatch needs a credit gate; skipping this tick"
+                );
+                None
+            }
+            (false, gate) => Some(
+                crate::dispatch::fan_out_dispatch(
+                    storage,
+                    &ctx.config,
+                    &ctx.registry,
+                    &ctx.worker_id,
+                    chrono::Utc::now(),
+                    crate::dispatch::DEFAULT_MAX_PROJECT_CONCURRENCY,
+                    Arc::clone(&ctx.run_quota),
+                    gate,
+                )
+                .await,
+            ),
+        };
+        if let Some(dispatched) = dispatched {
+            match dispatched {
+                Ok(report) => {
+                    for event in &report.events {
+                        if let Err(err) = publish(pool, event).await {
+                            tracing::warn!(
+                                event = "worker.publish_failed",
+                                error = %err,
+                                "failed to publish schedule dispatch event"
+                            );
+                        }
+                        if let Err(err) = enqueue_lifecycle_event(storage, event).await {
+                            tracing::warn!(
+                                event = "worker.fanout_failed",
+                                error = %err,
+                                "failed to enqueue webhook deliveries for dispatch event"
+                            );
+                        }
+                    }
+                    if report.failed_projects > 0 {
+                        tracing::warn!(
+                            event = "worker.fanout.partial",
+                            ok_projects = report.ok_projects,
+                            failed_projects = report.failed_projects,
+                            "some project sweeps failed this tick; others proceeded"
+                        );
+                    }
+                }
+                Err(err) => tracing::warn!(
+                    event = "worker.dispatch_failed",
+                    error = %err,
+                    "project fan-out sweep failed; will retry on next tick"
+                ),
+            }
         }
     }
 
@@ -860,5 +895,6 @@ pub fn load_dispatch_context(
         worker_id: format!("anseo-worker-{}", ulid::Ulid::new()),
         run_quota,
         credit_gate: None,
+        hosted: hosted_from_auth_provider(std::env::var("ANSEO_AUTH_PROVIDER").ok().as_deref()),
     })
 }

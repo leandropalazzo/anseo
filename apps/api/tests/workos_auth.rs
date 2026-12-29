@@ -1788,17 +1788,36 @@ async fn hosted_api_key_cannot_reach_or_leave_a_dashboard_without_widgets(admin:
         .iter()
         .map(|w| w["id"].as_str().unwrap().to_string())
         .collect();
-    let (last, rest) = widgets.split_last().unwrap();
-    for widget in rest {
+    assert!(widgets.len() > 1, "{text}");
+    // Concurrent removals leave exactly one widget.
+    let mut removals = tokio::task::JoinSet::new();
+    for widget in &widgets {
+        let (api, key) = (api.clone(), key.clone());
         let path = format!("{own}/widgets/{widget}");
-        let (status, text) = call_with_key(&api, "DELETE", &path, &key, None, None).await;
-        assert!(status.is_success(), "{status}: {text}");
+        removals.spawn(async move {
+            call_with_key(&api, "DELETE", &path, &key, None, None)
+                .await
+                .0
+        });
     }
+    let mut refused = 0;
+    while let Some(status) = removals.join_next().await {
+        let status = status.unwrap();
+        if status == StatusCode::FORBIDDEN {
+            refused += 1;
+        } else {
+            assert!(status.is_success(), "{status}");
+        }
+    }
+    assert_eq!(refused, 1);
+    let (status, text) = call_with_key(&api, "GET", &own, &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let remaining = json_body(&text)["widgets"].clone();
+    assert_eq!(remaining.as_array().unwrap().len(), 1, "{text}");
+    let last = remaining[0]["id"].as_str().unwrap();
     let path = format!("{own}/widgets/{last}");
     let (status, text) = call_with_key(&api, "DELETE", &path, &key, None, None).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
-    let (status, text) = call_with_key(&api, "GET", &own, &key, None, None).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
 
     // A signed-in user is not limited.
     let (status, text) = call(&api, "DELETE", &path, &owner, Some("brand-aaa"), None).await;
@@ -1842,6 +1861,24 @@ async fn hosted_project_creation_grants_the_creator_and_reports_taken_names(admi
     let (status, text) = call(&api, "POST", uri, &bearer, None, body).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(text.contains("project_exists"), "{text}");
+
+    // A grant that fails leaves no project behind.
+    let storage = Storage::from_pool(restricted_pool(&admin).await);
+    let brand = anseo_core::BrandConfig {
+        name: "orphan-brand".into(),
+        variants: Vec::new(),
+        site_url: None,
+    };
+    let failed = storage
+        .orgs()
+        .create_project_with_grant(a.org, Uuid::new_v4(), &brand)
+        .await;
+    assert!(failed.is_err(), "{failed:?}");
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE name = 'orphan-brand'")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -2816,6 +2853,10 @@ async fn hosted_work_uses_the_projects_own_brand_and_prompts(admin: PgPool) {
     assert_eq!(matches.as_array().unwrap().len(), 1, "{text}");
     assert_eq!(matches[0]["name"], "prompt-aaa", "{text}");
     assert_eq!(matches[0]["prompt"], own_text, "{text}");
+
+    let uri = "/v1/recommendations/generate";
+    let (status, text) = call(&api, "POST", uri, &bearer, None, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
 }
 
 /// A manual schedule trigger by a signed-in user is paused without a balance

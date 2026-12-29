@@ -580,6 +580,60 @@ pub async fn fan_out_dispatch(
     run_quota: Arc<dyn RunQuota>,
     credit_gate: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<FanOutReport, WorkerError> {
+    fan_out(
+        storage,
+        base_config,
+        registry,
+        claimed_by,
+        now,
+        max_concurrency,
+        run_quota,
+        credit_gate,
+        false,
+    )
+    .await
+}
+
+/// [`fan_out_dispatch`] for a hosted deployment (Story 70.3): every project is
+/// billed to its owning organization, including projects of the default
+/// organization.
+#[allow(clippy::too_many_arguments)]
+pub async fn fan_out_hosted_dispatch(
+    storage: &Storage,
+    base_config: &Config,
+    registry: &ProviderRegistry,
+    claimed_by: &str,
+    now: DateTime<Utc>,
+    max_concurrency: usize,
+    run_quota: Arc<dyn RunQuota>,
+    credit_gate: Arc<dyn PreFlightHook>,
+) -> Result<FanOutReport, WorkerError> {
+    fan_out(
+        storage,
+        base_config,
+        registry,
+        claimed_by,
+        now,
+        max_concurrency,
+        run_quota,
+        Some(credit_gate),
+        true,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fan_out(
+    storage: &Storage,
+    base_config: &Config,
+    registry: &ProviderRegistry,
+    claimed_by: &str,
+    now: DateTime<Utc>,
+    max_concurrency: usize,
+    run_quota: Arc<dyn RunQuota>,
+    credit_gate: Option<Arc<dyn PreFlightHook>>,
+    hosted: bool,
+) -> Result<FanOutReport, WorkerError> {
     // Fail closed: a project no organization owns is never run, only reported.
     for work in
         discover_background_work(storage.pool(), WorkKind::UnownedProject, now, None).await?
@@ -636,7 +690,7 @@ pub async fn fan_out_dispatch(
         // else a non-default owner. Self-host projects have none.
         let billing_org = project
             .organization_id
-            .or((owner != default_org).then_some(owner));
+            .or((hosted || owner != default_org).then_some(owner));
         last_run_ages.insert(
             project_uuid,
             with_org(owner, last_run_age(storage, project_uuid, now)).await,

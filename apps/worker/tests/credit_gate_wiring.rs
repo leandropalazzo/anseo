@@ -61,6 +61,7 @@ prompts:
         worker_id: "test-worker".to_string(),
         run_quota: Arc::new(Unlimited),
         credit_gate: None,
+        hosted: false,
     };
     assert!(
         ctx.credit_gate.is_none(),

@@ -213,38 +213,38 @@ async fn create_project(
             e.to_string(),
         )
     };
-    let id = state
-        .storage
-        .projects()
-        .create_project(&brand)
-        .await
-        .map_err(|e| {
-            // Another organization's project of the same name is hidden from
-            // the lookup above and only shows up as a unique violation.
-            if hosted && is_unique_violation(&e) {
-                err(
-                    StatusCode::CONFLICT,
-                    "project_exists",
-                    format!("the project name `{name}` is not available"),
-                )
-            } else {
-                storage_error(e)
-            }
-        })?;
-
     // A creator whose role needs brand grants keeps access to what it made.
-    if let (true, Some(Extension(ctx)), Some(Extension(CallerRoleSlug(role)))) =
-        (hosted, caller, role)
-    {
-        if let Some(operator_id) = ctx.operator_id.filter(|_| needs_brand_grant(&role)) {
+    let grantee = match (hosted, caller, role) {
+        (true, Some(Extension(ctx)), Some(Extension(CallerRoleSlug(role))))
+            if needs_brand_grant(&role) =>
+        {
+            ctx.operator_id.map(|operator_id| (ctx.org_id, operator_id))
+        }
+        _ => None,
+    };
+    let created = match grantee {
+        Some((org_id, operator_id)) => {
             state
                 .storage
                 .orgs()
-                .grant_brand(ctx.org_id, operator_id, id, Some(operator_id))
+                .create_project_with_grant(org_id, operator_id, &brand)
                 .await
-                .map_err(storage_error)?;
         }
-    }
+        None => state.storage.projects().create_project(&brand).await,
+    };
+    let id = created.map_err(|e| {
+        // Another organization's project of the same name is hidden from
+        // the lookup above and only shows up as a unique violation.
+        if hosted && is_unique_violation(&e) {
+            err(
+                StatusCode::CONFLICT,
+                "project_exists",
+                format!("the project name `{name}` is not available"),
+            )
+        } else {
+            storage_error(e)
+        }
+    })?;
 
     Ok((
         StatusCode::CREATED,

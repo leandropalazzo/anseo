@@ -497,7 +497,7 @@ async fn get_clickhouse_install_stream(
 //
 // `project_id` is a `ProjectId` (a ULID newtype) but encodes/decodes as a
 // Postgres `UUID` (see the `sqlx::Type`/`Encode` impls on `ulid_newtype!`
-// in `anseo-core::ids`), so we bind `state.project_id` directly against
+// in `anseo-core::ids`), so we bind the request's project id directly against
 // the `project_id UUID PRIMARY KEY` column.
 
 /// A heartbeat older than this (or NULL) on a not-yet-finished row means

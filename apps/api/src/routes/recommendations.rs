@@ -150,10 +150,13 @@ pub struct GenerateAccepted {
     pub status_url: String,
 }
 
-async fn generate_handler(
-    Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
-    State(state): State<AppState>,
-) -> Result<(StatusCode, Json<GenerateAccepted>), ApiError> {
+/// The engine input for `project_id`: its live prompts, runs and citations,
+/// with the brand and competitors of the configuration the request runs with.
+pub(crate) async fn engine_input(
+    state: &AppState,
+    project_id: anseo_core::ProjectId,
+    now: DateTime<Utc>,
+) -> Result<anseo_recommendations::EngineInput, ApiError> {
     let config = state.config.as_ref().ok_or_else(|| {
         err(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -161,12 +164,9 @@ async fn generate_handler(
             "no anseo.yaml loaded; cannot assemble recommendation inputs",
         )
     })?;
-
-    let config = crate::project_config::project_config(&state, config, project_id)
+    let config = crate::project_config::project_config(state, config, project_id)
         .await
         .map_err(internal("load project configuration"))?;
-
-    let now = Utc::now();
     let window_start = now - Duration::days(WINDOW_DAYS);
     let project_ulid = project_id.into_ulid();
 
@@ -227,7 +227,17 @@ async fn generate_handler(
         generated_at: now,
     };
 
-    let input = assembly::assemble(facts);
+    Ok(assembly::assemble(facts))
+}
+
+async fn generate_handler(
+    Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
+    State(state): State<AppState>,
+) -> Result<(StatusCode, Json<GenerateAccepted>), ApiError> {
+    let now = Utc::now();
+    let project_ulid = project_id.into_ulid();
+    let input = engine_input(&state, project_id, now).await?;
+
     let recs = Engine::default().generate(&input);
     let generated_count = recs.len();
 
@@ -614,4 +624,102 @@ fn decode_cursor(c: &str) -> Option<(DateTime<Utc>, Uuid)> {
     let ts = DateTime::<Utc>::from_timestamp_micros(micros)?;
     let id = Uuid::parse_str(id).ok()?;
     Some((ts, id))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use anseo_core::{BrandConfig, Config, ProjectId, PromptId};
+    use anseo_storage::models::PromptRow;
+    use anseo_storage::{tenant, Storage};
+
+    use super::*;
+    use crate::AuthProvider;
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn hosted_generation_uses_the_projects_own_config(pool: sqlx::PgPool) {
+        let org: Uuid = sqlx::query_scalar(
+            "INSERT INTO organizations (slug, name) VALUES ('tenant', 'tenant') RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let storage = Arc::new(Storage::from_pool(pool.clone()));
+        let brand = BrandConfig {
+            name: "tenantbrand".into(),
+            variants: Vec::new(),
+            site_url: None,
+        };
+        let project = tenant::with_org(org, async {
+            let id = storage.projects().create_project(&brand).await.unwrap();
+            storage
+                .projects()
+                .update_brand(
+                    id,
+                    "tenantbrand",
+                    &[],
+                    &json!([{"name": "tenantrival", "variants": []}]),
+                    None,
+                )
+                .await
+                .unwrap();
+            storage
+                .prompts()
+                .insert(&PromptRow {
+                    id: PromptId::new(),
+                    project_id: id,
+                    name: "own".into(),
+                    text: "the tenant prompt".into(),
+                    tags: Vec::new(),
+                    organization_id: None,
+                    tenant_id: None,
+                    created_at: Utc::now(),
+                })
+                .await
+                .unwrap();
+            id
+        })
+        .await;
+
+        let boot = Config::from_yaml_str(
+            "schema_version: \"0.1\"\nbrand:\n  name: bootbrand\n\
+             competitors:\n  - name: bootrival\n\
+             prompts:\n  - name: boot\n    text: the boot prompt\n\
+             providers:\n  - name: openai\n",
+        )
+        .unwrap();
+        let (events, _) = tokio::sync::broadcast::channel(8);
+        let legacy = AppState::new(
+            storage,
+            ProjectId::new(),
+            events,
+            Arc::new("bootbrand".to_string()),
+        )
+        .with_config(Some(Arc::new(boot)));
+        let hosted = legacy.clone().with_auth_provider(AuthProvider::Workos);
+
+        let input = tenant::with_org(org, engine_input(&hosted, project, Utc::now()))
+            .await
+            .unwrap();
+        assert_eq!(input.project_id, project.into_ulid());
+        assert_eq!(input.brand, "tenantbrand");
+        assert_eq!(input.competitors, vec!["tenantrival".to_string()]);
+        assert_eq!(input.prompts.len(), 1);
+        assert_eq!(input.prompts[0].prompt, "the tenant prompt");
+        assert_eq!(input.enabled_providers, vec!["openai".to_string()]);
+
+        // A project without a row fails instead of using the boot brand.
+        let missing = tenant::with_org(org, engine_input(&hosted, ProjectId::new(), Utc::now()))
+            .await
+            .unwrap_err();
+        assert_eq!(missing.0, StatusCode::INTERNAL_SERVER_ERROR);
+
+        // Self-host keeps the boot configuration.
+        let input = tenant::with_org(org, engine_input(&legacy, project, Utc::now()))
+            .await
+            .unwrap();
+        assert_eq!(input.brand, "bootbrand");
+        assert_eq!(input.competitors, vec!["bootrival".to_string()]);
+    }
 }

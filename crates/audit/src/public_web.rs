@@ -35,12 +35,25 @@ impl PublicWeb {
     }
 
     fn build(timeout: Duration, #[cfg(test)] allowed: Option<SocketAddr>) -> Self {
+        Self::with_resolver(
+            timeout,
+            PublicResolver::system(),
+            #[cfg(test)]
+            allowed,
+        )
+    }
+
+    fn with_resolver(
+        timeout: Duration,
+        resolver: PublicResolver,
+        #[cfg(test)] allowed: Option<SocketAddr>,
+    ) -> Self {
         let client = reqwest::Client::builder()
             .timeout(timeout)
             .user_agent("anseo-audit/0.6")
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
-            .dns_resolver(Arc::new(PublicResolver))
+            .dns_resolver(Arc::new(resolver))
             .build()
             .expect("reqwest client builder");
         Self {
@@ -64,6 +77,11 @@ impl PublicWeb {
                     url: url.to_string(),
                     source,
                 })?;
+            // The peer actually connected to must be public as well.
+            match response.remote_addr() {
+                Some(peer) if self.peer_allowed(peer) => {}
+                _ => return Err(AuditError::ForbiddenTarget(url.to_string())),
+            }
             if !response.status().is_redirection() {
                 return Ok(response);
             }
@@ -79,6 +97,14 @@ impl PublicWeb {
                 .map_err(|_| AuditError::ForbiddenTarget(location.to_string()))?;
         }
         Err(AuditError::TooManyRedirects(target))
+    }
+
+    fn peer_allowed(&self, peer: SocketAddr) -> bool {
+        #[cfg(test)]
+        if self.allowed == Some(peer) {
+            return true;
+        }
+        is_public_ip(peer.ip())
     }
 
     fn check(&self, url: &Url) -> Result<(), AuditError> {
@@ -188,20 +214,51 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
         || (s[0] == 0x3fff && s[1] < 0x1000))
 }
 
-struct PublicResolver;
+/// Resolves host names for the client's connections. The addresses it checks
+/// are the ones the client connects to, so a later change in DNS cannot move
+/// a connection to an internal address.
+struct PublicResolver {
+    #[cfg(test)]
+    script: Option<Arc<tests::ScriptedDns>>,
+}
+
+impl PublicResolver {
+    fn system() -> Self {
+        Self {
+            #[cfg(test)]
+            script: None,
+        }
+    }
+}
 
 impl Resolve for PublicResolver {
     fn resolve(&self, name: Name) -> Resolving {
         let host = name.as_str().to_string();
+        #[cfg(test)]
+        let script = self.script.clone();
         Box::pin(async move {
+            #[cfg(test)]
+            if let Some(script) = script {
+                let addrs = script.lookup();
+                return vetted(&host, addrs, |ip| script.allows(ip));
+            }
             let addrs: Vec<SocketAddr> =
                 tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
-            if addrs.is_empty() || addrs.iter().any(|a| !is_public_ip(a.ip())) {
-                return Err(format!("`{host}` does not resolve to public addresses").into());
-            }
-            Ok(Box::new(addrs.into_iter()) as Addrs)
+            vetted(&host, addrs, is_public_ip)
         })
     }
+}
+
+/// The resolved addresses, refused as a whole when any of them is not allowed.
+fn vetted(
+    host: &str,
+    addrs: Vec<SocketAddr>,
+    allowed: impl Fn(IpAddr) -> bool,
+) -> Result<Addrs, Box<dyn std::error::Error + Send + Sync>> {
+    if addrs.is_empty() || addrs.iter().any(|a| !allowed(a.ip())) {
+        return Err(format!("`{host}` does not resolve to public addresses").into());
+    }
+    Ok(Box::new(addrs.into_iter()))
 }
 
 #[cfg(test)]
@@ -232,6 +289,19 @@ mod tests {
             "ff02::1",
             "2001:db8::1",
             "2002:7f00:1::",
+            "169.254.0.1",
+            "169.254.255.254",
+            "::ffff:169.254.169.254",
+            "::ffff:192.168.0.1",
+            "::ffff:100.64.0.1",
+            "::127.0.0.1",
+            "64:ff9b:1::1",
+            "100::1",
+            "fd00:ec2::254",
+            "febf::1",
+            "fec0::1",
+            "2001::1",
+            "3fff::1",
         ] {
             assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
         }
@@ -250,6 +320,10 @@ mod tests {
             "http://0x7f.1/",
             "http://[::1]/",
             "http://[::ffff:169.254.169.254]/",
+            "http://[fe80::1]/",
+            "http://[fd00::1]/",
+            "http://[::]/",
+            "http://169.254.169.254/",
             "http://localhost/",
             "http://api.localhost/",
             "http://metadata.google.internal/",
@@ -264,7 +338,102 @@ mod tests {
     #[tokio::test]
     async fn the_resolver_refuses_internal_addresses() {
         let name: Name = "localhost".parse().unwrap();
-        assert!(PublicResolver.resolve(name).await.is_err());
+        assert!(PublicResolver::system().resolve(name).await.is_err());
+    }
+
+    /// DNS answers handed out in order; the last one repeats.
+    pub(super) struct ScriptedDns {
+        answers: std::sync::Mutex<Vec<Vec<IpAddr>>>,
+        lookups: std::sync::atomic::AtomicUsize,
+        allowed: IpAddr,
+    }
+
+    impl ScriptedDns {
+        fn new(answers: Vec<Vec<IpAddr>>, allowed: IpAddr) -> Arc<Self> {
+            Arc::new(Self {
+                answers: std::sync::Mutex::new(answers),
+                lookups: std::sync::atomic::AtomicUsize::new(0),
+                allowed,
+            })
+        }
+
+        pub(super) fn lookup(&self) -> Vec<SocketAddr> {
+            self.lookups
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut answers = self.answers.lock().unwrap();
+            let next = if answers.len() > 1 {
+                answers.remove(0)
+            } else {
+                answers[0].clone()
+            };
+            next.into_iter().map(|ip| SocketAddr::new(ip, 0)).collect()
+        }
+
+        pub(super) fn allows(&self, ip: IpAddr) -> bool {
+            ip == self.allowed || is_public_ip(ip)
+        }
+    }
+
+    #[tokio::test]
+    async fn connections_use_the_checked_address_and_rebinding_is_refused() {
+        let addr = serve(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),
+        )
+        .await;
+        let internal: IpAddr = "10.0.0.1".parse().unwrap();
+        let dns = ScriptedDns::new(vec![vec![addr.ip()], vec![internal]], addr.ip());
+        let web = PublicWeb::with_resolver(
+            Duration::from_secs(5),
+            PublicResolver {
+                script: Some(Arc::clone(&dns)),
+            },
+            Some(addr),
+        );
+        let url = Url::parse(&format!("http://rebind.example.com:{}/", addr.port())).unwrap();
+
+        let response = web.get(url.clone()).await.unwrap();
+        assert_eq!(response.remote_addr(), Some(addr));
+        assert_eq!(dns.lookups.load(std::sync::atomic::Ordering::SeqCst), 1);
+        drop(response);
+
+        // The name now resolves to an internal address.
+        let result = web.get(url).await;
+        assert!(
+            matches!(result, Err(AuditError::Fetch { .. })),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn one_internal_answer_refuses_the_whole_lookup() {
+        let public: SocketAddr = "8.8.8.8:0".parse().unwrap();
+        let internal: SocketAddr = "[::ffff:127.0.0.1]:0".parse().unwrap();
+        assert!(vetted("mixed.example.com", vec![public, internal], is_public_ip).is_err());
+        assert!(vetted("none.example.com", Vec::new(), is_public_ip).is_err());
+        let kept: Vec<SocketAddr> = vetted("ok.example.com", vec![public], is_public_ip)
+            .unwrap()
+            .collect();
+        assert_eq!(kept, vec![public]);
+    }
+
+    #[tokio::test]
+    async fn a_non_public_peer_is_refused() {
+        let addr = serve(
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_string(),
+        )
+        .await;
+        let dns = ScriptedDns::new(vec![vec![addr.ip()]], addr.ip());
+        let web = PublicWeb::with_resolver(
+            Duration::from_secs(5),
+            PublicResolver { script: Some(dns) },
+            None,
+        );
+        let url = Url::parse(&format!("http://peer.example.com:{}/", addr.port())).unwrap();
+        let result = web.get(url).await;
+        assert!(
+            matches!(result, Err(AuditError::ForbiddenTarget(_))),
+            "{result:?}"
+        );
     }
 
     async fn serve(response: String) -> SocketAddr {

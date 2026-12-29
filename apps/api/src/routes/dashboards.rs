@@ -1444,24 +1444,22 @@ async fn remove_widget(
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = dashboard_id(&state, &actor, &id).await?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
-    // Removing the last widget would leave a dashboard no key may see.
+    let dashboards = state.storage.dashboards();
     if KeyLimit::of(&state, actor.caller).is_limited() {
-        let (_, widgets) = state
-            .storage
-            .dashboards()
-            .get(actor.org_id, id)
+        // Removing the last widget would leave a dashboard no key may see.
+        let removed = dashboards
+            .delete_widget_keeping_one(actor.org_id, actor.operator_id, id, widget_id)
             .await
             .map_err(storage_error)?;
-        if widgets.len() == 1 && widgets[0].id == widget_id {
+        if !removed {
             return Err(key_forbidden());
         }
+    } else {
+        dashboards
+            .delete_widget(actor.org_id, actor.operator_id, id, widget_id)
+            .await
+            .map_err(storage_error)?;
     }
-    state
-        .storage
-        .dashboards()
-        .delete_widget(actor.org_id, actor.operator_id, id, widget_id)
-        .await
-        .map_err(storage_error)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

@@ -109,7 +109,7 @@ Build the API with `--features workos` (`cargo build --release -p anseo-api
 
 | Variable | Notes |
 |---|---|
-| `ANSEO_AUTH_PROVIDER` | `workos` |
+| `ANSEO_AUTH_PROVIDER` | `workos`, on the API and on the worker. The worker then bills every project's scheduled runs, including those of the default organization. |
 | `WORKOS_CLIENT_ID` | required |
 | `WORKOS_ISSUER`, `WORKOS_JWKS_URL` | optional; read from the OpenID configuration when unset |
 | `WORKOS_AUDIENCE` | only if a JWT template adds `aud` |
