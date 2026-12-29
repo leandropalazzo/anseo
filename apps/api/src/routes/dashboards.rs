@@ -11,7 +11,8 @@
 //!   GET|POST        /dashboards/:id/share-links
 //!   DELETE          /dashboards/:id/share-links/:link_id
 //!   GET             /dashboard-templates
-//! Public: GET /shared/dashboards/:token
+//! Public: GET /shared/dashboards/:token, rate limited per link and per
+//! organization before any widget renders.
 //!
 //! Reads require `org:read` (all five roles). Writes require `project:update`:
 //! Owner, Admin and Operator; Billing and Viewer get 403. Capabilities are
@@ -1276,8 +1277,8 @@ fn unavailable_spec(catalog: &Catalog, widget: &WidgetRow) -> WidgetSpec {
     }
 }
 
-/// The recipes compare with the previous period only. Any other choice removes
-/// the comparison rather than presenting it under the wrong label.
+/// The recipes compare with the previous period only. `none` removes the
+/// comparison.
 fn without_comparison(mut spec: WidgetSpec) -> WidgetSpec {
     for kpi in &mut spec.kpi_summary {
         kpi.delta = None;
@@ -1371,7 +1372,7 @@ async fn run_widget(
     Ok(match outcome {
         Ok(outcome) => Ok(match filters.compare {
             None | Some(Compare::PreviousPeriod) => outcome.widget,
-            Some(_) => without_comparison(outcome.widget),
+            Some(Compare::None) => without_comparison(outcome.widget),
         }),
         Err(RecipeError::InvalidParameters(_)) => Err("invalid_parameters"),
         Err(RecipeError::NotFound("domain")) => Err("domain_not_found"),
@@ -1390,11 +1391,7 @@ fn saved_filters(dashboard: &DashboardRow) -> Result<GlobalFilters, Response> {
 
 fn compare_json(filters: &GlobalFilters) -> Value {
     let requested = filters.compare.unwrap_or(Compare::PreviousPeriod);
-    let applied = match requested {
-        Compare::PreviousPeriod => Compare::PreviousPeriod,
-        Compare::PreviousYear | Compare::None => Compare::None,
-    };
-    json!({"requested": requested, "applied": applied})
+    json!({"requested": requested, "applied": requested})
 }
 
 async fn data(
@@ -1450,6 +1447,18 @@ async fn data(
     })))
 }
 
+fn share_rate_limited(retry_after: u64) -> Response {
+    let mut response = error(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "too many requests for this shared dashboard; retry later",
+    );
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+    response
+}
+
 async fn shared(
     State(state): State<AppState>,
     token: Result<Path<String>, PathRejection>,
@@ -1462,11 +1471,18 @@ async fn shared(
         .map(|_| token)
         .ok_or_else(not_found)?;
     let repo = state.storage.dashboards();
+    let hash = Sha256::digest(token.as_bytes());
     let (org_id, dashboard_id, granted, brands, snapshot) = repo
-        .resolve_share_link(&Sha256::digest(token.as_bytes()))
+        .resolve_share_link(&hash)
         .await
         .map_err(|e| internal("share_resolve", e))?
         .ok_or_else(not_found)?;
+    let mut link_key = [0u8; 16];
+    link_key.copy_from_slice(&hash[..16]);
+    let _permit = state
+        .share_rate_limit
+        .admit(Uuid::from_bytes(link_key), org_id)
+        .map_err(share_rate_limited)?;
     let (dashboard, widgets) = repo
         .get(org_id, dashboard_id)
         .await

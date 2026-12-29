@@ -5,7 +5,7 @@
 import type { DashboardGlobalFiltersCompare } from './dashboardGlobalFiltersCompare';
 
 export interface DashboardGlobalFilters {
-  /** Recipes compare with the previous period only; other values remove the comparison. */
+  /** Compare with the previous period (the default), or `none` to remove the comparison. */
   compare?: DashboardGlobalFiltersCompare;
   domain?: string;
   end_date?: string;

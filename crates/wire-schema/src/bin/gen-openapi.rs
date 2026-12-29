@@ -1704,7 +1704,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         schema
     };
     let compare = shape(json!({
-        "requested": { "type": "string", "enum": ["previous_period", "previous_year", "none"] },
+        "requested": { "type": "string", "enum": ["previous_period", "none"] },
         "applied": { "type": "string", "enum": ["previous_period", "none"] }
     }));
     let share_link = json!({
@@ -1723,7 +1723,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 "end_date": { "type": "string", "format": "date" },
                 "providers": array(string.clone()),
                 "domain": string,
-                "compare": { "type": "string", "enum": ["previous_period", "previous_year", "none"], "description": "Recipes compare with the previous period only; other values remove the comparison." }
+                "compare": { "type": "string", "enum": ["previous_period", "none"], "description": "Compare with the previous period (the default), or `none` to remove the comparison." }
             }
         },
         "DashboardWidget": shape(json!({
@@ -2256,7 +2256,12 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         "parameters": [{ "name": "token", "in": "path", "required": true, "schema": string }],
         "responses": {
             "200": { "description": "Dashboard and widget data.", "content": content(reference("SharedDashboard")) },
-            "404": { "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted.", "content": content(reference("Error")) }
+            "404": { "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted.", "content": content(reference("Error")) },
+            "429": {
+                "description": "rate_limited: too many renders for this share link or its organization. No widget was rendered; retry after the number of seconds in `Retry-After`.",
+                "headers": { "Retry-After": { "description": "Seconds to wait before retrying.", "schema": { "type": "integer", "minimum": 1 } } },
+                "content": content(reference("Error"))
+            }
         }
     });
     if let Some(paths) = spec["paths"].as_object_mut() {

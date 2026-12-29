@@ -8,6 +8,5 @@ export type SharedDashboardCompareRequested = typeof SharedDashboardCompareReque
 
 export const SharedDashboardCompareRequested = {
   previous_period: 'previous_period',
-  previous_year: 'previous_year',
   none: 'none',
 } as const;

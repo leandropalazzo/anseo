@@ -4,13 +4,12 @@
  */
 
 /**
- * Recipes compare with the previous period only; other values remove the comparison.
+ * Compare with the previous period (the default), or `none` to remove the comparison.
  */
 export type DashboardGlobalFiltersCompare = typeof DashboardGlobalFiltersCompare[keyof typeof DashboardGlobalFiltersCompare];
 
 
 export const DashboardGlobalFiltersCompare = {
   previous_period: 'previous_period',
-  previous_year: 'previous_year',
   none: 'none',
 } as const;

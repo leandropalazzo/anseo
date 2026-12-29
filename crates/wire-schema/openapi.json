@@ -679,7 +679,6 @@
               "requested": {
                 "enum": [
                   "previous_period",
-                  "previous_year",
                   "none"
                 ],
                 "type": "string"
@@ -809,10 +808,9 @@
         "additionalProperties": false,
         "properties": {
           "compare": {
-            "description": "Recipes compare with the previous period only; other values remove the comparison.",
+            "description": "Compare with the previous period (the default), or `none` to remove the comparison.",
             "enum": [
               "previous_period",
-              "previous_year",
               "none"
             ],
             "type": "string"
@@ -1391,7 +1389,6 @@
               "requested": {
                 "enum": [
                   "previous_period",
-                  "previous_year",
                   "none"
                 ],
                 "type": "string"
@@ -6718,6 +6715,25 @@
               }
             },
             "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "rate_limited: too many renders for this share link or its organization. No widget was rendered; retry after the number of seconds in `Retry-After`.",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before retrying.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "500": {
             "content": {

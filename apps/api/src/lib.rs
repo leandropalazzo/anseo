@@ -180,6 +180,8 @@ pub struct AppState {
     /// Story 69.1 — Analytics Agent configuration. Unconfigured by default:
     /// `/analytics/ask` answers 503 while governed recipes keep working.
     pub analytics_agent: Arc<analytics_agent::AnalyticsAgentConfig>,
+    /// Render limits of the public dashboard share route (Story 69.2).
+    pub share_rate_limit: dashboards::share_limit::ShareRateLimiter,
 }
 
 impl AppState {
@@ -217,6 +219,7 @@ impl AppState {
             billing_client: None,
             credit_gate: None,
             analytics_agent: Arc::default(),
+            share_rate_limit: Default::default(),
         }
     }
 
@@ -283,6 +286,12 @@ impl AppState {
     /// Replace the entitlements gate (default [`PlanEntitlements`]).
     pub fn with_entitlements(mut self, entitlements: Arc<dyn Entitlements>) -> Self {
         self.entitlements = entitlements;
+        self
+    }
+
+    /// Replace the render limits of the public dashboard share route.
+    pub fn with_share_limits(mut self, limits: dashboards::share_limit::ShareLimits) -> Self {
+        self.share_rate_limit = dashboards::share_limit::ShareRateLimiter::new(limits);
         self
     }
 

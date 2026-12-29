@@ -55,6 +55,15 @@ impl Bucket {
         }
     }
 
+    /// Refill under `limits`.
+    fn refill(&mut self, limits: Limits) {
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.last_refill).as_secs_f64();
+        self.tokens =
+            (self.tokens + elapsed * limits.refill_per_sec).min(f64::from(limits.capacity));
+        self.last_refill = now;
+    }
+
     /// Refill and consume one token. Returns true if allowed.
     fn try_consume(&mut self) -> bool {
         let now = Instant::now();
@@ -82,9 +91,34 @@ impl Bucket {
 
 // ── Store ─────────────────────────────────────────────────────────────────────
 
+/// Per-store capacity and refill rate.
+#[derive(Clone, Copy, Debug)]
+struct Limits {
+    capacity: u32,
+    refill_per_sec: f64,
+}
+
+impl Limits {
+    fn bucket(&self) -> Bucket {
+        Bucket {
+            tokens: f64::from(self.capacity),
+            last_refill: Instant::now(),
+        }
+    }
+
+    /// Seconds until one token is available; at least 1.
+    fn wait(&self, bucket: &Bucket) -> u64 {
+        ((1.0 - bucket.tokens) / self.refill_per_sec)
+            .ceil()
+            .max(1.0) as u64
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct RateLimitStore {
     buckets: Arc<Mutex<HashMap<Uuid, Bucket>>>,
+    /// `None` keeps the edge limiter's fixed limits.
+    limits: Option<Limits>,
 }
 
 impl RateLimitStore {
@@ -95,6 +129,15 @@ impl RateLimitStore {
     /// Returns (allowed, retry_after_secs).
     pub fn check(&self, org_id: Uuid) -> (bool, u64) {
         let mut map = self.buckets.lock().expect("rate limit lock poisoned");
+        if let Some(limits) = self.limits {
+            let bucket = map.entry(org_id).or_insert_with(|| limits.bucket());
+            bucket.refill(limits);
+            if bucket.tokens >= 1.0 {
+                bucket.tokens -= 1.0;
+                return (true, 0);
+            }
+            return (false, limits.wait(bucket));
+        }
         let bucket = map.entry(org_id).or_insert_with(Bucket::new);
         let allowed = bucket.try_consume();
         let retry = if allowed {
@@ -103,6 +146,35 @@ impl RateLimitStore {
             bucket.retry_after_secs()
         };
         (allowed, retry)
+    }
+
+    /// A store with its own capacity and refill rate per key.
+    pub fn with_limits(capacity: u32, refill_per_sec: f64) -> Self {
+        Self {
+            buckets: Arc::default(),
+            limits: Some(Limits {
+                capacity,
+                refill_per_sec,
+            }),
+        }
+    }
+
+    /// Seconds to wait before `key` would be allowed, or 0 when it would be
+    /// allowed now. Consumes nothing. Only for stores from [`Self::with_limits`].
+    pub fn retry_after(&self, key: Uuid) -> u64 {
+        let limits = self
+            .limits
+            .expect("retry_after needs a store from with_limits");
+        let mut map = self.buckets.lock().expect("rate limit lock poisoned");
+        let Some(bucket) = map.get_mut(&key) else {
+            return 0;
+        };
+        bucket.refill(limits);
+        if bucket.tokens >= 1.0 {
+            0
+        } else {
+            limits.wait(bucket)
+        }
     }
 
     /// Drop buckets older than `ttl` to bound memory growth.
@@ -213,6 +285,18 @@ mod tests {
             allowed_b,
             "org_b should not be affected by org_a's exhaustion"
         );
+    }
+
+    #[test]
+    fn custom_limits_apply_and_retry_after_consumes_nothing() {
+        let store = RateLimitStore::with_limits(2, 0.5);
+        let key = Uuid::new_v4();
+        assert_eq!(store.retry_after(key), 0);
+        assert!(store.check(key).0);
+        assert_eq!(store.retry_after(key), 0);
+        assert!(store.check(key).0);
+        assert_eq!(store.retry_after(key), 2);
+        assert_eq!(store.check(key), (false, 2));
     }
 
     #[test]

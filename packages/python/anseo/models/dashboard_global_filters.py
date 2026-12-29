@@ -16,7 +16,7 @@ T = TypeVar("T", bound="DashboardGlobalFilters")
 class DashboardGlobalFilters:
     """
     Attributes:
-        compare (DashboardGlobalFiltersCompare | Unset): Recipes compare with the previous period only; other values
+        compare (DashboardGlobalFiltersCompare | Unset): Compare with the previous period (the default), or `none` to
             remove the comparison.
         domain (str | Unset):
         end_date (datetime.date | Unset):

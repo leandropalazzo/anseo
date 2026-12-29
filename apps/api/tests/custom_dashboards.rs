@@ -557,7 +557,27 @@ async fn removed_comparisons_leak_no_previous_period_values(pool: PgPool) {
         assert!(table["rows"].to_string().contains("7919"), "{table}");
     }
 
-    for compare in ["none", "previous_year"] {
+    for other in ["previous_year", "next_year"] {
+        let filters = json!({"compare": other});
+        let refused = json!({"global_filters": filters});
+        let (status, body) = call(&app, "PATCH", &url(&dashboard, ""), Some(refused)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid_global_filters");
+        let refused = json!({"name": "refused", "global_filters": filters});
+        let (status, body) = call(&app, "POST", "/api/v1/dashboards", Some(refused)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid_global_filters");
+    }
+    let previous = json!({"global_filters": {"compare": "previous_period"}});
+    let (status, body) = call(&app, "PATCH", &url(&dashboard, ""), Some(previous)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+    assert_eq!(data["compare"]["applied"], "previous_period");
+    for table in citation_tables(&data) {
+        assert!(table["rows"].to_string().contains("7919"), "{table}");
+    }
+
+    for compare in ["none"] {
         let filters = json!({"global_filters": {"compare": compare}});
         let (status, body) = call(&app, "PATCH", &url(&dashboard, ""), Some(filters)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -717,13 +737,13 @@ async fn templates_instantiate_and_render(pool: PgPool) {
     let (_, again) = call(&app, "GET", "/api/v1/dashboard-templates", None).await;
     assert_eq!(again, listed);
 
-    // Dashboard filters override widget parameters; unsupported comparisons are
-    // removed, not relabelled.
+    // Dashboard filters override widget parameters; `none` removes the
+    // comparison.
     let (status, body) = call(
         &app,
         "PATCH",
         &url(&dashboard, ""),
-        Some(json!({"global_filters": {"window_days": 11, "compare": "previous_year"}})),
+        Some(json!({"global_filters": {"window_days": 11, "compare": "none"}})),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -942,6 +962,245 @@ fn assert_share_headers(headers: &HeaderMap) {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_shared_view_is_rate_limited_before_any_recipe_runs(pool: PgPool) {
+    use anseo_api::dashboards::share_limit::ShareLimits;
+    let org = seed(&pool).await;
+    let app = router(
+        state(&pool)
+            .with_caller_resolver(caller(org, None))
+            .with_share_limits(ShareLimits {
+                link_per_minute: 2,
+                org_per_minute: 3,
+                link_concurrent: 4,
+            }),
+    );
+    let dashboard = create(&app, json!({"template_id": "executive_overview"})).await;
+    let mut links = Vec::new();
+    for _ in 0..3 {
+        let (status, link) = call(&app, "POST", &url(&dashboard, "/share-links"), None).await;
+        assert_eq!(status, StatusCode::CREATED, "{link}");
+        links.push(link["token"].as_str().expect("token").to_string());
+    }
+    let view = |token: &str| format!("/api/v1/shared/dashboards/{token}");
+
+    for uri in [
+        view(&links[0]),
+        format!("/v1/shared/dashboards/{}", links[0]),
+    ] {
+        let (status, _, body) = send(&app, "GET", &uri, None, false).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    // At its own limit, the first link is refused while the others still work.
+    let (status, _, body) = send(&app, "GET", &view(&links[0]), None, false).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let (status, _, body) = send(&app, "GET", &view(&links[1]), None, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Hold the widget and source tables. A refused request that read widgets
+    // or ran a recipe would block here.
+    let mut lock = pool.begin().await.expect("lock transaction");
+    sqlx::query("LOCK TABLE dashboard_widgets, prompt_runs, citations IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("lock");
+    // The first link is at its own limit; the others meet the organization's.
+    for token in &links {
+        let (status, headers, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            send(&app, "GET", &view(token), None, false),
+        )
+        .await
+        .expect("a limited request renders nothing");
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+        assert_share_headers(&headers);
+        let retry: u64 = headers["retry-after"]
+            .to_str()
+            .expect("retry after")
+            .parse()
+            .expect("seconds");
+        assert!(retry >= 1);
+        assert_eq!(body["error"], "rate_limited");
+        assert!(body["message"].is_string());
+        assert!(body.get("widgets").is_none());
+    }
+    let unknown = "A".repeat(43);
+    let (status, headers, _) = send(&app, "GET", &view(&unknown), None, false).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_share_headers(&headers);
+    lock.rollback().await.expect("unlock");
+
+    // Another organization's link has an allowance of its own.
+    let other = new_org(&pool).await;
+    let other_dashboard: Uuid = sqlx::query_scalar(
+        "INSERT INTO custom_dashboards (org_id, name) VALUES ($1, 'other') RETURNING id",
+    )
+    .bind(other)
+    .fetch_one(&pool)
+    .await
+    .expect("other dashboard");
+    let other_token = format!("B{}", "A".repeat(42));
+    sqlx::query(
+        "INSERT INTO dashboard_share_links (org_id, dashboard_id, token_hash) VALUES ($1, $2, $3)",
+    )
+    .bind(other)
+    .bind(other_dashboard)
+    .bind(Sha256::digest(other_token.as_bytes()).to_vec())
+    .execute(&pool)
+    .await
+    .expect("other link");
+    let (status, _, body) = send(&app, "GET", &view(&other_token), None, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = send(&app, "GET", &view(&links[2]), None, false).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn concurrent_shared_renders_are_capped_per_link(pool: PgPool) {
+    use anseo_api::dashboards::share_limit::ShareLimits;
+    let org = seed(&pool).await;
+    let app = router(
+        state(&pool)
+            .with_caller_resolver(caller(org, None))
+            .with_share_limits(ShareLimits {
+                link_per_minute: 20,
+                org_per_minute: 60,
+                link_concurrent: 1,
+            }),
+    );
+    let dashboard = create(&app, json!({"template_id": "executive_overview"})).await;
+    let (_, link) = call(&app, "POST", &url(&dashboard, "/share-links"), None).await;
+    let public = link["url"].as_str().expect("url").to_string();
+
+    // Keep the first render in flight by holding the widget table.
+    let mut lock = pool.begin().await.expect("lock transaction");
+    sqlx::query("LOCK TABLE dashboard_widgets IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("lock");
+    let (held_app, held_uri) = (app.clone(), public.clone());
+    let first = tokio::spawn(async move { send(&held_app, "GET", &held_uri, None, false).await });
+    let waiting = async {
+        loop {
+            let blocked: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks \
+                 WHERE relation = 'dashboard_widgets'::regclass AND NOT granted",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("locks");
+            if blocked > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    let limit = std::time::Duration::from_secs(10);
+    tokio::time::timeout(limit, waiting)
+        .await
+        .expect("render in flight");
+    let (status, headers, body) =
+        tokio::time::timeout(limit, send(&app, "GET", &public, None, false))
+            .await
+            .expect("a capped request renders nothing");
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_share_headers(&headers);
+    assert_eq!(headers["retry-after"], "1");
+    assert_eq!(body["error"], "rate_limited");
+    lock.rollback().await.expect("unlock");
+    let (status, _, body) = first.await.expect("first render");
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _, body) = send(&app, "GET", &public, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_shared_view_works_as_a_non_owner_runtime_role(pool: PgPool) {
+    const ROLE: &str = "dashboards_api_runtime";
+    let org = seed(&pool).await;
+    // The brand belongs to the organization under its row-level security column.
+    sqlx::query("UPDATE projects SET org_id = organization_id WHERE id = $1")
+        .bind(brand_uuid())
+        .execute(&pool)
+        .await
+        .expect("project org");
+    let prompt = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO prompts (id, project_id, name, text, org_id) \
+         VALUES ($1, $2, 'best-tools', 'best tools?', $3)",
+    )
+    .bind(prompt)
+    .bind(brand_uuid())
+    .bind(org)
+    .execute(&pool)
+    .await
+    .expect("prompt");
+    seed_run(&pool, org, prompt, 2, 3).await;
+    seed_run(&pool, org, prompt, 40, 7919).await;
+    let owner = app(&pool, org);
+    let dashboard = create(&owner, json!({"template_id": "executive_overview"})).await;
+    let links = url(&dashboard, "/share-links");
+    let (_, live) = call(&owner, "POST", &links, None).await;
+    let (_, expired) = call(&owner, "POST", &links, None).await;
+    let (_, revoked) = call(&owner, "POST", &links, None).await;
+    sqlx::query(
+        "UPDATE dashboard_share_links SET expires_at = now() - interval '1 second' \
+         WHERE id = $1::uuid",
+    )
+    .bind(id(&expired))
+    .execute(&pool)
+    .await
+    .expect("expire");
+    let revoke = url(&dashboard, &format!("/share-links/{}", id(&revoked)));
+    let (status, body) = call(&owner, "DELETE", &revoke, None).await;
+    assert!(status.is_success(), "{body}");
+
+    sqlx::raw_sql(&format!(
+        "DO $$ BEGIN CREATE ROLE {ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
+         EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \
+         GRANT USAGE ON SCHEMA public TO {ROLE}; \
+         GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {ROLE}; \
+         GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {ROLE}"
+    ))
+    .execute(&pool)
+    .await
+    .expect("runtime role");
+    let runtime = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::Executor::execute(conn, "SET ROLE dashboards_api_runtime")
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime pool");
+    let app = router(state(&runtime));
+
+    let unknown = json!({"url": format!("/api/v1/shared/dashboards/{}", "A".repeat(43))});
+    for dead in [&unknown, &expired, &revoked] {
+        let uri = dead["url"].as_str().expect("url");
+        let (status, headers, body) = send(&app, "GET", uri, None, false).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_share_headers(&headers);
+    }
+    let uri = live["url"].as_str().expect("url");
+    let (status, headers, body) = send(&app, "GET", uri, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_share_headers(&headers);
+    let widgets = body["widgets"].as_array().expect("widgets");
+    assert!(!widgets.is_empty());
+    for widget in widgets {
+        assert!(widget["widget"].is_object(), "{widget}");
+    }
+    let tables = citation_tables(&body);
+    assert!(!tables.is_empty(), "{body}");
+    assert!(tables[0]["rows"].to_string().contains("7919"), "{body}");
+    runtime.close().await;
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn share_links_are_hashed_expiring_and_read_only(pool: PgPool) {
     let org = seed(&pool).await;
     let app = app(&pool, org);
@@ -1136,6 +1395,10 @@ async fn credit_widgets_need_billing_read(pool: PgPool) {
     let (status, widget) = call(&owner, "POST", &widgets, Some(credit_widget())).await;
     assert_eq!(status, StatusCode::CREATED, "{widget}");
     let widget_url = url(&dashboard, &format!("/widgets/{}", id(&widget)));
+    let plain =
+        json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi", "title": "Plain"});
+    let (status, body) = call(&owner, "POST", &widgets, Some(plain)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
     let before = rows(&pool).await;
 
     for (method, uri, body) in [
@@ -1168,12 +1431,130 @@ async fn credit_widgets_need_billing_read(pool: PgPool) {
             assert_rendered(&data, role);
         } else {
             assert_withheld(&data, role, false);
+            let plain = data["widgets"]
+                .as_array()
+                .expect("widgets")
+                .iter()
+                .find(|w| w["title"] == "Plain")
+                .expect("plain widget");
+            assert_eq!(
+                plain["widget"]["recipe_id"], "provider_sov_comparison",
+                "{role}: {plain}"
+            );
         }
     }
 
     let admin = member_app(&pool, org, "admin", false).await;
-    let (status, copy) = call(&admin, "POST", &url(&dashboard, "/duplicate"), None).await;
-    assert_eq!(status, StatusCode::CREATED, "{copy}");
+    for (role, app) in [("owner", &owner), ("admin", &admin)] {
+        let (status, added) = call(app, "POST", &widgets, Some(credit_widget())).await;
+        assert_eq!(status, StatusCode::CREATED, "{role} add: {added}");
+        let added_url = url(&dashboard, &format!("/widgets/{}", id(&added)));
+        for (action, method, uri, body) in [
+            (
+                "rebind",
+                "PATCH",
+                added_url.clone(),
+                Some(json!({"params": {"window_days": 7}})),
+            ),
+            ("duplicate", "POST", url(&dashboard, "/duplicate"), None),
+            ("share", "POST", url(&dashboard, "/share-links"), None),
+        ] {
+            let (status, response) = call(app, method, &uri, body).await;
+            assert!(status.is_success(), "{role} {action}: {status} {response}");
+        }
+        let (status, body) = call(app, "DELETE", &added_url, None).await;
+        assert!(status.is_success(), "{role}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn withheld_credit_widgets_do_not_run_their_recipe(pool: PgPool) {
+    let org = seed(&pool).await;
+    seed_credits(&pool, org).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", true).await;
+    let dashboard = create(&owner, json!({"name": "credits"})).await;
+    let (status, body) = call(
+        &owner,
+        "POST",
+        &url(&dashboard, "/widgets"),
+        Some(credit_widget()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // Hold the recipe's sources. Running the recipe would block here.
+    let mut lock = pool.begin().await.expect("lock transaction");
+    sqlx::query("LOCK TABLE credit_ledger, org_credit_balances IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .expect("lock");
+    let uri = url(&dashboard, "/data");
+    let (status, data) = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        call(&operator, "GET", &uri, None),
+    )
+    .await
+    .expect("the credit recipe did not run");
+    lock.rollback().await.expect("unlock");
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert_withheld(&data, "operator", false);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn share_link_creation_authorizes_widgets_under_the_dashboard_lock(pool: PgPool) {
+    let org = seed(&pool).await;
+    let operator = member_app(&pool, org, "operator", true).await;
+    let dashboard = create(&operator, json!({"name": "racy"})).await;
+
+    // Hold the lock widget writes take, and add a credit widget under it.
+    let mut tx = pool.begin().await.expect("transaction");
+    sqlx::query("SELECT id FROM custom_dashboards WHERE id = $1::uuid FOR UPDATE")
+        .bind(id(&dashboard))
+        .execute(&mut *tx)
+        .await
+        .expect("lock");
+    sqlx::query(
+        "INSERT INTO dashboard_widgets \
+         (org_id, dashboard_id, recipe_id, recipe_version, widget_type, x, y, w, h) \
+         VALUES ($1, $2::uuid, $3, 1, 'kpi', 0, 0, 1, 1)",
+    )
+    .bind(org)
+    .bind(id(&dashboard))
+    .bind(CREDIT_RECIPE)
+    .execute(&mut *tx)
+    .await
+    .expect("widget");
+
+    let links = url(&dashboard, "/share-links");
+    let pending = tokio::spawn(async move { call(&operator, "POST", &links, None).await });
+    let waiting = async {
+        loop {
+            let blocked: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            )
+            .fetch_one(&pool)
+            .await
+            .expect("activity");
+            if blocked > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiting)
+        .await
+        .expect("creation waits for the lock");
+    tx.commit().await.expect("commit");
+
+    let (status, body) = pending.await.expect("creation");
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM dashboard_share_links")
+        .fetch_one(&pool)
+        .await
+        .expect("links");
+    assert_eq!(count, 0);
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
