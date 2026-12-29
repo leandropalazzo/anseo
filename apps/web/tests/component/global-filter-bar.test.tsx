@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GlobalFilterBar } from "@/components/dashboards/global-filter-bar";
 import { withoutComparison } from "@/lib/dashboards/filters";
-import type { GlobalFilters } from "@/lib/dashboards/types";
+import type { Compare, GlobalFilters } from "@/lib/dashboards/types";
 import { makeSpec } from "./dashboard-fixtures";
 
 afterEach(cleanup);
@@ -46,15 +46,12 @@ describe("GlobalFilterBar", () => {
     expect(screen.queryByText(/Previous-year comparison is unsupported/)).toBeNull();
   });
 
-  it("shows a saved previous-year comparison as unsupported and lets the user switch", () => {
-    const { onChange } = setup({ value: { compare: "previous_year" } });
+  it("treats an unsupported saved comparison as no comparison and lets the user switch", () => {
+    const { onChange } = setup({ value: { compare: "previous_year" as unknown as Compare } });
     const compare = screen.getByLabelText("Compare") as HTMLSelectElement;
-    expect(compare.value).toBe("previous_year");
-    const unsupported = screen.getByRole("option", { name: "Previous year (unsupported)" });
-    expect(unsupported).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Previous-year comparison is unsupported, so no comparison is shown. Choose No comparison or Previous period.",
-    );
+    expect(compare.value).toBe("none");
+    expect(Array.from(compare.options).map((o) => o.value)).toEqual(["none", "previous_period"]);
+    expect(document.body).not.toHaveTextContent(/previous.year/i);
     fireEvent.change(compare, { target: { value: "previous_period" } });
     expect(onChange).toHaveBeenLastCalledWith({ compare: "previous_period" });
   });

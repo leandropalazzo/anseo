@@ -8,6 +8,5 @@ export type GetDashboardDataCompare = typeof GetDashboardDataCompare[keyof typeo
 
 export const GetDashboardDataCompare = {
   previous_period: 'previous_period',
-  previous_year: 'previous_year',
   none: 'none',
 } as const;

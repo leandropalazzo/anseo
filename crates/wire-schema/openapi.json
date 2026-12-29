@@ -5748,7 +5748,6 @@
               "type": "string",
               "enum": [
                 "previous_period",
-                "previous_year",
                 "none"
               ]
             }

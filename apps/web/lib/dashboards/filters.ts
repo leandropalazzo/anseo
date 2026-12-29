@@ -1,7 +1,7 @@
 // Global filter helpers. Unsaved session filters are sent as one read-only
 // `/data` override. The server applies that set for the read and stores nothing.
 
-import type { GlobalFilters, WidgetParams, WidgetSpec } from "@/lib/dashboards/types";
+import type { Compare, GlobalFilters, WidgetParams, WidgetSpec } from "@/lib/dashboards/types";
 
 export type DatePreset = "default" | "7d" | "30d" | "90d" | "custom";
 
@@ -38,6 +38,16 @@ export function startDate(end: string, windowDays: number): string {
   return new Date(to - (windowDays - 1) * DAY_MS).toISOString().slice(0, 10);
 }
 
+/**
+ * The comparison this UI offers. An unset value compares with the previous
+ * period; any value other than that one is applied as no comparison.
+ */
+export function compareOf(filters: GlobalFilters): Compare {
+  return filters.compare == null || filters.compare === "previous_period"
+    ? "previous_period"
+    : "none";
+}
+
 /** Drop unset fields so equal filters compare equal. */
 export function normalizeFilters(filters: GlobalFilters): GlobalFilters {
   const out: GlobalFilters = {};
@@ -45,7 +55,7 @@ export function normalizeFilters(filters: GlobalFilters): GlobalFilters {
   if (filters.end_date) out.end_date = filters.end_date;
   if (filters.providers?.length) out.providers = [...filters.providers].sort();
   if (filters.domain?.trim()) out.domain = filters.domain.trim();
-  if (filters.compare && filters.compare !== "previous_period") out.compare = filters.compare;
+  if (compareOf(filters) === "none") out.compare = "none";
   return out;
 }
 

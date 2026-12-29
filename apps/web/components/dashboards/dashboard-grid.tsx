@@ -25,7 +25,7 @@ import {
   type GridItem,
   type KeyboardOp,
 } from "@/lib/dashboards/grid-layout";
-import type { Compare, WidgetType } from "@/lib/dashboards/types";
+import type { WidgetType } from "@/lib/dashboards/types";
 
 export interface GridWidget extends GridItem {
   title: string;
@@ -37,7 +37,6 @@ export function DashboardGrid({
   widgets,
   compare,
   compareRequested = compare,
-  compareMode,
   editing,
   onLayout,
   onRemove,
@@ -46,7 +45,6 @@ export function DashboardGrid({
   compare: boolean;
   /** True unless comparison is switched off; it may still not apply. */
   compareRequested?: boolean;
-  compareMode?: Compare;
   editing: boolean;
   onLayout?: (items: GridItem[]) => void;
   onRemove?: (id: string) => void;
@@ -161,7 +159,6 @@ export function DashboardGrid({
               state={widget.state}
               compare={compare}
               compareRequested={compareRequested}
-              compareMode={compareMode}
               edit={
                 editing
                   ? {

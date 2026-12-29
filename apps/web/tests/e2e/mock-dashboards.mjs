@@ -568,7 +568,12 @@ function dashboardRoutes(method, parts, data, searchParams) {
       if (searchParams.has("end_date")) filters.end_date = searchParams.get("end_date");
       if (searchParams.has("providers")) filters.providers = searchParams.get("providers").split(",").filter(Boolean);
       if (searchParams.has("domain")) filters.domain = searchParams.get("domain");
-      if (searchParams.has("compare")) filters.compare = searchParams.get("compare");
+      if (searchParams.has("compare")) {
+        filters.compare = searchParams.get("compare");
+        if (!["previous_period", "none"].includes(filters.compare)) {
+          return fail(400, "invalid_global_filters", "compare must be previous_period or none");
+        }
+      }
       const error = checkFilters(filters);
       if (error) return error;
     }
@@ -679,6 +684,9 @@ function shared(token) {
   const link = [...shareLinks.values()].find((l) => l.token === token);
   const dashboard = link && linkJson(link).active ? dashboards.get(link.dashboard_id) : undefined;
   const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" };
+  if (token === "r".repeat(43)) {
+    return reply(429, { error: "rate_limited", message: "too many requests" }, { ...headers, "Retry-After": "120" });
+  }
   if (!dashboard) return reply(404, { error: "dashboard_not_found", message: "dashboard not found" }, headers);
   return reply(
     200,

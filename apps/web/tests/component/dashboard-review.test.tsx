@@ -60,7 +60,6 @@ describe("provider comparison delta", () => {
         }}
         compare
         compareRequested
-        compareMode="previous_period"
       />,
     );
     expect(screen.getByTestId("provider-comparison-delta")).toHaveTextContent(

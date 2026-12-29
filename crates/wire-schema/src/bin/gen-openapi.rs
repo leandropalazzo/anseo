@@ -2040,7 +2040,6 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                         "type": "string",
                         "enum": [
                             "previous_period",
-                            "previous_year",
                             "none"
                         ]
                     }

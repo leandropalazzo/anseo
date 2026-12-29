@@ -1,6 +1,7 @@
 // Browser-safe client for the Citation Intelligence BFF routes. No server-only
 // imports: every call goes to a same-origin `/api/...` path.
 
+import { compareOf } from "@/lib/dashboards/filters";
 import { sanitizeText } from "@/lib/dashboards/sanitize";
 import type {
   AskResponse,
@@ -92,6 +93,11 @@ function retryAfter(response: Response, body: ErrorBody): number | null {
     const seconds = typeof raw === "number" ? raw : Number.parseInt(String(raw ?? ""), 10);
     if (Number.isFinite(seconds) && seconds > 0) return Math.ceil(seconds);
   }
+  // Retry-After may also be an HTTP date.
+  const header = response.headers.get("Retry-After");
+  const at = header && /^[A-Za-z]/.test(header) ? Date.parse(header) : Number.NaN;
+  const untilAt = Math.ceil((at - Date.now()) / 1000);
+  if (Number.isFinite(untilAt) && untilAt > 0) return untilAt;
   return null;
 }
 
@@ -164,7 +170,7 @@ export const getDashboardData = (dashboardId: string, filters?: GlobalFilters) =
     if (filters.end_date) query.set("end_date", filters.end_date);
     if (filters.providers?.length) query.set("providers", filters.providers.join(","));
     if (filters.domain) query.set("domain", filters.domain);
-    if (filters.compare) query.set("compare", filters.compare);
+    if (filters.compare) query.set("compare", compareOf(filters));
   }
   const suffix = query.size > 0 ? "?" + query.toString() : "";
   return request<DashboardDataResponse>("GET", dashboardPath(dashboardId) + "/data" + suffix);
@@ -193,8 +199,22 @@ export const setDashboardPinned = (dashboardId: string, pinned: boolean) =>
 export const saveLayout = (dashboardId: string, layout: LayoutItem[]) =>
   request<Dashboard>("PUT", `${dashboardPath(dashboardId)}/layout`, layout);
 
-export const addWidget = (dashboardId: string, widget: NewWidgetRequest) =>
-  request<DashboardWidget>("POST", `${dashboardPath(dashboardId)}/widgets`, widget);
+/** Stores the recipe binding, its parameters and its presentation; never results. */
+export const addWidget = (dashboardId: string, widget: NewWidgetRequest) => {
+  const { recipe_id, recipe_version, widget_type, title, params, x, y, w, h } = widget;
+  const body: NewWidgetRequest = {
+    recipe_id,
+    recipe_version,
+    widget_type,
+    title,
+    params,
+    x,
+    y,
+    w,
+    h,
+  };
+  return request<DashboardWidget>("POST", `${dashboardPath(dashboardId)}/widgets`, body);
+};
 
 export const removeWidget = (dashboardId: string, widgetId: string) =>
   request<void>("DELETE", `${dashboardPath(dashboardId)}/widgets/${id(widgetId)}`);

@@ -41,4 +41,17 @@ describe("AddWidgetDialog", () => {
   it("defaults to the recipe's type when none was picked", async () => {
     expect(await add()).toBe("provider_bar");
   });
+
+  it("stores only the recipe binding, parameters and presentation", async () => {
+    await add();
+    expect(added[0]).toEqual({
+      recipe_id: RECIPE.recipe_id,
+      recipe_version: RECIPE.version,
+      widget_type: "provider_bar",
+      title: RECIPE.title,
+      params: { window_days: 30 },
+      w: 6,
+      h: 4,
+    });
+  });
 });

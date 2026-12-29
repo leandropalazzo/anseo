@@ -85,6 +85,31 @@ describe("AskDrawer", () => {
     expect(asks()).toHaveLength(0);
   });
 
+  it("pins only the recipe binding, accepted parameters and title", async () => {
+    askReply = () =>
+      json(200, {
+        status: "ok",
+        answer: "Acme holds 45.2% share of voice.",
+        widget: makeSpec({ parameters: { window_days: 30, series: "[45.2]", rows: 3 } }),
+        lineage: makeSpec().lineage,
+        credits_charged: 0,
+        fair_use: {},
+        suggested_recipes: [],
+      });
+    open();
+    ask();
+    fireEvent.click(await screen.findByRole("button", { name: "Pin to Dashboard" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pin widget" }));
+    expect(await screen.findByText("Pinned to Board one.")).toBeInTheDocument();
+    expect(calls.find((c) => c.path === "/api/dashboards/d1/widgets")?.body).toEqual({
+      recipe_id: "provider_sov_comparison",
+      recipe_version: 1,
+      widget_type: "provider_bar",
+      title: "Share of voice by provider",
+      params: { window_days: 30 },
+    });
+  });
+
   it("pins the governed result to a chosen dashboard", async () => {
     open();
     ask();

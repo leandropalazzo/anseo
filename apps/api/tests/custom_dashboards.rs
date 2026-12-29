@@ -1888,6 +1888,43 @@ async fn unregistered_widget_brand_gates_share_but_not_duplicate(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn session_override_accepts_only_previous_period_or_no_comparison(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let dashboard = create(&app, json!({"name": "compare"})).await;
+    for compare in ["previous_period", "none"] {
+        let (status, body) = call(
+            &app,
+            "GET",
+            &url(
+                &dashboard,
+                &format!("/data?override=true&compare={compare}"),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["compare"]["requested"], compare, "{body}");
+        assert_eq!(body["compare"]["applied"], compare, "{body}");
+    }
+    for compare in ["previous_year", "forever"] {
+        let (status, body) = call(
+            &app,
+            "GET",
+            &url(
+                &dashboard,
+                &format!("/data?override=true&compare={compare}"),
+            ),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "invalid_global_filters", "{body}");
+        assert!(body["message"].is_string(), "{body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn empty_session_override_clears_saved_filters_and_is_not_persisted(pool: PgPool) {
     let org = seed(&pool).await;
     let app = app(&pool, org);

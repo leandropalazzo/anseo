@@ -14,7 +14,7 @@ import type { WidgetViewProps } from "@/components/dashboards/widgets/shared";
 import { TimeSeriesWidget } from "@/components/dashboards/widgets/time-series";
 import { isWithheld, type WithheldCode } from "@/lib/api/dashboards";
 import type { KeyboardOp } from "@/lib/dashboards/grid-layout";
-import type { Compare, WidgetSpec, WidgetType } from "@/lib/dashboards/types";
+import type { WidgetSpec, WidgetType } from "@/lib/dashboards/types";
 
 const VIEWS: Readonly<Record<WidgetType, (props: WidgetViewProps) => ReactNode>> = {
   kpi: KpiStatWidget,
@@ -69,14 +69,12 @@ export function WidgetBody({
   state,
   compare,
   compareRequested = compare,
-  compareMode,
   title,
 }: {
   widgetType: WidgetType;
   state: WidgetState;
   compare: boolean;
   compareRequested?: boolean;
-  compareMode?: Compare;
   title?: string;
 }) {
   // Checked first: a withheld widget never renders data, even if a spec came with it.
@@ -130,7 +128,7 @@ export function WidgetBody({
   const View = VIEWS[widgetType] ?? CitationMatrixWidget;
   return (
     <div data-state="ok">
-      <View spec={spec} compare={compare} compareRequested={compareRequested} compareMode={compareMode} title={title} />
+      <View spec={spec} compare={compare} compareRequested={compareRequested} title={title} />
     </div>
   );
 }
@@ -141,7 +139,6 @@ export function WidgetCard({
   state,
   compare,
   compareRequested = compare,
-  compareMode,
   edit,
 }: {
   title: string;
@@ -149,7 +146,6 @@ export function WidgetCard({
   state: WidgetState;
   compare: boolean;
   compareRequested?: boolean;
-  compareMode?: Compare;
   edit?: EditControls;
 }) {
   return (
@@ -223,7 +219,6 @@ export function WidgetCard({
           state={state}
           compare={compare}
           compareRequested={compareRequested}
-          compareMode={compareMode}
           title={title}
         />
       </div>

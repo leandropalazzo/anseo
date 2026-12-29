@@ -22,7 +22,9 @@ function json(status: number, body: unknown, headers: Headers): Response {
 }
 
 export async function proxy(request: Request, options: ProxyOptions): Promise<Response> {
-  const headers = new Headers({ "Cache-Control": "no-store" });
+  const headers = new Headers({
+    "Cache-Control": options.isPublic ? "private, no-store, max-age=0" : "no-store",
+  });
   if (options.segments.some((s) => s === "" || s === "." || s === "..")) {
     return json(404, { error: "not_found", message: "not found" }, headers);
   }

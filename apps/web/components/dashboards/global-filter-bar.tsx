@@ -5,6 +5,7 @@ import { useState } from "react";
 import { BUTTON, BUTTON_PRIMARY, CARD, ErrorNote, INPUT, KICKER } from "@/components/dashboards/ui";
 import { providerColor, providerLabel } from "@/components/dashboards/widgets/shared";
 import {
+  compareOf,
   filtersEqual,
   presetOf,
   PROVIDERS,
@@ -137,16 +138,11 @@ export function GlobalFilterBar({
           <select
             aria-label="Compare"
             className={INPUT}
-            value={value.compare ?? "previous_period"}
+            value={compareOf(value)}
             onChange={(e) => onChange({ ...value, compare: e.target.value as Compare })}
           >
             <option value="none">No comparison</option>
             <option value="previous_period">Previous period</option>
-            {value.compare === "previous_year" && (
-              <option value="previous_year" disabled>
-                Previous year (unsupported)
-              </option>
-            )}
           </select>
         </label>
       </div>
@@ -169,12 +165,6 @@ export function GlobalFilterBar({
           );
         })}
       </div>
-      {value.compare === "previous_year" && (
-        <p role="status" className="m-0 text-[color:var(--text-muted)]">
-          Previous-year comparison is unsupported, so no comparison is shown. Choose No
-          comparison or Previous period.
-        </p>
-      )}
       {rangeError && <ErrorNote>The end date must be on or after the start date.</ErrorNote>}
       {error && (
         <ErrorNote>

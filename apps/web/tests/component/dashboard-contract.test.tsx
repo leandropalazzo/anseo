@@ -82,8 +82,8 @@ describe("withheld shared widgets", () => {
       json(200, {
         name: "Shared board",
         description: null,
-        global_filters: { compare: "previous_year" },
-        compare: { requested: "previous_year", applied: "none" },
+        global_filters: { compare: "none" },
+        compare: { requested: "none", applied: "none" },
         widgets: [
           {
             widget_type: "provider_bar",
@@ -105,9 +105,7 @@ describe("withheld shared widgets", () => {
       }),
     );
     render(<SharedDashboard token="tok" />);
-    expect(
-      await screen.findByText("Previous-year comparison is unsupported, so no comparison is shown."),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Providers" })).toBeInTheDocument();
     expect(
       screen.queryByText("Comparison with the previous period isn't available for this widget."),
     ).toBeNull();
@@ -122,22 +120,6 @@ describe("provider comparison wording", () => {
   const spec = (): WidgetSpec =>
     makeSpec({ series, kpi_summary: makeSpec().kpi_summary.map((k) => ({ ...k, delta: null })) });
 
-  it("names the previous year when that comparison was requested", () => {
-    render(
-      <WidgetCard
-        title="Providers"
-        widgetType="provider_bar"
-        state={{ spec: spec() }}
-        compare={false}
-        compareRequested
-        compareMode="previous_year"
-      />,
-    );
-    expect(
-      screen.getByText("Previous-year comparison is unsupported, so no comparison is shown."),
-    ).toBeInTheDocument();
-  });
-
   it("keeps the previous-period wording for a previous-period request", () => {
     render(
       <WidgetCard
@@ -146,7 +128,6 @@ describe("provider comparison wording", () => {
         state={{ spec: spec() }}
         compare={false}
         compareRequested
-        compareMode="previous_period"
       />,
     );
     expect(

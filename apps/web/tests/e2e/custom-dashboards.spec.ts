@@ -113,6 +113,9 @@ test.describe("AC1 library, templates and sharing", () => {
     const anonymous = await page.context().browser()!.newContext({ baseURL: new URL(url).origin });
     const visit = await anonymous.request.get(new URL(url).pathname);
     expect(visit.headers()["set-cookie"] ?? "").not.toContain("anseo_project");
+    const shared = await anonymous.request.get(new URL(url).pathname.replace("/shared/", "/api/shared/"));
+    expect(shared.status()).toBe(200);
+    expect(shared.headers()["cache-control"]).toContain("no-store");
     await anonymous.close();
 
     await dialog.getByRole("button", { name: "Revoke" }).click();
@@ -630,4 +633,17 @@ test.describe("session filter regressions", () => {
     await filters.getByRole("button", { name: "Reset to saved" }).click();
     await expect(original.getByTestId("kpi-value")).toHaveText("38%");
   });
+});
+
+test("a rate-limited share link keeps its status and retry time", async ({ page, request }) => {
+  const token = "r".repeat(43);
+  const response = await request.get("/api/shared/dashboards/" + token);
+  expect(response.status()).toBe(429);
+  expect(response.headers()["retry-after"]).toBe("120");
+  expect(response.headers()["cache-control"]).toContain("no-store");
+
+  await page.goto("/shared/dashboards/" + token);
+  const notice = page.getByTestId("shared-rate-limited");
+  await expect(notice).toContainText("You can try again in about 2 minutes.");
+  await expect(notice.getByRole("button", { name: "Try again" })).toBeDisabled();
 });
