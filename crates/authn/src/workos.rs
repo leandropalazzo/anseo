@@ -143,10 +143,6 @@ pub const UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
 /// verified until then, so recovery is sooner than the usual cooldown.
 pub const INITIAL_LOAD_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 
-/// Limit on one JWKS fetch. A refresh holds the refresh lock, so a hung
-/// identity provider must not hold it indefinitely.
-pub const JWKS_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Verifies WorkOS AuthKit access tokens against the published JWKS.
 pub struct WorkOsTokenVerifier {
     jwks: JwksClient,
@@ -163,10 +159,6 @@ impl WorkOsTokenVerifier {
     /// Resolve the JWKS URL and issuer (from discovery for whichever is not
     /// configured) and build the verifier.
     pub async fn from_config(config: WorkOsConfig) -> Result<Self, AuthnError> {
-        Self::build(config, JWKS_FETCH_TIMEOUT).await
-    }
-
-    async fn build(config: WorkOsConfig, fetch_timeout: Duration) -> Result<Self, AuthnError> {
         let (jwks_url, issuer) = match (&config.jwks_url, &config.issuer) {
             (Some(jwks), Some(issuer)) => (jwks.clone(), issuer.clone()),
             (jwks, issuer) => {
@@ -179,7 +171,7 @@ impl WorkOsTokenVerifier {
         };
         require_secure_url(&jwks_url)?;
         Ok(Self {
-            jwks: JwksClient::with_timeout(jwks_url, fetch_timeout)?,
+            jwks: JwksClient::new(jwks_url),
             forced_refresh: Arc::new(tokio::sync::Mutex::new(None)),
             loaded: Arc::new(AtomicBool::new(false)),
             issuer,
@@ -349,6 +341,7 @@ fn header_kid(token: &str) -> Result<String, AuthnError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::jwks::JWKS_FETCH_TIMEOUT;
     use jsonwebtoken::{encode, EncodingKey, Header};
     use rsa::pkcs1::EncodeRsaPrivateKey;
     use rsa::traits::PublicKeyParts;
@@ -423,7 +416,7 @@ mod tests {
         let verifier = WorkOsTokenVerifier::from_config(config(&server))
             .await
             .unwrap();
-        assert_eq!(verifier.jwks.timeout, Some(JWKS_FETCH_TIMEOUT));
+        assert_eq!(verifier.jwks.timeout(), JWKS_FETCH_TIMEOUT);
         assert_eq!(UNKNOWN_KID_REFRESH_COOLDOWN, Duration::from_secs(60));
         assert_eq!(INITIAL_LOAD_RETRY_BACKOFF, Duration::from_secs(5));
         assert_eq!(JWKS_FETCH_TIMEOUT, Duration::from_secs(10));
@@ -440,9 +433,10 @@ mod tests {
         )
         .await;
         let timeout = Duration::from_millis(200);
-        let verifier = WorkOsTokenVerifier::build(config(&server), timeout)
+        let mut verifier = WorkOsTokenVerifier::from_config(config(&server))
             .await
             .unwrap();
+        verifier.jwks = verifier.jwks.with_timeout(timeout);
         let valid = token("kid-1");
 
         let started = Instant::now();

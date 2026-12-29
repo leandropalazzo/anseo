@@ -32,9 +32,12 @@ pub struct JwksClient {
     jwks_url: String,
     http: reqwest::Client,
     cache: Arc<RwLock<Option<JwkSet>>>,
-    #[cfg(test)]
-    pub(crate) timeout: Option<Duration>,
+    timeout: Duration,
 }
+
+/// Limit on one JWKS fetch, including reading the body, so a hung identity
+/// provider cannot hold its caller indefinitely.
+pub const JWKS_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl JwksClient {
     pub fn new(jwks_url: String) -> Self {
@@ -42,25 +45,19 @@ impl JwksClient {
             jwks_url,
             http: reqwest::Client::new(),
             cache: Arc::new(RwLock::new(None)),
-            #[cfg(test)]
-            timeout: None,
+            timeout: JWKS_FETCH_TIMEOUT,
         }
     }
 
-    /// A client whose every fetch, including reading the body, must finish
-    /// within `timeout`.
-    pub fn with_timeout(jwks_url: String, timeout: Duration) -> Result<Self, AuthnError> {
-        let http = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|e| AuthnError::JwksFetch(e.to_string()))?;
-        Ok(Self {
-            jwks_url,
-            http,
-            cache: Arc::new(RwLock::new(None)),
-            #[cfg(test)]
-            timeout: Some(timeout),
-        })
+    #[cfg(test)]
+    pub(crate) fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// Fetch and cache the JWKS from the IdP.
@@ -68,6 +65,7 @@ impl JwksClient {
         let set: JwkSet = self
             .http
             .get(&self.jwks_url)
+            .timeout(self.timeout)
             .send()
             .await
             .map_err(|e| AuthnError::JwksFetch(e.to_string()))?
