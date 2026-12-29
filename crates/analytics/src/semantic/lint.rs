@@ -54,8 +54,6 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "bool_or",
     "coalesce",
     "count",
-    // STABLE lookup of the default organization (migration 20260617230000).
-    "default_org_id",
     "greatest",
     "lower",
     "max",
