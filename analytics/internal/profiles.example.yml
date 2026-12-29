@@ -1,0 +1,14 @@
+# Copy to profiles.yml (git-ignored) or point --profiles-dir at a copy.
+# Environment references only: never write a credential into this file.
+anseo_internal_analytics:
+  target: local
+  outputs:
+    local:
+      type: postgres
+      host: "{{ env_var('ANSEO_ANALYTICS_DB_HOST', 'localhost') }}"
+      port: "{{ env_var('ANSEO_ANALYTICS_DB_PORT', '5432') | int }}"
+      user: "{{ env_var('ANSEO_ANALYTICS_DB_USER') }}"
+      password: "{{ env_var('ANSEO_ANALYTICS_DB_PASSWORD', '') }}"
+      dbname: "{{ env_var('ANSEO_ANALYTICS_DB_NAME') }}"
+      schema: analytics
+      threads: 2

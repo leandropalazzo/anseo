@@ -1,0 +1,45 @@
+recipe_id: gross_margin_by_tier_and_model
+version: 1
+title: Gross margin by plan tier and engine tier
+description: Modelled gross margin per month, listing rows below the 80 percent floor first.
+topics: [unit economics, margin, cost]
+synonyms: [gross margin, COGS, below 80 percent]
+source_availability:
+  - {source: stg_run_credit_ledger, status: available, reason: credit_ledger and topup_allocations}
+  - {source: stg_stripe_subscriptions, status: current_state_only, reason: plan tier is the current plan}
+  - {source: invoiced_revenue, status: not_yet_available, reason: no amounts are stored so revenue is modelled from list prices}
+  - {source: actual_ai_cost, status: not_yet_available, reason: no per-run cost is stored so cost is modelled from recorded rates}
+parameters:
+  - {name: start_month, position: 1, type: date, default_offset_days: -183}
+  - {name: end_month, position: 2, type: date, default_offset_days: 0}
+  - {name: plan_tier, position: 3, type: string, default: all, allowlist: [all, free, starter, pro, agency, enterprise]}
+date_range: {start: start_month, end: end_month, max_span_days: 366}
+sql: |
+  SELECT period_month, plan_tier, engine_tier, run_count, credits_consumed,
+         revenue_usd, ai_cogs_usd, gross_margin_usd, gross_margin_pct,
+         below_gm_floor, economics_status
+  FROM analytics_marts.mart_unit_economics_gm
+  WHERE period_month BETWEEN $1 AND $2
+    AND ($3 = 'all' OR plan_tier = $3)
+  ORDER BY below_gm_floor DESC NULLS LAST, period_month, plan_tier, engine_tier
+  LIMIT 5000
+output_shape:
+  columns:
+    - {name: period_month, type: date}
+    - {name: plan_tier, type: string}
+    - {name: engine_tier, type: string}
+    - {name: run_count, type: integer}
+    - {name: credits_consumed, type: number}
+    - {name: revenue_usd, type: number}
+    - {name: ai_cogs_usd, type: number}
+    - {name: gross_margin_usd, type: number}
+    - {name: gross_margin_pct, type: number}
+    - {name: below_gm_floor, type: boolean}
+    - {name: economics_status, type: string}
+lineage:
+  marts: [mart_unit_economics_gm]
+  staging_models: [stg_run_credit_ledger, stg_stripe_subscriptions]
+  metrics: [revenue_usd, ai_cogs_usd, gross_margin_pct, below_gm_floor]
+  definitions:
+    - Figures are modelled estimates, not accounting actuals.
+    - below_gm_floor is true under 0.80 gross margin, or for cost with zero revenue.
