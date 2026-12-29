@@ -2429,6 +2429,11 @@ export type getSharedDashboardResponse404 = {
   status: 404
 }
 
+export type getSharedDashboardResponse429 = {
+  data: Error
+  status: 429
+}
+
 export type getSharedDashboardResponse500 = {
   data: Error
   status: 500
@@ -2437,7 +2442,7 @@ export type getSharedDashboardResponse500 = {
 export type getSharedDashboardResponseSuccess = (getSharedDashboardResponse200) & {
   headers: Headers;
 };
-export type getSharedDashboardResponseError = (getSharedDashboardResponse404 | getSharedDashboardResponse500) & {
+export type getSharedDashboardResponseError = (getSharedDashboardResponse404 | getSharedDashboardResponse429 | getSharedDashboardResponse500) & {
   headers: Headers;
 };
 

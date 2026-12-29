@@ -8,6 +8,5 @@ export type DashboardDataCompareRequested = typeof DashboardDataCompareRequested
 
 export const DashboardDataCompareRequested = {
   previous_period: 'previous_period',
-  previous_year: 'previous_year',
   none: 'none',
 } as const;

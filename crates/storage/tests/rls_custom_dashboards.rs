@@ -3,7 +3,8 @@
 //!
 //! Visibility assertions run on a dedicated connection after `SET ROLE` to a
 //! NOSUPERUSER NOBYPASSRLS role that owns the tables and the resolver function,
-//! which also proves `FORCE ROW LEVEL SECURITY`.
+//! which also proves `FORCE ROW LEVEL SECURITY`. The runtime-role test instead
+//! uses a role that owns no object and has only the standard grants.
 
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
@@ -266,6 +267,163 @@ async fn share_links_resolve_under_forced_rls(pool: PgPool) {
     assert_eq!(resolve(&mut conn, &c.hash).await, None);
 }
 
+const RUNTIME_ROLE: &str = "rls_dashboards_runtime";
+
+#[sqlx::test(migrations = "./migrations")]
+async fn share_links_resolve_as_a_non_owner_runtime_role(pool: PgPool) {
+    let a = seed_org(&pool, 1).await;
+    let b = seed_org(&pool, 2).await;
+    let c = seed_org(&pool, 3).await;
+    let d = seed_org(&pool, 4).await;
+    pool.execute(
+        format!(
+            "DO $$ BEGIN CREATE ROLE {RUNTIME_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
+             EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"
+        )
+        .as_str(),
+    )
+    .await
+    .expect("role");
+    pool.execute(
+        format!(
+            "GRANT USAGE ON SCHEMA public TO {RUNTIME_ROLE}; \
+             GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {RUNTIME_ROLE}; \
+             GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {RUNTIME_ROLE}"
+        )
+        .as_str(),
+    )
+    .await
+    .expect("standard grants");
+    let (definer, config): (bool, Vec<String>) = sqlx::query_as(
+        "SELECT prosecdef, proconfig FROM pg_proc \
+         WHERE oid = 'resolve_dashboard_share_link(bytea)'::regprocedure",
+    )
+    .fetch_one(&pool)
+    .await
+    .expect("function");
+    assert!(!definer, "the resolver runs as its invoker");
+    assert_eq!(config, ["search_path=pg_catalog, public"]);
+
+    let runtime = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {RUNTIME_ROLE}").as_str())
+                    .await
+                    .map(|_| ())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("runtime pool");
+    let (user, superuser, bypass): (String, bool, bool) = sqlx::query_as(
+        "SELECT current_user::text, rolsuper, rolbypassrls FROM pg_roles \
+         WHERE rolname = current_user",
+    )
+    .fetch_one(&runtime)
+    .await
+    .expect("runtime role");
+    assert_eq!(
+        (user.as_str(), superuser, bypass),
+        (RUNTIME_ROLE, false, false)
+    );
+    let owned: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_class WHERE relowner = current_user::regrole")
+            .fetch_one(&runtime)
+            .await
+            .expect("owned");
+    assert_eq!(owned, 0);
+    let functions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_proc WHERE proowner = current_user::regrole")
+            .fetch_one(&runtime)
+            .await
+            .expect("owned functions");
+    assert_eq!(functions, 0);
+
+    let repo = anseo_storage::repositories::dashboards::DashboardsRepo::new(&runtime);
+    sqlx::query(
+        "UPDATE dashboard_share_links SET authorized_capabilities = '{billing:read}', \
+         authorized_brand_ids = ARRAY[gen_random_uuid()], \
+         snapshot_global_filters = '{\"window_days\": 7}' WHERE org_id = $1",
+    )
+    .bind(a.id)
+    .execute(&pool)
+    .await
+    .expect("pins");
+    let (org, dashboard, caps, brands, filters) = repo
+        .resolve_share_link(&a.hash)
+        .await
+        .expect("the runtime role may resolve")
+        .expect("valid token");
+    assert_eq!((org, dashboard), (a.id, a.dashboard));
+    assert_eq!(caps, ["billing:read"]);
+    assert_eq!(brands.len(), 1);
+    assert_eq!(filters, Some(serde_json::json!({"window_days": 7})));
+
+    assert_eq!(
+        repo.resolve_share_link(&[9; 32]).await.expect("unknown"),
+        None
+    );
+    for (statement, seeded) in [
+        (
+            "UPDATE dashboard_share_links SET expires_at = now() - interval '1 second' \
+             WHERE org_id = $1",
+            &b,
+        ),
+        (
+            "UPDATE dashboard_share_links SET revoked_at = now() WHERE org_id = $1",
+            &c,
+        ),
+        (
+            "UPDATE custom_dashboards SET deleted_at = now() WHERE org_id = $1",
+            &d,
+        ),
+    ] {
+        assert!(repo
+            .resolve_share_link(&seeded.hash)
+            .await
+            .expect("before")
+            .is_some());
+        sqlx::query(statement)
+            .bind(seeded.id)
+            .execute(&pool)
+            .await
+            .expect("update");
+        assert_eq!(
+            repo.resolve_share_link(&seeded.hash).await.expect("after"),
+            None,
+            "{statement}"
+        );
+    }
+
+    // Both settings are restored inside the caller's transaction.
+    let mut conn = runtime.acquire().await.expect("connection");
+    conn.execute("BEGIN").await.expect("begin");
+    scope(&mut conn, b.id).await;
+    let resolved: Option<Uuid> =
+        sqlx::query_scalar("SELECT org_id FROM resolve_dashboard_share_link($1)")
+            .bind(&a.hash)
+            .fetch_optional(&mut *conn)
+            .await
+            .expect("resolve in transaction");
+    assert_eq!(resolved, Some(a.id));
+    let hash_after: Option<String> =
+        sqlx::query_scalar("SELECT current_setting('app.share_token_hash', true)")
+            .fetch_one(&mut *conn)
+            .await
+            .expect("hash setting");
+    assert_eq!(hash_after.unwrap_or_default(), "");
+    let scope_after: String = sqlx::query_scalar("SELECT current_setting('app.org', true)")
+        .fetch_one(&mut *conn)
+        .await
+        .expect("scope after");
+    assert_eq!(scope_after, b.id.to_string());
+    conn.execute("ROLLBACK").await.expect("rollback");
+    for table in TABLES {
+        assert_eq!(count(&mut conn, table).await, 0, "{table}");
+    }
+}
+
 #[sqlx::test(migrations = "./migrations")]
 async fn constraints_reject_foreign_parents_and_bad_grids(pool: PgPool) {
     let a = seed_org(&pool, 1).await;
@@ -321,4 +479,68 @@ async fn constraints_reject_foreign_parents_and_bad_grids(pool: PgPool) {
     .execute(&pool)
     .await
     .is_err());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_share_link_lock_serializes_widget_writes(pool: PgPool) {
+    use anseo_storage::repositories::dashboards::{
+        DashboardError, DashboardsRepo, NewShareLink, WidgetPatch, WidgetValues,
+    };
+    use std::time::Duration;
+    let org = seed_org(&pool, 1).await;
+    let repo = DashboardsRepo::new(&pool);
+    let (tx, dashboard, widgets) = repo
+        .lock_for_share_link(org.id, org.dashboard)
+        .await
+        .expect("lock");
+    assert_eq!(widgets.len(), 1);
+
+    let values = WidgetValues {
+        recipe_id: "r".into(),
+        recipe_version: 1,
+        params: serde_json::json!({}),
+        widget_type: "kpi".into(),
+        title: None,
+        x: 1,
+        y: 0,
+        w: 1,
+        h: 1,
+        options: serde_json::json!({}),
+    };
+    let patch = WidgetPatch {
+        title: Some(Some("later".into())),
+        ..WidgetPatch::default()
+    };
+    let insert = repo.add_widget(org.id, None, org.dashboard, &values, None);
+    let update = repo.update_widget::<DashboardError>(
+        org.id,
+        None,
+        org.dashboard,
+        widgets[0].id,
+        &patch,
+        |_, _| Ok(()),
+    );
+    tokio::pin!(insert, update);
+    let wait = Duration::from_millis(300);
+    assert!(tokio::time::timeout(wait, &mut insert).await.is_err());
+    assert!(tokio::time::timeout(wait, &mut update).await.is_err());
+
+    let hash = [9u8; 32];
+    repo.insert_share_link(
+        tx,
+        org.id,
+        None,
+        org.dashboard,
+        &NewShareLink {
+            token_hash: &hash,
+            ttl_days: 1,
+            pinned_capabilities: &[],
+            pinned_brand_ids: &[],
+            snapshot_global_filters: &dashboard.global_filters,
+        },
+    )
+    .await
+    .expect("share link");
+    insert.await.expect("insert after the link commits");
+    update.await.expect("update after the link commits");
 }

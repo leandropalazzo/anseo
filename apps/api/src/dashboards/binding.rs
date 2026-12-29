@@ -60,7 +60,6 @@ pub fn check_params(
 #[serde(rename_all = "snake_case")]
 pub enum Compare {
     PreviousPeriod,
-    PreviousYear,
     None,
 }
 
