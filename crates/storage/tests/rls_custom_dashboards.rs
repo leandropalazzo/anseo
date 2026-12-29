@@ -344,13 +344,14 @@ async fn share_links_resolve_as_a_non_owner_runtime_role(pool: PgPool) {
     sqlx::query(
         "UPDATE dashboard_share_links SET authorized_capabilities = '{billing:read}', \
          authorized_brand_ids = ARRAY[gen_random_uuid()], \
+         authorized_widget_ids = ARRAY[id], \
          snapshot_global_filters = '{\"window_days\": 7}' WHERE org_id = $1",
     )
     .bind(a.id)
     .execute(&pool)
     .await
     .expect("pins");
-    let (org, dashboard, caps, brands, filters) = repo
+    let (org, dashboard, caps, brands, filters, widget_ids) = repo
         .resolve_share_link(&a.hash)
         .await
         .expect("the runtime role may resolve")
@@ -358,6 +359,7 @@ async fn share_links_resolve_as_a_non_owner_runtime_role(pool: PgPool) {
     assert_eq!((org, dashboard), (a.id, a.dashboard));
     assert_eq!(caps, ["billing:read"]);
     assert_eq!(brands.len(), 1);
+    assert_eq!(widget_ids.len(), 1);
     assert_eq!(filters, Some(serde_json::json!({"window_days": 7})));
 
     assert_eq!(
@@ -535,6 +537,7 @@ async fn the_share_link_lock_serializes_widget_writes(pool: PgPool) {
             token_hash: &hash,
             ttl_days: 1,
             pinned_capabilities: &[],
+            pinned_widget_ids: &[],
             pinned_brand_ids: &[],
             snapshot_global_filters: &dashboard.global_filters,
         },

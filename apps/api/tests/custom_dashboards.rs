@@ -1689,6 +1689,43 @@ async fn an_owner_link_does_not_publish_billing_widgets_added_later(pool: PgPool
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_billing_link_withholds_billing_widgets_added_later(pool: PgPool) {
+    let org = seed(&pool).await;
+    seed_credits(&pool, org).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let dashboard = create(&owner, json!({"name": "credits"})).await;
+    let widgets = url(&dashboard, "/widgets");
+    let (status, body) = call(&owner, "POST", &widgets, Some(credit_widget())).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let plain =
+        json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi", "title": "Plain"});
+    let (status, body) = call(&owner, "POST", &widgets, Some(plain)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, link) = call(&owner, "POST", &url(&dashboard, "/share-links"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{link}");
+
+    let mut later = credit_widget();
+    later["title"] = json!("Later credits");
+    later["params"] = json!({"window_days": 7});
+    let (status, body) = call(&owner, "POST", &widgets, Some(later)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let public = link["url"].as_str().expect("url");
+    let (status, _, shared) = send(&owner, "GET", public, None, false).await;
+    assert_eq!(status, StatusCode::OK, "{shared}");
+    assert_rendered(&shared, "the billing widget present at creation");
+    let rendered = shared["widgets"].as_array().expect("widgets");
+    assert_eq!(rendered.len(), 3, "{shared}");
+    let withheld: Vec<&Value> = rendered.iter().filter(|w| w["widget"].is_null()).collect();
+    assert_eq!(withheld.len(), 1, "{shared}");
+    let withheld = withheld[0];
+    assert_eq!(withheld["error"], json!({"code": "billing_forbidden"}));
+    assert_eq!(withheld["title"], Value::Null);
+    assert_eq!(withheld["options"], json!({}));
+    assert!(!shared.to_string().contains("Later credits"), "{shared}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn a_share_link_never_exceeds_its_creators_capabilities(pool: PgPool) {
     let org = seed(&pool).await;
     seed_credits(&pool, org).await;

@@ -29,8 +29,8 @@
 //! bound or copied, when a dashboard is shared, and each time it is rendered.
 //! A share link carries only the capabilities and brands of the widgets present
 //! when it was created. Later edits never widen the brands or capabilities a
-//! link can reach, but a widget added later does appear when it stays inside
-//! those pinned brands and capabilities.
+//! link can reach. A capability-gated widget added later is always withheld;
+//! another widget added later appears when it stays inside the pinned brands.
 
 use anseo_analytics::semantic::catalog::Recipe;
 use anseo_analytics::semantic::widget::{
@@ -790,6 +790,19 @@ fn pinned_capabilities(
     Some(pinned)
 }
 
+/// The ids of the capability-gated widgets present now.
+fn gated_widgets(catalog: &Catalog, widgets: &[WidgetRow]) -> Vec<Uuid> {
+    widgets
+        .iter()
+        .filter(|w| {
+            catalog
+                .recipe(&w.recipe_id)
+                .is_some_and(|r| matches!(r.gate(), semantic::Gate::Requires { .. }))
+        })
+        .map(|w| w.id)
+        .collect()
+}
+
 /// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
 /// recipe has no data to protect; rendering checks again once it is registered.
 fn may_hold(catalog: &Catalog, recipe_id: &str, granted: &[String]) -> bool {
@@ -1473,7 +1486,7 @@ async fn shared(
         .ok_or_else(not_found)?;
     let repo = state.storage.dashboards();
     let hash = Sha256::digest(token.as_bytes());
-    let (org_id, dashboard_id, granted, brands, snapshot) = repo
+    let (org_id, dashboard_id, granted, brands, snapshot, pinned_widgets) = repo
         .resolve_share_link(&hash)
         .await
         .map_err(|e| internal("share_resolve", e))?
@@ -1511,7 +1524,23 @@ async fn shared(
             "x": w.x, "y": w.y, "w": w.w, "h": w.h,
             "options": w.options,
         });
-        match run_widget(&state, org_id, None, &granted, Some(&brands), &filters, w).await? {
+        // Only the gated widgets present at creation use the pinned capabilities.
+        let capabilities: &[String] = if pinned_widgets.contains(&w.id) {
+            &granted
+        } else {
+            &[]
+        };
+        match run_widget(
+            &state,
+            org_id,
+            None,
+            capabilities,
+            Some(&brands),
+            &filters,
+            w,
+        )
+        .await?
+        {
             Ok(mut spec) => {
                 if let Some(parameters) = spec.parameters.as_object_mut() {
                     parameters.remove("brand_id");
@@ -1608,7 +1637,7 @@ async fn create_share_link(
     let repo = state.storage.dashboards();
     let catalog = catalog()?;
     let mut attempt = 0;
-    let (tx, pinned, brands, snapshot_filters) = loop {
+    let (tx, pinned, pinned_widgets, brands, snapshot_filters) = loop {
         attempt += 1;
         let (_, preview) = repo.get(actor.org_id, id).await.map_err(storage_error)?;
         let authorized = widget_brands(&preview);
@@ -1648,7 +1677,14 @@ async fn create_share_link(
                 "the dashboard includes a widget that needs a capability you lack",
             ));
         };
-        break (tx, pinned, brands, locked_dashboard.global_filters);
+        let pinned_widgets = gated_widgets(catalog, &widgets);
+        break (
+            tx,
+            pinned,
+            pinned_widgets,
+            brands,
+            locked_dashboard.global_filters,
+        );
     };
 
     let mut bytes = [0u8; TOKEN_BYTES];
@@ -1666,6 +1702,7 @@ async fn create_share_link(
                 token_hash: &Sha256::digest(token.as_bytes()),
                 ttl_days: days as i32,
                 pinned_capabilities: &pinned,
+                pinned_widget_ids: &pinned_widgets,
                 pinned_brand_ids: &brands,
                 snapshot_global_filters: &snapshot_filters,
             },
