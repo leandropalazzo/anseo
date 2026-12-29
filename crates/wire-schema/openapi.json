@@ -5274,7 +5274,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid input, unknown template, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5551,7 +5551,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid input, invalid path parameter, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5839,7 +5839,7 @@
                 }
               }
             },
-            "description": "Invalid input, invalid path parameter, or a SQL field."
+            "description": "Invalid input, invalid path parameter, unknown_widget, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5862,7 +5862,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget_not_found, or project_not_found."
+            "description": "dashboard_not_found or project_not_found."
           },
           "413": {
             "content": {
@@ -6405,7 +6405,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid input, unknown recipe, invalid path parameter, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -6428,7 +6428,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found."
+            "description": "dashboard_not_found, brand_not_found, or project_not_found."
           },
           "413": {
             "content": {
@@ -6536,7 +6536,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found."
+            "description": "dashboard_not_found, widget_not_found, or project_not_found."
           },
           "500": {
             "content": {
@@ -6616,7 +6616,7 @@
                 }
               }
             },
-            "description": "Invalid input, unknown recipe or template, or a SQL field."
+            "description": "Invalid input, unknown recipe, invalid path parameter, or a SQL field."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"

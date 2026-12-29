@@ -1432,8 +1432,8 @@ async fn shared(
         .await
         .map_err(storage_error)?;
     // Render with the filters captured when the link was created. A link
-    // without a snapshot (created before snapshots existed) fails closed:
-    // the domain filter is withheld.
+    // without a snapshot (created before snapshots existed) does not disclose
+    // or apply the live domain, so results may be broader than the filtered dashboard.
     let shared_filters = match snapshot {
         Some(value) => value,
         None => {

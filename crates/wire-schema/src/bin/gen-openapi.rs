@@ -2131,18 +2131,24 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     );
     set_desc(spec, "createDashboard", "422", "dashboard_limit_exceeded.");
     set_desc(spec, "addDashboardWidget", "422", "widget_limit_exceeded.");
-    for operation_id in [
+    set_desc(
+        spec,
         "addDashboardWidget",
+        "404",
+        "dashboard_not_found, brand_not_found, or project_not_found.",
+    );
+    set_desc(
+        spec,
         "updateDashboardWidget",
+        "404",
+        "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found.",
+    );
+    set_desc(
+        spec,
         "deleteDashboardWidget",
-    ] {
-        set_desc(
-            spec,
-            operation_id,
-            "404",
-            "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found.",
-        );
-    }
+        "404",
+        "dashboard_not_found, widget_not_found, or project_not_found.",
+    );
     set_desc(
         spec,
         "updateDashboard",
@@ -2153,13 +2159,13 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         spec,
         "setDashboardLayout",
         "404",
-        "dashboard_not_found, widget_not_found, or project_not_found.",
+        "dashboard_not_found or project_not_found.",
     );
     set_desc(
         spec,
         "setDashboardLayout",
         "400",
-        "Invalid input, invalid path parameter, or a SQL field.",
+        "Invalid input, invalid path parameter, unknown_widget, or a SQL field.",
     );
     set_desc(
         spec,
@@ -2172,6 +2178,30 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         "createDashboardShareLink",
         "400",
         "Invalid input, invalid path parameter, invalid_expiry, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "createDashboard",
+        "400",
+        "Invalid input, unknown template, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "updateDashboard",
+        "400",
+        "Invalid input, invalid path parameter, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "addDashboardWidget",
+        "400",
+        "Invalid input, unknown recipe, invalid path parameter, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "updateDashboardWidget",
+        "400",
+        "Invalid input, unknown recipe, invalid path parameter, or a SQL field.",
     );
     set_desc(
         spec,

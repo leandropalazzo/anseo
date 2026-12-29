@@ -1384,7 +1384,7 @@ async fn a_share_link_renders_the_global_filters_captured_at_creation(pool: PgPo
     // Name and description stay live.
     assert_eq!(shared["name"], "Renamed", "{shared}");
 
-    // A link created before snapshots existed fails closed: the domain is withheld.
+    // A link created before snapshots existed does not disclose or apply the live domain.
     sqlx::query("UPDATE dashboard_share_links SET snapshot_global_filters = NULL")
         .execute(&pool)
         .await
