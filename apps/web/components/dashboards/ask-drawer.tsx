@@ -45,7 +45,6 @@ interface Selection {
   recipe: RecipeDetail;
   params: WidgetParams;
   spec: WidgetSpec | null;
-  generation: number;
 }
 
 interface Cooldown {
@@ -79,6 +78,9 @@ export function AskDrawer({
   // The most recent ask, recipe selection or run wins. Older responses are dropped.
   const generation = useRef(0);
   const [pending, setPending] = useState(false);
+  // The latest request that finished. The result on screen afterwards can be
+  // pinned, including one kept after that request failed.
+  const [settled, setSettled] = useState(0);
   const pinAllowed = useRef(false);
   useEffect(() => {
     pinAllowed.current = !pending && selection?.spec != null;
@@ -113,21 +115,23 @@ export function AskDrawer({
   };
 
   const finish = (id: number) => {
-    if (id === generation.current) setPending(false);
+    if (id !== generation.current) return;
+    setSettled(id);
+    setPending(false);
   };
 
   const run = async (recipe: RecipeDetail, params: WidgetParams) => {
     const id = begin();
     setRunning(true);
     // The previous result is no longer the latest request's result, so it cannot be pinned.
-    setSelection({ recipe, params, spec: null, generation: id });
+    setSelection({ recipe, params, spec: null });
     try {
       const spec = await runRecipe(
         recipe.recipe_id,
         pickParams(Object.keys(recipe.parameter_schema.properties), params),
       );
       if (id !== generation.current) return;
-      setSelection({ recipe, params, spec, generation: id });
+      setSelection({ recipe, params, spec });
     } catch (e) {
       if (id === generation.current) setRecipeError(errorMessage(e));
     } finally {
@@ -142,7 +146,7 @@ export function AskDrawer({
     try {
       const recipe = await getRecipe(recipeId);
       if (id !== generation.current) return;
-      setSelection({ recipe, params: initialParams(recipe), spec: null, generation: id });
+      setSelection({ recipe, params: initialParams(recipe), spec: null });
     } catch (e) {
       if (id === generation.current) setRecipeError(errorMessage(e));
     } finally {
@@ -171,7 +175,7 @@ export function AskDrawer({
         const spec = out.widget;
         try {
           const recipe = await getRecipe(spec.recipe_id);
-          nextSelection = { recipe, params: spec.parameters, spec, generation: id };
+          nextSelection = { recipe, params: spec.parameters, spec };
         } catch (e) {
           nextRecipeError = "The answer arrived, but its recipe could not be loaded. " + errorMessage(e);
         }
@@ -346,8 +350,8 @@ export function AskDrawer({
           className="sticky bottom-0 -mx-[16px] mt-[12px] border-t border-[color:var(--border)] bg-[color:var(--bg-elev)] px-[16px] py-[10px]"
         >
           <PinControl
-            isCurrent={() => pinAllowed.current && generation.current === selection.generation}
-            key={`${selection.spec.recipe_id}-${selection.spec.provenance.executed_at}-${selection.generation}`}
+            isCurrent={() => pinAllowed.current && generation.current === settled}
+            key={`${selection.spec.recipe_id}-${selection.spec.provenance.executed_at}-${settled}`}
             spec={selection.spec}
             recipe={selection.recipe}
             canWrite={canWrite}
@@ -490,7 +494,10 @@ function PinControl({
   };
 
   const pin = async () => {
-    if (!isCurrent()) return;
+    if (!isCurrent()) {
+      setError("This result is out of date. Run the recipe again before pinning it.");
+      return;
+    }
     setBusy(true);
     setError(null);
     try {

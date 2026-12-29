@@ -273,6 +273,42 @@ describe("AskDrawer", () => {
     expect(screen.getByTestId("answer-text")).toHaveTextContent("The latest answer.");
   });
 
+  it.each<[string, () => Response]>([
+    ["429", () => json(429, { error: "analytics_fair_use_limit_exceeded", message: "limit", retry_after_seconds: 45 })],
+    ["403", () => json(403, { error: "billing_forbidden", message: "denied" })],
+    ["400", () => json(400, { error: "invalid_request", message: "Invalid question." })],
+    ["502", () => json(502, { error: "upstream_unavailable", message: "unavailable" })],
+    ["503", () => json(503, { error: "analytics_llm_unavailable", message: "unavailable" })],
+    [
+      "a network error",
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+    ],
+  ])("still pins the kept result after a follow-up question fails with %s", async (_name, reply) => {
+    open();
+    ask();
+    await screen.findByRole("button", { name: "Pin to Dashboard" });
+    askReply = reply;
+    ask("a follow-up question");
+    await waitFor(() => expect(asks()).toHaveLength(2));
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("fair-use-notice") ??
+          screen.queryByTestId("unavailable-notice") ??
+          screen.queryByRole("alert"),
+      ).not.toBeNull(),
+    );
+    expect(screen.getByTestId("answer-text")).toHaveTextContent("45.2%");
+    fireEvent.click(await screen.findByRole("button", { name: "Pin to Dashboard" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Pin widget" }));
+    expect(await screen.findByText("Pinned to Board one.")).toBeInTheDocument();
+    const pins = calls.filter((c) => c.path === "/api/dashboards/d1/widgets");
+    expect(pins).toHaveLength(1);
+    expect(pins[0].method).toBe("POST");
+    expect(pins[0].body).toMatchObject({ recipe_id: "provider_sov_comparison", recipe_version: 1 });
+  });
+
   it("does not let a viewer pin", async () => {
     open(false);
     ask();
