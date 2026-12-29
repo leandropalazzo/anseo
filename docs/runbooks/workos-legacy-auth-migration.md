@@ -191,14 +191,16 @@ operator surfaces take `ANSEO_OPERATOR_API_KEY`.
 
 ### Hosted (`workos`)
 
-Send exactly one tenant credential. A request with both a `Bearer` token and a
-project API key answers `400 mixed_credentials`.
+Send exactly one credential. A request with both a `Bearer` token and an API
+key, whether a project key or the operator key, answers
+`400 mixed_credentials` on tenant and operator surfaces alike.
 
 **Signed-in users** (`Authorization: Bearer`) act with their stored role:
 
 - `owner` and `admin` reach every brand of their organization. `operator` and
   `viewer` reach only brands they hold a `brand_grants` row for, so create
   those grants before switching; without one, brand-data requests answer 403.
+- An `operator` who creates a project is granted that project.
 - `billing` reaches billing and organization-wide reads, no brand data.
 - Every capability a route needs comes from the role matrix. This includes
   billing self-serve, project management, prompts, schedules, runs,
@@ -211,8 +213,9 @@ project API key answers `400 mixed_credentials`.
   answers 404; another project's run or dashboard answers 404.
 - With no header the key's project is used.
 - Project and dashboard lists are limited to the key's project. A dashboard is
-  visible to a key only when every widget reads that project and it has no
-  domain filter. Organization-wide analytics recipes are refused.
+  visible to a key only when it has at least one widget, every widget reads
+  that project and it has no domain filter. A key cannot create a dashboard
+  without widgets or remove a dashboard's last widget. Organization-wide analytics recipes are refused.
 - Refused to every key: creating and archiving projects, BYO-key and analytics model key
   changes, dashboard share links, billing, deployment-wide settings (provider
   API keys, ClickHouse install), account sessions, MCP call logs.
@@ -226,8 +229,14 @@ project API key answers `400 mixed_credentials`.
   `402 insufficient_credits`.
 - `/v1/analytics/site-overview` and `/v1/analytics/funnels` (Anseo's own public
   site), `/v1/plugins`, `/v1/marketplace/plugins` and plugin install, upgrade and
-  removal now need the operator key; tenant keys and tokens are refused. Update
-  the admin client that reads them before switching.
+  removal now need the operator key; tenant keys and tokens are refused. The
+  anseo-web admin console calls none of these routes, so it needs no change.
+- Prompt runs, manual schedule runs, recommendations, prompt similarity and
+  ingestion use the selected project's own brand and prompts, never the boot
+  `anseo.yaml`.
+- `POST /v1/audit` fetches only public `http` and `https` addresses. Private,
+  loopback and other internal addresses are refused on every redirect.
+- Creating a project whose name is already taken answers `409 project_exists`.
 - `/v1/setup/status` reports only which providers are configured.
 - `/v1/analytics/ask` costs no Run Credits. Its fair-use limit is shared by the
   organization's users and keys.

@@ -65,6 +65,25 @@ async fn list_brands(
                 declared.push((comp.name, false, comp.variants));
             }
         }
+        Ok(None) if state.auth_provider.is_workos() => {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(serde_json::json!({
+                    "error": "project_not_found",
+                    "message": "no such project",
+                })),
+            ));
+        }
+        Err(e) if state.auth_provider.is_workos() => {
+            tracing::error!(error = %e, "brand lookup failed");
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error": "internal_error",
+                    "message": "failed to look up the brand",
+                })),
+            ));
+        }
         _ => {
             let Some(config) = state.config.as_ref() else {
                 return Err((

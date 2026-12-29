@@ -162,6 +162,10 @@ async fn generate_handler(
         )
     })?;
 
+    let config = crate::project_config::project_config(&state, config, project_id)
+        .await
+        .map_err(internal("load project configuration"))?;
+
     let now = Utc::now();
     let window_start = now - Duration::days(WINDOW_DAYS);
     let project_ulid = project_id.into_ulid();

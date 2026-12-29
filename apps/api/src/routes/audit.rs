@@ -7,7 +7,10 @@
 
 use std::time::Duration;
 
-use anseo_audit::{crawl_and_audit, evaluate_gate, AuditOptions, AuditReport, FailOn};
+use anseo_audit::{
+    crawl_and_audit, crawl_and_audit_public, evaluate_gate, AuditError, AuditOptions, AuditReport,
+    FailOn,
+};
 use axum::extract::{Extension, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -53,7 +56,19 @@ async fn audit(
         timeout: Duration::from_millis(req.timeout_ms.unwrap_or(10_000).clamp(1_000, 60_000)),
     };
 
-    let mut report = crawl_and_audit(&req.target, options).await.map_err(|e| {
+    let crawled = if state.auth_provider.is_workos() {
+        crawl_and_audit_public(req.target.trim(), options).await
+    } else {
+        crawl_and_audit(&req.target, options).await
+    };
+    let mut report = crawled.map_err(|e| {
+        if matches!(e, AuditError::ForbiddenTarget(_)) {
+            return err_body(
+                StatusCode::BAD_REQUEST,
+                "invalid_target",
+                "`target` must be a public http or https URL",
+            );
+        }
         tracing::error!(error = %e, route = "audit", "crawl_and_audit failed");
         err_body(
             StatusCode::BAD_GATEWAY,

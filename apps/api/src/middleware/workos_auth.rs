@@ -674,6 +674,15 @@ async fn hosted_key_request(state: AppState, mut request: Request<Body>, next: N
     response
 }
 
+/// Refuses a Bearer token sent together with an API key. Mounted in front of
+/// the operator-key surfaces of a hosted deployment.
+pub async fn refuse_mixed_credentials(request: Request<Body>, next: Next) -> Response {
+    if bearer_token(&request).is_some() && has_api_key(&request) {
+        return mixed_credentials();
+    }
+    next.run(request).await
+}
+
 /// Authentication for the tenant surfaces.
 pub async fn require_tenant_auth(
     State(state): State<AppState>,

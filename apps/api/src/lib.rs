@@ -12,6 +12,7 @@ pub mod extension;
 pub mod extractors;
 pub mod key_limit;
 pub mod middleware;
+pub mod project_config;
 pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
@@ -538,7 +539,7 @@ pub fn router_with(
     let v1_platform_surface =
         routes::site_analytics::v1_router().merge(routes::plugins::v1_router());
     let v1_platform_surface = if state.auth_provider.is_workos() {
-        v1_platform_surface.route_layer(axum::middleware::from_fn(require_operator_key))
+        gate_operator_surface(v1_platform_surface, &state)
     } else {
         v1_platform_surface.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -597,8 +598,8 @@ pub fn router_with(
         })
         .route_layer(axum::middleware::from_fn(
             middleware::org_guc::scope_to_path_org,
-        ))
-        .route_layer(axum::middleware::from_fn(require_operator_key));
+        ));
+    let v1_operator_admin_surface = gate_operator_surface(v1_operator_admin_surface, &state);
 
     // Organization administration: per-org impersonation grants, portal
     // grants, DSAR / offboarding, SSO connector config, org notifications and
@@ -646,8 +647,8 @@ pub fn router_with(
         ))
         .route_layer(axum::middleware::from_fn(
             middleware::org_guc::scope_to_path_org,
-        ))
-        .route_layer(axum::middleware::from_fn(require_operator_key));
+        ));
+    let v1_org_admin_surface = gate_operator_surface(v1_org_admin_surface, &state);
 
     let phase_1_at_root_gated = phase_1_reads_at_root.route_layer(
         axum::middleware::from_fn_with_state(state.clone(), require_tenant_auth),
@@ -756,6 +757,19 @@ pub fn router_with(
 /// The tenant-surface layer stack: tenant authentication (API key, or a WorkOS
 /// access token when a verifier is configured), caller resolution, project
 /// guard, geo gate, capability check and per-org rate limit.
+/// The operator-key gate. A hosted deployment also refuses a request that
+/// carries a Bearer token beside the key.
+fn gate_operator_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
+    let routes = routes.route_layer(axum::middleware::from_fn(require_operator_key));
+    if state.auth_provider.is_workos() {
+        routes.route_layer(axum::middleware::from_fn(
+            middleware::workos_auth::refuse_mixed_credentials,
+        ))
+    } else {
+        routes
+    }
+}
+
 fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
     gate_authenticated(routes, state, ProjectGuard::Brand)
 }

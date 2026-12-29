@@ -96,6 +96,11 @@ async fn get_brand(
         })),
         // No DB row yet — fall back to the bootstrap YAML so the editor can
         // render the seeded values before the first save.
+        Ok(None) if state.auth_provider.is_workos() => Err(err(
+            StatusCode::NOT_FOUND,
+            "project_not_found",
+            "no such project".to_string(),
+        )),
         Ok(None) => match state.config.as_ref() {
             Some(cfg) => Ok(Json(BrandView {
                 project_id: project_id.to_string(),

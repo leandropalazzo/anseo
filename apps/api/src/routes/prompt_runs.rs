@@ -266,6 +266,25 @@ async fn create_prompt_run(
         ));
     };
 
+    let project_config = crate::project_config::project_config(&state, config, project_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "project configuration lookup failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "error": "internal_error",
+                    "message": "failed to load the project configuration",
+                })),
+            )
+        })?;
+    let project_config = if state.auth_provider.is_workos() {
+        crate::project_config::with_provider(project_config, provider_name.clone())
+    } else {
+        project_config
+    };
+    let config = &project_config;
+
     let filter = anseo_providers::OrchestratorFilter {
         prompt_names: Some(vec![request.prompt_name.clone()]),
         providers: Some(vec![provider_name]),

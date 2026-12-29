@@ -749,7 +749,19 @@ async fn ingest_run(
     })?;
 
     let should_extract = message_text.is_some() || has_annotation_citations(&raw_response);
-    if let (Some(config), true) = (state.config.as_ref(), should_extract) {
+    let extraction_config = match (state.config.as_ref(), should_extract) {
+        (Some(base), true) => {
+            match crate::project_config::project_config(&state, base, project_id).await {
+                Ok(config) => Some(config),
+                Err(e) => {
+                    tracing::warn!(error = %e, "ingest: project configuration unavailable");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(config) = extraction_config.as_ref() {
         if let Err(e) = anseo_extractors::extract_and_persist(
             &state.storage,
             config,

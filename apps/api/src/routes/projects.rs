@@ -165,6 +165,8 @@ async fn list_projects(
 
 async fn create_project(
     State(state): State<AppState>,
+    caller: Option<Extension<CallerContext>>,
+    role: Option<Extension<CallerRoleSlug>>,
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<CreateProjectResponse>), (StatusCode, Json<serde_json::Value>)> {
     let name = req.name.trim().to_string();
@@ -203,18 +205,46 @@ async fn create_project(
         }
     }
 
+    let hosted = state.auth_provider.is_workos();
+    let storage_error = |e: anseo_storage::Error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage_error",
+            e.to_string(),
+        )
+    };
     let id = state
         .storage
         .projects()
         .create_project(&brand)
         .await
         .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                e.to_string(),
-            )
+            // Another organization's project of the same name is hidden from
+            // the lookup above and only shows up as a unique violation.
+            if hosted && is_unique_violation(&e) {
+                err(
+                    StatusCode::CONFLICT,
+                    "project_exists",
+                    format!("the project name `{name}` is not available"),
+                )
+            } else {
+                storage_error(e)
+            }
         })?;
+
+    // A creator whose role needs brand grants keeps access to what it made.
+    if let (true, Some(Extension(ctx)), Some(Extension(CallerRoleSlug(role)))) =
+        (hosted, caller, role)
+    {
+        if let Some(operator_id) = ctx.operator_id.filter(|_| needs_brand_grant(&role)) {
+            state
+                .storage
+                .orgs()
+                .grant_brand(ctx.org_id, operator_id, id, Some(operator_id))
+                .await
+                .map_err(storage_error)?;
+        }
+    }
 
     Ok((
         StatusCode::CREATED,
@@ -223,6 +253,13 @@ async fn create_project(
             name,
         }),
     ))
+}
+
+fn is_unique_violation(error: &anseo_storage::Error) -> bool {
+    matches!(
+        error,
+        anseo_storage::Error::Sqlx(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505")
+    )
 }
 
 async fn get_project(

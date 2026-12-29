@@ -129,6 +129,7 @@ fn parse_prompt_id(raw: &str) -> Result<PromptId, ApiError> {
 async fn brand_name_for(state: &AppState, project_id: ProjectId) -> String {
     match state.storage.projects().get_brand(project_id).await {
         Ok(Some(row)) => row.name,
+        _ if state.auth_provider.is_workos() => project_id.to_string(),
         _ => state.configured_project.as_str().to_string(),
     }
 }

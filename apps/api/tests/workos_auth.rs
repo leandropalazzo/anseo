@@ -1736,6 +1736,139 @@ async fn hosted_api_key_sees_only_its_projects_dashboards(admin: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_cannot_reach_or_leave_a_dashboard_without_widgets(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let uri = "/v1/dashboards";
+
+    let body = Some(json!({"name": "empty"}));
+    let (status, text) = call(&api, "POST", uri, &owner, Some("brand-aaa"), body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let empty = json_body(&text)["id"].as_str().unwrap().to_string();
+
+    let body = Some(json!({"name": "mine", "template_id": "executive_overview"}));
+    let (status, text) = call_with_key(&api, "POST", uri, &key, None, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let created = json_body(&text);
+    let mine = created["id"].as_str().unwrap().to_string();
+
+    for mount in ["/v1", "/api/v1"] {
+        let list = format!("{mount}/dashboards");
+        let (status, body) = call_with_key(&api, "GET", &list, &key, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains(&mine) && !body.contains(&empty), "{body}");
+
+        let hidden = format!("{list}/{empty}");
+        for (method, uri) in [
+            ("GET", hidden.clone()),
+            ("GET", format!("{hidden}/data")),
+            ("POST", format!("{hidden}/duplicate")),
+            ("DELETE", hidden.clone()),
+        ] {
+            let (status, body) = call_with_key(&api, method, &uri, &key, None, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        }
+
+        let body = Some(json!({"name": "blank"}));
+        let (status, text) = call_with_key(&api, "POST", &list, &key, None, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    }
+
+    let own = format!("{uri}/{mine}");
+    let (status, text) = call_with_key(&api, "GET", &own, &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let dashboard = json_body(&text);
+    let widgets: Vec<String> = dashboard["widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["id"].as_str().unwrap().to_string())
+        .collect();
+    let (last, rest) = widgets.split_last().unwrap();
+    for widget in rest {
+        let path = format!("{own}/widgets/{widget}");
+        let (status, text) = call_with_key(&api, "DELETE", &path, &key, None, None).await;
+        assert!(status.is_success(), "{status}: {text}");
+    }
+    let path = format!("{own}/widgets/{last}");
+    let (status, text) = call_with_key(&api, "DELETE", &path, &key, None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    let (status, text) = call_with_key(&api, "GET", &own, &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // A signed-in user is not limited.
+    let (status, text) = call(&api, "DELETE", &path, &owner, Some("brand-aaa"), None).await;
+    assert!(status.is_success(), "{status}: {text}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_project_creation_grants_the_creator_and_reports_taken_names(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    tenant_fixture(&admin, "bbb").await;
+    let operator = member_without_grant(&admin, "user_a", "operator", &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let bearer = token("user_a", Some(&a.workos_org), Some("operator"));
+    let uri = "/v1/projects";
+
+    let body = Some(json!({"name": "fresh-brand"}));
+    let (status, text) = call(&api, "POST", uri, &bearer, None, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let id = json_body(&text)["project_id"].as_str().unwrap().to_string();
+
+    let granted: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM brand_grants \
+         WHERE operator_id = $1 AND project_id = $2 AND org_id = $3)",
+    )
+    .bind(operator)
+    .bind(project_id_for_name("fresh-brand"))
+    .bind(a.org)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert!(granted);
+    let (status, text) = call(&api, "GET", uri, &bearer, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains(&id), "{text}");
+    let (status, text) = call(&api, "GET", &format!("{uri}/{id}"), &bearer, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    // Another organization's project name is a conflict, not a server error.
+    let body = Some(json!({"name": "brand-bbb"}));
+    let (status, text) = call(&api, "POST", uri, &bearer, None, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("project_exists"), "{text}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_audits_fetch_only_public_web_addresses(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let internal = MockServer::start().await;
+
+    for target in [
+        internal.uri(),
+        "http://169.254.169.254/latest/meta-data/".to_string(),
+        "http://localhost:8080/".to_string(),
+        "file:///etc/hosts".to_string(),
+        "/etc/hosts".to_string(),
+    ] {
+        let body = Some(json!({"target": target}));
+        let (status, text) = call(&api, "POST", "/v1/audit", &bearer, None, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{target}: {text}");
+        assert!(text.contains("invalid_target"), "{text}");
+    }
+    assert!(internal.received_requests().await.unwrap().is_empty());
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
     use anseo_authz::policy::StoragePolicy;
     use anseo_core::access::{AccessPolicy, CallerContext, Decision};
@@ -2267,6 +2400,51 @@ async fn mixed_credentials_are_refused_on_every_tenant_surface(admin: PgPool) {
     }
 }
 
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) {
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let authorization = format!("Bearer {bearer}");
+    let org_admin = format!("/v1/admin/orgs/{}/dsar", a.org);
+
+    for (method, uri) in [
+        ("GET", "/v1/plugins"),
+        ("GET", "/v1/analytics/site-overview"),
+        ("GET", "/v1/operator/entities"),
+        ("POST", org_admin.as_str()),
+    ] {
+        #[allow(deprecated)]
+        let legacy = anseo_core::api_key::API_KEY_HEADER_LEGACY;
+        for header in [API_KEY_HEADER, legacy] {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", &authorization)
+                .header(header, OPERATOR_KEY)
+                .body(Body::empty())
+                .unwrap();
+            let response = api.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains("mixed_credentials"), "{body}");
+            assert!(
+                !body.contains(OPERATOR_KEY) && !body.contains(&bearer),
+                "{body}"
+            );
+        }
+    }
+
+    let (status, body) = operator_call(&api, "GET", "/v1/plugins", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 /// Site analytics and the plugin surface belong to the platform operator when
 /// hosted: no customer role and no hosted API key reaches them.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -2496,6 +2674,148 @@ async fn direct_runs_are_charged(admin: PgPool) {
         debits(&admin, a.org).await > after_user,
         "the key's run was not charged"
     );
+}
+
+/// A provider that remembers every prompt text it was sent.
+struct RecordingProvider {
+    inner: MockProvider,
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for RecordingProvider {
+    fn name(&self) -> ProviderName {
+        self.inner.name()
+    }
+
+    fn validate_model(&self, model: &str) -> Result<String, anseo_providers::ProviderError> {
+        self.inner.validate_model(model)
+    }
+
+    async fn run(
+        &self,
+        request: anseo_providers::ProviderRequest,
+    ) -> Result<anseo_providers::ProviderResponse, anseo_providers::ProviderError> {
+        self.seen.lock().unwrap().push(request.prompt_text.clone());
+        self.inner.run(request).await
+    }
+}
+
+/// Hosted runs, ingestion and prompt matching use the selected project's own
+/// brand and prompts, never those of the boot `anseo.yaml`.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_work_uses_the_projects_own_brand_and_prompts(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let own_text = "which vector database suits a small team";
+    sqlx::query("UPDATE prompts SET text = $1 WHERE project_id = $2")
+        .bind(own_text)
+        .bind(a.project)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE projects SET competitors = $1 WHERE id = $2")
+        .bind(json!([{"name": "rivalco", "variants": []}]))
+        .bind(a.project)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let schedule = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO schedules (id, project_id, name, cron, prompts, providers, org_id) \
+         VALUES ($1, $2, 'nightly', 'daily', $3, $4, $5)",
+    )
+    .bind(schedule)
+    .bind(a.project)
+    .bind(json!(["prompt-aaa"]))
+    .bind(json!(["openai"]))
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let (_idp, _pool, state) = app(&admin).await;
+    let boot = anseo_core::Config::from_yaml_str(
+        "schema_version: \"0.1\"\nbrand:\n  name: bootbrand\n\
+         competitors:\n  - name: bootrival\n\
+         prompts:\n  - name: prompt-aaa\n    text: the boot prompt text\n\
+         \x20 - name: boot-only\n    text: which vector database suits a small team\n\
+         providers:\n  - name: anthropic\n",
+    )
+    .unwrap();
+    let answer = "brand-aaa, rivalco, bootbrand and bootrival are all options";
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider = RecordingProvider {
+        inner: MockProvider::new(ProviderName::Openai)
+            .accept_model("gpt-4o-mini")
+            .accept_model("gpt-4o")
+            .accept_model("gpt-6-luna")
+            .queue_response(answer)
+            .queue_response(answer),
+        seen: Arc::clone(&seen),
+    };
+    let mut registry = ProviderRegistry::new();
+    registry.insert(
+        ProviderName::Openai,
+        Arc::new(provider) as Arc<dyn Provider>,
+    );
+    seed_credits(&admin, a.org, 400).await;
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let api = router(
+        state
+            .with_config(Some(Arc::new(boot)))
+            .with_provider_registry(Some(Arc::new(registry)))
+            .with_credit_gate(Some(Arc::new(gate))),
+    );
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let mentions = || async {
+        let mut entities: Vec<String> = sqlx::query_scalar("SELECT entity FROM mentions")
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+        entities.sort();
+        sqlx::query("DELETE FROM mentions")
+            .execute(&admin)
+            .await
+            .unwrap();
+        entities
+    };
+    let expected = vec!["brand-aaa".to_string(), "rivalco".to_string()];
+    mentions().await;
+
+    // The boot config does not list openai either.
+    let run = Some(json!({"prompt_name": "prompt-aaa", "provider": "openai"}));
+    let (status, text) = call(&api, "POST", "/v1/prompt-runs", &bearer, None, run).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    assert!(text.contains("\"status\":\"ok\""), "{text}");
+    assert_eq!(*seen.lock().unwrap(), vec![own_text.to_string()]);
+    assert_eq!(mentions().await, expected);
+
+    let uri = format!("/v1/schedules/{schedule}/run");
+    let (status, text) = call(&api, "POST", &uri, &bearer, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(seen.lock().unwrap().len(), 2, "{text}");
+    assert_eq!(mentions().await, expected);
+
+    let ingest = Some(json!({
+        "prompt_slug": "prompt-aaa",
+        "provider": "openai",
+        "model": "gpt-6-luna",
+        "response_text": answer,
+    }));
+    let key = api_key(&admin, &a).await;
+    let (status, text) = call_with_key(&api, "POST", "/v1/ingest/run", &key, None, ingest).await;
+    assert!(status.is_success(), "{status}: {text}");
+    assert_eq!(mentions().await, expected);
+
+    let uri =
+        "/v1/prompts/similarity-index?text=which%20vector%20database%20suits%20a%20small%20team";
+    let (status, text) = call(&api, "GET", uri, &bearer, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let matches = json_body(&text)["matches"].clone();
+    assert_eq!(matches.as_array().unwrap().len(), 1, "{text}");
+    assert_eq!(matches[0]["name"], "prompt-aaa", "{text}");
+    assert_eq!(matches[0]["prompt"], own_text, "{text}");
 }
 
 /// A manual schedule trigger by a signed-in user is paused without a balance
@@ -2925,12 +3245,16 @@ async fn hosted_api_key_cannot_select_a_domain(admin: PgPool) {
     assert!(text.contains("project_key_forbidden"), "{text}");
 
     let dashboards = "/v1/dashboards";
-    let filtered = Some(json!({"name": "filtered", "global_filters": domain}));
+    let filtered = Some(json!({
+        "name": "filtered",
+        "template_id": "executive_overview",
+        "global_filters": domain,
+    }));
     let (status, text) =
         call_with_key(&api, "POST", dashboards, &key, None, filtered.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
 
-    let plain = Some(json!({"name": "plain"}));
+    let plain = Some(json!({"name": "plain", "template_id": "executive_overview"}));
     let (status, text) = call_with_key(&api, "POST", dashboards, &key, None, plain).await;
     assert_eq!(status, StatusCode::CREATED, "{text}");
     let own = format!(

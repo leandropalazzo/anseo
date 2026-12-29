@@ -430,9 +430,10 @@ fn check_options(options: &Value) -> Result<(), Response> {
 // Hosted API keys (Story 70.3)
 // ---------------------------------------------------------------------------
 
-/// Whether nothing on a dashboard reaches outside the hosted API key's
-/// project. Dashboards are organization-wide, so a key sees only those whose
-/// every widget reads its project. Always true for other callers.
+/// Whether a dashboard belongs to the hosted API key's project. Dashboards are
+/// organization-wide, so a key sees only those with at least one widget whose
+/// every widget reads its project. A dashboard without widgets belongs to no
+/// project. Always true for other callers.
 fn within_key_project<'a>(
     limit: KeyLimit,
     catalog: &Catalog,
@@ -444,8 +445,10 @@ fn within_key_project<'a>(
         KeyLimit::Project(project) => project,
         KeyLimit::Unbound => return false,
     };
+    let mut widgets = widgets.into_iter().peekable();
     !names_domain(global_filters)
-        && widgets.into_iter().all(|(recipe_id, params)| {
+        && widgets.peek().is_some()
+        && widgets.all(|(recipe_id, params)| {
             !names_domain(params)
                 && params
                     .get("brand_id")
@@ -961,6 +964,11 @@ async fn create(
         });
     }
 
+    // A dashboard without widgets would belong to no project.
+    if limit.is_limited() && widgets.is_empty() {
+        return Err(key_forbidden());
+    }
+
     let dashboard = state
         .storage
         .dashboards()
@@ -1436,6 +1444,18 @@ async fn remove_widget(
     let actor = authorize(&state, caller, key, WRITE).await?;
     let id = dashboard_id(&state, &actor, &id).await?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
+    // Removing the last widget would leave a dashboard no key may see.
+    if KeyLimit::of(&state, actor.caller).is_limited() {
+        let (_, widgets) = state
+            .storage
+            .dashboards()
+            .get(actor.org_id, id)
+            .await
+            .map_err(storage_error)?;
+        if widgets.len() == 1 && widgets[0].id == widget_id {
+            return Err(key_forbidden());
+        }
+    }
     state
         .storage
         .dashboards()
