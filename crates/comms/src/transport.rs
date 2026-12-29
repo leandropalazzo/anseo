@@ -36,6 +36,9 @@ pub enum TransportError {
          wire a real client (lettre/SES) before sending production mail"
     )]
     NotConfigured,
+    /// Hosted mode without a usable Resend configuration.
+    #[error("Resend is not configured (RESEND_API_KEY); mail was not sent")]
+    ResendNotConfigured,
 }
 
 /// Errors raised when constructing an [`SmtpTransport`] with a bad config.
@@ -57,6 +60,13 @@ pub trait Transport: Send + Sync {
     /// consent are enforced upstream in [`crate::dispatch`] — the transport's
     /// only job is to put bytes on the wire.
     async fn send(&self, message: &Message) -> Result<(), TransportError>;
+}
+
+#[async_trait]
+impl Transport for Box<dyn Transport> {
+    async fn send(&self, message: &Message) -> Result<(), TransportError> {
+        (**self).send(message).await
+    }
 }
 
 /// Production SMTP transport. TLS-required; plaintext ports rejected at

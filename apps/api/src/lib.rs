@@ -3,6 +3,7 @@
 //! consumes; the public REST surface (Phase 2) builds on these handlers.
 
 pub mod analytics_agent;
+pub mod auth_provider;
 pub mod billing_gate;
 pub mod boot;
 pub mod color_validator;
@@ -32,6 +33,7 @@ use tokio::sync::{broadcast, RwLock};
 use tower_http::cors::{Any, CorsLayer};
 use ulid::Ulid;
 
+pub use crate::auth_provider::AuthProvider;
 use crate::extension::merge_family;
 pub use crate::extension::{ApiExtension, LegacyProSurface, LEGACY_PRO_ROUTE_FAMILIES};
 use crate::routes::serve_status::ServeInfo;
@@ -40,6 +42,7 @@ use crate::routes::setup::InstallState;
 use crate::middleware::auth::{require_api_key, require_operator_key};
 use crate::middleware::geo_gate::geo_gate_middleware;
 use crate::middleware::rate_limit::RateLimitStore;
+use crate::middleware::workos_auth::{require_tenant_auth, AccessTokenVerifier};
 
 /// Plan-based entitlements: the transitional default for `AppState.entitlements`.
 ///
@@ -182,6 +185,12 @@ pub struct AppState {
     pub analytics_agent: Arc<analytics_agent::AnalyticsAgentConfig>,
     /// Render limits of the public dashboard share route (Story 69.2).
     pub share_rate_limit: dashboards::share_limit::ShareRateLimiter,
+    /// Story 66.1 — `ANSEO_AUTH_PROVIDER`; legacy unless a WorkOS deployment.
+    pub auth_provider: AuthProvider,
+    /// Story 66.1 — verifies AuthKit access tokens. `None` disables them.
+    pub workos: Option<Arc<dyn AccessTokenVerifier>>,
+    /// Story 66.1 — why `/healthz` must report not-ready, if it must.
+    pub readiness_failure: Option<&'static str>,
 }
 
 impl AppState {
@@ -220,7 +229,26 @@ impl AppState {
             credit_gate: None,
             analytics_agent: Arc::default(),
             share_rate_limit: Default::default(),
+            auth_provider: AuthProvider::Legacy,
+            workos: None,
+            readiness_failure: None,
         }
+    }
+
+    /// Select the authentication provider (default [`AuthProvider::Legacy`]).
+    pub fn with_auth_provider(mut self, provider: AuthProvider) -> Self {
+        self.auth_provider = provider;
+        self
+    }
+
+    /// Accept WorkOS access tokens on the tenant surface and select the WorkOS
+    /// provider. Membership, role capabilities and, for `operator` and
+    /// `viewer`, brand grants are checked per request.
+    /// [`AppState::with_policy`] can narrow them further.
+    pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
+        self.auth_provider = AuthProvider::Workos;
+        self.workos = Some(verifier);
+        self
     }
 
     /// Set the project `Config` loaded from `anseo.yaml`.
@@ -523,6 +551,9 @@ pub fn router_with(
         .fold(v1_operator_admin_surface, |routes, ext| {
             routes.merge(ext.operator_admin_routes())
         })
+        .route_layer(axum::middleware::from_fn(
+            middleware::org_guc::scope_to_path_org,
+        ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     // Organization administration: per-org impersonation grants, portal
@@ -569,6 +600,9 @@ pub fn router_with(
             state.clone(),
             middleware::caller::populate_caller,
         ))
+        .route_layer(axum::middleware::from_fn(
+            middleware::org_guc::scope_to_path_org,
+        ))
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     let phase_1_at_root_gated = phase_1_reads_at_root.route_layer(
@@ -600,11 +634,23 @@ pub fn router_with(
         v1_public_surface,
         legacy,
         "signup",
-        routes::signup::public_router,
+        if state.auth_provider.is_workos() {
+            routes::signup::retired_router
+        } else {
+            routes::signup::public_router
+        },
     );
     // Story 21.2 — public OAuth stub (redirect + callback, no API key).
-    let v1_public_surface =
-        merge_family(v1_public_surface, legacy, "sso", routes::sso::public_router);
+    let v1_public_surface = merge_family(
+        v1_public_surface,
+        legacy,
+        "sso",
+        if state.auth_provider.is_workos() {
+            routes::sso::retired_router
+        } else {
+            routes::sso::public_router
+        },
+    );
     // Leaderboard is public aggregate data — no API key required.
     // Client-side fetches from the web app hit this unauthenticated.
     let v1_public_surface = v1_public_surface.merge(routes::leaderboard::v1_router());
@@ -662,8 +708,9 @@ pub fn router_with(
     )
 }
 
-/// The tenant-surface layer stack: API key, caller resolution, project guard,
-/// geo gate, capability check and per-org rate limit.
+/// The tenant-surface layer stack: tenant authentication (API key, or a WorkOS
+/// access token when a verifier is configured), caller resolution, project
+/// guard, geo gate, capability check and per-org rate limit.
 fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
     gate_authenticated(routes, state, ProjectGuard::Brand)
 }
@@ -727,7 +774,7 @@ fn gate_authenticated(
     // INSIDE the auth gate so unauthenticated callers still get a
     // 401 before any project-header consideration. Each layer is
     // applied bottom-up by Axum, so this guard runs AFTER
-    // `require_api_key` on each request.
+    // `require_tenant_auth` on each request.
     let routes = match guard {
         ProjectGuard::Brand => routes.route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
@@ -747,7 +794,7 @@ fn gate_authenticated(
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            require_api_key,
+            require_tenant_auth,
         ))
 }
 

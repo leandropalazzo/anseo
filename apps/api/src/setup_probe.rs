@@ -139,7 +139,7 @@ pub async fn probe_postgres(state: &AppState) -> PostgresSection {
         last_write_at: None,
         error: Some(err),
     };
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
     let fut = async {
         // Latest applied migration version (sqlx migrator stores i64).
         // `MAX(version)` is itself nullable (empty table), so `fetch_one`
@@ -266,7 +266,7 @@ pub async fn probe_worker(state: &AppState) -> WorkerSection {
         queue_depth: None,
         error: Some(err),
     };
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
     let fut = async {
         let queue_depth: Option<i64> = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM schedule_ticks WHERE status = 'pending'",
@@ -313,7 +313,7 @@ pub async fn probe_webhook_target(state: &AppState) -> WebhookSection {
         last_status: None,
         error: Some(err),
     };
-    let pool = state.storage.pool();
+    let pool = state.storage.tenant_pool();
     let fut = async {
         // `webhooks` table holds the configured targets; presence of any
         // row = configured. We tolerate the table being absent (older

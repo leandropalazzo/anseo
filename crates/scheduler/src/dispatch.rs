@@ -27,9 +27,10 @@ use anseo_providers::{
     Orchestrator, OrchestratorFilter, PreFlightHook, PromptRunRecord, PromptRunStatus,
     ProviderRegistry,
 };
+use anseo_storage::tenant::TenantPool;
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::events::{CompletedPayload, FailedPayload, LifecycleEvent};
@@ -57,8 +58,8 @@ pub struct DueSchedule {
 /// Schedules with an unparseable cadence are skipped (they could never have
 /// passed create-time validation, but a manual DB edit shouldn't wedge the
 /// loop).
-pub async fn discover_due_schedules(
-    pool: &PgPool,
+pub async fn discover_due_schedules<'a>(
+    pool: impl Into<TenantPool<'a>>,
     now: DateTime<Utc>,
 ) -> Result<Vec<DueSchedule>, WorkerError> {
     discover_due_schedules_scoped(pool, None, now).await
@@ -69,8 +70,8 @@ pub async fn discover_due_schedules(
 /// seam Epic 36's worker fan-out uses so each project's due ticks dispatch
 /// against that project's own brand-overlaid config. `None` preserves the
 /// global behaviour.
-pub async fn discover_due_schedules_scoped(
-    pool: &PgPool,
+pub async fn discover_due_schedules_scoped<'a>(
+    pool: impl Into<TenantPool<'a>>,
     project_id: Option<Uuid>,
     now: DateTime<Utc>,
 ) -> Result<Vec<DueSchedule>, WorkerError> {
@@ -96,7 +97,7 @@ pub async fn discover_due_schedules_scoped(
         "#,
     )
     .bind(project_id)
-    .fetch_all(pool)
+    .fetch_all(pool.into())
     .await?;
 
     let mut due = Vec::new();
@@ -137,8 +138,8 @@ pub async fn discover_due_schedules_scoped(
 /// Discover + dispatch every due tick. Returns the lifecycle events the caller
 /// must publish (NOTIFY) and fan out to webhooks — mirrors the reaper contract
 /// in `apps/worker/src/main.rs`, which owns the transport side-effects.
-pub async fn dispatch_due_schedules(
-    pool: &PgPool,
+pub async fn dispatch_due_schedules<'a>(
+    pool: impl Into<TenantPool<'a>>,
     storage: &Storage,
     base_config: &Config,
     registry: &ProviderRegistry,
@@ -169,8 +170,8 @@ pub async fn dispatch_due_schedules(
 /// both are `Some`, the orchestrator runs a pre-flight debit before each LLM
 /// provider call.
 #[allow(clippy::too_many_arguments)]
-pub async fn dispatch_due_schedules_scoped(
-    pool: &PgPool,
+pub async fn dispatch_due_schedules_scoped<'a>(
+    pool: impl Into<TenantPool<'a>>,
     storage: &Storage,
     base_config: &Config,
     registry: &ProviderRegistry,
@@ -180,6 +181,7 @@ pub async fn dispatch_due_schedules_scoped(
     org_id: Option<Uuid>,
     hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Vec<LifecycleEvent>, WorkerError> {
+    let pool = pool.into();
     let due = discover_due_schedules_scoped(pool, project_id, now).await?;
     let mut events = Vec::new();
     for d in due {
@@ -264,8 +266,8 @@ pub struct RunNowOutcome {
 /// Returns `Ok(None)` when no schedule with `schedule_id` exists in
 /// `project_id` (the caller should surface a 404).
 #[allow(clippy::too_many_arguments)]
-pub async fn run_schedule_now(
-    pool: &PgPool,
+pub async fn run_schedule_now<'a>(
+    pool: impl Into<TenantPool<'a>>,
     storage: &Storage,
     base_config: &Config,
     registry: &ProviderRegistry,
@@ -276,6 +278,7 @@ pub async fn run_schedule_now(
     org_id: Option<Uuid>,
     hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Option<RunNowOutcome>, WorkerError> {
+    let pool = pool.into();
     let Some(row) = sqlx::query(
         r#"
         SELECT name, cron, prompts, providers, credential_mode
@@ -484,7 +487,7 @@ async fn run_tick(
         let message_text = record.message_text.clone();
         let raw_response = persisted_raw_response(&record);
         insert_scheduled_run(
-            storage.pool(),
+            storage.tenant_pool(),
             Uuid::from_bytes(run_id.into_ulid().to_bytes()),
             Uuid::from_bytes(prompt_id.into_ulid().to_bytes()),
             provider_wire.as_ref(),
@@ -551,7 +554,7 @@ fn persisted_raw_response(record: &PromptRunRecord) -> serde_json::Value {
 /// stays untouched — matching the repo conventions in `crates/storage`.
 #[allow(clippy::too_many_arguments)]
 async fn insert_scheduled_run(
-    pool: &PgPool,
+    pool: TenantPool<'_>,
     run_id: Uuid,
     prompt_id: Uuid,
     provider: &str,
@@ -596,7 +599,7 @@ async fn insert_scheduled_run(
 
 /// Transition a claimed tick to its terminal status.
 async fn mark_tick(
-    pool: &PgPool,
+    pool: TenantPool<'_>,
     tick_id: Uuid,
     status: &str,
     error_message: Option<&str>,

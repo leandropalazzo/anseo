@@ -22,6 +22,7 @@ pub mod dashboards;
 pub mod disputes;
 pub mod dsar;
 pub mod entities;
+pub mod identity;
 pub mod impersonation;
 pub mod mentions;
 pub mod notifications;

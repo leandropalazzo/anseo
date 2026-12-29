@@ -144,7 +144,7 @@ async fn compute_density_check(
     let contributors: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(DISTINCT project_id)::bigint FROM benchmark_contributions"#,
     )
-    .fetch_one(state.storage.pool())
+    .fetch_one(state.storage.tenant_pool())
     .await
     .unwrap_or(0);
 
@@ -170,7 +170,7 @@ async fn compute_density_check(
         "#,
     )
     .bind(density_floor)
-    .fetch_one(state.storage.pool())
+    .fetch_one(state.storage.tenant_pool())
     .await
     .unwrap_or(0);
 
@@ -185,7 +185,7 @@ async fn compute_density_check(
         ) sub
         "#,
     )
-    .fetch_one(state.storage.pool())
+    .fetch_one(state.storage.tenant_pool())
     .await
     .unwrap_or(0);
 
@@ -201,7 +201,7 @@ async fn compute_density_check(
         ) sub
         "#,
     )
-    .fetch_one(state.storage.pool())
+    .fetch_one(state.storage.tenant_pool())
     .await
     .unwrap_or(0);
 

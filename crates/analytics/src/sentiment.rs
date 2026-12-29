@@ -68,7 +68,7 @@ pub async fn sentiment_points(
     )
     .bind(project_id)
     .bind(days)
-    .fetch_all(storage.pool())
+    .fetch_all(storage.tenant_pool())
     .await?;
 
     Ok(rows

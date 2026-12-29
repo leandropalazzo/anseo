@@ -9,9 +9,10 @@
 //! ... DO NOTHING`, returning `Ok(None)` when an active row with the same
 //! `(project_id, kind, input_fingerprint)` already exists.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
 use serde_json::Value as JsonValue;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -87,12 +88,12 @@ pub struct KindAdoption {
 }
 
 pub struct RecommendationsRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> RecommendationsRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Insert a freshly-generated Recommendation. Dedup-aware: if an active

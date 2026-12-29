@@ -18,8 +18,9 @@
 //!
 //! All SQL is dynamic ([`sqlx::query`]); no compile-time `query!` macros.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
-use sqlx::{PgPool, Row};
+use sqlx::Row;
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -98,12 +99,12 @@ pub struct ResolutionAudit<'a> {
 }
 
 pub struct ContributionRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> ContributionRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Resolve a presented verification token to a currently-verified brand.

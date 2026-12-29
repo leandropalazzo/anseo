@@ -3,7 +3,7 @@
 //! Queries the `brand_cost_summary` VIEW (migration 20260619130000).
 //! [p4-cost-1] evidence: per-brand LLM cost queryable by Owner/Admin.
 
-use sqlx::PgPool;
+use crate::tenant::TenantPool;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -22,12 +22,12 @@ pub struct OrgCostSummary {
 }
 
 pub struct CostRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> CostRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Aggregate cost for an org, optionally filtered by brand and date range.

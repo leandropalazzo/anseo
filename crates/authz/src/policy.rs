@@ -94,14 +94,14 @@ impl AccessPolicy for StoragePolicy {
         };
 
         // Verify the brand belongs to the caller's org.
-        let project_org_id: Option<Uuid> = match sqlx::query_scalar(
-            // Same ownership rule as the storage layer: the hosted binding
-            // when present, otherwise the row-level-security column.
-            "SELECT COALESCE(organization_id, org_id) FROM projects WHERE id = $1",
-        )
-        .bind(brand_id)
-        .fetch_optional(self.storage.pool())
-        .await
+        // The lookup is scoped to the caller's org so it works under row
+        // security, and names the org so it holds without it.
+        let project_id = ProjectId(Ulid::from_bytes(*brand_id.as_bytes()));
+        let in_org = match self
+            .storage
+            .identity()
+            .project_in_org(ctx.org_id, project_id)
+            .await
         {
             Ok(v) => v,
             Err(e) => {
@@ -110,7 +110,7 @@ impl AccessPolicy for StoragePolicy {
             }
         };
 
-        if project_org_id != Some(ctx.org_id) {
+        if !in_org {
             return Decision::Deny {
                 detail: "brand not in caller's org".to_string(),
             };
@@ -134,11 +134,10 @@ impl AccessPolicy for StoragePolicy {
                 role: Some(role_str),
             },
             "operator" | "viewer" => {
-                let p_id = ProjectId(Ulid::from_bytes(*brand_id.as_bytes()));
                 match self
                     .storage
                     .orgs()
-                    .has_brand_grant(ctx.org_id, operator_id, p_id)
+                    .has_brand_grant(ctx.org_id, operator_id, project_id)
                     .await
                 {
                     Ok(true) => Decision::Allow {

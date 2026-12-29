@@ -82,7 +82,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
         let key_hint = last_four(plaintext_key.expose());
         let plaintext_bytes = plaintext_key.expose().as_bytes();
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
 
         // Check for existing row (take a row lock to handle concurrent rotations).
         let existing: Option<Uuid> = match project_id {
@@ -180,7 +180,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
         org_id: Uuid,
         project_id: Uuid,
     ) -> Result<Vec<ProviderKeyRow>, OrgProviderKeyError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let rows = sqlx::query(
             r#"SELECT id, org_id, project_id, provider, key_hint, created_at, updated_at
                FROM org_provider_keys
@@ -214,7 +214,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
         validate_provider(provider)?;
         let master_key = vault_cipher::master_key_from_env()?;
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let maybe_row = sqlx::query(
             r#"SELECT id, org_id, project_id, provider, ciphertext, nonce
                FROM org_provider_keys
@@ -269,7 +269,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
     ) -> Result<bool, OrgProviderKeyError> {
         validate_provider(provider)?;
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let result = match project_id {
             Some(pid) => sqlx::query(
                 "DELETE FROM org_provider_keys WHERE org_id=$1 AND project_id=$2 AND provider=$3",
@@ -311,7 +311,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
         project_id: Uuid,
         provider: &str,
     ) -> Result<bool, OrgProviderKeyError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM org_provider_keys \
              WHERE org_id = $1 AND provider = $2 \
@@ -337,7 +337,7 @@ impl<'a> OrgProviderKeysRepo<'a> {
         let master_key = vault_cipher::master_key_from_env()?;
         let _ = master_key; // just validate it's present
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let count: i64 = sqlx::query_scalar(
             r#"SELECT COUNT(*) FROM org_provider_keys
                WHERE org_id=$1 AND provider=$2

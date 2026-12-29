@@ -17,11 +17,11 @@
 //! DNS resolution is behind the pluggable [`TxtResolver`] trait so tests use an
 //! in-memory mock and never touch the network.
 
+use crate::tenant::TenantPool;
 use std::collections::HashMap;
 
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
-use sqlx::PgPool;
 use sqlx::Row as _;
 use subtle::ConstantTimeEq;
 
@@ -212,12 +212,12 @@ pub fn constant_time_eq(a: &str, b: &str) -> bool {
 // ─────────────────────────────────────────────────────────────────────────────
 
 pub struct VerificationRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> VerificationRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Count verification attempts for `domain` within the trailing hour. The

@@ -25,6 +25,19 @@ pub enum AuthnError {
     #[error("org_id claim is not a valid UUID: {0}")]
     InvalidOrgId(String),
 
+    // Story 66.1 — WorkOS access tokens
+    #[error("token client_id does not match the configured application")]
+    WrongClientId,
+
+    #[error("token is missing the required `{0}` claim")]
+    MissingClaim(&'static str),
+
+    #[error("token is not yet valid")]
+    NotYetValid,
+
+    #[error("identity provider configuration is invalid: {0}")]
+    Config(String),
+
     #[error("algorithm `none` is not permitted")]
     AlgNone,
 

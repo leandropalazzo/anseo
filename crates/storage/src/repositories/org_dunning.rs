@@ -3,8 +3,8 @@
 //! Provides read + transition methods for the org dunning lifecycle.
 //! Grace/suspend/pending-delete states are advanced by a nightly job.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::Error;
@@ -18,12 +18,12 @@ pub struct OrgDunningRow {
 
 #[derive(Debug, Clone)]
 pub struct OrgDunningRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OrgDunningRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn get(&self, org_id: Uuid) -> Result<Option<OrgDunningRow>, Error> {

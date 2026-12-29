@@ -56,6 +56,24 @@ pub fn public_router() -> Router<AppState> {
         .route("/auth/sso/callback", get(sso_callback_stub))
 }
 
+/// Story 66.1 — the stub paths under `ANSEO_AUTH_PROVIDER=workos`: no token is
+/// ever issued.
+pub fn retired_router() -> Router<AppState> {
+    Router::new()
+        .route("/auth/sso/redirect", get(gone))
+        .route("/auth/sso/callback", get(gone))
+}
+
+async fn gone() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::GONE,
+        Json(serde_json::json!({
+            "error": "sso_route_retired",
+            "message": "Sign in at https://anseo.ai/login",
+        })),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Request / response types
 // ---------------------------------------------------------------------------

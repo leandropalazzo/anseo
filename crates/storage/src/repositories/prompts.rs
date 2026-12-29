@@ -1,16 +1,16 @@
+use crate::tenant::TenantPool;
 use anseo_core::ids::{ProjectId, PromptId};
-use sqlx::PgPool;
 
 use crate::error::Error;
 use crate::models::PromptRow;
 
 pub struct PromptRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> PromptRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     // Runtime queries (not the compile-time macros) so the offline `.sqlx/`

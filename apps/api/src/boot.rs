@@ -16,7 +16,9 @@ use anseo_storage::Storage;
 use axum::Router;
 
 use crate::extension::{ApiExtension, LegacyProSurface};
+use crate::middleware::workos_auth::AccessTokenVerifier;
 use crate::routes::serve_status::ServeInfo;
+use crate::AuthProvider;
 use crate::{
     bootstrap_key_material, check_bind_acceptable, parse_project_id, router_with, AppState,
 };
@@ -100,11 +102,24 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         serve_info,
     } = opts;
 
+    // Story 66.1 — fail before touching the database on a bad auth setup.
+    let auth_provider = AuthProvider::from_env().map_err(|msg| anyhow::anyhow!(msg))?;
+    let workos = if auth_provider.is_workos() {
+        // First, so a build without WorkOS support says so before anything else.
+        let verifier = workos_verifier().await?;
+        if anseo_comms::resend::ResendTransport::from_env()?.is_none() {
+            return Err(anseo_comms::resend::MailConfigError::MissingApiKey.into());
+        }
+        Some(verifier)
+    } else {
+        None
+    };
+
     let loaded_config: Option<anseo_core::Config> = std::fs::read_to_string(&config_path)
         .ok()
         .and_then(|yaml| anseo_core::Config::from_yaml_str(&yaml).ok());
 
-    let mut project_id = match std::env::var("ANSEO_PROJECT_ID") {
+    let project_id = match std::env::var("ANSEO_PROJECT_ID") {
         Ok(s) => parse_project_id(&s)?,
         Err(_) => loaded_config
             .as_ref()
@@ -127,113 +142,36 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         None => None,
     };
 
-    let mut configured_project = loaded_config
+    let configured_project = loaded_config
         .as_ref()
         .map(|c| c.brand.name.clone())
         .unwrap_or_else(|| "default".to_string());
-    let mut loaded_config = loaded_config;
-
     let storage = Arc::new(Storage::connect(&database_url).await?);
-    storage.migrate().await?;
+    storage.migrate_if_pending().await?;
 
-    // DB-authoritative brand config: once a project row exists, its
-    // name/variants/competitors win over the bootstrap `anseo.yaml`.
-    if let Some(brand) = storage.projects().get_single_brand().await? {
-        project_id = anseo_core::project_id_for_name(&brand.name);
-        configured_project = brand.name.clone();
-        if let Some(cfg) = loaded_config.as_mut() {
-            cfg.brand.name = brand.name.clone();
-            cfg.brand.variants = brand.variants.clone();
-            cfg.competitors = serde_json::from_value(brand.competitors).unwrap_or_default();
-        }
-        tracing::info!(
-            event = "service.brand_db_authoritative",
-            project = %project_id,
-            brand = %brand.name,
-            "brand config loaded from DB (overrides anseo.yaml)"
-        );
-    }
+    // Story 66.1 — a role that bypasses row security voids tenant isolation.
+    let production =
+        auth_provider.is_workos() || std::env::var("ANSEO_ENV").as_deref() == Ok("production");
+    let readiness_failure = db_role_readiness(&storage, production).await?;
 
-    let configured_project = Arc::new(configured_project);
-    let loaded_config = loaded_config.map(Arc::new);
-
-    // Story 12.1 NFR — boot-time bind acceptability check.
-    let test_mode_enabled = std::env::var("ANSEO_TEST_MODE").as_deref() == Ok("1");
-    let mut active_keys = storage
-        .api_keys()
-        .count_active_for_project(project_id)
+    // Story 66.1 — under a role subject to row security these reads and seeds
+    // need a tenant: they belong to the default organization.
+    let default_org: uuid::Uuid = sqlx::query_scalar("SELECT default_org_id()")
+        .fetch_one(storage.pool())
         .await?;
-    if active_keys == 0 {
-        if let Ok(plaintext) = std::env::var("ANSEO_BOOTSTRAP_API_KEY") {
-            let plaintext = plaintext.trim();
-            if !plaintext.is_empty() {
-                let (hash, prefix) =
-                    bootstrap_key_material(plaintext).map_err(|msg| anyhow::anyhow!(msg))?;
-                if storage.projects().get(project_id).await?.is_none() {
-                    storage
-                        .projects()
-                        .insert(&anseo_storage::models::ProjectRow {
-                            id: project_id,
-                            name: (*configured_project).clone(),
-                            organization_id: None,
-                            tenant_id: None,
-                            created_at: chrono::Utc::now(),
-                        })
-                        .await?;
-                    tracing::info!(
-                        event = "service.bootstrap_project_seeded",
-                        project = %project_id,
-                        "seeded projects row for bootstrap key (project did not exist)"
-                    );
-                }
-                storage
-                    .api_keys()
-                    .insert(project_id, "bootstrap", &hash, &prefix)
-                    .await?;
-                tracing::info!(
-                    event = "service.bootstrap_key_seeded",
-                    project = %project_id,
-                    "seeded bootstrap API key from ANSEO_BOOTSTRAP_API_KEY (project had no active keys)"
-                );
-                active_keys = 1;
-            }
-        }
-    }
-    // Seed declared prompts from `anseo.yaml` into the DB (DB-authoritative).
-    if let Some(cfg) = loaded_config.as_ref() {
-        if !cfg.prompts.is_empty()
-            && storage.projects().get(project_id).await?.is_some()
-            && storage
-                .prompts()
-                .list_by_project(project_id)
-                .await?
-                .is_empty()
-        {
-            for p in &cfg.prompts {
-                let id = anseo_core::prompt_id_for(configured_project.as_str(), &p.name);
-                storage
-                    .prompts()
-                    .insert(&anseo_storage::models::PromptRow {
-                        id,
-                        project_id,
-                        name: p.name.clone(),
-                        text: p.text.clone(),
-                        tags: Vec::new(),
-                        organization_id: None,
-                        tenant_id: None,
-                        created_at: chrono::Utc::now(),
-                    })
-                    .await?;
-            }
-            tracing::info!(
-                event = "service.prompts_seeded",
-                project = %project_id,
-                count = cfg.prompts.len(),
-                "seeded prompts from anseo.yaml (project had none)"
-            );
-        }
-    }
+    let seeded = anseo_storage::tenant::with_org(
+        default_org,
+        load_and_seed(&storage, project_id, configured_project, loaded_config),
+    )
+    .await?;
+    let SeededProject {
+        project_id,
+        configured_project,
+        loaded_config,
+        active_keys,
+    } = seeded;
 
+    let test_mode_enabled = std::env::var("ANSEO_TEST_MODE").as_deref() == Ok("1");
     let socket = check_bind_acceptable(&bind_addr, test_mode_enabled, active_keys)
         .map_err(|msg| anyhow::anyhow!(msg))?;
 
@@ -320,12 +258,182 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     // A malformed embedded catalog is a build defect: refuse to boot.
     anseo_analytics::semantic::catalog()
         .map_err(|e| anyhow::anyhow!("semantic catalog is invalid: {e}"))?;
+    let mut state = match workos {
+        Some(verifier) => state.with_workos(verifier),
+        None => state,
+    };
+    state.readiness_failure = readiness_failure;
 
     Ok(BootedParts {
         socket,
         state,
         events: events_tx,
     })
+}
+
+/// The project the server boots with, after the database has had its say.
+struct SeededProject {
+    project_id: anseo_core::ProjectId,
+    configured_project: Arc<String>,
+    loaded_config: Option<Arc<anseo_core::Config>>,
+    active_keys: i64,
+}
+
+/// Apply the stored brand over `anseo.yaml`, then seed the bootstrap key and
+/// the declared prompts.
+async fn load_and_seed(
+    storage: &Storage,
+    mut project_id: anseo_core::ProjectId,
+    mut configured_project: String,
+    mut loaded_config: Option<anseo_core::Config>,
+) -> Result<SeededProject, Box<dyn std::error::Error>> {
+    // DB-authoritative brand config: once a project row exists, its
+    // name/variants/competitors win over the bootstrap `anseo.yaml`.
+    if let Some(brand) = storage.projects().get_single_brand().await? {
+        project_id = anseo_core::project_id_for_name(&brand.name);
+        configured_project = brand.name.clone();
+        if let Some(cfg) = loaded_config.as_mut() {
+            cfg.brand.name = brand.name.clone();
+            cfg.brand.variants = brand.variants.clone();
+            cfg.competitors = serde_json::from_value(brand.competitors).unwrap_or_default();
+        }
+        tracing::info!(
+            event = "service.brand_db_authoritative",
+            project = %project_id,
+            brand = %brand.name,
+            "brand config loaded from DB (overrides anseo.yaml)"
+        );
+    }
+
+    let configured_project = Arc::new(configured_project);
+    let loaded_config = loaded_config.map(Arc::new);
+
+    // Story 12.1 NFR — boot-time bind acceptability check.
+    let mut active_keys = storage
+        .api_keys()
+        .count_active_for_project(project_id)
+        .await?;
+    if active_keys == 0 {
+        if let Ok(plaintext) = std::env::var("ANSEO_BOOTSTRAP_API_KEY") {
+            let plaintext = plaintext.trim();
+            if !plaintext.is_empty() {
+                let (hash, prefix) =
+                    bootstrap_key_material(plaintext).map_err(|msg| anyhow::anyhow!(msg))?;
+                if storage.projects().get(project_id).await?.is_none() {
+                    storage
+                        .projects()
+                        .insert(&anseo_storage::models::ProjectRow {
+                            id: project_id,
+                            name: (*configured_project).clone(),
+                            organization_id: None,
+                            tenant_id: None,
+                            created_at: chrono::Utc::now(),
+                        })
+                        .await?;
+                    tracing::info!(
+                        event = "service.bootstrap_project_seeded",
+                        project = %project_id,
+                        "seeded projects row for bootstrap key (project did not exist)"
+                    );
+                }
+                storage
+                    .api_keys()
+                    .insert(project_id, "bootstrap", &hash, &prefix)
+                    .await?;
+                tracing::info!(
+                    event = "service.bootstrap_key_seeded",
+                    project = %project_id,
+                    "seeded bootstrap API key from ANSEO_BOOTSTRAP_API_KEY (project had no active keys)"
+                );
+                active_keys = 1;
+            }
+        }
+    }
+    // Seed declared prompts from `anseo.yaml` into the DB (DB-authoritative).
+    if let Some(cfg) = loaded_config.as_ref() {
+        if !cfg.prompts.is_empty()
+            && storage.projects().get(project_id).await?.is_some()
+            && storage
+                .prompts()
+                .list_by_project(project_id)
+                .await?
+                .is_empty()
+        {
+            for p in &cfg.prompts {
+                let id = anseo_core::prompt_id_for(configured_project.as_str(), &p.name);
+                storage
+                    .prompts()
+                    .insert(&anseo_storage::models::PromptRow {
+                        id,
+                        project_id,
+                        name: p.name.clone(),
+                        text: p.text.clone(),
+                        tags: Vec::new(),
+                        organization_id: None,
+                        tenant_id: None,
+                        created_at: chrono::Utc::now(),
+                    })
+                    .await?;
+            }
+            tracing::info!(
+                event = "service.prompts_seeded",
+                project = %project_id,
+                count = cfg.prompts.len(),
+                "seeded prompts from anseo.yaml (project had none)"
+            );
+        }
+    }
+
+    Ok(SeededProject {
+        project_id,
+        configured_project,
+        loaded_config,
+        active_keys,
+    })
+}
+
+#[cfg(feature = "workos")]
+async fn workos_verifier() -> Result<Arc<dyn AccessTokenVerifier>, Box<dyn std::error::Error>> {
+    let config = anseo_authn::WorkOsConfig::from_env()?;
+    Ok(Arc::new(
+        anseo_authn::WorkOsTokenVerifier::from_config(config).await?,
+    ))
+}
+
+#[cfg(not(feature = "workos"))]
+async fn workos_verifier() -> Result<Arc<dyn AccessTokenVerifier>, Box<dyn std::error::Error>> {
+    Err(anyhow::anyhow!(
+        "ANSEO_AUTH_PROVIDER=workos, but this binary has no WorkOS support; \
+         build anseo-api with `--features workos`"
+    )
+    .into())
+}
+
+/// The readiness failure caused by the database role, if any. Only the role
+/// name is logged.
+pub async fn db_role_readiness(
+    storage: &Storage,
+    production: bool,
+) -> Result<Option<&'static str>, anseo_storage::Error> {
+    let role = storage.identity().current_db_role().await?;
+    if !role.bypasses_row_security() {
+        return Ok(None);
+    }
+    if production {
+        tracing::error!(
+            event = "service.db_role_bypasses_rls",
+            role = %role.rolname,
+            "database role is a superuser or has BYPASSRLS; row-level security is not enforced"
+        );
+        Ok(Some("database role bypasses row-level security"))
+    } else {
+        tracing::warn!(
+            event = "service.db_role_bypasses_rls",
+            role = %role.rolname,
+            "database role bypasses row-level security (allowed outside production)"
+        );
+        Ok(None)
+    }
 }
 
 /// Bind the booted API to its validated socket and serve until `shutdown`

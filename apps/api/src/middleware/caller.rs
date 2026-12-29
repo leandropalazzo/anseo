@@ -53,7 +53,9 @@ pub async fn populate_caller(
         None
     };
 
-    let Some(scope) = scope else {
+    // An access token has already identified the caller (Story 66.1).
+    let identified = request.extensions().get::<CallerContext>().is_some();
+    let Some(scope) = scope.filter(|_| !identified) else {
         return Ok(next.run(request).await);
     };
 

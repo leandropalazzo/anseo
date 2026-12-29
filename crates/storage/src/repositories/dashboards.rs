@@ -336,7 +336,7 @@ impl<'a> DashboardsRepo<'a> {
     }
 
     async fn read_tx(&self, org_id: Uuid) -> Result<Tx, sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         sqlx::query("SET TRANSACTION READ ONLY")
             .execute(&mut *tx)
             .await?;
@@ -392,7 +392,7 @@ impl<'a> DashboardsRepo<'a> {
         actor: Option<Uuid>,
         new: &NewDashboard,
     ) -> Result<(DashboardRow, Vec<WidgetRow>), DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         reserve_dashboard_slot(&mut tx, org_id).await?;
         let created = insert_dashboard(&mut tx, org_id, actor, new).await?;
         tx.commit().await?;
@@ -410,7 +410,7 @@ impl<'a> DashboardsRepo<'a> {
         permit: impl FnOnce(&[WidgetRow]) -> bool,
     ) -> Result<(DashboardRow, Vec<WidgetRow>), DashboardError> {
         const SUFFIX: &str = " (copy)";
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let source = fetch_dashboard(&mut tx, org_id, id, true).await?;
         reserve_dashboard_slot(&mut tx, org_id).await?;
         let widgets = fetch_widgets(&mut tx, org_id, id).await?;
@@ -451,7 +451,7 @@ impl<'a> DashboardsRepo<'a> {
         id: Uuid,
         patch: &DashboardPatch,
     ) -> Result<(DashboardRow, Vec<WidgetRow>), DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let row: DashboardRow = sqlx::query_as(&format!(
             "UPDATE custom_dashboards SET \
                name = COALESCE($3, name), \
@@ -483,7 +483,7 @@ impl<'a> DashboardsRepo<'a> {
         id: Uuid,
         pinned: bool,
     ) -> Result<(DashboardRow, Vec<WidgetRow>), DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let row: DashboardRow = sqlx::query_as(&format!(
             "UPDATE custom_dashboards SET is_pinned = $3, \
                pinned_at = CASE WHEN $3 THEN COALESCE(pinned_at, now()) END, \
@@ -509,7 +509,7 @@ impl<'a> DashboardsRepo<'a> {
         actor: Option<Uuid>,
         id: Uuid,
     ) -> Result<(), DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let done = sqlx::query(
             "UPDATE custom_dashboards SET deleted_at = now(), updated_at = now(), updated_by = $3 \
              WHERE org_id = $1 AND id = $2 AND deleted_at IS NULL",
@@ -536,7 +536,7 @@ impl<'a> DashboardsRepo<'a> {
         widget: &WidgetValues,
         default_y_cap: Option<i32>,
     ) -> Result<WidgetRow, DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         // The row lock serializes additions, so the cap holds. Default rows are
         // distinct until the bottom reaches the row cap, after which further
         // widgets added without `y` share that capped row.
@@ -583,7 +583,7 @@ impl<'a> DashboardsRepo<'a> {
         check: impl FnOnce(&WidgetRow, &WidgetValues) -> Result<(), E>,
     ) -> Result<WidgetRow, E> {
         let db = |e: sqlx::Error| E::from(DashboardError::from(e));
-        let mut tx = begin_in_org(self.pool, org_id).await.map_err(db)?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await.map_err(db)?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let current: WidgetRow = sqlx::query_as(&format!(
             "SELECT {WIDGET_COLUMNS} FROM dashboard_widgets \
@@ -633,7 +633,7 @@ impl<'a> DashboardsRepo<'a> {
         dashboard_id: Uuid,
         widget_id: Uuid,
     ) -> Result<(), DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let done = sqlx::query(
             "DELETE FROM dashboard_widgets WHERE org_id = $1 AND dashboard_id = $2 AND id = $3",
@@ -660,7 +660,7 @@ impl<'a> DashboardsRepo<'a> {
         dashboard_id: Uuid,
         positions: &[WidgetPosition],
     ) -> Result<(DashboardRow, Vec<WidgetRow>), DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         for p in positions {
             let done = sqlx::query(
@@ -696,7 +696,7 @@ impl<'a> DashboardsRepo<'a> {
         dashboard_id: Uuid,
     ) -> Result<(Transaction<'static, Postgres>, DashboardRow, Vec<WidgetRow>), DashboardError>
     {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let dashboard = fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let widgets = fetch_widgets(&mut tx, org_id, dashboard_id).await?;
         Ok((tx, dashboard, widgets))
@@ -759,7 +759,7 @@ impl<'a> DashboardsRepo<'a> {
         dashboard_id: Uuid,
         link_id: Uuid,
     ) -> Result<bool, DashboardError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         fetch_dashboard(&mut tx, org_id, dashboard_id, false).await?;
         let done = sqlx::query(
             "UPDATE dashboard_share_links SET revoked_at = COALESCE(revoked_at, now()) \

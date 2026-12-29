@@ -1,16 +1,17 @@
+use crate::tenant::TenantPool;
 use anseo_core::ids::{PromptId, PromptRunId};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use crate::error::Error;
 use crate::models::PromptRunRow;
 
 pub struct PromptRunRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> PromptRunRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn insert(&self, row: &PromptRunRow) -> Result<PromptRunId, Error> {

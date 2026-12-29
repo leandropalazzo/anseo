@@ -28,3 +28,6 @@ subtle = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros"] }
+rsa = "0.9"
+rand = "0.8"
+wiremock = { workspace = true }

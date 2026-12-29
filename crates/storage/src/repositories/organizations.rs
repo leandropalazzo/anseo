@@ -4,10 +4,10 @@
 //! the storage substrate for the `/v1/orgs` API surface (Epic 20 Phase 4).
 //! Auth/RBAC enforcement is added in subsequent stories (21.1, 22.x).
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::ProjectId;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::repositories::org_scope::{
@@ -31,12 +31,12 @@ pub struct OrgRow {
 
 #[derive(Debug, Clone)]
 pub struct OrgsRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OrgsRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn list(&self) -> Result<Vec<OrgRow>, Error> {

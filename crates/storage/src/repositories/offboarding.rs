@@ -1,7 +1,7 @@
 //! Story 27.10 — Org offboarding lifecycle repository.
 
+use crate::tenant::TenantPool;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
 use uuid::Uuid;
 
 pub struct OffboardingRecord {
@@ -49,12 +49,12 @@ fn row_to_record(r: OffboardingRow) -> OffboardingRecord {
 }
 
 pub struct OffboardingRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> OffboardingRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     /// Initiate offboarding — creates the record in `export_grace` state.

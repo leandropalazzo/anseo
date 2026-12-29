@@ -82,7 +82,7 @@ impl<'a> BillingRepo<'a> {
         customer_id: &str,
         organization_id: Uuid,
     ) -> Result<(), sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, organization_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), organization_id).await?;
         sqlx::query(
             "UPDATE org_entitlements \
              SET stripe_customer_id = $1, synced_at = now() \
@@ -221,7 +221,7 @@ impl<'a> BillingRepo<'a> {
         org_id: Uuid,
         amount_qcr: i32,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let granted = self
             .grant_trial_credits_in_tx(&mut tx, org_id, amount_qcr)
             .await?;
@@ -317,7 +317,7 @@ impl<'a> BillingRepo<'a> {
     /// and commits. Returns the total QCR expired (0 if nothing was due).
     /// This is best-effort: the caller should log but not fail on error.
     pub async fn expire_due_topups(&self, org_id: Uuid) -> Result<i32, sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let expired = self.expire_due_topups_in_tx(&mut tx, org_id).await?;
         if expired > 0 {
             tx.commit().await?;
@@ -367,7 +367,7 @@ impl<'a> BillingRepo<'a> {
         &self,
         org_id: Uuid,
     ) -> Result<Option<EntitlementExtendedRow>, sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
 
         let row = sqlx::query(
             "SELECT \
@@ -720,7 +720,7 @@ impl<'a> BillingRepo<'a> {
         org_id: Uuid,
         auto_topup_sku: Option<&str>,
     ) -> Result<(), sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
 
         sqlx::query(
             "UPDATE org_entitlements \
@@ -946,7 +946,7 @@ impl<'a> BillingRepo<'a> {
         project_id: uuid::Uuid,
         expected_org_id: Uuid,
     ) -> Result<bool, sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, expected_org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), expected_org_id).await?;
         let row = sqlx::query("SELECT organization_id FROM projects WHERE id = $1")
             .bind(project_id)
             .fetch_optional(&mut *tx)

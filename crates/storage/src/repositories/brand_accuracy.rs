@@ -4,19 +4,19 @@
 //! hallucination evaluation can read these rows, but storage deliberately has
 //! no dependency on the commercial evaluator.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::{ClaimId, GroundTruthFactId, ProjectId, PromptRunId};
-use sqlx::PgPool;
 
 use crate::error::Error;
 use crate::models::{ExtractedClaimRow, GroundTruthFactRow};
 
 pub struct BrandAccuracyRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> BrandAccuracyRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn insert_claim(&self, row: &ExtractedClaimRow) -> Result<ClaimId, Error> {

@@ -234,7 +234,7 @@ impl<'a> CreditsRepo<'a> {
         if amount_qcr < 0 {
             return Err(CreditError::InvalidAmount);
         }
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         grant_monthly_credits_core(&mut tx, org_id, amount_qcr, monthly_reset_at, ref_id).await?;
         tx.commit().await?;
         Ok(())
@@ -295,7 +295,7 @@ impl<'a> CreditsRepo<'a> {
         pack: TopupPack,
         ref_id: Option<&str>,
     ) -> Result<(), CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         grant_topup_credits_core(&mut tx, org_id, pack, ref_id).await?;
         tx.commit().await?;
         Ok(())
@@ -365,7 +365,7 @@ impl<'a> CreditsRepo<'a> {
             .map(|s| s.to_string())
             .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
 
         // Lock the balance row FIRST to establish a consistent lock order before
         // any allocation locks (expiry + debit both touch allocations after this).
@@ -639,7 +639,7 @@ impl<'a> CreditsRepo<'a> {
             }
         };
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
 
         // Lock the balance row to serialize concurrent refunds.
         let bal_row = sqlx::query(
@@ -911,7 +911,7 @@ impl<'a> CreditsRepo<'a> {
 
     /// Return the current balance, or `None` if no balance row exists.
     pub async fn get_balance(&self, org_id: Uuid) -> Result<Option<CreditBalance>, CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
 
         // Lock the balance row first (consistent lock order: balance before allocations).
         let balance_exists: bool = sqlx::query_scalar(
@@ -1005,7 +1005,7 @@ impl<'a> CreditsRepo<'a> {
         monthly_qcr: i32,
         topup_qcr: i32,
     ) -> Result<(), CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         sqlx::query(
             "INSERT INTO pending_refunds (org_id, ref_id, monthly_qcr, topup_qcr) \
              VALUES ($1,$2,$3,$4) ON CONFLICT (org_id, ref_id) DO NOTHING",
@@ -1027,7 +1027,7 @@ impl<'a> CreditsRepo<'a> {
         org_id: Uuid,
         ref_id: &str,
     ) -> Result<(), CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         sqlx::query("DELETE FROM pending_refunds WHERE org_id=$1 AND ref_id=$2")
             .bind(org_id)
             .bind(ref_id)
@@ -1046,7 +1046,7 @@ impl<'a> CreditsRepo<'a> {
         org_id: Uuid,
         min_age_secs: i64,
     ) -> Result<Vec<PendingRefundRow>, CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let rows = sqlx::query(
             "SELECT ref_id, monthly_qcr, topup_qcr \
              FROM pending_refunds WHERE org_id=$1 \
@@ -1083,7 +1083,7 @@ impl<'a> CreditsRepo<'a> {
         credit_period: &str,
         threshold_pct: i32,
     ) -> Result<bool, CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let result = sqlx::query(
             "INSERT INTO credit_threshold_signals (org_id, credit_period, threshold_pct) \
              VALUES ($1,$2,$3) ON CONFLICT (org_id, credit_period, threshold_pct) DO NOTHING",
@@ -1105,7 +1105,7 @@ impl<'a> CreditsRepo<'a> {
         credit_period: &str,
         threshold_pct: i32,
     ) -> Result<(), CreditError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         sqlx::query(
             "DELETE FROM credit_threshold_signals \
              WHERE org_id=$1 AND credit_period=$2 AND threshold_pct=$3",

@@ -24,6 +24,7 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 subtle = { workspace = true }
 async-trait = "0.1"
+futures-util = "0.3"
 
 [dev-dependencies]
 # Story 19.2 dedup test: feed real engine output through the repo. No normal

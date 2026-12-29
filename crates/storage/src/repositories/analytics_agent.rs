@@ -85,7 +85,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
         hourly_limit: u32,
         daily_limit: u32,
     ) -> Result<FairUseState, sqlx::Error> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let clock = sqlx::query(
             "SELECT now() AS now, \
              date_trunc('hour', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS hour_start, \
@@ -114,7 +114,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
             (hour.unwrap_or(hourly_limit), day.unwrap_or(daily_limit))
         } else {
             tx.rollback().await?;
-            let mut tx = begin_in_org(self.pool, org_id).await?;
+            let mut tx = begin_in_org(self.pool.into(), org_id).await?;
             let hour_used = used(&mut tx, org_id, "hour", hour_start).await?;
             let day_used = used(&mut tx, org_id, "day", day_start).await?;
             tx.rollback().await?;
@@ -141,7 +141,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
         &self,
         org_id: Uuid,
     ) -> Result<Option<AnalyticsLlmConfigRow>, AnalyticsAgentError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let row = sqlx::query(
             "SELECT c.base_url, c.model, c.use_managed_default, c.updated_at, k.key_hint \
              FROM analytics_llm_configs c \
@@ -181,7 +181,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
         let master_key = vault_cipher::master_key_from_env()?;
         let hint = plain[plain.len() - 4..].to_string();
 
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         // Serialize writers for this organization before choosing the row id,
         // which is part of the ciphertext's authenticated data.
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
@@ -242,7 +242,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
         &self,
         org_id: Uuid,
     ) -> Result<Option<Secret>, AnalyticsAgentError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let row = sqlx::query(
             "SELECT id, ciphertext, nonce FROM org_provider_keys \
              WHERE org_id = $1 AND project_id IS NULL AND provider = $2",
@@ -271,7 +271,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
 
     /// Delete configuration and key. Returns `false` when nothing was stored.
     pub async fn delete_byok(&self, org_id: Uuid) -> Result<bool, AnalyticsAgentError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let config = sqlx::query("DELETE FROM analytics_llm_configs WHERE org_id = $1")
             .bind(org_id)
             .execute(&mut *tx)
@@ -290,7 +290,7 @@ impl<'a> AnalyticsAgentRepo<'a> {
 
     /// Route future questions to the managed default. Does not touch the key.
     pub async fn use_managed_default(&self, org_id: Uuid) -> Result<bool, AnalyticsAgentError> {
-        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
         let result = sqlx::query(
             "UPDATE analytics_llm_configs SET use_managed_default = true, updated_at = now() \
              WHERE org_id = $1",

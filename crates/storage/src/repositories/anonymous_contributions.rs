@@ -5,9 +5,10 @@
 //! durably so later upload / aggregation work can consume it without ever
 //! storing cleartext benchmark payloads.
 
+use crate::tenant::TenantPool;
 use anseo_core::ids::{ProjectId, PromptRunId};
 use chrono::{DateTime, Utc};
-use sqlx::{PgPool, Postgres, Row, Transaction};
+use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::error::Error;
@@ -35,12 +36,12 @@ pub struct AnonymousContributionRow {
 }
 
 pub struct AnonymousContributionRepo<'a> {
-    pool: &'a PgPool,
+    pool: TenantPool<'a>,
 }
 
 impl<'a> AnonymousContributionRepo<'a> {
-    pub fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: impl Into<TenantPool<'a>>) -> Self {
+        Self { pool: pool.into() }
     }
 
     pub async fn insert(&self, row: &AnonymousContributionToStore) -> Result<Uuid, Error> {
