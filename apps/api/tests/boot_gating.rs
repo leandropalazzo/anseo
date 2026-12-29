@@ -55,10 +55,8 @@ impl Drop for Running {
 async fn a_complete_workos_configuration_boots(pool: sqlx::PgPool) {
     let base = std::env::var("DATABASE_URL").expect("DATABASE_URL");
     let mut database = reqwest::Url::parse(&base).expect("database url");
-    let name = pool
-        .connect_options()
-        .get_database()
-        .expect("database name");
+    let options = pool.connect_options();
+    let name = options.get_database().expect("database name");
     database.set_path(&format!("/{name}"));
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .and_then(|listener| listener.local_addr())
@@ -129,7 +127,7 @@ fn incomplete_workos_configuration_stops_the_boot() {
     ]);
     assert!(!text.contains("__boot__"), "{text}");
     let expected = if cfg!(feature = "workos") {
-        "RESEND_API_KEY"
+        "MissingApiKey"
     } else {
         "no WorkOS support"
     };

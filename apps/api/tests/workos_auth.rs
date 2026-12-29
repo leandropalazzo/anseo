@@ -15,7 +15,7 @@ use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
 use anseo_core::access::AllowAll;
-use anseo_core::api_key::{API_KEY_HEADER, API_KEY_HEADER_LEGACY};
+use anseo_core::api_key::API_KEY_HEADER;
 use anseo_core::{project_id_for_name, ProjectId, PromptId, PromptRunId, ProviderName};
 use anseo_providers::mock::MockProvider;
 use anseo_providers::{Provider, ProviderRegistry};
@@ -1537,16 +1537,12 @@ async fn five_role_matrix_on_every_user_route(admin: PgPool) {
 
     // The only server errors an allowed call may answer with here: this setup
     // has no `anseo.yaml`, no Stripe client and no route to OpenRouter.
-    const EXPECTED_UNAVAILABLE: [(&str, &str); 7] = [
+    const EXPECTED_UNAVAILABLE: [(&str, &str); 6] = [
         ("/v1/schedules/:id/run", "config_unavailable"),
         ("/v1/recommendations/generate", "config_unavailable"),
-        ("/v1/billing/checkout", "billing_not_configured"),
         ("/v1/billing/checkout", "service_unavailable"),
-        (
-            "/v1/billing/credit-packs/checkout",
-            "billing_not_configured",
-        ),
-        ("/v1/billing/portal", "billing_not_configured"),
+        ("/v1/billing/credit-packs/checkout", "service_unavailable"),
+        ("/v1/billing/portal", "service_unavailable"),
         (
             "/v1/providers/openrouter/models",
             "openrouter_catalog_unavailable",
@@ -1748,30 +1744,88 @@ async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
     let a = tenant_fixture(&admin, "aaa").await;
     let second = add_project(&admin, a.org, "brand-second").await;
     let b = tenant_fixture(&admin, "bbb").await;
-    let policy = StoragePolicy::hosted(Arc::new(Storage::from_pool(admin.clone())));
     let ctx = CallerContext {
         org_id: a.org,
         operator_id: None,
     };
     let own = brand_uuid(a.project);
-
-    let unbound = policy.can_access_brand(&ctx, own).await;
-    assert!(matches!(unbound, Decision::Deny { .. }), "{unbound:?}");
-    let bound = with_key_project(own, policy.can_access_brand(&ctx, own)).await;
-    assert!(matches!(bound, Decision::Allow { .. }), "{bound:?}");
-    for brand in [brand_uuid(second), brand_uuid(b.project)] {
-        let denied = with_key_project(own, policy.can_access_brand(&ctx, brand)).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let policies: [Arc<dyn AccessPolicy>; 3] = [
+        Arc::new(StoragePolicy::hosted(Arc::new(Storage::from_pool(
+            admin.clone(),
+        )))),
+        // What a hosted server installs, and a deployment's own policy under it.
+        state.policy.clone(),
+        state.with_policy(Arc::new(AllowAll)).policy,
+    ];
+    for policy in policies {
+        let unbound = policy.can_access_brand(&ctx, own).await;
+        assert!(matches!(unbound, Decision::Deny { .. }), "{unbound:?}");
+        let bound = with_key_project(own, policy.can_access_brand(&ctx, own)).await;
+        assert!(matches!(bound, Decision::Allow { .. }), "{bound:?}");
+        for brand in [brand_uuid(second), brand_uuid(b.project)] {
+            let denied = with_key_project(own, policy.can_access_brand(&ctx, brand)).await;
+            assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
+        }
+        // A binding to a project of another organization grants nothing.
+        let foreign = brand_uuid(b.project);
+        let denied = with_key_project(foreign, policy.can_access_brand(&ctx, foreign)).await;
         assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
     }
-    // A binding to a project of another organization grants nothing.
-    let foreign = brand_uuid(b.project);
-    let denied = with_key_project(foreign, policy.can_access_brand(&ctx, foreign)).await;
-    assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
 
     // Self-host is unchanged.
     let legacy = StoragePolicy::new(Arc::new(Storage::from_pool(admin.clone())));
     let allowed = legacy.can_access_brand(&ctx, brand_uuid(b.project)).await;
     assert!(matches!(allowed, Decision::Allow { .. }), "{allowed:?}");
+}
+
+/// The hosted policy decides as the storage-backed matrix policy does.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_policy_agrees_with_the_storage_policy(admin: PgPool) {
+    use anseo_api::middleware::hosted_policy::HostedPolicy;
+    use anseo_authz::policy::StoragePolicy;
+    use anseo_core::access::{AccessPolicy, CallerContext, Decision};
+
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    let storage = Arc::new(Storage::from_pool(restricted_pool(&admin).await));
+    let hosted = HostedPolicy::new(storage.clone());
+    let reference = StoragePolicy::hosted(storage);
+    let kind = |d: Decision| match d {
+        Decision::Allow { role } => format!("allow {role:?}"),
+        Decision::Deny { .. } => "deny".to_string(),
+        Decision::Unavailable => "unavailable".to_string(),
+    };
+
+    let mut callers = vec![None];
+    for role in ["owner", "admin", "billing", "operator", "viewer"] {
+        callers.push(Some(
+            member(&admin, &format!("user_{role}"), role, &[&a]).await,
+        ));
+    }
+    callers.push(Some(member(&admin, "user_b", "owner", &[&b]).await));
+    for operator_id in callers {
+        let ctx = CallerContext {
+            org_id: a.org,
+            operator_id,
+        };
+        for cap in ALL_CAPABILITIES.iter().map(|c| c.slug()).chain(["unknown"]) {
+            assert_eq!(
+                kind(hosted.authorize(&ctx, cap).await),
+                kind(reference.authorize(&ctx, cap).await),
+                "{operator_id:?} {cap}"
+            );
+        }
+        for brand in [a.project, second, b.project] {
+            let brand = brand_uuid(brand);
+            assert_eq!(
+                kind(hosted.can_access_brand(&ctx, brand).await),
+                kind(reference.can_access_brand(&ctx, brand).await),
+                "{operator_id:?} {brand}"
+            );
+        }
+    }
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -1795,7 +1849,10 @@ async fn mixed_credentials_are_refused_on_every_tenant_surface(admin: PgPool) {
         ("GET", "/api/v1/analytics/metrics"),
         ("POST", "/v1/prompt-runs"),
     ] {
-        for header in [API_KEY_HEADER, API_KEY_HEADER_LEGACY] {
+        // The deprecated alias is still accepted, so it conflicts too.
+        #[allow(deprecated)]
+        let legacy = anseo_core::api_key::API_KEY_HEADER_LEGACY;
+        for header in [API_KEY_HEADER, legacy] {
             let request = Request::builder()
                 .method(method)
                 .uri(uri)
@@ -2124,7 +2181,7 @@ async fn default_models_are_accepted_by_the_credit_gate(admin: PgPool) {
                 brand_uuid(a.project),
                 &format!("default:{name}"),
                 name,
-                &model,
+                model,
                 false,
                 &Value::Null,
             )
@@ -2295,6 +2352,14 @@ async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
     let b = tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     member(&admin, "user_v", "viewer", &[&a]).await;
+    // Hosted projects carry `organization_id`, as `create_project` writes them.
+    for t in [&a, &b] {
+        sqlx::query("UPDATE projects SET organization_id = org_id WHERE id = $1")
+            .bind(t.project)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
     sqlx::query("INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES ($1, 'agency', 1)")
         .bind(a.org)
         .execute(&admin)

@@ -20,7 +20,6 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-use anseo_authz::policy::StoragePolicy;
 use anseo_billing::{plan_inclusions, Plan};
 use anseo_core::access::{AccessPolicy, AllowAll, CallerContext, CallerResolver, NoCaller};
 use anseo_core::entitlements::{EntitlementDecision, Entitlements};
@@ -243,12 +242,22 @@ impl AppState {
     /// Select the authentication provider (default [`AuthProvider::Legacy`]).
     ///
     /// The WorkOS provider replaces the default [`AllowAll`] policy with
-    /// [`StoragePolicy::hosted`], so that brand access is checked. A policy set
-    /// with [`AppState::with_policy`] is kept.
+    /// [`middleware::hosted_policy::HostedPolicy`], so that roles and brand
+    /// access are checked. A policy set with [`AppState::with_policy`] is kept,
+    /// and still cannot widen an API key's brand access.
     pub fn with_auth_provider(mut self, provider: AuthProvider) -> Self {
+        use middleware::hosted_policy::{HostedPolicy, KeyBoundPolicy};
+        let was_hosted = self.auth_provider.is_workos();
         self.auth_provider = provider;
-        if provider.is_workos() && self.default_policy {
-            self.policy = Arc::new(StoragePolicy::hosted(self.storage.clone()));
+        if provider.is_workos() && !was_hosted {
+            self.policy = if self.default_policy {
+                Arc::new(HostedPolicy::new(self.storage.clone()))
+            } else {
+                Arc::new(KeyBoundPolicy::new(
+                    self.storage.clone(),
+                    self.policy.clone(),
+                ))
+            };
         }
         self
     }
@@ -312,7 +321,14 @@ impl AppState {
 
     /// Replace the access policy (default [`AllowAll`]).
     pub fn with_policy(mut self, policy: Arc<dyn AccessPolicy>) -> Self {
-        self.policy = policy;
+        self.policy = if self.auth_provider.is_workos() {
+            Arc::new(middleware::hosted_policy::KeyBoundPolicy::new(
+                self.storage.clone(),
+                policy,
+            ))
+        } else {
+            policy
+        };
         self.default_policy = false;
         self
     }

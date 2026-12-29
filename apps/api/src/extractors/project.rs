@@ -225,7 +225,7 @@ pub async fn project_header_guard(
     if request.extensions().get::<OrganizationRoute>().is_some() {
         return Ok(next.run(request).await);
     }
-    let scope = authenticated_scope(&state, &request).await?;
+    let scope = authenticated_scope(&state, settled_scope(&request), request.headers()).await?;
     let caller_ctx = request.extensions().get::<CallerContext>().copied();
     ensure_brand_visible(&state, caller_ctx, &scope).await?;
     request.extensions_mut().insert(scope);
@@ -247,7 +247,7 @@ pub async fn project_scope_guard(
     if request.extensions().get::<OrganizationRoute>().is_some() {
         return Ok(next.run(request).await);
     }
-    let scope = authenticated_scope(&state, &request).await?;
+    let scope = authenticated_scope(&state, settled_scope(&request), request.headers()).await?;
     request.extensions_mut().insert(scope);
     Ok(next.run(request).await)
 }
@@ -256,12 +256,17 @@ pub async fn project_scope_guard(
 /// 70.3), else the one named by the request headers.
 async fn authenticated_scope(
     state: &AppState,
-    request: &Request<Body>,
+    settled: Option<ProjectScope>,
+    headers: &HeaderMap,
 ) -> Result<ProjectScope, Response> {
-    match request.extensions().get::<ProjectScope>() {
-        Some(scope) => Ok(scope.clone()),
-        None => request_scope(state, request.headers()).await,
+    match settled {
+        Some(scope) => Ok(scope),
+        None => request_scope(state, headers).await,
     }
+}
+
+fn settled_scope(request: &Request<Body>) -> Option<ProjectScope> {
+    request.extensions().get::<ProjectScope>().cloned()
 }
 
 /// Resolve the project named by the request headers.
