@@ -1850,6 +1850,13 @@ async fn hosted_project_creation_grants_the_creator_and_reports_taken_names(admi
     .await
     .unwrap();
     assert!(granted);
+    let owner: (Option<Uuid>, Uuid) =
+        sqlx::query_as("SELECT organization_id, org_id FROM projects WHERE id = $1")
+            .bind(project_id_for_name("fresh-brand"))
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(owner, (Some(a.org), a.org));
     let (status, text) = call(&api, "GET", uri, &bearer, None, None).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains(&id), "{text}");

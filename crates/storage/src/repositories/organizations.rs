@@ -168,25 +168,8 @@ impl<'a> OrgsRepo<'a> {
         operator_id: Uuid,
         brand: &anseo_core::BrandConfig,
     ) -> Result<ProjectId, Error> {
-        let id = anseo_core::project_id_for_name(&brand.name);
         let mut tx = begin_in_org(self.pool, org_id).await?;
-        sqlx::query!(
-            r#"
-            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)
-            VALUES (
-                $1, $2, $3, $4, $5,
-                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),
-                default_org_id()
-            )
-            "#,
-            id as ProjectId,
-            brand.name,
-            &brand.variants,
-            brand.site_url.as_deref(),
-            Utc::now(),
-        )
-        .execute(&mut *tx)
-        .await?;
+        let id = crate::repositories::projects::insert_project(&mut *tx, brand).await?;
         ensure_brand_in_org(&mut tx, org_id, id).await?;
         sqlx::query(
             "INSERT INTO brand_grants (operator_id, project_id, org_id, granted_by) \

@@ -117,25 +117,7 @@ impl<'a> ProjectRepo<'a> {
     /// written through; `competitors` keeps its DB default and is edited later
     /// via [`update_brand`]. Returns the derived [`ProjectId`].
     pub async fn create_project(&self, brand: &BrandConfig) -> Result<ProjectId, Error> {
-        let id = project_id_for_name(&brand.name);
-        sqlx::query!(
-            r#"
-            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)
-            VALUES (
-                $1, $2, $3, $4, $5,
-                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),
-                default_org_id()
-            )
-            "#,
-            id as ProjectId,
-            brand.name,
-            &brand.variants,
-            brand.site_url.as_deref(),
-            Utc::now(),
-        )
-        .execute(self.pool)
-        .await?;
-        Ok(id)
+        insert_project(self.pool, brand).await
     }
 
     /// Soft-delete a project: stamp `archived_at` so it drops out of
@@ -359,4 +341,34 @@ impl<'a> ProjectRepo<'a> {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// Inserts a project owned by the organization of the current scope. The
+/// executor must run inside that scope.
+pub(crate) async fn insert_project<'e, E>(
+    executor: E,
+    brand: &BrandConfig,
+) -> Result<ProjectId, Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let id = project_id_for_name(&brand.name);
+    sqlx::query!(
+        r#"
+            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)
+            VALUES (
+                $1, $2, $3, $4, $5,
+                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),
+                default_org_id()
+            )
+            "#,
+        id as ProjectId,
+        brand.name,
+        &brand.variants,
+        brand.site_url.as_deref(),
+        Utc::now(),
+    )
+    .execute(executor)
+    .await?;
+    Ok(id)
 }
