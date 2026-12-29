@@ -24,6 +24,10 @@ pub enum Error {
     /// already satisfied by another organisation's row.
     #[error("conflict: {0}")]
     Conflict(&'static str),
+
+    /// A stored provider key could not be decrypted or encrypted again.
+    #[error("provider key vault: {0}")]
+    Vault(#[from] anseo_core::vault_cipher::VaultCipherError),
 }
 
 impl From<Error> for OpenGeoError {

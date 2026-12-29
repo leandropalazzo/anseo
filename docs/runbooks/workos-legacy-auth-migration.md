@@ -238,7 +238,10 @@ key, whether a project key or the operator key, answers
   loopback and other internal addresses are refused on every redirect.
 - Creating a project, or renaming a brand, to a name that is already taken
   answers `409 project_exists`. A rename keeps the project's grants, BYO keys,
-  history and dashboard references.
+  history and dashboard references. Project-scoped BYO keys are encrypted again
+  for the new project id; if the vault cannot do that, the rename answers
+  `503 vault_unavailable` and changes nothing. A project with accuracy verdicts
+  cannot be renamed and answers `409 rename_blocked_has_verdicts`.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.

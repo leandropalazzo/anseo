@@ -49,6 +49,61 @@ pub enum OrgProviderKeyError {
     InvalidKeyFormat,
 }
 
+/// Move a project's own keys to its new id inside the caller's transaction.
+/// The ciphertext is bound to the project id, so each key is encrypted again
+/// for the new one. Any failure leaves the transaction to roll back.
+pub(crate) async fn move_project_keys(
+    conn: &mut sqlx::PgConnection,
+    old_project: Uuid,
+    new_project: Uuid,
+) -> Result<(), crate::Error> {
+    let rows = sqlx::query(
+        "SELECT id, org_id, provider, ciphertext, nonce FROM org_provider_keys \
+         WHERE project_id = $1 ORDER BY id FOR UPDATE",
+    )
+    .bind(old_project)
+    .fetch_all(&mut *conn)
+    .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let master_key = vault_cipher::master_key_from_env()?;
+    for row in rows {
+        let id: Uuid = row.try_get("id")?;
+        let org_id: Uuid = row.try_get("org_id")?;
+        let provider: String = row.try_get("provider")?;
+        let ciphertext: Vec<u8> = row.try_get("ciphertext")?;
+        let nonce: Vec<u8> = row.try_get("nonce")?;
+        let plaintext = vault_cipher::decrypt_key(
+            &master_key,
+            id,
+            org_id,
+            Some(old_project),
+            &provider,
+            &ciphertext,
+            &nonce,
+        )?;
+        let (ciphertext, nonce) = vault_cipher::encrypt_key(
+            &master_key,
+            id,
+            org_id,
+            Some(new_project),
+            &provider,
+            &plaintext,
+        )?;
+        sqlx::query(
+            "UPDATE org_provider_keys SET project_id = $2, ciphertext = $3, nonce = $4 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(new_project)
+        .bind(&ciphertext)
+        .bind(&nonce as &[u8])
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // OrgProviderKeysRepo
 // ---------------------------------------------------------------------------

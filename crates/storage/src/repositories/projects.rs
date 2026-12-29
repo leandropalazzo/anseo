@@ -305,7 +305,24 @@ impl<'a> ProjectRepo<'a> {
             return Err(Error::Conflict(RENAME_BLOCKED_BY_VERDICTS));
         }
 
+        let old_uuid = uuid::Uuid::from_bytes(old_id.0.to_bytes());
+        let new_uuid = uuid::Uuid::from_bytes(new_id.0.to_bytes());
+        use crate::repositories::org_provider_keys::move_project_keys;
+        // Keys are locked before the project, in the order a rotation takes
+        // them. Holding the project then stops new keys, and a second pass
+        // moves any added in between.
+        move_project_keys(&mut tx, old_uuid, new_uuid).await?;
+        sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE")
+            .bind(old_uuid)
+            .execute(&mut *tx)
+            .await?;
+        move_project_keys(&mut tx, old_uuid, new_uuid).await?;
+
         for table in RENAMED_PROJECT_TABLES {
+            // Moved above, encrypted again for the new id.
+            if *table == "org_provider_keys" {
+                continue;
+            }
             let sql = format!("UPDATE {table} SET project_id = $1 WHERE project_id = $2");
             sqlx::query(&sql)
                 .bind(new_id)
@@ -315,8 +332,6 @@ impl<'a> ProjectRepo<'a> {
         }
 
         // Dashboards name the brand inside widget parameters and share links.
-        let old_uuid = uuid::Uuid::from_bytes(old_id.0.to_bytes());
-        let new_uuid = uuid::Uuid::from_bytes(new_id.0.to_bytes());
         let widgets: Vec<(uuid::Uuid, String)> = sqlx::query_as(
             "SELECT id, params->>'brand_id' FROM dashboard_widgets \
              WHERE org_id = $1 AND jsonb_typeof(params->'brand_id') = 'string' FOR UPDATE",

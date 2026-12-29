@@ -240,6 +240,15 @@ async fn put_brand(
                         "this project has accuracy verdicts and cannot be renamed".to_string(),
                     );
                 }
+                if let anseo_storage::Error::Vault(vault) = &e {
+                    tracing::error!(error = %vault, "brand rename could not move provider keys");
+                    return err(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "vault_unavailable",
+                        "the project's provider keys could not be moved, so the brand was not renamed"
+                            .to_string(),
+                    );
+                }
                 if !state.auth_provider.is_workos() {
                     return err(
                         StatusCode::INTERNAL_SERVER_ERROR,

@@ -1914,6 +1914,11 @@ async fn hosted_audits_fetch_only_public_web_addresses(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgPool) {
+    use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
+    std::env::set_var(
+        "ANSEO_PROVIDER_KEY_MASTER_KEY",
+        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+    );
     let a = tenant_fixture(&admin, "aaa").await;
     tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -1929,9 +1934,17 @@ async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgP
     let old = project_id_for_name("fresh-brand");
     let old_uuid = brand_uuid(old);
 
+    let vault = OrgProviderKeysRepo::new(&admin);
+    vault
+        .upsert(
+            a.org,
+            Some(old_uuid),
+            "openai",
+            &anseo_core::Secret::new("sk-rename-test-key".to_string()),
+        )
+        .await
+        .unwrap();
     for sql in [
-        "INSERT INTO org_provider_keys (org_id, project_id, provider, ciphertext, nonce, key_hint) \
-         VALUES ($1, $2, 'openai', decode(repeat('00', 16), 'hex'), decode(repeat('00', 12), 'hex'), 'abcd')",
         "INSERT INTO audit_runs (id, org_id, project_id, target, overall_score, pages_crawled, report) \
          VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
         "INSERT INTO brand_ground_truth_facts (id, organization_id, project_id, entity, fact_key, fact_value) \
@@ -1986,6 +1999,32 @@ async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgP
     .unwrap();
 
     let uri = "/v1/setup/brand";
+    // A key that cannot be decrypted stops the rename and changes nothing.
+    let broken: Uuid = sqlx::query_scalar(
+        "INSERT INTO org_provider_keys (org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, 'anthropic', decode(repeat('00', 16), 'hex'), decode(repeat('00', 12), 'hex'), 'abcd') \
+         RETURNING id",
+    )
+    .bind(a.org)
+    .bind(old_uuid)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let body = Some(json!({"name": "renamed-brand"}));
+    let (status, text) = call(&api, "PUT", uri, &owner, Some("fresh-brand"), body).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+    assert!(text.contains("vault_unavailable"), "{text}");
+    let kept = vault
+        .decrypt_for_run(a.org, old_uuid, "openai")
+        .await
+        .unwrap();
+    assert_eq!(kept.unwrap().expose(), "sk-rename-test-key");
+    sqlx::query("DELETE FROM org_provider_keys WHERE id = $1")
+        .bind(broken)
+        .execute(&admin)
+        .await
+        .unwrap();
+
     let body = Some(json!({"name": "brand-bbb"}));
     let (status, text) = call(&api, "PUT", uri, &owner, Some("fresh-brand"), body).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
@@ -2016,6 +2055,60 @@ async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgP
         .unwrap();
         assert_eq!(rows, vec![new_uuid], "{table}");
     }
+    let moved = vault
+        .decrypt_for_run(a.org, new_uuid, "openai")
+        .await
+        .unwrap();
+    assert_eq!(moved.unwrap().expose(), "sk-rename-test-key");
+
+    // Renaming one prompt carries its recommendations along.
+    let body = Some(json!({"name": "first-prompt", "text": "q"}));
+    let (status, text) = call(
+        &api,
+        "POST",
+        "/v1/prompts",
+        &owner,
+        Some("renamed-brand"),
+        body,
+    )
+    .await;
+    assert!(status.is_success(), "{status}: {text}");
+    let prompt = json_body(&text)["id"].as_str().unwrap().to_string();
+    sqlx::query(
+        "INSERT INTO recommendations (id, project_id, kind, severity, confidence_band, state, \
+         summary, payload, traceability, reproducibility_class, input_fingerprint, \
+         engine_version, org_id) \
+         VALUES (gen_random_uuid(), $1, 'k', 's', 'c', 'generated', 's', \
+         jsonb_build_object('affected_prompt_id', $2::text), '{}', 'r', 'f', '1', $3)",
+    )
+    .bind(new_uuid)
+    .bind(&prompt)
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let body = Some(json!({"name": "second-prompt", "text": "q"}));
+    let (status, text) = call(
+        &api,
+        "PUT",
+        &format!("/v1/prompts/{prompt}"),
+        &owner,
+        Some("renamed-brand"),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let renamed_prompt = json_body(&text)["id"].as_str().unwrap().to_string();
+    assert_ne!(renamed_prompt, prompt);
+    let affected: String = sqlx::query_scalar(
+        "SELECT payload->>'affected_prompt_id' FROM recommendations WHERE project_id = $1",
+    )
+    .bind(new_uuid)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(affected, renamed_prompt);
+
     let granted: Uuid =
         sqlx::query_scalar("SELECT project_id FROM brand_grants WHERE operator_id = $1")
             .bind(operator)
