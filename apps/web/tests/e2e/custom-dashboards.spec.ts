@@ -400,7 +400,7 @@ test.describe("AC4 and AC7 Ask Citation Intelligence", () => {
     await expect(drawer.getByTestId("fair-use-notice")).toContainText("fair-use limit");
     const storage = await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }]));
     const everything = [storage, await page.content(), ...(await Promise.all(seen))].join("\n");
-    for (const leak of [...LEAKS, /prompt_runs/]) expect(everything).not.toMatch(leak);
+    for (const leak of [...LEAKS, /leaked_fixture_table/]) expect(everything).not.toMatch(leak);
   });
 });
 

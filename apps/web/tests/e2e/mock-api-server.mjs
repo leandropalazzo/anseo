@@ -693,6 +693,7 @@ function routeGet(pathname, searchParams, projectHeader) {
     case "/v1/alert-rules":
       return ALERT_RULES;
     case "/anomalies":
+    case "/v1/anomalies":
       return ANOMALIES;
     case "/comparisons":
       return COMPARISONS;

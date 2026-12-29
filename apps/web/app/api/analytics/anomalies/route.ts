@@ -1,4 +1,4 @@
-import { fetchAnomalies } from "@/lib/api/anomalies";
+import { getJson } from "@/lib/api/_client";
 
 const headers = { "Cache-Control": "no-store" };
 
@@ -12,7 +12,7 @@ export async function GET(request: Request) {
     );
   }
   try {
-    const items = await fetchAnomalies(window);
+    const { items } = await getJson<{ items: unknown[] }>(`/v1/anomalies?window=${window}`);
     return Response.json({ count: items.length }, { headers });
   } catch {
     return Response.json(

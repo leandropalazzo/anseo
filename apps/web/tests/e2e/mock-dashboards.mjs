@@ -777,9 +777,9 @@ function analyticsRoutes(method, parts, data, searchParams, headers) {
     const out = question.includes("__no_billing__") && /billing|credit/i.test(question) ? forbidden(DENIED.answer) : ask(data, headers);
     if (!question.includes("__leak__")) return out;
     // Simulates an upstream that exposes a key and raw SQL.
-    const leaked = " key sk-mockmockmockmock query SELECT secret FROM prompt_runs";
+    const leaked = " key sk-mockmockmockmock query SELECT secret FROM leaked_fixture_table";
     const field = out.status === 200 ? "answer" : "message";
-    return { ...out, body: { ...out.body, [field]: out.body[field] + leaked, sql: "SELECT secret FROM prompt_runs" } };
+    return { ...out, body: { ...out.body, [field]: out.body[field] + leaked, sql: "SELECT secret FROM leaked_fixture_table" } };
   }
   if (section === "metrics") return reply(200, { catalog_version: CATALOG_VERSION, metrics: Object.keys(METRICS).map(metric) });
   if (!id) {

@@ -44,7 +44,7 @@ describe("topbar anomaly notifications", () => {
     const response = await GET(new Request("http://localhost:3000/api/analytics/anomalies?window=7d"));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ count: 2 });
-    expect(calls.some((path) => path.endsWith("/anomalies?window=7d"))).toBe(true);
+    expect(calls.some((path) => path.endsWith("/v1/anomalies?window=7d"))).toBe(true);
     expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
