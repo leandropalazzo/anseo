@@ -15,11 +15,12 @@
 //!
 //! Reads require `org:read` (all five roles). Writes require `project:update`:
 //! Owner, Admin and Operator; Billing and Viewer get 403. Capabilities are
-//! enforced inside each handler, before the body or any id is looked at.
+//! enforced inside each handler. A non-UTF-8 path id is rejected with 400
+//! before that check, so it does not become 403.
 //!
 //! A brand-scoped widget stores its `brand_id`, so it renders the same brand
 //! for every reader, including a share link that has no project header. The
-//! writer must be able to see that brand, and each reader of `/data` is
+//! writer must be able to see that brand when the widget is bound, and each reader of `/data` is
 //! checked again.
 //!
 //! A recipe's `required_capability` is checked on top of that: when a widget is
@@ -317,7 +318,7 @@ fn contains_nul(value: &Value) -> bool {
     }
 }
 
-/// Parse a JSON body, rejecting SQL-carrying fields before anything else.
+/// Parse a JSON body, rejecting NUL characters and then SQL-carrying fields.
 fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Response> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| invalid("invalid_request", "expected a JSON body"))?;
@@ -874,11 +875,7 @@ fn permitted_widgets<'a>(
         .filter(|w| may_hold(catalog, w.recipe_id, granted))
 }
 
-/// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
-/// recipe has no data to protect; rendering checks again once it is registered.
-/// `None` when the creator may not see some widget. Otherwise the declared
-/// capabilities required by the widgets present now, limited to those the
-/// creator holds, so a capability-gated widget added later stays withheld.
+/// Brand ids stored on the given widgets, sorted and deduplicated.
 fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
     let mut brands: Vec<Uuid> = widgets
         .iter()
@@ -894,6 +891,9 @@ fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
     brands
 }
 
+/// `None` when the creator may not see some widget. Otherwise the declared
+/// capabilities required by the widgets present now, limited to those the
+/// creator holds, so a widget added later that needs a capability outside this set stays withheld.
 fn pinned_capabilities(
     catalog: &Catalog,
     widgets: &[WidgetRow],
@@ -919,6 +919,8 @@ fn pinned_capabilities(
     Some(pinned)
 }
 
+/// Whether a widget bound to `recipe_id` is within `granted`. An unregistered
+/// recipe has no data to protect; rendering checks again once it is registered.
 fn may_hold(catalog: &Catalog, recipe_id: &str, granted: &[String]) -> bool {
     catalog
         .recipe(recipe_id)
@@ -1698,8 +1700,8 @@ async fn shared(
         .await
         .map_err(storage_error)?;
     // Render with the filters captured when the link was created. A link
-    // without a snapshot (created before snapshots existed) fails closed:
-    // the domain filter is withheld.
+    // without a snapshot (created before snapshots existed) does not disclose
+    // or apply the live domain, so results may be broader than the filtered dashboard.
     let shared_filters = match snapshot {
         Some(value) => value,
         None => {

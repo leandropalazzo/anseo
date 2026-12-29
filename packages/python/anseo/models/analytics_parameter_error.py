@@ -22,12 +22,14 @@ class AnalyticsParameterError:
     """
     Attributes:
         error (AnalyticsParameterErrorError):
+        message (str):
         missing_parameters (list[str]):
         type_mismatches (list[AnalyticsParameterErrorTypeMismatchesItem]):
         unused_parameters (list[str]):
     """
 
     error: AnalyticsParameterErrorError
+    message: str
     missing_parameters: list[str]
     type_mismatches: list[AnalyticsParameterErrorTypeMismatchesItem]
     unused_parameters: list[str]
@@ -35,6 +37,8 @@ class AnalyticsParameterError:
 
     def to_dict(self) -> dict[str, Any]:
         error = self.error.value
+
+        message = self.message
 
         missing_parameters = self.missing_parameters
 
@@ -50,6 +54,7 @@ class AnalyticsParameterError:
         field_dict.update(
             {
                 "error": error,
+                "message": message,
                 "missing_parameters": missing_parameters,
                 "type_mismatches": type_mismatches,
                 "unused_parameters": unused_parameters,
@@ -67,6 +72,8 @@ class AnalyticsParameterError:
         d = dict(src_dict)
         error = AnalyticsParameterErrorError(d.pop("error"))
 
+        message = d.pop("message")
+
         missing_parameters = cast(list[str], d.pop("missing_parameters"))
 
         type_mismatches = []
@@ -82,6 +89,7 @@ class AnalyticsParameterError:
 
         analytics_parameter_error = cls(
             error=error,
+            message=message,
             missing_parameters=missing_parameters,
             type_mismatches=type_mismatches,
             unused_parameters=unused_parameters,

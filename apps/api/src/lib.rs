@@ -421,8 +421,9 @@ pub fn router_with(
         .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
             routes::dashboards::json_unauthorized,
         )));
-    // Story 69.1 — the governed analytics API is also served at `/api/v1`,
-    // behind the identical layer stack.
+    // Story 69.1 and 69.2 — the governed analytics API, BYOK routes and
+    // authenticated dashboard routes are also served at `/api/v1`, behind the
+    // identical layer stack.
     let analytics_alias_surface =
         gate_tenant_surface(routes::analytics_agent::byok_router(), &state)
             .layer(axum::middleware::from_fn(

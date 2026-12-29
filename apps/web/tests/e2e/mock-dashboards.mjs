@@ -135,7 +135,7 @@ function parameterReport(r, params) {
   }
   if (domain != null && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(domain)) bad("domain", "domain name");
   if (unused.length === 0 && mismatches.length === 0) return null;
-  return { error: "invalid_parameters", missing_parameters: [], unused_parameters: unused, type_mismatches: mismatches };
+  return { error: "invalid_parameters", message: "invalid parameters", missing_parameters: [], unused_parameters: unused, type_mismatches: mismatches };
 }
 
 const kpi = (metric_id, label, value, unit, delta = null) => ({ metric_id, label, value, unit, delta });
@@ -378,7 +378,7 @@ const reply = (status, body, headers = {}) => ({ status, body, headers });
 const fail = (status, error, message) => reply(status, { error, message });
 const notFound = () => fail(404, "dashboard_not_found", "dashboard not found");
 const now = () => new Date().toISOString();
-const forbidden = (detail) => reply(403, { error: "auth_forbidden", detail });
+const forbidden = (detail) => reply(403, { error: "auth_forbidden", message: detail, detail });
 const DENIED = {
   write: "role viewer is not permitted to perform project_update",
   billing: "role operator is not permitted to perform billing_read",

@@ -7,6 +7,7 @@ import type { AnalyticsParameterErrorTypeMismatchesItem } from './analyticsParam
 
 export interface AnalyticsParameterError {
   error: AnalyticsParameterErrorError;
+  message: string;
   missing_parameters: string[];
   type_mismatches: AnalyticsParameterErrorTypeMismatchesItem[];
   unused_parameters: string[];

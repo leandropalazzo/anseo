@@ -216,8 +216,9 @@ pub async fn project_header_guard(
 }
 
 /// [`project_header_guard`] without the brand-visibility check, for the
-/// organization-wide governed analytics reads (Story 69.1), which every
-/// organization role may call, including Billing.
+/// organization-wide governed analytics reads (Story 69.1) and the custom
+/// dashboard routes (Story 69.2). The guard itself does not decide write
+/// access; dashboard writes still require `project:update` inside the handler.
 ///
 /// A route mounted behind this guard MUST itself check brand visibility before
 /// it reads any brand-scoped data.

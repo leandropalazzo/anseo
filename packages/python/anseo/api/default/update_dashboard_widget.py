@@ -73,11 +73,6 @@ def _parse_response(
 
         return response_413
 
-    if response.status_code == 422:
-        response_422 = Error.from_dict(response.json())
-
-        return response_422
-
     if response.status_code == 500:
         response_500 = Error.from_dict(response.json())
 
@@ -113,7 +108,7 @@ def sync_detailed(
     body: DashboardWidgetUpdateRequest,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[DashboardWidget | Error]:
-    """Change a widget's title, parameters, options or position.
+    """Change a widget's title, widget_type, parameters, options or position.
 
      Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and
     schemas.
@@ -154,7 +149,7 @@ def sync(
     body: DashboardWidgetUpdateRequest,
     x_anseo_project: str | Unset = UNSET,
 ) -> DashboardWidget | Error | None:
-    """Change a widget's title, parameters, options or position.
+    """Change a widget's title, widget_type, parameters, options or position.
 
      Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and
     schemas.
@@ -190,7 +185,7 @@ async def asyncio_detailed(
     body: DashboardWidgetUpdateRequest,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[DashboardWidget | Error]:
-    """Change a widget's title, parameters, options or position.
+    """Change a widget's title, widget_type, parameters, options or position.
 
      Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and
     schemas.
@@ -229,7 +224,7 @@ async def asyncio(
     body: DashboardWidgetUpdateRequest,
     x_anseo_project: str | Unset = UNSET,
 ) -> DashboardWidget | Error | None:
-    """Change a widget's title, parameters, options or position.
+    """Change a widget's title, widget_type, parameters, options or position.
 
      Also served at `/api/v1/dashboards/{id}/widgets/{widget_id}` with identical authentication and
     schemas.

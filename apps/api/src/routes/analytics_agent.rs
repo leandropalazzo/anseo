@@ -44,7 +44,8 @@ const DEFAULT_RETRY_AFTER: u64 = 30;
 type Caller = Option<Extension<CallerContext>>;
 type Key = Option<Extension<AuthenticatedProject>>;
 
-/// Organization-wide read routes: every organization role may call them.
+/// Organization-wide read routes: `org:read` admits every organization role.
+/// A recipe's `required_capability` can still refuse execution.
 pub fn governed_router() -> Router<AppState> {
     let read = || Extension(RequiredCapability(caps::ORG_READ));
     Router::new()

@@ -39,7 +39,7 @@ fi
 TS_OK=0
 if command -v npx >/dev/null 2>&1; then
   ( cd "$ROOT/infra/codegen" && \
-    npx -y orval@8.15.0 --config orval.config.cjs >/dev/null 2>&1 ) \
+    npx -y orval@8.15.0 --config orval.config.cjs >/dev/null 2>&1 && python3 "$ROOT/infra/codegen/fix_ts_null_union.py" "$TS_DIR/src" ) \
     && TS_OK=1 \
     || echo "::warning::orval invocation failed; treating as drift = true"
 else
@@ -52,15 +52,18 @@ fi
 # 0.29.0 via uvx so the output is deterministic regardless of any
 # unpinned system install; fall back to a system binary only if uvx is
 # unavailable.
+PY_SPEC="$TMP/python-openapi.json"
+python3 "$ROOT/infra/codegen/python_nullable_refs.py" "$SPEC" "$PY_SPEC"
+
 PY_OK=0
 if command -v uvx >/dev/null 2>&1; then
-  uvx openapi-python-client@0.29.0 generate --path "$SPEC" \
+  uvx openapi-python-client@0.29.0 generate --path "$PY_SPEC" \
     --config "$ROOT/infra/codegen/openapi-python.yaml" \
     --meta none --output-path "$PY_DIR/anseo" --overwrite >/dev/null 2>&1 \
     && PY_OK=1 \
     || echo "::warning::openapi-python-client (via uvx) invocation failed; treating as drift = true"
 elif command -v openapi-python-client >/dev/null 2>&1; then
-  openapi-python-client generate --path "$SPEC" \
+  openapi-python-client generate --path "$PY_SPEC" \
     --config "$ROOT/infra/codegen/openapi-python.yaml" \
     --meta none --output-path "$PY_DIR/anseo" --overwrite >/dev/null 2>&1 \
     && PY_OK=1 \

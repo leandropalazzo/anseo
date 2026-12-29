@@ -728,6 +728,29 @@ async fn configure_byok(app: &Router, customer: &MockServer) -> Value {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn byok_base_url_with_a_nul_character_is_rejected(pool: PgPool) {
+    let _env = VAULT_ENV.lock().await;
+    std::env::set_var(MASTER_KEY_ENV, MASTER_KEY_B64);
+    let org = seed(&pool).await;
+    let managed = answering_server().await;
+    let customer = answering_server().await;
+    let app = app(pool.clone(), org, config(&managed));
+    entitle(&pool, org, "agency").await;
+    let body = json!({
+        "base_url": format!("{}/v1\u{0}", customer.uri()),
+        "api_key": BYOK_KEY,
+        "model": "own"
+    });
+    let (status, _, body) = call(&app, "POST", "/v1/analytics/byok", Some(body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_endpoint", "{body}");
+    assert!(
+        body["message"].as_str().is_some_and(|m| !m.is_empty()),
+        "{body}"
+    );
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn byok_failures_never_leak_a_key(pool: PgPool) {
     let _env = VAULT_ENV.lock().await;
     std::env::set_var(MASTER_KEY_ENV, MASTER_KEY_B64);

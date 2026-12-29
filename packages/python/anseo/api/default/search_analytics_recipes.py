@@ -104,7 +104,7 @@ def sync_detailed(
     limit: int | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[AnalyticsRecipeSearchResponse | Error]:
-    """Search governed Citation Intelligence recipes. Also served under /api/v1.
+    """Search governed Citation Intelligence recipes.
 
      Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.
 
@@ -144,7 +144,7 @@ def sync(
     limit: int | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> AnalyticsRecipeSearchResponse | Error | None:
-    """Search governed Citation Intelligence recipes. Also served under /api/v1.
+    """Search governed Citation Intelligence recipes.
 
      Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.
 
@@ -179,7 +179,7 @@ async def asyncio_detailed(
     limit: int | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[AnalyticsRecipeSearchResponse | Error]:
-    """Search governed Citation Intelligence recipes. Also served under /api/v1.
+    """Search governed Citation Intelligence recipes.
 
      Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.
 
@@ -217,7 +217,7 @@ async def asyncio(
     limit: int | Unset = UNSET,
     x_anseo_project: str | Unset = UNSET,
 ) -> AnalyticsRecipeSearchResponse | Error | None:
-    """Search governed Citation Intelligence recipes. Also served under /api/v1.
+    """Search governed Citation Intelligence recipes.
 
      Also served at `/api/v1/analytics/recipes` with identical authentication and schemas.
 

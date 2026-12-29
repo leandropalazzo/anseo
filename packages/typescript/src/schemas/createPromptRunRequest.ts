@@ -7,16 +7,16 @@ import type { CreatePromptRunRequestProvider } from './createPromptRunRequestPro
 import type { CreatePromptRunRequestRequestParameters } from './createPromptRunRequestRequestParameters';
 
 export interface CreatePromptRunRequest {
-  /** Slug-safe prompt identifier declared in anseo.yaml. */
-  prompt_name: string;
-  provider: CreatePromptRunRequestProvider;
-  /** @nullable */
-  triggered_by?: string | null;
-  /** Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one. */
-  request_parameters?: CreatePromptRunRequestRequestParameters;
   /**
      * `auto` (default, same as omitting this field) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise falls back to managed pricing; fails closed if a stored BYO key exists but the org's plan was downgraded. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` explicitly requires the org's stored BYO key (Agency/Enterprise only); fails if no key is stored.
      * @nullable
      */
   credential_mode?: CreatePromptRunRequestCredentialMode;
+  /** Slug-safe prompt identifier declared in anseo.yaml. */
+  prompt_name: string;
+  provider: CreatePromptRunRequestProvider;
+  /** Optional provider parameters. Only numeric temperature, top_p and seed, max_tokens (also max_output_tokens or maxOutputTokens; capped at 1024) and the web_search or grounding switches are forwarded; other keys are ignored. A search tool in `tools` or a google_search key turns search on, but `tools` itself is never forwarded. Search is billed at the search tier and rejected for models without one. */
+  request_parameters?: CreatePromptRunRequestRequestParameters;
+  /** @nullable */
+  triggered_by?: string | null;
 }

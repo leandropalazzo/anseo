@@ -224,6 +224,7 @@ export * from './recommendationPayload';
 export * from './recommendationReproducibility';
 export * from './recommendationState';
 export * from './recommendationTraceability';
+export * from './resolvedProjectHeaderParameter';
 export * from './runListResponse';
 export * from './runListResponseRunsItem';
 export * from './runNowResponse';

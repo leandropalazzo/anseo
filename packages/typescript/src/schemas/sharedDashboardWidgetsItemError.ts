@@ -8,5 +8,5 @@ import type { SharedDashboardWidgetsItemErrorCode } from './sharedDashboardWidge
  * Present when `widget` is null.
  */
 export type SharedDashboardWidgetsItemError = {
-  code?: SharedDashboardWidgetsItemErrorCode;
+  code: SharedDashboardWidgetsItemErrorCode;
 };

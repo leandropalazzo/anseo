@@ -1,9 +1,13 @@
 //! Story 69.2 — custom dashboards, their widgets and share links.
 //!
-//! Every query runs inside `begin_in_org` and also carries an explicit
-//! organization predicate. The one exception is [`DashboardsRepo::resolve_share_link`],
-//! which calls the `resolve_dashboard_share_link` database function before any
-//! organization is known. Reads run in `READ ONLY` transactions. Runtime SQL
+//! Queries that touch dashboard rows run inside `begin_in_org` and also carry
+//! an explicit organization predicate. Two lookups run outside that helper:
+//! [`DashboardsRepo::resolve_share_link`], which calls the
+//! `resolve_dashboard_share_link` database function before any organization is
+//! known, and `project_org`, which resolves a project's organization through
+//! `resolve_project_org`. Ordinary reads of dashboard rows run in `READ ONLY`
+//! transactions; share-link creation reads the locked dashboard in a read-write
+//! transaction, and `resolve_share_link` reads through the database function. Runtime SQL
 //! (no macros) keeps the offline cache unchanged.
 
 use chrono::{DateTime, Utc};
@@ -527,8 +531,9 @@ impl<'a> DashboardsRepo<'a> {
         default_y_cap: Option<i32>,
     ) -> Result<WidgetRow, DashboardError> {
         let mut tx = begin_in_org(self.pool, org_id).await?;
-        // The row lock serializes additions, so the cap holds and two widgets
-        // cannot take the same default row.
+        // The row lock serializes additions, so the cap holds. Default rows are
+        // distinct until the bottom reaches the row cap, after which further
+        // widgets added without `y` share that capped row.
         fetch_dashboard(&mut tx, org_id, dashboard_id, true).await?;
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM dashboard_widgets WHERE org_id = $1 AND dashboard_id = $2",
@@ -676,8 +681,6 @@ impl<'a> DashboardsRepo<'a> {
         Ok((row, widgets))
     }
 
-    /// `permit` sees the widgets under the dashboard lock, which also blocks
-    /// additions until the link is committed; `false` writes nothing.
     /// Locks the dashboard (FOR UPDATE) and returns the open transaction with
     /// its widgets, so the caller can authorize them before the link is written.
     /// Widget additions take the same lock and wait until this commits.
@@ -764,8 +767,8 @@ impl<'a> DashboardsRepo<'a> {
         Ok(done.rows_affected() > 0)
     }
 
-    /// `(org_id, dashboard_id, authorized_capabilities)` of a live link, before
-    /// any organization is known.
+    /// `(org_id, dashboard_id, authorized_capabilities, authorized_brand_ids,
+    /// snapshot_global_filters)` of a live link, before any organization is known.
     pub async fn resolve_share_link(
         &self,
         token_hash: &[u8],

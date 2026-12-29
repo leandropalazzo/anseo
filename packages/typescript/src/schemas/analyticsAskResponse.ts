@@ -13,7 +13,7 @@ export interface AnalyticsAskResponse {
   answer: string;
   credits_charged: AnalyticsAskResponseCreditsCharged;
   fair_use: AnalyticsAskResponseFairUse;
-  /** @nullable */
+  /** Null when no recipe matched. */
   lineage: AnalyticsLineage | null;
   status: AnalyticsAskResponseStatus;
   suggested_recipes: AnalyticsAskResponseSuggestedRecipesItem[];
