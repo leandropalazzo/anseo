@@ -39,11 +39,16 @@ const WITHHELD: Readonly<Record<WithheldCode, string>> = {
   brand_forbidden: "This widget references a brand that is not visible to your role.",
 };
 
+/** Anonymous visitors learn nothing about why a shared widget is unavailable. */
+export const SHARED_WITHHELD_MESSAGE = "This widget isn't available on this shared dashboard.";
+
 export interface WidgetState {
   loading?: boolean;
   spec?: WidgetSpec | null;
   /** A per-widget code or a readable message. */
   error?: string;
+  /** Rendered on the public shared view. */
+  shared?: boolean;
 }
 
 export interface EditControls {
@@ -87,8 +92,14 @@ export function WidgetBody({
       >
         <Lock aria-hidden size={16} className="mt-[2px] shrink-0 text-[color:var(--text-muted)]" />
         <div className="min-w-0">
-          <p className="m-0 font-semibold">Widget withheld</p>
-          <p className="m-0 text-[color:var(--text-muted)]">{WITHHELD[state.error]}</p>
+          {state.shared ? (
+            <p className="m-0 text-[color:var(--text-muted)]">{SHARED_WITHHELD_MESSAGE}</p>
+          ) : (
+            <>
+              <p className="m-0 font-semibold">Widget withheld</p>
+              <p className="m-0 text-[color:var(--text-muted)]">{WITHHELD[state.error]}</p>
+            </>
+          )}
         </div>
       </div>
     );
@@ -154,40 +165,42 @@ export function WidgetCard({
       data-testid="widget-card"
       className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col`}
     >
-      <header className="flex items-center justify-between gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[6px]">
-        <h2 className="m-0 min-w-0 truncate text-[length:var(--font-size-base)] font-semibold">
-          {title}
-        </h2>
-        {edit && (
-          <div className="flex shrink-0 gap-[6px]">
-            <button
-              type="button"
-              className={`${BUTTON} cursor-grab max-md:hidden`}
-              aria-label={`Drag ${title}. Arrow keys move, Shift and arrow keys resize.`}
-              onPointerDown={edit.onDragStart}
-              onKeyDown={(event) => {
-                const move = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" } as const;
-                const size = { ArrowLeft: "narrower", ArrowRight: "wider", ArrowUp: "shorter", ArrowDown: "taller" } as const;
-                const key = event.key as keyof typeof move;
-                if (!(key in move)) return;
-                event.preventDefault();
-                edit.onOp(event.shiftKey ? size[key] : move[key]);
-              }}
-              data-testid="drag-handle"
-            >
-              <span aria-hidden>⠿</span>
-            </button>
-            <button
-              type="button"
-              className={BUTTON_DANGER}
-              aria-label={`Remove ${title}`}
-              onClick={edit.onRemove}
-            >
-              Remove
-            </button>
-          </div>
-        )}
-      </header>
+      {!(state.shared && isWithheld(state.error)) && (
+        <header className="flex items-center justify-between gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[6px]">
+          <h2 className="m-0 min-w-0 truncate text-[length:var(--font-size-base)] font-semibold">
+            {title}
+          </h2>
+          {edit && (
+            <div className="flex shrink-0 gap-[6px]">
+              <button
+                type="button"
+                className={`${BUTTON} cursor-grab max-md:hidden`}
+                aria-label={`Drag ${title}. Arrow keys move, Shift and arrow keys resize.`}
+                onPointerDown={edit.onDragStart}
+                onKeyDown={(event) => {
+                  const move = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" } as const;
+                  const size = { ArrowLeft: "narrower", ArrowRight: "wider", ArrowUp: "shorter", ArrowDown: "taller" } as const;
+                  const key = event.key as keyof typeof move;
+                  if (!(key in move)) return;
+                  event.preventDefault();
+                  edit.onOp(event.shiftKey ? size[key] : move[key]);
+                }}
+                data-testid="drag-handle"
+              >
+                <span aria-hidden>⠿</span>
+              </button>
+              <button
+                type="button"
+                className={BUTTON_DANGER}
+                aria-label={`Remove ${title}`}
+                onClick={edit.onRemove}
+              >
+                Remove
+              </button>
+            </div>
+          )}
+        </header>
+      )}
       {edit && (
         <div
           role="group"

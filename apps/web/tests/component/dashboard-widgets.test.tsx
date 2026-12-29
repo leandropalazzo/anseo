@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { WidgetCard, type WidgetState } from "@/components/dashboards/widgets/widget-card";
+import { SHARED_WITHHELD_MESSAGE, WidgetCard, type WidgetState } from "@/components/dashboards/widgets/widget-card";
 import { WIDGET_TYPES, type WidgetSpec, type WidgetType } from "@/lib/dashboards/types";
 import { makeSpec } from "./dashboard-fixtures";
 
@@ -105,6 +105,15 @@ describe("dashboard widgets", () => {
       }
     }
   });
+});
+
+it.each(["billing_forbidden", "brand_forbidden"])("withholds every type neutrally on a shared view for %s", (error) => {
+  for (const { type } of WIDGET_TYPES) {
+    const { container } = card(type, { spec: makeSpec(SPECS[type]), error, shared: true }, true);
+    expect(container.textContent).toBe(SHARED_WITHHELD_MESSAGE);
+    expect(screen.queryByTestId("lineage-badge")).toBeNull();
+    cleanup();
+  }
 });
 
 // Shapes as crates/analytics/src/semantic/shape.rs returns them.

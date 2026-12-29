@@ -669,3 +669,23 @@ test("a rate-limited share link keeps its status and retry time", async ({ page,
   expect((await again).status()).toBe(429);
   await expect(notice).toContainText("This dashboard is busy right now.");
 });
+
+test("a withheld widget on a shared dashboard has one neutral notice", async ({ page, request }) => {
+  const { id } = await createDashboard(request, {
+    name: unique("Shared hidden __shared_withheld__"),
+    template_id: "executive_overview",
+  });
+  const added = await request.post("/api/dashboards/" + id + "/widgets", {
+    data: { recipe_id: "credit_burn_and_margin_forecast", recipe_version: 1, widget_type: "kpi", title: "Credit burn", params: { window_days: 30 } },
+  });
+  expect(added.status()).toBe(201);
+  const link = await request.post("/api/dashboards/" + id + "/share-links", { data: {} });
+  const { token } = await link.json();
+
+  await page.goto("/shared/dashboards/" + token);
+  const notice = "This widget isn't available on this shared dashboard.";
+  const withheld = page.getByRole("region", { name: notice });
+  await expect(withheld).toHaveText(notice);
+  await expect(withheld.getByRole("heading")).toHaveCount(0);
+  await expect(page.getByText(/Billing analytics|Widget withheld|Credit burn/)).toHaveCount(0);
+});

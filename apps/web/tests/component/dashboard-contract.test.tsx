@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ShareDialog, SHARE_CONFLICT_MESSAGE } from "@/components/dashboards/share-dialog";
 import { SharedDashboard } from "@/components/dashboards/shared-dashboard";
-import { WidgetCard } from "@/components/dashboards/widgets/widget-card";
+import { SHARED_WITHHELD_MESSAGE, WidgetCard } from "@/components/dashboards/widgets/widget-card";
 import type { WidgetSpec } from "@/lib/dashboards/types";
 import { makeSpec } from "./dashboard-fixtures";
 
@@ -68,13 +68,31 @@ describe("withheld shared widgets", () => {
       }),
     );
     render(<SharedDashboard token="tok" />);
-    const withheld = await screen.findByRole("region", { name: "Widget withheld" });
-    expect(withheld).toHaveTextContent(
-      "Billing analytics are only visible to owners, admins, and billing members.",
-    );
+    const withheld = await screen.findByRole("region", { name: SHARED_WITHHELD_MESSAGE });
+    expect(within(withheld).getByTestId("widget-withheld")).toHaveTextContent(SHARED_WITHHELD_MESSAGE);
     // A null widget without a withheld code is an honest empty state, not a crash.
     expect(screen.getByRole("region", { name: "Widget" })).toBeInTheDocument();
     expect(screen.queryByText("credit_burn_and_margin_forecast")).toBeNull();
+  });
+
+  it.each(["billing_forbidden", "brand_forbidden"])("describes %s once, in neutral words", async (code) => {
+    vi.stubGlobal("fetch", async () =>
+      json(200, {
+        name: "Shared board",
+        description: null,
+        global_filters: {},
+        compare: { requested: "previous_period", applied: "previous_period" },
+        widgets: [
+          { widget_type: "kpi", title: "Hidden title", x: 0, y: 0, w: 4, h: 2, options: {}, widget: makeSpec(), error: { code } },
+        ],
+      }),
+    );
+    render(<SharedDashboard token="tok" />);
+    const card = await screen.findByRole("region", { name: SHARED_WITHHELD_MESSAGE });
+    expect(card.textContent).toBe(SHARED_WITHHELD_MESSAGE);
+    expect(within(card).queryByRole("heading")).toBeNull();
+    expect(within(card).queryByRole("button")).toBeNull();
+    expect(document.body).not.toHaveTextContent(/billing|brand|withheld|owners|admins|role|Hidden title|45\.2/i);
   });
 
   it("uses the snapshotted comparison returned by the shared view", async () => {

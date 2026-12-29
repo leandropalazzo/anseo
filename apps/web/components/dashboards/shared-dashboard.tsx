@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { DashboardGrid, type GridWidget } from "@/components/dashboards/dashboard-grid";
 import { BUTTON, CARD, ErrorNote, Heading } from "@/components/dashboards/ui";
+import { SHARED_WITHHELD_MESSAGE } from "@/components/dashboards/widgets/widget-card";
 import { ApiError, errorMessage, getSharedDashboard, isWithheld } from "@/lib/api/dashboards";
 import { formatDuration } from "@/lib/dashboards/duration";
 import type { SharedDashboardResponse } from "@/lib/dashboards/types";
@@ -61,9 +62,9 @@ export function SharedDashboard({ token }: { token: string }) {
       y: w.y,
       w: w.w,
       h: w.h,
-      title: isWithheld(error) ? "Widget withheld" : w.title || spec?.title || "Widget",
+      title: isWithheld(error) ? SHARED_WITHHELD_MESSAGE : w.title || spec?.title || "Widget",
       widgetType: w.widget_type,
-      state: { spec, error },
+      state: { spec, error, shared: true },
     };
   });
 
