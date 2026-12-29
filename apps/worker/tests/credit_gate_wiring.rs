@@ -156,7 +156,7 @@ async fn seed_org_with_schedule(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
             .expect("seed org");
 
     let project_uuid = Uuid::from_u128(ulid::Ulid::new().0);
-    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
         .bind(project_uuid)
         .bind(format!("gate-proj-{}", Uuid::new_v4().simple()))
         .bind(org_id)
@@ -166,8 +166,8 @@ async fn seed_org_with_schedule(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
 
     let prompt_id = Uuid::from_u128(ulid::Ulid::new().0);
     sqlx::query(
-        "INSERT INTO prompts (id, project_id, name, text, created_at) \
-         VALUES ($1, $2, 'watch-prompt', 'test prompt text', now())",
+        "INSERT INTO prompts (id, project_id, name, text, created_at, org_id) \
+         VALUES ($1, $2, 'watch-prompt', 'test prompt text', now(), (SELECT org_id FROM projects WHERE id = $2))",
     )
     .bind(prompt_id)
     .bind(project_uuid)
@@ -189,8 +189,9 @@ async fn seed_org_with_schedule(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
     let schedule_id = Uuid::from_u128(ulid::Ulid::new().0);
     sqlx::query(
         "INSERT INTO schedules \
-         (id, project_id, name, cron, prompts, providers, paused, created_at) \
-         VALUES ($1, $2, $3, 'hourly', $4, $5, FALSE, now() - interval '2 days')",
+         (id, project_id, name, cron, prompts, providers, paused, created_at, org_id) \
+         VALUES ($1, $2, $3, 'hourly', $4, $5, FALSE, now() - interval '2 days', \
+         (SELECT org_id FROM projects WHERE id = $2))",
     )
     .bind(schedule_id)
     .bind(project_uuid)

@@ -191,8 +191,13 @@ async fn upsert_project(storage: &Storage, row: &ProjectRow) -> Result<(), anseo
     use anseo_core::ProjectId;
     sqlx::query!(
         r#"
-        INSERT INTO projects (id, name, organization_id, tenant_id, created_at)
-        VALUES ($1, $2, $3, $4, $5)
+        INSERT INTO projects (id, name, organization_id, tenant_id, created_at, org_id)
+        VALUES (
+            $1, $2,
+            COALESCE($3, NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default'))),
+            $4, $5,
+            COALESCE((SELECT id FROM organizations WHERE id = $3), default_org_id())
+        )
         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name
         "#,
         row.id as ProjectId,
@@ -201,7 +206,7 @@ async fn upsert_project(storage: &Storage, row: &ProjectRow) -> Result<(), anseo
         row.tenant_id,
         row.created_at,
     )
-    .execute(storage.pool())
+    .execute(storage.tenant_pool())
     .await?;
     Ok(())
 }
@@ -210,8 +215,8 @@ async fn upsert_prompt(storage: &Storage, row: &PromptRow) -> Result<(), anseo_s
     use anseo_core::{ProjectId, PromptId};
     sqlx::query!(
         r#"
-        INSERT INTO prompts (id, project_id, name, text, organization_id, tenant_id, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        INSERT INTO prompts (id, project_id, name, text, organization_id, tenant_id, created_at, org_id)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
         ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text
         "#,
         row.id as PromptId,
@@ -222,7 +227,7 @@ async fn upsert_prompt(storage: &Storage, row: &PromptRow) -> Result<(), anseo_s
         row.tenant_id,
         row.created_at,
     )
-    .execute(storage.pool())
+    .execute(storage.tenant_pool())
     .await?;
     Ok(())
 }

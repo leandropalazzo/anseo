@@ -14,6 +14,7 @@
 //! against the JSONB shape without standing up a DB.
 
 use anseo_storage::repositories::webhooks::WebhookRow;
+use anseo_storage::tenant::{current_org, lookup_project_org, with_org};
 use anseo_storage::Storage;
 use serde_json::Value;
 use uuid::Uuid;
@@ -63,6 +64,34 @@ pub fn is_webhook_eligible(event_kind: &str) -> bool {
 /// across retries. The dispatcher uses the row's `payload_jsonb` column
 /// at delivery time, never re-deriving from primary data.
 pub async fn enqueue_event(
+    storage: &Storage,
+    project_id: Uuid,
+    event_kind: &str,
+    event_id: Uuid,
+    payload: &Value,
+) -> Result<Vec<Uuid>, anseo_storage::Error> {
+    if current_org().is_some() {
+        return enqueue_in_scope(storage, project_id, event_kind, event_id, payload).await;
+    }
+    // A producer with no tenant scope (the worker) takes the organization from
+    // the project. Without one, nothing is written.
+    let Some(org_id) = lookup_project_org(storage.pool(), project_id).await? else {
+        tracing::error!(
+            event = "webhook.fanout_unknown_organization",
+            project_id = %project_id,
+            event_kind,
+            "no owning organization for project; no deliveries enqueued"
+        );
+        return Ok(Vec::new());
+    };
+    with_org(
+        org_id,
+        enqueue_in_scope(storage, project_id, event_kind, event_id, payload),
+    )
+    .await
+}
+
+async fn enqueue_in_scope(
     storage: &Storage,
     project_id: Uuid,
     event_kind: &str,

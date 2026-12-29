@@ -42,9 +42,13 @@ impl<'a> PromptRunRepo<'a> {
                 error_kind,
                 organization_id,
                 tenant_id,
-                created_at
+                created_at,
+                org_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,
+                COALESCE((SELECT org_id FROM prompts WHERE id = $2), default_org_id())
+            )
             "#,
             row.id as PromptRunId,
             row.prompt_id as PromptId,

@@ -197,8 +197,8 @@ impl<'a> ContributionRepo<'a> {
             r#"
             INSERT INTO contributions
                 (id, project_id, project_hmac, consent_record_id,
-                 verification_token, terms_version, entity_domain)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                 verification_token, terms_version, entity_domain, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
             "#,
         )
         .bind(id)

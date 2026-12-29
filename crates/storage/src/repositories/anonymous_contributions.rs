@@ -61,10 +61,11 @@ impl<'a> AnonymousContributionRepo<'a> {
             r#"
             INSERT INTO anonymous_contributions (
                 id, prompt_run_id, project_id, project_hmac, consent_record_id,
-                terms_version, sealed_payload
+                terms_version, sealed_payload, org_id
             )
             SELECT
-                $1, $2, $3, $4, $5, $6, $7::jsonb
+                $1, $2, $3, $4, $5, $6, $7::jsonb,
+                COALESCE((SELECT org_id FROM projects WHERE id = $3), default_org_id())
             FROM benchmark_consent bc
             WHERE bc.id = $5
               AND bc.project_id = $3

@@ -151,8 +151,9 @@ impl<'a> BenchmarkConsentRepo<'a> {
         let id = Uuid::from_u128(ulid::Ulid::new().0);
         sqlx::query(
             r#"INSERT INTO benchmark_consent
-               (id, project_id, event, tier, terms_version, actor, note)
-               VALUES ($1, $2, $3, $4, $5, $6, $7)"#,
+               (id, project_id, event, tier, terms_version, actor, note, org_id)
+               VALUES ($1, $2, $3, $4, $5, $6, $7,
+                       COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))"#,
         )
         .bind(id)
         .bind(project_id)

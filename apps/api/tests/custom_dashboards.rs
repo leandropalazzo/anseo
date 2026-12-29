@@ -1130,24 +1130,13 @@ async fn the_shared_view_works_as_a_non_owner_runtime_role(pool: PgPool) {
     .expect("prompt");
     seed_run(&pool, org, prompt, 2, 3).await;
     seed_run(&pool, org, prompt, 40, 7919).await;
-    // As the repository write paths leave them: ownership only in
-    // projects.organization_id and org_id at the default organization.
-    for table in ["prompts", "prompt_runs", "mentions", "citations"] {
-        sqlx::query(&format!(
-            "UPDATE {table} SET org_id = default_org_id() WHERE org_id = $1"
-        ))
+    let owned: bool = sqlx::query_scalar("SELECT org_id = $2 FROM projects WHERE id = $1")
+        .bind(brand_uuid())
         .bind(org)
-        .execute(&pool)
+        .fetch_one(&pool)
         .await
-        .expect("default org_id");
-    }
-    let defaulted: bool =
-        sqlx::query_scalar("SELECT org_id = default_org_id() FROM projects WHERE id = $1")
-            .bind(brand_uuid())
-            .fetch_one(&pool)
-            .await
-            .expect("project org");
-    assert!(defaulted);
+        .expect("project org");
+    assert!(owned, "the write path stamps the owning organization");
     let owner = app(&pool, org);
     let dashboard = create(&owner, json!({"template_id": "executive_overview"})).await;
     let links = url(&dashboard, "/share-links");

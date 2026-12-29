@@ -2,8 +2,8 @@
 //!
 //! [`poll_once`] does one sweep:
 //!
-//! 1. List due deliveries via `WebhookDeliveryRepo::list_due`.
-//! 2. For each row, fetch the owning webhook (target URL + active flag +
+//! 1. Discover due deliveries across organizations (ids only).
+//! 2. For each one, inside its organization's tenant scope, read the row and fetch the owning webhook (target URL + active flag +
 //!    secret ciphertext).
 //! 3. Skip rows whose webhook has been disabled since the row was queued
 //!    (manual disable or a previous auto-disable). Their delivery row
@@ -19,6 +19,7 @@
 
 use anseo_storage::repositories::webhook_deliveries::PendingDelivery;
 use anseo_storage::repositories::webhooks::WebhookRow;
+use anseo_storage::tenant::{discover_background_work, inherit_scope, with_org, WorkKind};
 use anseo_storage::Storage;
 use reqwest::Client;
 use std::time::Duration;
@@ -43,10 +44,14 @@ pub async fn poll_once(
     batch_limit: i64,
     delivery_timeout: Duration,
 ) -> Result<Vec<DispatchResult>, DispatcherError> {
-    let due = storage
-        .webhook_deliveries()
-        .list_due(chrono::Utc::now(), batch_limit)
-        .await?;
+    let now = chrono::Utc::now();
+    let due = discover_background_work(
+        storage.pool(),
+        WorkKind::WebhookDelivery,
+        now,
+        Some(batch_limit),
+    )
+    .await?;
 
     if due.is_empty() {
         return Ok(Vec::new());
@@ -56,40 +61,51 @@ pub async fn poll_once(
     // per delivery is acceptable at batch_limit=64; a future optimization
     // could SELECT … WHERE id = ANY($1) for a single round trip.
     let mut tasks = JoinSet::new();
-    for delivery in due {
-        let webhook = match storage.webhooks().get_by_id(delivery.webhook_id).await? {
-            Some(w) => w,
-            None => {
-                // Webhook row vanished — shouldn't happen because FK is
-                // RESTRICT, but skip cleanly if it does.
-                tracing::warn!(
-                    event = "webhook.delivery_orphaned",
+    for work in due {
+        let spawned = with_org(work.org_id, async {
+            let Some(delivery) = storage
+                .webhook_deliveries()
+                .get_due(work.work_id, now)
+                .await?
+            else {
+                return Ok::<_, DispatcherError>(None);
+            };
+            let webhook = match storage.webhooks().get_by_id(delivery.webhook_id).await? {
+                Some(w) => w,
+                None => {
+                    // Webhook row vanished — shouldn't happen because FK is
+                    // RESTRICT, but skip cleanly if it does.
+                    tracing::warn!(
+                        event = "webhook.delivery_orphaned",
+                        delivery_id = %delivery.id,
+                        webhook_id = %delivery.webhook_id,
+                        "delivery references missing webhook row; skipping"
+                    );
+                    return Ok(None);
+                }
+            };
+            if webhook.disabled {
+                tracing::debug!(
+                    event = "webhook.delivery_skipped_disabled",
                     delivery_id = %delivery.id,
                     webhook_id = %delivery.webhook_id,
-                    "delivery references missing webhook row; skipping"
+                    "delivery target is disabled; skipping until reenabled"
                 );
-                continue;
+                return Ok(None);
             }
-        };
-        if webhook.disabled {
-            tracing::debug!(
-                event = "webhook.delivery_skipped_disabled",
-                delivery_id = %delivery.id,
-                webhook_id = %delivery.webhook_id,
-                "delivery target is disabled; skipping until reenabled"
-            );
-            continue;
+            // The spawned task keeps this organization's scope.
+            Ok(Some(inherit_scope(spawn_one(
+                storage.pool().clone(),
+                http_client.clone(),
+                delivery,
+                webhook,
+                delivery_timeout,
+            ))))
+        })
+        .await?;
+        if let Some(task) = spawned {
+            tasks.spawn(task);
         }
-
-        let storage_clone = storage.pool().clone();
-        let http_clone = http_client.clone();
-        tasks.spawn(spawn_one(
-            storage_clone,
-            http_clone,
-            delivery,
-            webhook,
-            delivery_timeout,
-        ));
     }
 
     let mut results = Vec::new();

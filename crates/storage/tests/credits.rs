@@ -1254,7 +1254,8 @@ async fn ensure_credits_roles(pool: &PgPool) {
             format!(
                 "GRANT USAGE ON SCHEMA public TO {role}; \
                  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}; \
-                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}"
+                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}; \
+                 GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer(TEXT) TO {role}"
             )
             .as_str(),
         )

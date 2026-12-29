@@ -26,7 +26,13 @@ impl<'a> BrandAccuracyRepo<'a> {
                 id, prompt_run_id, entity, claim_text, claim_kind, char_offset,
                 confidence, extractor_lane, organization_id, tenant_id, created_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8,
+                COALESCE($9, CASE WHEN $10::uuid IS NULL THEN
+                    NULLIF((SELECT org_id FROM prompt_runs WHERE id = $2), (SELECT id FROM organizations WHERE slug = 'default'))
+                END),
+                $10, $11
+            )
             "#,
         )
         .bind(row.id)
@@ -92,7 +98,13 @@ impl<'a> BrandAccuracyRepo<'a> {
                 source_label, source_type, valid_from, valid_to,
                 organization_id, tenant_id, created_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+                COALESCE($11, CASE WHEN $12::uuid IS NULL THEN
+                    NULLIF((SELECT org_id FROM projects WHERE id = $2), (SELECT id FROM organizations WHERE slug = 'default'))
+                END),
+                $12, $13
+            )
             ON CONFLICT (project_id, entity, fact_key)
             DO UPDATE SET
                 fact_value = EXCLUDED.fact_value,

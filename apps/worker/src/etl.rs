@@ -148,6 +148,28 @@ pub async fn job_status(
     })
 }
 
+/// Run `run` in the tenant scope of the organization that owns the job's
+/// project (Story 70.2). A job whose organization cannot be determined fails
+/// without running, so nothing is read or written for another organization.
+pub async fn in_project_org<Fut>(pool: &PgPool, job: ClaimedEtlJob, run: Fut) -> Result<(), String>
+where
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    match anseo_storage::tenant::lookup_project_org(pool, job.project_id).await {
+        Ok(Some(org_id)) => anseo_storage::tenant::with_org(org_id, run).await,
+        Ok(None) => {
+            tracing::error!(
+                event = "etl.unknown_organization",
+                job_id = %job.id,
+                project_id = %job.project_id,
+                "no owning organization for the job's project; job not run"
+            );
+            Err("the owning organization of the job's project is unknown".to_string())
+        }
+        Err(e) => Err(format!("failed to resolve the project's organization: {e}")),
+    }
+}
+
 /// Drain pending ETL jobs: claim one, run it via `runner`, record terminal
 /// state. Repeats until the queue is empty or `max_jobs` is reached, so a burst
 /// of enqueues doesn't wait one poll interval per job.

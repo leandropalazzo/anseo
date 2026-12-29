@@ -261,9 +261,10 @@ async fn create_schedule(
         INSERT INTO schedules (
             id, project_id, name, cron, prompts, providers,
             debounce_minutes, projected_monthly_usd,
-            projection_acknowledged_at, paused, credential_mode
+            projection_acknowledged_at, paused, credential_mode, org_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, FALSE, $10,
+                COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
         "#,
     )
     .bind(id)

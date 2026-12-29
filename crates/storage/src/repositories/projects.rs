@@ -22,8 +22,13 @@ impl<'a> ProjectRepo<'a> {
         // [`update_brand`] / [`rename_on_empty`].
         sqlx::query!(
             r#"
-            INSERT INTO projects (id, name, organization_id, tenant_id, created_at)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO projects (id, name, organization_id, tenant_id, created_at, org_id)
+            VALUES (
+                $1, $2,
+                COALESCE($3, NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default'))),
+                $4, $5,
+                COALESCE((SELECT id FROM organizations WHERE id = $3), default_org_id())
+            )
             "#,
             row.id as ProjectId,
             row.name,
@@ -115,8 +120,12 @@ impl<'a> ProjectRepo<'a> {
         let id = project_id_for_name(&brand.name);
         sqlx::query!(
             r#"
-            INSERT INTO projects (id, name, variants, site_url, created_at)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)
+            VALUES (
+                $1, $2, $3, $4, $5,
+                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),
+                default_org_id()
+            )
             "#,
             id as ProjectId,
             brand.name,
@@ -270,7 +279,7 @@ impl<'a> ProjectRepo<'a> {
 
         // Carry over org/tenant/created_at from the existing row.
         let existing = sqlx::query!(
-            r#"SELECT organization_id, tenant_id, created_at FROM projects WHERE id = $1"#,
+            r#"SELECT organization_id, tenant_id, created_at, org_id FROM projects WHERE id = $1"#,
             old_id as ProjectId,
         )
         .fetch_one(&mut *tx)
@@ -278,8 +287,8 @@ impl<'a> ProjectRepo<'a> {
 
         sqlx::query!(
             r#"
-            INSERT INTO projects (id, name, variants, competitors, site_url, organization_id, tenant_id, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO projects (id, name, variants, competitors, site_url, organization_id, tenant_id, created_at, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
             "#,
             new_id as ProjectId,
             new_name,
@@ -289,6 +298,7 @@ impl<'a> ProjectRepo<'a> {
             existing.organization_id,
             existing.tenant_id,
             existing.created_at,
+            existing.org_id,
         )
         .execute(&mut *tx)
         .await?;

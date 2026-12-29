@@ -260,6 +260,34 @@ async fn unknown_kid_refreshes_exactly_once() {
 }
 
 #[tokio::test]
+async fn unknown_kids_cannot_force_repeated_refreshes() {
+    let server = mock_idp().await;
+    let v = verifier(&server).await;
+    v.verify(&sign(&claims())).await.expect("warm the cache");
+
+    let forged: Vec<String> = (0..5)
+        .map(|i| {
+            sign_as(
+                Algorithm::RS256,
+                &format!("kid-forged-{i}"),
+                &claims(),
+                &encoding(signing_key()),
+            )
+        })
+        .collect();
+    for token in &forged {
+        assert!(matches!(
+            v.verify(token).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+    }
+    assert_eq!(jwks_fetches(&server).await, 2, "one refresh per window");
+    v.verify(&sign(&claims()))
+        .await
+        .expect("known keys unaffected");
+}
+
+#[tokio::test]
 async fn missing_kid_and_garbage_are_rejected() {
     let server = mock_idp().await;
     let v = verifier(&server).await;

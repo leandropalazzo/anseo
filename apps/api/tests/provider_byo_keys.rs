@@ -75,7 +75,7 @@ async fn seed_org_project_key(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
     // The project UUID MUST match what project_id_for_name derives, or the middleware returns 404.
     let project_id = anseo_core::project_id_for_name(PROJECT_BRAND);
     let project_uuid = Uuid::from_u128(project_id.into_ulid().0);
-    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
         .bind(project_uuid)
         .bind(PROJECT_BRAND)
         .bind(org_id)
@@ -547,7 +547,7 @@ async fn post_byo_key_returns_404_for_unknown_project(pool: sqlx::PgPool) {
     let unknown_project = Uuid::new_v4();
     let unknown_project_id =
         anseo_core::ProjectId::from_ulid(ulid::Ulid::from_bytes(*unknown_project.as_bytes()));
-    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
         .bind(unknown_project)
         .bind("Other Project")
         .bind(other_org_id)
@@ -700,8 +700,8 @@ async fn delete_byo_key_query_params_not_body(pool: sqlx::PgPool) {
 async fn seed_prompt(pool: &sqlx::PgPool, project_uuid: Uuid, name: &str) {
     let prompt_id = Uuid::from_u128(ulid::Ulid::new().0);
     sqlx::query(
-        "INSERT INTO prompts (id, project_id, name, text, created_at) \
-         VALUES ($1, $2, $3, 'test prompt text', now())",
+        "INSERT INTO prompts (id, project_id, name, text, created_at, org_id) \
+         VALUES ($1, $2, $3, 'test prompt text', now(), (SELECT org_id FROM projects WHERE id = $2))",
     )
     .bind(prompt_id)
     .bind(project_uuid)
@@ -966,7 +966,7 @@ async fn d5_org_scope_unknown_project_fails_closed(pool: sqlx::PgPool) {
     let unknown_project = Uuid::new_v4();
     let unknown_project_id =
         anseo_core::ProjectId::from_ulid(ulid::Ulid::from_bytes(*unknown_project.as_bytes()));
-    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
         .bind(unknown_project)
         .bind("Other Org Scope Project")
         .bind(other_org_id)

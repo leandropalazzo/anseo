@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        INSERT INTO prompts (id, project_id, name, text, organization_id, tenant_id, created_at, org_id)\n        VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))\n        ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text\n        ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab66692053d9e0dd007d66e8c6030bde2b3d010a556e9cc3a4d63d901f50824a"
+}

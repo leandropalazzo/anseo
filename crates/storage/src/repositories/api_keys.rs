@@ -66,8 +66,8 @@ impl<'a> ApiKeyRepo<'a> {
         let id = Uuid::from_u128(ulid::Ulid::new().0);
         sqlx::query(
             r#"
-            INSERT INTO api_keys (id, project_id, name, sha256_hash, prefix)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO api_keys (id, project_id, name, sha256_hash, prefix, org_id)
+            VALUES ($1, $2, $3, $4, $5, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
             "#,
         )
         .bind(id)

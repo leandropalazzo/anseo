@@ -59,8 +59,8 @@ impl<'a> WebhookRepo<'a> {
         sqlx::query(
             r#"
             INSERT INTO webhooks
-                (id, project_id, name, target_url, secret_ciphertext, event_kinds)
-            VALUES ($1, $2, $3, $4, $5, $6)
+                (id, project_id, name, target_url, secret_ciphertext, event_kinds, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
             "#,
         )
         .bind(id)

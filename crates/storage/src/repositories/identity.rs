@@ -79,11 +79,12 @@ impl<'a> IdentityRepo<'a> {
     /// True when the project (brand) belongs to the organization.
     pub async fn project_in_org(&self, org_id: Uuid, project_id: ProjectId) -> Result<bool, Error> {
         let mut tx = begin_in_org(self.pool.into(), org_id).await?;
-        // Same ownership rule as the storage layer (Story 69.2): the hosted
-        // binding when present, otherwise the row-level-security column.
+        // Same ownership rule as the storage layer (Story 70.2): `org_id` is
+        // the owning organization. A row whose hosted binding contradicts it
+        // belongs to nobody.
         let found: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM projects \
-             WHERE id = $1 AND COALESCE(organization_id, org_id) = $2)",
+             WHERE id = $1 AND org_id = $2 AND COALESCE(organization_id, $2) = $2)",
         )
         .bind(project_id)
         .bind(org_id)

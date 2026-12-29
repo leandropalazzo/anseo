@@ -34,8 +34,8 @@ impl<'a> AuditRepo<'a> {
         sqlx::query(
             r#"
             INSERT INTO audit_runs
-                (id, project_id, target, overall_score, pages_crawled, gate_passed, report)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
+                (id, project_id, target, overall_score, pages_crawled, gate_passed, report, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
             "#,
         )
         .bind(id)

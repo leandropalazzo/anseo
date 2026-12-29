@@ -37,7 +37,15 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anseo_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO anseo_app;
+-- The Stripe webhook resolves a customer to its organization before any
+-- tenant scope exists. PUBLIC cannot execute this function.
+GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer(TEXT) TO anseo_app;
 ```
+
+The last statement needs the migrations applied. On a new database, apply them
+first, then run it. A migration also grants it to write-privileged runtime roles
+that already exist when it runs, so either order works. Do not grant it to
+read-only or analytics roles.
 
 On each release, apply the migrations before starting the new API:
 
@@ -62,8 +70,14 @@ Not covered by Story 66.1; resolve these before relying on them under the
 runtime role:
 
 - Public benchmark reads must not query tenant tables directly (`anseo#142`).
-- The worker must set `app.org` inside its transactions before it can run
-  under the same role.
+
+From Story 70.2 the worker's scheduled runs, orphan reaping, webhook delivery
+and ETL jobs run inside the owning organization's scope, taken from the project
+row. Work whose organization cannot be resolved is skipped or fails; it is not
+run in the `default` organization. That release also moves existing hosted rows
+to their owning organization in a migration. The migration role must own the
+tenant tables; the migration fails, and changes nothing, if it cannot see or
+update the rows it needs to move.
 
 ### 1.2 Configuration
 

@@ -808,7 +808,7 @@ impl Written {
     }
 }
 
-/// A project bound through `organization_id` only; `org_id` takes its default.
+/// A project written through the repository for a new organization.
 async fn write_project(storage: &Storage, brand_name: &str, now: DateTime<Utc>) -> Written {
     let org: Uuid =
         sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
@@ -1131,124 +1131,24 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
         .expect("ledger");
     }
 
-    // The premise of the test: ownership is only in `organization_id`.
-    let defaulted: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM projects WHERE organization_id IS NOT NULL \
-         AND org_id = default_org_id()",
-    )
-    .fetch_one(&pool)
-    .await
-    .expect("count");
-    assert_eq!(defaulted, 2);
-
-    // Phase 1: real repository write paths where only projects.organization_id
-    // is set and org_id holds default_org_id(). Explicit recipe predicates
-    // must return hand-computed results and isolate A from B.
-    assert_hand_computed(&pool, a.ctx(), now).await;
-    for recipe in RECIPES {
-        let w = widget_at(&pool, a.ctx(), recipe, now).await.to_string();
-        for foreign in ["tenant-b-only", "foreign-row", "Umbrella", "Hooli"] {
-            assert!(
-                !w.contains(foreign),
-                "{recipe} leaked {foreign} (default org_id)"
-            );
-        }
-        if recipe == "credit_burn_and_margin_forecast" {
-            continue;
-        }
-        let mut params = parameters(recipe);
-        params["brand_id"] = json!(uuid_of(b.brand).to_string());
-        let result = execute_at(&pool, a.ctx(), recipe, params, now).await;
-        assert!(
-            matches!(result, Err(RecipeError::NotFound("brand"))),
-            "{recipe} (default org_id)"
-        );
+    // Story 70.2: the repository write paths stamp the owning organization in
+    // `org_id`, so nothing is left in the default organization.
+    for table in [
+        "projects",
+        "prompts",
+        "prompt_runs",
+        "mentions",
+        "citations",
+        "audit_runs",
+    ] {
+        let defaulted: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE org_id = default_org_id()"
+        ))
+        .fetch_one(&pool)
+        .await
+        .expect("count");
+        assert_eq!(defaulted, 0, "{table}");
     }
-
-    // With org_id still defaulted, an RLS-subject role reads the same rows
-    // through the analytics policies and none of another organization's.
-    let legacy = rls_pool(&pool).await;
-    let legacy_storage = Storage::from_pool(legacy.clone());
-    let mut tx = guarded_transaction(&legacy_storage, a.org, EngineConfig::default())
-        .await
-        .expect("tx");
-    let visible: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT domain FROM citations ORDER BY domain")
-            .fetch_all(&mut *tx)
-            .await
-            .expect("citations");
-    assert_eq!(visible, ["acme.com", "globex.com", "review.example"]);
-    let projects: Vec<String> = sqlx::query_scalar("SELECT name FROM projects ORDER BY name")
-        .fetch_all(&mut *tx)
-        .await
-        .expect("projects");
-    assert_eq!(projects, ["Acme"]);
-    tx.rollback().await.expect("rollback");
-    let mut plain = legacy_storage
-        .begin_in_org(a.org)
-        .await
-        .expect("plain transaction");
-    let hidden: i64 = sqlx::query_scalar("SELECT count(*) FROM citations")
-        .fetch_one(&mut *plain)
-        .await
-        .expect("citations");
-    assert_eq!(hidden, 0, "outside analytics the existing policies apply");
-    plain.rollback().await.expect("rollback");
-    assert_hand_computed(&legacy, a.ctx(), now).await;
-    for recipe in RECIPES {
-        let w = widget_at(&legacy, a.ctx(), recipe, now).await.to_string();
-        for foreign in ["tenant-b-only", "foreign-row", "Umbrella", "Hooli"] {
-            assert!(
-                !w.contains(foreign),
-                "{recipe} leaked {foreign} (RLS role, default org_id)"
-            );
-        }
-    }
-    legacy.close().await;
-
-    // Phase 2: under a non-superuser NOBYPASSRLS role with org_id populated
-    // per migration 20260617220000_rls_enable.sql, Postgres RLS itself confines
-    // rows to the active app.org and all six recipes still match.
-    sqlx::query("UPDATE projects SET org_id = organization_id WHERE organization_id IS NOT NULL")
-        .execute(&pool)
-        .await
-        .expect("sync projects org_id");
-    sqlx::query(
-        "UPDATE prompts p SET org_id = COALESCE(p.organization_id, pj.org_id)          FROM projects pj WHERE pj.id = p.project_id",
-    )
-    .execute(&pool)
-    .await
-    .expect("sync prompts org_id");
-    sqlx::query(
-        "UPDATE prompt_runs r SET org_id = COALESCE(r.organization_id, p.org_id)          FROM prompts p WHERE p.id = r.prompt_id",
-    )
-    .execute(&pool)
-    .await
-    .expect("sync prompt_runs org_id");
-    sqlx::query(
-        "UPDATE mentions m SET org_id = COALESCE(m.organization_id, r.org_id)          FROM prompt_runs r WHERE r.id = m.prompt_run_id",
-    )
-    .execute(&pool)
-    .await
-    .expect("sync mentions org_id");
-    sqlx::query(
-        "UPDATE citations c SET org_id = COALESCE(c.organization_id, r.org_id)          FROM prompt_runs r WHERE r.id = c.prompt_run_id",
-    )
-    .execute(&pool)
-    .await
-    .expect("sync citations org_id");
-    sqlx::query(
-        "UPDATE audit_runs a SET org_id = pj.org_id          FROM projects pj WHERE pj.id = a.project_id",
-    )
-    .execute(&pool)
-    .await
-    .expect("sync audit_runs org_id");
-    sqlx::query(
-        "UPDATE extracted_claims c SET organization_id = r.org_id          FROM prompt_runs r WHERE r.id = c.prompt_run_id AND c.organization_id IS NULL",
-    )
-    .execute(&pool)
-    .await
-    .expect("sync extracted_claims organization_id");
 
     let restricted = rls_pool(&pool).await;
     let (bypasses,): (bool,) = sqlx::query_as(
@@ -1259,7 +1159,9 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
     .expect("role");
     assert!(!bypasses, "row-level security must apply to this role");
 
-    // Row-level security on its own shows A its rows and none of B's.
+    // Row-level security on its own shows A its rows and none of B's. The row
+    // that names B while hanging under A's prompt is A's by `org_id`; the
+    // recipes below still exclude it.
     let restricted_storage = Storage::from_pool(restricted.clone());
     let mut tx = guarded_transaction(&restricted_storage, a.org, EngineConfig::default())
         .await
@@ -1269,7 +1171,15 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
             .fetch_all(&mut *tx)
             .await
             .expect("citations");
-    assert_eq!(visible, ["acme.com", "globex.com", "review.example"]);
+    assert_eq!(
+        visible,
+        [
+            "acme.com",
+            "foreign-row.example",
+            "globex.com",
+            "review.example"
+        ]
+    );
     let projects: Vec<String> = sqlx::query_scalar("SELECT name FROM projects ORDER BY name")
         .fetch_all(&mut *tx)
         .await
@@ -1298,8 +1208,7 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
             );
         }
 
-        // Every audit row carries the shared default `org_id`; that is not
-        // ownership.
+        // Readiness is limited to the organization's own domains.
         for (ctx, domain, owned) in [
             (a.ctx(), "acme.com", true),
             (a.ctx(), "unused.example", true),

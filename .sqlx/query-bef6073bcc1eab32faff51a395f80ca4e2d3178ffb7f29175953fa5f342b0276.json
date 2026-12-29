@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO prompt_runs (\n                id,\n                prompt_id,\n                provider,\n                provider_model_version,\n                provider_region,\n                started_at,\n                finished_at,\n                raw_response,\n                request_parameters,\n                status,\n                error_kind,\n                organization_id,\n                tenant_id,\n                created_at,\n                org_id\n            )\n            VALUES (\n                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,\n                COALESCE((SELECT org_id FROM prompts WHERE id = $2), default_org_id())\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Timestamptz",
+        "Timestamptz",
+        "Jsonb",
+        "Jsonb",
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bef6073bcc1eab32faff51a395f80ca4e2d3178ffb7f29175953fa5f342b0276"
+}

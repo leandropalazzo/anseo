@@ -938,28 +938,30 @@ impl<'a> BillingRepo<'a> {
 
     /// Check whether a project belongs to the given org.
     ///
-    /// D12: Fails CLOSED — a missing project row returns `false`.
-    /// A NULL `organization_id` on the project row also returns `false`
-    /// (legacy projects without org scoping must not be accessible via org-scoped APIs).
+    /// Ownership is `projects.org_id` (Story 70.2). D12: fails CLOSED — a
+    /// missing project row, or one whose `organization_id` contradicts
+    /// `org_id`, returns `false`. A project on the default organization with a
+    /// NULL `organization_id` is a legacy project without org scoping and also
+    /// returns `false`.
     pub async fn verify_project_org(
         &self,
         project_id: uuid::Uuid,
         expected_org_id: Uuid,
     ) -> Result<bool, sqlx::Error> {
         let mut tx = begin_in_org(self.pool.into(), expected_org_id).await?;
-        let row = sqlx::query("SELECT organization_id FROM projects WHERE id = $1")
-            .bind(project_id)
-            .fetch_optional(&mut *tx)
-            .await?;
+        let owned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM projects \
+             WHERE id = $1 AND org_id = $2 \
+               AND (organization_id = $2 \
+                    OR (organization_id IS NULL \
+                        AND org_id <> (SELECT id FROM organizations WHERE slug = 'default'))))",
+        )
+        .bind(project_id)
+        .bind(expected_org_id)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.rollback().await.ok();
-        // D12: fail closed — missing row or NULL org → reject.
-        Ok(match row {
-            None => false,
-            Some(r) => match r.try_get::<Option<Uuid>, _>(0).ok().flatten() {
-                None => false,
-                Some(org) => org == expected_org_id,
-            },
-        })
+        Ok(owned)
     }
 }
 

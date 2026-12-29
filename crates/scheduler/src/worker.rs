@@ -16,7 +16,7 @@ use crate::events::{LifecycleEvent, SchedulePayload};
 use crate::{
     parse_recurrence, Cadence, CalendarCadence, CalendarSpec, Recurrence, ScheduleValidationError,
 };
-use anseo_storage::tenant::TenantPool;
+use anseo_storage::tenant::{discover_background_work, with_org, TenantPool, WorkKind};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
 use sqlx::{PgPool, Row};
@@ -68,8 +68,9 @@ pub async fn claim_tick<'a>(
     let row = sqlx::query(
         r#"
         INSERT INTO schedule_ticks
-            (id, schedule_id, tick_ts, status, claimed_by, claimed_at)
-        VALUES ($1, $2, $3, 'claimed', $4, now())
+            (id, schedule_id, tick_ts, status, claimed_by, claimed_at, org_id)
+        VALUES ($1, $2, $3, 'claimed', $4, now(),
+                COALESCE((SELECT org_id FROM schedules WHERE id = $2), default_org_id()))
         ON CONFLICT (schedule_id, tick_ts) DO NOTHING
         RETURNING id
         "#,
@@ -100,6 +101,25 @@ pub async fn claim_tick<'a>(
 /// one round trip.
 pub async fn reap_orphans(pool: &PgPool) -> Result<Vec<ReapedTick>, WorkerError> {
     let cutoff = Utc::now() - Duration::seconds(REAPER_IDLE_SECONDS);
+    let orgs: std::collections::BTreeSet<Uuid> =
+        discover_background_work(pool, WorkKind::StaleTick, cutoff, None)
+            .await?
+            .into_iter()
+            .map(|w| w.org_id)
+            .collect();
+    let mut reaped = Vec::new();
+    for org_id in orgs {
+        reaped.extend(with_org(org_id, reap_org(pool, org_id, cutoff)).await?);
+    }
+    Ok(reaped)
+}
+
+/// Reap one organization's abandoned ticks, inside its tenant scope.
+async fn reap_org(
+    pool: &PgPool,
+    org_id: Uuid,
+    cutoff: DateTime<Utc>,
+) -> Result<Vec<ReapedTick>, WorkerError> {
     let rows = sqlx::query(
         r#"
         WITH reaped AS (
@@ -108,6 +128,7 @@ pub async fn reap_orphans(pool: &PgPool) -> Result<Vec<ReapedTick>, WorkerError>
             WHERE status = 'claimed'
               AND completed_at IS NULL
               AND claimed_at < $1
+              AND org_id = $2
             RETURNING id, schedule_id, tick_ts
         )
         SELECT
@@ -121,7 +142,8 @@ pub async fn reap_orphans(pool: &PgPool) -> Result<Vec<ReapedTick>, WorkerError>
         "#,
     )
     .bind(cutoff)
-    .fetch_all(pool)
+    .bind(org_id)
+    .fetch_all(TenantPool::from(pool))
     .await?;
 
     rows.into_iter()
