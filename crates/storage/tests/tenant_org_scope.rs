@@ -561,6 +561,25 @@ async fn backfill_moves_hosted_rows_under_a_non_superuser_owner(pool: PgPool) {
 
     // A moved key authenticates into the owning organization.
     let runtime = runtime_pool(&pool).await;
+
+    // A project naming no existing organization has no owner: the worker is
+    // told to report and skip it, never to run it.
+    for (kind, listed) in [(WorkKind::Project, false), (WorkKind::UnownedProject, true)] {
+        let found = discover_background_work(&runtime, kind, Utc::now(), None)
+            .await
+            .expect("discover");
+        assert_eq!(
+            found.iter().any(|w| w.work_id == unknown.project),
+            listed,
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        lookup_project_org(&runtime, unknown.project)
+            .await
+            .expect("lookup"),
+        None
+    );
     for (chain, expected) in [(&hosted_a, a), (&self_host, dflt)] {
         let (org, project): (Uuid, Uuid) =
             sqlx::query_as("SELECT org_id, project_id FROM lookup_api_key_by_hash($1)")
@@ -1656,4 +1675,290 @@ async fn no_tenant_table_is_readable_or_writable_across_organizations(pool: PgPo
         }
         assert_eq!(total().await, before, "{table}");
     }
+}
+
+#[sqlx::test(migrations = false)]
+async fn backfill_leaves_anonymous_contributions_under_a_third_organization_prompt(pool: PgPool) {
+    migrator_through(LAST_PRE_STORY_VERSION)
+        .run(&pool)
+        .await
+        .expect("pre-story migrations");
+    let dflt = default_org(&pool).await;
+    let a = new_org(&pool, "a").await;
+    let b = new_org(&pool, "b").await;
+    let chain = legacy(&pool, a).await;
+    sqlx::query("UPDATE prompts SET org_id = $1 WHERE id = $2")
+        .bind(b)
+        .bind(chain.prompt)
+        .execute(&pool)
+        .await
+        .expect("third organization");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("story migrations");
+
+    for (table, expected) in [("anonymous_contributions", dflt), ("contributions", a)] {
+        let org: Uuid =
+            sqlx::query_scalar(&format!("SELECT org_id FROM {table} WHERE project_id = $1"))
+                .bind(chain.project)
+                .fetch_one(&pool)
+                .await
+                .expect("row");
+        assert_eq!(org, expected, "{table}");
+    }
+}
+
+/// A project of `org` with a run and one contribution of each kind, written
+/// through the repositories inside the organization's scope.
+struct Contributed {
+    project: ProjectId,
+    run: PromptRunId,
+    identified: Uuid,
+}
+
+async fn contribute(runtime: &PgPool, org: Uuid) -> Contributed {
+    with_org(org, async {
+        let now = Utc::now();
+        let storage = Storage::from_pool(runtime.clone());
+        let project = ProjectId::new();
+        ProjectRepo::new(runtime)
+            .insert(&ProjectRow {
+                id: project,
+                name: format!("c-{project}"),
+                organization_id: Some(org),
+                tenant_id: None,
+                created_at: now,
+            })
+            .await
+            .expect("project");
+        let prompt = PromptId::new();
+        PromptRepo::new(runtime)
+            .insert(&PromptRow {
+                id: prompt,
+                project_id: project,
+                name: "n".into(),
+                text: "t".into(),
+                tags: vec![],
+                organization_id: None,
+                tenant_id: None,
+                created_at: now,
+            })
+            .await
+            .expect("prompt");
+        let run = PromptRunId::new();
+        PromptRunRepo::new(runtime)
+            .insert(&PromptRunRow {
+                id: run,
+                prompt_id: prompt,
+                provider: "openai".into(),
+                provider_model_version: "m".into(),
+                provider_region: None,
+                started_at: now,
+                finished_at: None,
+                raw_response: serde_json::json!({}),
+                request_parameters: serde_json::json!({}),
+                status: "ok".into(),
+                error_kind: None,
+                organization_id: None,
+                tenant_id: None,
+                created_at: now,
+            })
+            .await
+            .expect("run");
+        let consent = BenchmarkConsentRepo::new(runtime)
+            .record_optin(project, "v1", None, None)
+            .await
+            .expect("consent");
+        let domain = format!("{}.example", Uuid::new_v4().simple());
+        storage
+            .entities()
+            .upsert(&domain, "Acme", "brand")
+            .await
+            .expect("entity");
+        let identified = storage
+            .contributions()
+            .insert(&IdentifiedContribution {
+                project_id: project,
+                project_hmac: "h".into(),
+                consent_record_id: consent,
+                verification_token: "t".into(),
+                terms_version: "v1".into(),
+                entity_domain: domain,
+            })
+            .await
+            .expect("contribution");
+        storage
+            .anonymous_contributions()
+            .insert(&AnonymousContributionToStore {
+                prompt_run_id: run,
+                project_id: project,
+                project_hmac: "h".into(),
+                consent_record_id: consent,
+                terms_version: "v1".into(),
+                sealed_payload: serde_json::json!({}),
+            })
+            .await
+            .expect("anonymous contribution");
+        Contributed {
+            project,
+            run,
+            identified,
+        }
+    })
+    .await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn contribution_lookups_and_rename_stay_in_their_organization(pool: PgPool) {
+    let a = new_org(&pool, "a").await;
+    let b = new_org(&pool, "b").await;
+    let runtime = runtime_pool(&pool).await;
+    let of_a = contribute(&runtime, a).await;
+    let of_b = contribute(&runtime, b).await;
+    let storage = Storage::from_pool(runtime.clone());
+
+    for (org, own, other) in [(a, &of_a, &of_b), (b, &of_b, &of_a)] {
+        with_org(org, async {
+            let identified = storage.contributions();
+            assert!(identified
+                .linkage_for(own.identified)
+                .await
+                .expect("own linkage")
+                .is_some());
+            assert!(identified
+                .linkage_for(other.identified)
+                .await
+                .expect("other linkage")
+                .is_none());
+            let anonymous = storage.anonymous_contributions();
+            let row = anonymous
+                .by_prompt_run(own.run)
+                .await
+                .expect("own run")
+                .expect("own row");
+            assert_eq!(row.project_id, own.project);
+            assert!(anonymous
+                .by_prompt_run(other.run)
+                .await
+                .expect("other run")
+                .is_none());
+        })
+        .await;
+    }
+
+    // Renaming A's brand re-points A's contributions and none of B's.
+    let renamed = ProjectId::new();
+    with_org(
+        a,
+        ProjectRepo::new(&runtime).rename_on_empty(
+            of_a.project,
+            renamed,
+            "renamed",
+            &[],
+            &serde_json::json!([]),
+            None,
+            &[],
+        ),
+    )
+    .await
+    .expect("rename");
+    let uuid = |id: ProjectId| Uuid::from_bytes(id.0.to_bytes());
+    for table in ["contributions", "anonymous_contributions"] {
+        let mut rows: Vec<(Uuid, Uuid)> =
+            sqlx::query_as(&format!("SELECT project_id, org_id FROM {table}"))
+                .fetch_all(&pool)
+                .await
+                .expect("rows");
+        rows.sort();
+        let mut expected = vec![(uuid(renamed), a), (uuid(of_b.project), b)];
+        expected.sort();
+        assert_eq!(rows, expected, "{table}");
+    }
+}
+
+/// Run the G-SHRED scavenger against this test's database, connecting as
+/// `role` when given. Returns the exit code and the report.
+fn scavenge(pool: &PgPool, role: Option<&str>) -> (Option<i32>, String) {
+    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL");
+    let base = base.split('?').next().expect("url");
+    let (server, _) = base.rsplit_once('/').expect("database in url");
+    let options = pool.connect_options();
+    let database = options.get_database().expect("database");
+    let mut url = format!("{server}/{database}");
+    if let Some(role) = role {
+        url.push_str(&format!("?options=-c%20role%3D{role}"));
+    }
+    let report = std::env::temp_dir().join(format!("g-shred-{}.txt", Uuid::new_v4().simple()));
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/g-shred-scavenger.sh"
+    );
+    let status = std::process::Command::new("bash")
+        .arg(script)
+        .env("DATABASE_URL", url)
+        .env("CI", "true")
+        .env("G_SHRED_REPORT", &report)
+        .env_remove("G_SHRED_SENTINEL")
+        .env_remove("CLICKHOUSE_URL")
+        .env_remove("ANSEO_LOG_DIR")
+        .env_remove("ANSEO_BACKUP_DIR")
+        .env_remove("ANSEO_CDN_PURGE_LOG")
+        .output()
+        .expect("run scavenger")
+        .status;
+    let text = std::fs::read_to_string(&report).expect("report");
+    let _ = std::fs::remove_file(&report);
+    (status.code(), text)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn shred_scavenger_sees_every_organization_under_a_restricted_role(pool: PgPool) {
+    const SENTINEL: &str = "ANSEO-G-SHRED-SENTINEL-DO-NOT-PERSIST";
+    const BLIND_ROLE: &str = "tenant702_blind";
+    let a = new_org(&pool, "a").await;
+    let b = new_org(&pool, "b").await;
+    let chain_a = seed_chain(&pool, a, Some(a)).await;
+    let chain_b = seed_chain(&pool, b, Some(b)).await;
+    runtime_pool(&pool).await.close().await;
+    ensure_role(&pool, BLIND_ROLE).await;
+
+    for role in [None, Some(RUNTIME_ROLE)] {
+        let (code, report) = scavenge(&pool, role);
+        assert_eq!(code, Some(0), "{role:?}: {report}");
+        assert!(report.contains("POSTGRES: clean"), "{report}");
+    }
+
+    let plant = |column: &'static str, project: Uuid| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query(&format!(
+                "UPDATE contributions SET {column} = $1 WHERE project_id = $2"
+            ))
+            .bind(SENTINEL)
+            .bind(project)
+            .execute(&pool)
+            .await
+            .expect("plant");
+        }
+    };
+    for (column, chain, rows) in [
+        ("verification_token", &chain_b, 1),
+        ("project_hmac", &chain_a, 2),
+    ] {
+        plant(column, chain.project).await;
+        for role in [None, Some(RUNTIME_ROLE)] {
+            let (code, report) = scavenge(&pool, role);
+            assert_eq!(code, Some(1), "{role:?}: {report}");
+            assert!(
+                report.contains(&format!("SENTINEL FOUND ({rows} rows)")),
+                "{role:?}: {report}"
+            );
+        }
+    }
+
+    // A role that cannot read the table is inconclusive, never clean.
+    let (code, report) = scavenge(&pool, Some(BLIND_ROLE));
+    assert_eq!(code, Some(2), "{report}");
+    assert!(report.contains("POSTGRES: UNREACHABLE"), "{report}");
 }

@@ -200,6 +200,7 @@ BEGIN
            OR COALESCE(r.organization_id, w.target) <> w.target
            OR COALESCE(p.organization_id, w.target) <> w.target
            OR r.org_id NOT IN (dflt, w.target)
+           OR p.org_id NOT IN (dflt, w.target)
            OR p.project_id <> x.project_id
            OR x.org_id NOT IN (dflt, w.target)
       FROM anonymous_contributions x

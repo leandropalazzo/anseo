@@ -58,8 +58,23 @@ note "----------------------------------------------------------------"
 #    so its ciphertext is opaque; the sentinel must NOT appear in cleartext.
 if [[ -n "$PG_URL" ]]; then
   if command -v psql >/dev/null 2>&1; then
-    hits=$(psql "$PG_URL" -At -c \
-      "SELECT count(*) FROM contributions WHERE verification_token LIKE '%${SENTINEL}%' OR project_hmac LIKE '%${SENTINEL}%';" 2>/dev/null || echo "ERR")
+    # `contributions` is under forced row security: an unscoped query sees no
+    # row under a restricted role and would report a false "clean". Visit every
+    # organization, and count distinct rows because a role that bypasses row
+    # security sees all of them on each visit.
+    if out=$(psql "$PG_URL" -X -qAt -v ON_ERROR_STOP=1 -v sentinel="$SENTINEL" 2>/dev/null <<'SQL'
+SELECT format('SET app.org = %L', id),
+       'SELECT ''visited''',
+       format('SELECT id FROM contributions WHERE verification_token LIKE %L OR project_hmac LIKE %L',
+              '%' || :'sentinel' || '%', '%' || :'sentinel' || '%')
+  FROM organizations
+\gexec
+SQL
+    ) && grep -qx visited <<<"$out"; then
+      hits=$(grep -vx -e visited -e '' <<<"$out" | sort -u | grep -c . || true)
+    else
+      hits="ERR"
+    fi
     if [[ "$hits" == "ERR" ]]; then
       note "POSTGRES: UNREACHABLE (inconclusive)"; inconclusive=1
     elif [[ "$hits" != "0" ]]; then

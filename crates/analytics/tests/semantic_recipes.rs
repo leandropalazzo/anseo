@@ -757,8 +757,6 @@ async fn an_injection_payload_is_only_ever_a_literal_bind_value(pool: PgPool) {
 
 const APP_ROLE: &str = "analytics_recipes_app";
 
-/// A pool whose every connection is a NOSUPERUSER NOBYPASSRLS role: the sqlx
-/// test user is a superuser, which PostgreSQL exempts from row-level security.
 /// Set `org_id` to `org` on the rows under `project`'s prompts whose
 /// `organization_id` is `named`.
 async fn move_rows_naming(pool: &PgPool, project: Uuid, named: Uuid, org: Uuid) {
@@ -788,6 +786,8 @@ async fn move_rows_naming(pool: &PgPool, project: Uuid, named: Uuid, org: Uuid) 
     tx.commit().await.expect("commit");
 }
 
+/// A pool whose every connection is a NOSUPERUSER NOBYPASSRLS role: the sqlx
+/// test user is a superuser, which PostgreSQL exempts from row-level security.
 async fn rls_pool(pool: &PgPool) -> PgPool {
     // Roles are cluster-wide and tests run concurrently.
     sqlx::query(&format!(

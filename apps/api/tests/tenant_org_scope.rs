@@ -5,13 +5,21 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::sync::Arc;
 
+use anseo_api::routes::ingest::decide_contribution;
 use anseo_api::{router, AppState};
 use anseo_authz::policy::StoragePolicy;
+use anseo_benchmark::{ProjectKek, RawPromptRun, SealedContribution, TERMS_VERSION};
 use anseo_core::access::{AccessPolicy, CallerContext, Decision};
 use anseo_core::api_key::{generate as gen_key, API_KEY_HEADER};
-use anseo_core::{Config, ProjectId, ProviderName};
+use anseo_core::{Config, InMemoryStore, ProjectId, PromptRunId, ProviderName};
 use anseo_providers::{persistence::persist_records, Orchestrator, OrchestratorFilter};
+use anseo_storage::repositories::anonymous_contributions::{
+    AnonymousContributionRow, AnonymousContributionToStore,
+};
 use anseo_storage::repositories::api_keys::ApiKeyRepo;
+use anseo_storage::repositories::benchmark_consent::ConsentTier;
+use anseo_storage::repositories::contributions::IdentifiedContribution;
+use anseo_storage::repositories::entities::EntityProjectMapping;
 use anseo_storage::tenant::with_org;
 use anseo_storage::Storage;
 use axum::body::{to_bytes, Body};
@@ -472,5 +480,235 @@ async fn storage_policy_isolates_brands_between_organizations(pool: PgPool) {
                 "other organization's brand: {decision:?}"
             );
         }
+    }
+}
+
+/// Record brand-visibility consent for `tenant` and, for each domain, one
+/// identified contribution, through the repositories in the tenant's scope.
+async fn identified(storage: &Storage, tenant: &Tenant, domains: &[&str]) {
+    with_org(tenant.org, async {
+        let consent = storage
+            .benchmark_consent()
+            .record_optin_tier(
+                tenant.project,
+                ConsentTier::BrandVisibility,
+                TERMS_VERSION,
+                None,
+                None,
+            )
+            .await
+            .expect("consent");
+        for domain in domains {
+            storage
+                .entities()
+                .upsert(domain, "Acme", "brand")
+                .await
+                .expect("entity");
+            storage
+                .contributions()
+                .insert(&IdentifiedContribution {
+                    project_id: tenant.project,
+                    project_hmac: "h".into(),
+                    consent_record_id: consent,
+                    verification_token: "t".into(),
+                    terms_version: TERMS_VERSION.into(),
+                    entity_domain: domain.to_string(),
+                })
+                .await
+                .expect("contribution");
+        }
+    })
+    .await
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn operator_readers_see_both_organizations_contributions(pool: PgPool) {
+    const SHARED: &str = "shared.example";
+    const ONLY_B: &str = "only-b.example";
+    let admin = router_over(&pool, "Acme");
+    let a = import_tenant(&pool, &admin, "Acme").await;
+    let b = import_tenant(&pool, &admin, "Initech").await;
+    // Consented but never contributed: the control for the KEK status.
+    let c = import_tenant(&pool, &admin, "Globex").await;
+    let runtime = restricted(&pool).await;
+    let storage = Storage::from_pool(runtime.clone());
+    identified(&storage, &a, &[SHARED]).await;
+    identified(&storage, &b, &[SHARED, ONLY_B]).await;
+    identified(&storage, &c, &[]).await;
+
+    let owners: Vec<Uuid> = sqlx::query_scalar("SELECT org_id FROM contributions ORDER BY org_id")
+        .fetch_all(&pool)
+        .await
+        .expect("owners");
+    let mut expected = vec![a.org, b.org, b.org];
+    expected.sort();
+    assert_eq!(owners, expected);
+    let unscoped: i64 = sqlx::query_scalar("SELECT count(*) FROM contributions")
+        .fetch_one(&runtime)
+        .await
+        .expect("unscoped");
+    assert_eq!(unscoped, 0, "row security applies to this role");
+
+    let uuid = |t: &Tenant| Uuid::from_bytes(t.project.0.to_bytes()).to_string();
+    let entities = storage.entities();
+    let mut both = vec![uuid(&a), uuid(&b)];
+    both.sort();
+    assert_eq!(
+        entities.project_for_domain(SHARED).await.expect("shared"),
+        EntityProjectMapping::Ambiguous { project_ids: both }
+    );
+    assert_eq!(
+        entities.project_for_domain(ONLY_B).await.expect("only b"),
+        EntityProjectMapping::Unique(uuid(&b))
+    );
+
+    let app = router_over(&runtime, "Acme");
+    let (status, body) = send(
+        &app,
+        Method::GET,
+        "/v1/operator/consent/kek-status",
+        OPERATOR_KEY,
+        None,
+        "application/json",
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // No KEK exists, so only an identified contribution reads as shredded.
+    let status_of = |t: &Tenant| {
+        body["projects"]
+            .as_array()
+            .expect("projects")
+            .iter()
+            .find(|p| p["project_id"] == t.project.to_string())
+            .map(|p| p["status"].clone())
+    };
+    for (tenant, expected) in [(&a, "shredded"), (&b, "shredded"), (&c, "pending")] {
+        assert_eq!(status_of(tenant), Some(json!(expected)), "{body}");
+    }
+
+    assert_eq!(entities.erase(SHARED).await.expect("erase").entity_rows, 1);
+    let links: Vec<(Uuid, Option<String>)> = sqlx::query_as(
+        "SELECT org_id, entity_domain FROM contributions ORDER BY entity_domain NULLS FIRST",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("links");
+    let mut delinked: Vec<Uuid> = links
+        .iter()
+        .filter(|(_, domain)| domain.is_none())
+        .map(|(org, _)| *org)
+        .collect();
+    delinked.sort();
+    let mut tenants = vec![a.org, b.org];
+    tenants.sort();
+    assert_eq!(delinked, tenants, "{links:?}");
+    assert_eq!(links[2], (b.org, Some(ONLY_B.to_string())));
+}
+
+/// Every object key in `value`, at any depth.
+fn keys(value: &Value, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            for (key, inner) in map {
+                out.push(key.clone());
+                keys(inner, out);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| keys(item, out)),
+        _ => {}
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn anonymous_contributions_export_no_organization(pool: PgPool) {
+    let admin = router_over(&pool, "Acme");
+    let a = import_tenant(&pool, &admin, "Acme").await;
+    let storage = Storage::from_pool(restricted(&pool).await);
+    let run: Uuid = sqlx::query_scalar("SELECT id FROM prompt_runs")
+        .fetch_one(&pool)
+        .await
+        .expect("run");
+    let run = PromptRunId(ulid::Ulid::from_bytes(*run.as_bytes()));
+
+    // The same redact-and-seal step ingest runs, and the same serialization it
+    // stores.
+    let kek =
+        ProjectKek::load_or_create(&InMemoryStore::durable_for_tests(), &a.project.to_string())
+            .expect("kek");
+    let (_, sealed) = decide_contribution(
+        true,
+        TERMS_VERSION,
+        Some(&kek),
+        RawPromptRun {
+            project_id: a.project.to_string(),
+            prompt_slug: "vector-db".into(),
+            provider: "openai".into(),
+            model: "m".into(),
+            observed_at: chrono::Utc::now(),
+            observed_rank: Some(1),
+            citation_domains: vec!["example.com".into()],
+            brand_name: a.brand.into(),
+            raw_response_text: "text".into(),
+            api_key_used: "unused".into(),
+            ip_address: "192.0.2.1".into(),
+        },
+    );
+    let sealed = sealed.expect("sealed");
+    let wire = serde_json::to_value(&sealed).expect("sealed json");
+    let row = with_org(a.org, async {
+        let consent = storage
+            .benchmark_consent()
+            .record_optin(a.project, TERMS_VERSION, None, None)
+            .await
+            .expect("consent");
+        storage
+            .anonymous_contributions()
+            .insert(&AnonymousContributionToStore {
+                prompt_run_id: run,
+                project_id: a.project,
+                project_hmac: sealed.project_hmac.clone(),
+                consent_record_id: consent,
+                terms_version: TERMS_VERSION.into(),
+                sealed_payload: wire.clone(),
+            })
+            .await
+            .expect("store");
+        storage
+            .anonymous_contributions()
+            .by_prompt_run(run)
+            .await
+            .expect("read")
+            .expect("row")
+    })
+    .await;
+
+    // Exhaustive on purpose: an `org_id` field on the row stops this compiling.
+    let AnonymousContributionRow {
+        id: _,
+        prompt_run_id: _,
+        project_id: _,
+        project_hmac: _,
+        consent_record_id: _,
+        terms_version: _,
+        sealed_payload,
+        created_at: _,
+    } = row;
+    assert_eq!(sealed_payload, wire);
+
+    let reopened: SealedContribution =
+        serde_json::from_value(sealed_payload.clone()).expect("sealed");
+    let payload = serde_json::to_value(kek.open(&reopened).expect("open")).expect("payload json");
+    for document in [&sealed_payload, &wire, &payload] {
+        let mut found = Vec::new();
+        keys(document, &mut found);
+        assert!(!found.is_empty(), "{document}");
+        for forbidden in ["org_id", "organization_id"] {
+            assert!(!found.iter().any(|k| k == forbidden), "{document}");
+        }
+        assert!(
+            !document.to_string().contains(&a.org.to_string()),
+            "{document}"
+        );
     }
 }
