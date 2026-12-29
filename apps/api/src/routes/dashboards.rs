@@ -485,6 +485,37 @@ async fn check_filters(
     serde_json::to_value(filters).map_err(|e| internal("filters", e))
 }
 
+/// Store the project brand on a template widget whose recipe is not registered,
+/// so a later brand-scoped registration still has a brand to render.
+async fn pin_unregistered_brand(
+    state: &AppState,
+    actor: &Actor,
+    parameters: Value,
+    brand: Uuid,
+) -> Result<Value, Response> {
+    if !owned(
+        state,
+        actor.org_id,
+        "shared.brand_ownership",
+        Owned::Brand(brand),
+    )
+    .await?
+    {
+        return Err(brand_not_found());
+    }
+    match brand_decision(state, actor.caller, brand).await {
+        Decision::Allow { .. } => {}
+        Decision::Unavailable => return Err(brand_unavailable()),
+        Decision::Deny { .. } => return Err(brand_not_found()),
+    }
+    let mut object = match parameters {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    object.insert("brand_id".into(), brand.to_string().into());
+    Ok(Value::Object(object))
+}
+
 /// Validate a binding and pin its brand. Returns the parameters to store.
 async fn bind_params(
     state: &AppState,
@@ -825,7 +856,10 @@ async fn create(
                 recipe.version,
                 bind_params(&state, &actor, recipe, params, project_uuid(scope.id())).await?,
             ),
-            None => (templates::UNREGISTERED_RECIPE_VERSION, params),
+            None => (
+                templates::UNREGISTERED_RECIPE_VERSION,
+                pin_unregistered_brand(&state, &actor, params, project_uuid(scope.id())).await?,
+            ),
         };
         let (x, y, width, height) = w.position;
         widgets.push(WidgetValues {
@@ -1484,6 +1518,12 @@ async fn run_widget(
             Decision::Deny { .. } => return Ok(Err("brand_forbidden")),
         }
     }
+    let mut parameters = widget.params.clone();
+    if !recipe.brand_scoped && !recipe.parameters.iter().any(|p| p.name == "brand_id") {
+        if let Some(object) = parameters.as_object_mut() {
+            object.remove("brand_id");
+        }
+    }
     let outcome = semantic::run_recipe(
         &state.storage,
         state.analytics_agent.engine,
@@ -1492,7 +1532,7 @@ async fn run_widget(
             default_brand,
         },
         &recipe.recipe_id,
-        &filters.merge(recipe, &widget.params),
+        &filters.merge(recipe, &parameters),
     )
     .await;
     Ok(match outcome {

@@ -425,7 +425,13 @@ async fn unavailable_template_widgets_stay_editable(pool: PgPool) {
             .find(|w| w["recipe_id"] == recipe)
             .expect("specified widget");
         assert_eq!(widget["recipe_version"], 1);
-        assert_eq!(widget["params"], json!({"window_days": days}));
+        assert_eq!(widget["params"]["window_days"], json!(days));
+        assert!(
+            widget["params"]["brand_id"]
+                .as_str()
+                .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+            "unregistered template widget stores the project brand"
+        );
         let widget_url = url(&dashboard, &format!("/widgets/{}", id(widget)));
 
         let edit = json!({
