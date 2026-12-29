@@ -3458,3 +3458,68 @@ async fn legacy_self_host_surfaces_are_unchanged(admin: PgPool) {
         assert!(!text.contains("project_key_forbidden"), "{uri}: {text}");
     }
 }
+
+/// Only signed-in users holding `project_archive` may archive a project when
+/// hosted. A self-host key still can.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn only_signed_in_users_archive_projects_when_hosted(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ["owner", "admin", "billing", "operator", "viewer"] {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state.clone());
+    let archived = |project: ProjectId| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT archived_at IS NOT NULL FROM projects WHERE id = $1",
+            )
+            .bind(project)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    let uri = |project: ProjectId| format!("/v1/projects/{project}/archive");
+
+    // Even a policy that allows everything does not open it to a key.
+    for api in [api.clone(), router(state.with_policy(Arc::new(AllowAll)))] {
+        for id in [a.project.to_string(), brand_uuid(a.project).to_string()] {
+            let target = format!("/v1/projects/{id}/archive");
+            let (status, text) = call_with_key(&api, "POST", &target, &key, None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{target}: {text}");
+            assert!(text.contains("not available to API keys"), "{text}");
+        }
+    }
+    assert!(!archived(a.project).await);
+
+    for role in ["billing", "viewer"] {
+        let bearer = token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+        let (status, text) = call(&api, "POST", &uri(a.project), &bearer, None, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {text}");
+    }
+    assert!(!archived(a.project).await);
+
+    for role in ["owner", "admin"] {
+        let project = add_project(&admin, a.org, &format!("brand-{role}")).await;
+        let bearer = token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+        let (status, text) = call(&api, "POST", &uri(project), &bearer, None, None).await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{role}: {text}");
+        assert!(archived(project).await, "{role}");
+    }
+
+    let operator = token("user_operator", Some(&a.workos_org), Some("operator"));
+    let (status, text) = call(&api, "POST", &uri(a.project), &operator, None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert!(archived(a.project).await);
+
+    let b = tenant_fixture(&admin, "bbb").await;
+    let legacy_key = api_key(&admin, &b).await;
+    let legacy = router(legacy_state(&admin));
+    let (status, text) =
+        call_with_key(&legacy, "POST", &uri(b.project), &legacy_key, None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert!(archived(b.project).await);
+}

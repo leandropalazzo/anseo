@@ -213,7 +213,7 @@ project API key answers `400 mixed_credentials`.
 - Project and dashboard lists are limited to the key's project. A dashboard is
   visible to a key only when every widget reads that project and it has no
   domain filter. Organization-wide analytics recipes are refused.
-- Refused to every key: creating projects, BYO-key and analytics model key
+- Refused to every key: creating and archiving projects, BYO-key and analytics model key
   changes, dashboard share links, billing, deployment-wide settings (provider
   API keys, ClickHouse install), account sessions, MCP call logs.
 

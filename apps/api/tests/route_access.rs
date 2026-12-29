@@ -175,3 +175,13 @@ async fn platform_state_routes_need_the_operator_key_when_hosted() {
         ]
     );
 }
+
+#[test]
+fn project_archive_is_for_signed_in_users_only() {
+    let rule = route_rule(&Method::POST, "/v1/projects/:id/archive").expect("classified");
+    assert_eq!(
+        rule.access,
+        Access::UsersOnly(anseo_core::access::caps::PROJECT_ARCHIVE)
+    );
+    assert_eq!(rule.project, ProjectSource::Path("id"));
+}

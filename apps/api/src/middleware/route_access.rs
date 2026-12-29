@@ -166,7 +166,7 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
         ("GET", "/v1/projects") => rule(Tenant(Some(PROJECT_READ)), Organization),
         ("POST", "/v1/projects") => rule(UsersOnly(PROJECT_CREATE), Organization),
         ("GET", "/v1/projects/:id") => rule(Tenant(Some(PROJECT_READ)), Path("id")),
-        ("POST", "/v1/projects/:id/archive") => rule(Tenant(Some(PROJECT_ARCHIVE)), Path("id")),
+        ("POST", "/v1/projects/:id/archive") => rule(UsersOnly(PROJECT_ARCHIVE), Path("id")),
 
         // ---- billing and provider keys ----------------------------------------
         ("GET", "/v1/billing/credits") => rule(Tenant(Some(BILLING_READ)), Organization),
