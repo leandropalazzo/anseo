@@ -22,7 +22,8 @@
 //! A brand-scoped widget stores its `brand_id`, so it renders the same brand
 //! for every reader, including a share link that has no project header. The
 //! writer must be able to see that brand when the widget is bound, and each reader of `/data` is
-//! checked again.
+//! checked again. Duplicating a dashboard copies stored bindings without a
+//! new brand check; `/data` and share-link creation still check the grant.
 //!
 //! A recipe's `required_capability` is checked on top of that: when a widget is
 //! bound or copied, when a dashboard is shared, and each time it is rendered.
