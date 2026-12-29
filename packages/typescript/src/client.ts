@@ -4948,10 +4948,15 @@ export type updateBrandResponse409 = {
   status: 409
 }
 
+export type updateBrandResponse503 = {
+  data: Error
+  status: 503
+}
+
 export type updateBrandResponseSuccess = (updateBrandResponse200) & {
   headers: Headers;
 };
-export type updateBrandResponseError = (updateBrandResponse401 | updateBrandResponse409) & {
+export type updateBrandResponseError = (updateBrandResponse401 | updateBrandResponse409 | updateBrandResponse503) & {
   headers: Headers;
 };
 

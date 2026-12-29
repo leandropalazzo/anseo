@@ -1924,7 +1924,7 @@ async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgP
     member(&admin, "user_a", "owner", &[&a]).await;
     let operator = member_without_grant(&admin, "user_o", "operator", &a).await;
     let (_idp, _pool, state) = app(&admin).await;
-    let api = router(state);
+    let api = router(state.with_secret_store(Arc::new(anseo_core::InMemoryStore::new())));
     let owner = token("user_a", Some(&a.workos_org), Some("owner"));
     let op = token("user_o", Some(&a.workos_org), Some("operator"));
 
@@ -2150,6 +2150,65 @@ async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgP
     let (status, text) = call(&api, "PUT", uri, &owner, Some("renamed-brand"), body).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert!(text.contains("rename_blocked_has_verdicts"), "{text}");
+}
+
+/// A secret store that cannot be read.
+struct BrokenStore;
+
+impl anseo_core::SecretStore for BrokenStore {
+    fn get(&self, _: &str) -> Result<anseo_core::Secret, anseo_core::SecretStoreError> {
+        Err(anseo_core::SecretStoreError::InvalidPassphrase)
+    }
+    fn set(&self, _: &str, _: anseo_core::Secret) -> Result<(), anseo_core::SecretStoreError> {
+        Err(anseo_core::SecretStoreError::InvalidPassphrase)
+    }
+    fn remove(&self, _: &str) -> Result<(), anseo_core::SecretStoreError> {
+        Err(anseo_core::SecretStoreError::InvalidPassphrase)
+    }
+    fn backend_name(&self) -> &'static str {
+        "broken"
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn brand_rename_is_refused_while_the_secret_store_holds_project_secrets(admin: PgPool) {
+    use anseo_core::{provider_secret_key, InMemoryStore, Secret, SecretStore};
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let store = Arc::new(InMemoryStore::new());
+    let broken = router(state.clone().with_secret_store(Arc::new(BrokenStore)));
+    let api = router(state.with_secret_store(store.clone()));
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let old = a.project;
+    let new = project_id_for_name("renamed-brand");
+    let uri = "/v1/setup/brand";
+    let rename = || Some(json!({"name": "renamed-brand"}));
+
+    for key in [
+        provider_secret_key(&old.to_string(), "openai"),
+        anseo_benchmark::kek_secret_key(&old.to_string()),
+        anseo_benchmark::kek_secret_key(&brand_uuid(old).to_string()),
+    ] {
+        store.set(&key, Secret::new("sk-held-secret")).unwrap();
+        let (status, text) = call(&api, "PUT", uri, &owner, Some(&a.brand), rename()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{key}: {text}");
+        assert!(text.contains("rename_blocked_has_secrets"), "{text}");
+        assert!(!text.contains("sk-held-secret"), "{text}");
+        store.remove(&key).unwrap();
+    }
+
+    let (status, text) = call(&broken, "PUT", uri, &owner, Some(&a.brand), rename()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+    assert!(text.contains("secret_store_unavailable"), "{text}");
+
+    // A deployment-wide secret is not tied to the project.
+    store
+        .set("openai", Secret::new("sk-global-secret"))
+        .unwrap();
+    let (status, text) = call(&api, "PUT", uri, &owner, Some(&a.brand), rename()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(json_body(&text)["project_id"], new.to_string());
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

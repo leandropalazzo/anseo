@@ -241,7 +241,9 @@ key, whether a project key or the operator key, answers
   history and dashboard references. Project-scoped BYO keys are encrypted again
   for the new project id; if the vault cannot do that, the rename answers
   `503 vault_unavailable` and changes nothing. A project with accuracy verdicts
-  cannot be renamed and answers `409 rename_blocked_has_verdicts`.
+  cannot be renamed and answers `409 rename_blocked_has_verdicts`. If the
+  secret store holds a provider secret or benchmark key tied to the project
+  id, the rename answers `409 rename_blocked_has_secrets`.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.

@@ -9469,7 +9469,17 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "409": {
-            "description": "Rename refused: the project has prompt runs (rename_blocked_has_runs) or accuracy verdicts (rename_blocked_has_verdicts), or, when hosted, the new name is taken (project_exists).",
+            "description": "Rename refused: the project has prompt runs (rename_blocked_has_runs) or accuracy verdicts (rename_blocked_has_verdicts), the secret store holds secrets tied to the project id (rename_blocked_has_secrets), or, when hosted, the new name is taken (project_exists).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Rename refused and nothing changed: the project's provider keys could not be encrypted again for the new project id (vault_unavailable), or the secret store could not be read (secret_store_unavailable).",
             "content": {
               "application/json": {
                 "schema": {
