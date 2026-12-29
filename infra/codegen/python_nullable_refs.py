@@ -2,10 +2,12 @@
 """Rewrite OpenAPI 3.0 nullable allOf references for openapi-python-client.
 
 openapi-python-client 0.29.0 ignores `nullable` beside `allOf`, so a required
-nullable reference is generated as non-null. The canonical spec keeps the
-OpenAPI 3.0 form (`type: object`, `nullable: true`, `allOf: [$ref]`).
+nullable reference is generated as non-null. The canonical spec uses
+`nullable: true` with `allOf: [$ref]` for `AuditReport.gate`.
 Python generation reads a transformed copy where that form becomes
 `nullable: true` plus `oneOf: [$ref]`, which the generator decodes as null.
+Ask and dashboard widget fields use an explicit null `oneOf` branch instead,
+so this rewrite does not apply to them.
 """
 import json
 import sys

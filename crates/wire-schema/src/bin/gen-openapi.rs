@@ -53,7 +53,7 @@ fn build_spec() -> serde_json::Value {
                     "in": "header",
                     "required": false,
                     "schema": { "type": "string" },
-                    "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`."
+                    "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`. If the header is omitted and there is not exactly one active project, the request also returns 404 `project_not_found`."
                 },
                 "ProjectHeader": {
                     "name": "X-Anseo-Project",

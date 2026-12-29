@@ -4,6 +4,6 @@
  */
 
 /**
- * Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`.
+ * Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`. If the header is omitted and there is not exactly one active project, the request also returns 404 `project_not_found`.
  */
 export type DashboardProjectHeaderParameter = string;

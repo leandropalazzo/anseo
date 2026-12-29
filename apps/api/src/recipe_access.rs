@@ -15,6 +15,7 @@ use crate::AppState;
 
 /// `403` unless the caller may run `recipe`. A recipe with no usable
 /// protection is refused to everyone, including single-tenant API-key calls.
+/// `503` when the capability lookup cannot be completed.
 pub async fn enforce_recipe(
     state: &AppState,
     caller: Option<CallerContext>,
