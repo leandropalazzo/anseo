@@ -28,7 +28,7 @@ import {
   saveLayout,
   updateDashboard,
 } from "@/lib/api/dashboards";
-import { compareOf, normalizeFilters } from "@/lib/dashboards/filters";
+import { normalizeFilters } from "@/lib/dashboards/filters";
 import { BILLING_SHARE_NOTE, BRAND_SHARE_NOTE } from "@/lib/dashboards/billing";
 import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
@@ -106,7 +106,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
     canWrite && permissions !== null && permissions.can_share !== true;
   const shareBlockedByBrand =
     billingLocked && permissions !== null && permissions.can_duplicate === true;
-  const compare = compareOf(filters) === "previous_period";
+  const compare = (filters.compare ?? "previous_period") === "previous_period";
 
   const changeLayout = (items: GridItem[]) => {
     setDashboard((current) => current && withPositions(current, items));

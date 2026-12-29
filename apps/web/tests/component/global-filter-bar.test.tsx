@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GlobalFilterBar } from "@/components/dashboards/global-filter-bar";
 import { withoutComparison } from "@/lib/dashboards/filters";
-import type { Compare, GlobalFilters } from "@/lib/dashboards/types";
+import type { GlobalFilters } from "@/lib/dashboards/types";
 import { makeSpec } from "./dashboard-fixtures";
 
 afterEach(cleanup);
@@ -38,22 +38,16 @@ describe("GlobalFilterBar", () => {
     expect(onChange).toHaveBeenLastCalledWith({ compare: "none" });
   });
 
-  it("does not offer previous-year comparison", () => {
-    setup();
-    const compare = screen.getByLabelText("Compare");
-    const labels = Array.from(compare.querySelectorAll("option")).map((o) => o.textContent);
-    expect(labels).toEqual(["No comparison", "Previous period"]);
-    expect(screen.queryByText(/Previous-year comparison is unsupported/)).toBeNull();
-  });
-
-  it("treats an unsupported saved comparison as no comparison and lets the user switch", () => {
-    const { onChange } = setup({ value: { compare: "previous_year" as unknown as Compare } });
+  it("offers only the previous-period comparison and no comparison", () => {
+    const { onChange } = setup();
     const compare = screen.getByLabelText("Compare") as HTMLSelectElement;
-    expect(compare.value).toBe("none");
-    expect(Array.from(compare.options).map((o) => o.value)).toEqual(["none", "previous_period"]);
-    expect(document.body).not.toHaveTextContent(/previous.year/i);
-    fireEvent.change(compare, { target: { value: "previous_period" } });
-    expect(onChange).toHaveBeenLastCalledWith({ compare: "previous_period" });
+    expect(compare.value).toBe("previous_period");
+    expect(Array.from(compare.options).map((o) => [o.value, o.textContent])).toEqual([
+      ["previous_period", "Previous period"],
+      ["none", "No comparison"],
+    ]);
+    fireEvent.change(compare, { target: { value: "none" } });
+    expect(onChange).toHaveBeenLastCalledWith({ compare: "none" });
   });
 
   it("turns a custom range into a window ending on the end date", () => {

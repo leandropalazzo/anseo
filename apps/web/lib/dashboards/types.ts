@@ -178,7 +178,8 @@ export interface FairUseError {
   credits_charged: number;
 }
 
-export type Compare = "previous_period" | "none";
+export const COMPARES = ["previous_period", "none"] as const;
+export type Compare = (typeof COMPARES)[number];
 
 export interface GlobalFilters {
   window_days?: number;

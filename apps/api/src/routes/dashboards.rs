@@ -1633,16 +1633,7 @@ async fn override_filters(
                     .collect();
                 value.insert(key, Value::Array(providers));
             }
-            "compare" => {
-                if !matches!(raw.as_str(), "previous_period" | "none") {
-                    return Err(invalid(
-                        "invalid_global_filters",
-                        "compare must be previous_period or none",
-                    ));
-                }
-                value.insert(key, Value::String(raw));
-            }
-            "end_date" | "domain" => {
+            "end_date" | "domain" | "compare" => {
                 value.insert(key, Value::String(raw));
             }
             _ => {

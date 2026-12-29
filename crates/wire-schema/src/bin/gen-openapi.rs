@@ -1709,9 +1709,10 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         });
         schema
     };
+    let compare_values = json!(["previous_period", "none"]);
     let compare = shape(json!({
-        "requested": { "type": "string", "enum": ["previous_period", "none"] },
-        "applied": { "type": "string", "enum": ["previous_period", "none"] }
+        "requested": { "type": "string", "enum": compare_values },
+        "applied": { "type": "string", "enum": compare_values }
     }));
     let share_link = json!({
         "id": uuid, "expires_at": time, "revoked_at": nullable_time,
@@ -1729,7 +1730,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 "end_date": { "type": "string", "format": "date" },
                 "providers": array(string.clone()),
                 "domain": string,
-                "compare": { "type": "string", "enum": ["previous_period", "none"], "description": "Compare with the previous period (the default), or `none` to remove the comparison." }
+                "compare": { "type": "string", "enum": compare_values, "description": "Compare with the previous period (the default), or `none` to remove the comparison." }
             }
         },
         "DashboardWidget": shape(json!({
@@ -2038,10 +2039,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                     "description": "Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
                     "schema": {
                         "type": "string",
-                        "enum": [
-                            "previous_period",
-                            "none"
-                        ]
+                        "enum": compare_values
                     }
                 },
                 {

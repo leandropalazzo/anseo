@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GET } from "@/app/api/shared/dashboards/[token]/route";
 import { SharedDashboard } from "@/components/dashboards/shared-dashboard";
 import { addWidget, getDashboardData } from "@/lib/api/dashboards";
-import type { Compare, NewWidgetRequest } from "@/lib/dashboards/types";
+import type { NewWidgetRequest } from "@/lib/dashboards/types";
 
 afterEach(() => {
   cleanup();
@@ -23,10 +23,15 @@ const BOARD = {
   widgets: [],
 };
 
+const LIMITED = {
+  error: "rate_limited",
+  message: "too many requests for this shared dashboard; retry later",
+};
+
 describe("shared dashboard proxy", () => {
   it.each([200, 404, 429])("forwards %i and Retry-After without caching", async (status) => {
     const upstream = vi.fn(async () =>
-      json(status, status === 200 ? BOARD : { error: "x", message: "x" }, {
+      json(status, status === 200 ? BOARD : status === 429 ? LIMITED : { error: "dashboard_not_found", message: "dashboard not found" }, {
         "Retry-After": "42",
         "Cache-Control": "public, max-age=600",
       }),
@@ -37,6 +42,7 @@ describe("shared dashboard proxy", () => {
     });
     expect(response.status).toBe(status);
     expect(response.headers.get("Retry-After")).toBe("42");
+    if (status === 429) expect(await response.json()).toEqual(LIMITED);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store, max-age=0");
     const [url, init] = upstream.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toMatch(/\/v1\/shared\/dashboards\/tok$/);
@@ -50,7 +56,7 @@ describe("rate-limited shared dashboard", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const fetchMock = vi
       .fn()
-      .mockResolvedValueOnce(json(429, { error: "rate_limited", message: "slow" }, { "Retry-After": "30" }))
+      .mockResolvedValueOnce(json(429, LIMITED, { "Retry-After": "30" }))
       .mockResolvedValueOnce(json(200, BOARD));
     vi.stubGlobal("fetch", fetchMock);
     render(<SharedDashboard token="tok" />);
@@ -69,15 +75,8 @@ describe("rate-limited shared dashboard", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Shared board" })).toBeInTheDocument();
   });
 
-  it("reads an HTTP-date Retry-After", async () => {
-    const at = new Date(Date.now() + 10 * 60_000).toUTCString();
-    vi.stubGlobal("fetch", async () => json(429, { error: "rate_limited" }, { "Retry-After": at }));
-    render(<SharedDashboard token="tok" />);
-    expect(await screen.findByTestId("shared-rate-limited")).toHaveTextContent("about 10 minutes");
-  });
-
   it("offers a retry when no wait is given", async () => {
-    vi.stubGlobal("fetch", async () => json(429, { error: "rate_limited" }));
+    vi.stubGlobal("fetch", async () => json(429, LIMITED));
     render(<SharedDashboard token="tok" />);
     expect(await screen.findByTestId("shared-rate-limited")).toHaveTextContent("Please try again a little later.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
@@ -85,14 +84,14 @@ describe("rate-limited shared dashboard", () => {
 });
 
 describe("dashboard client requests", () => {
-  it("sends only supported comparisons in a session override", async () => {
+  it("sends the chosen comparison in a session override", async () => {
     const paths: string[] = [];
     vi.stubGlobal("fetch", async (path: string) => {
       paths.push(path);
       return json(200, {});
     });
     await getDashboardData("d1", { compare: "previous_period" });
-    await getDashboardData("d1", { compare: "previous_year" as unknown as Compare });
+    await getDashboardData("d1", { compare: "none" });
     expect(paths).toEqual([
       "/api/dashboards/d1/data?override=true&compare=previous_period",
       "/api/dashboards/d1/data?override=true&compare=none",

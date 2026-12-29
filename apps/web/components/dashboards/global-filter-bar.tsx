@@ -5,7 +5,6 @@ import { useState } from "react";
 import { BUTTON, BUTTON_PRIMARY, CARD, ErrorNote, INPUT, KICKER } from "@/components/dashboards/ui";
 import { providerColor, providerLabel } from "@/components/dashboards/widgets/shared";
 import {
-  compareOf,
   filtersEqual,
   presetOf,
   PROVIDERS,
@@ -13,9 +12,14 @@ import {
   windowBetween,
   type DatePreset,
 } from "@/lib/dashboards/filters";
-import type { Compare, GlobalFilters } from "@/lib/dashboards/types";
+import { COMPARES, type Compare, type GlobalFilters } from "@/lib/dashboards/types";
 
 const today = () => new Date().toISOString().slice(0, 10);
+
+const COMPARE_LABELS: Readonly<Record<Compare, string>> = {
+  previous_period: "Previous period",
+  none: "No comparison",
+};
 
 export function GlobalFilterBar({
   value,
@@ -138,11 +142,14 @@ export function GlobalFilterBar({
           <select
             aria-label="Compare"
             className={INPUT}
-            value={compareOf(value)}
+            value={value.compare ?? "previous_period"}
             onChange={(e) => onChange({ ...value, compare: e.target.value as Compare })}
           >
-            <option value="none">No comparison</option>
-            <option value="previous_period">Previous period</option>
+            {COMPARES.map((compare) => (
+              <option key={compare} value={compare}>
+                {COMPARE_LABELS[compare]}
+              </option>
+            ))}
           </select>
         </label>
       </div>

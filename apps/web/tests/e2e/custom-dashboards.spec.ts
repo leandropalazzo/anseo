@@ -263,7 +263,7 @@ test.describe("AC3 global filters", () => {
     await filters.getByRole("button", { name: "Anthropic" }).click();
     await filters.getByLabel("Domain").fill("example.com");
     await filters.getByRole("button", { name: "Apply domain" }).click();
-    await expect(filters.getByLabel("Compare").locator("option")).toHaveText(["No comparison", "Previous period"]);
+    await expect(filters.getByLabel("Compare").locator("option")).toHaveText(["Previous period", "No comparison"]);
     await filters.getByLabel("Compare").selectOption("none");
     await expect(sov.getByTestId("kpi-value")).toHaveText("61.5%");
     await expect(sov.getByTestId("delta-badge")).toHaveCount(0);
@@ -646,14 +646,26 @@ test.describe("session filter regressions", () => {
 });
 
 test("a rate-limited share link keeps its status and retry time", async ({ page, request }) => {
-  const token = "r".repeat(43);
+  const { id } = await createDashboard(request, { name: unique("Busy __share_rate_limited__") });
+  const link = await request.post("/api/dashboards/" + id + "/share-links", { data: {} });
+  expect(link.status()).toBe(201);
+  const { token } = await link.json();
   const response = await request.get("/api/shared/dashboards/" + token);
   expect(response.status()).toBe(429);
-  expect(response.headers()["retry-after"]).toBe("120");
+  expect(response.headers()["retry-after"]).toBe("3");
   expect(response.headers()["cache-control"]).toContain("no-store");
+  expect(await response.json()).toEqual({
+    error: "rate_limited",
+    message: "too many requests for this shared dashboard; retry later",
+  });
 
   await page.goto("/shared/dashboards/" + token);
   const notice = page.getByTestId("shared-rate-limited");
-  await expect(notice).toContainText("You can try again in about 2 minutes.");
-  await expect(notice.getByRole("button", { name: "Try again" })).toBeDisabled();
+  await expect(notice).toContainText("You can try again in about 3 seconds.");
+  const retry = notice.getByRole("button", { name: "Try again" });
+  await expect(retry).toBeEnabled();
+  const again = page.waitForResponse("**/api/shared/dashboards/" + token);
+  await retry.click();
+  expect((await again).status()).toBe(429);
+  await expect(notice).toContainText("This dashboard is busy right now.");
 });

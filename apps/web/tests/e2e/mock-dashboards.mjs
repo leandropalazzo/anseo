@@ -11,6 +11,7 @@
 //   `__viewer__`          may neither write nor see billing
 //   `__no_billing__`      an operator: may write, may not see billing
 //                         (also honoured in an Ask question)
+//   `__share_rate_limited__` its public share view answers 429 rate_limited
 //   `__no_permissions__`  the `permissions` field is left out
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -455,7 +456,7 @@ function checkFilters(filters) {
   const { compare, ...params } = filters;
   const report = parameterReport({ params: allowed }, params);
   if (report) return reply(400, report);
-  if (compare && !["previous_period", "previous_year", "none"].includes(compare)) {
+  if (compare != null && !["previous_period", "none"].includes(compare)) {
     return fail(400, "invalid_global_filters", "unknown filter or wrong type");
   }
   if (filters.domain && !OWNED_DOMAINS.includes(filters.domain)) {
@@ -466,7 +467,7 @@ function checkFilters(filters) {
 
 const compareState = (filters) => {
   const requested = filters.compare ?? "previous_period";
-  return { requested, applied: requested === "previous_period" ? requested : "none" };
+  return { requested, applied: requested };
 };
 
 const linkJson = ({ token, dashboard_id, ...link }) => {
@@ -568,12 +569,7 @@ function dashboardRoutes(method, parts, data, searchParams) {
       if (searchParams.has("end_date")) filters.end_date = searchParams.get("end_date");
       if (searchParams.has("providers")) filters.providers = searchParams.get("providers").split(",").filter(Boolean);
       if (searchParams.has("domain")) filters.domain = searchParams.get("domain");
-      if (searchParams.has("compare")) {
-        filters.compare = searchParams.get("compare");
-        if (!["previous_period", "none"].includes(filters.compare)) {
-          return fail(400, "invalid_global_filters", "compare must be previous_period or none");
-        }
-      }
+      if (searchParams.has("compare")) filters.compare = searchParams.get("compare");
       const error = checkFilters(filters);
       if (error) return error;
     }
@@ -684,10 +680,14 @@ function shared(token) {
   const link = [...shareLinks.values()].find((l) => l.token === token);
   const dashboard = link && linkJson(link).active ? dashboards.get(link.dashboard_id) : undefined;
   const headers = { "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" };
-  if (token === "r".repeat(43)) {
-    return reply(429, { error: "rate_limited", message: "too many requests" }, { ...headers, "Retry-After": "120" });
-  }
   if (!dashboard) return reply(404, { error: "dashboard_not_found", message: "dashboard not found" }, headers);
+  if (dashboard.name.includes("__share_rate_limited__")) {
+    return reply(
+      429,
+      { error: "rate_limited", message: "too many requests for this shared dashboard; retry later" },
+      { ...headers, "Retry-After": "3" },
+    );
+  }
   return reply(
     200,
     {
