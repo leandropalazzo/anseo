@@ -14,12 +14,15 @@ use anseo_storage::models::{
 use anseo_storage::repositories::{
     alert_rules::AlertRulesRepo,
     analytics_agent::AnalyticsAgentRepo,
+    anonymous_contributions::AnonymousContributionToStore,
     api_keys::ApiKeyRepo,
     audit::AuditRepo,
     benchmark_consent::BenchmarkConsentRepo,
     billing::BillingRepo,
     brand_accuracy::BrandAccuracyRepo,
     citations::CitationRepo,
+    contributions::IdentifiedContribution,
+    dashboards::DashboardsRepo,
     identity::IdentityRepo,
     mentions::MentionRepo,
     plugin_installs::{NewPluginInstall, PluginInstallsRepo},
@@ -31,10 +34,11 @@ use anseo_storage::repositories::{
     webhooks::WebhookRepo,
 };
 use anseo_storage::tenant::{discover_background_work, lookup_project_org, with_org, WorkKind};
+use anseo_storage::Storage;
 use chrono::{Duration, Utc};
 use sqlx::migrate::Migrator;
 use sqlx::postgres::PgPoolOptions;
-use sqlx::{Executor, PgPool};
+use sqlx::{Executor, PgPool, Row};
 use uuid::Uuid;
 
 const RUNTIME_ROLE: &str = "tenant702_runtime";
@@ -42,9 +46,10 @@ const MIGRATOR_ROLE: &str = "tenant702_migrator";
 const READER_ROLE: &str = "tenant702_reader";
 const LAST_PRE_STORY_VERSION: i64 = 20261229030000;
 const BACKFILL: &str = include_str!("../migrations/20261229031000_tenant_org_id_backfill.sql");
+const VERIFICATION: &str = include_str!("../verification/tenant_org_ambiguous_rows.sql");
 
 /// Tenant tables carrying `org_id` that have a parent the guard checks.
-const GUARDED: [&str; 14] = [
+const GUARDED: [&str; 16] = [
     "prompts",
     "prompt_runs",
     "mentions",
@@ -59,6 +64,8 @@ const GUARDED: [&str; 14] = [
     "recommendations",
     "audit_runs",
     "alert_rules",
+    "contributions",
+    "anonymous_contributions",
 ];
 /// No `org_id` column; policies read `COALESCE(organization_id, tenant_id)`.
 const BY_ORGANIZATION_ID: [&str; 2] = ["extracted_claims", "brand_ground_truth_facts"];
@@ -239,6 +246,24 @@ async fn seed_chain(pool: &PgPool, org: Uuid, organization: Option<Uuid>) -> Cha
     exec(
         "INSERT INTO alert_rules (project_id, name, condition, target, org_id) \
          VALUES ($2, $5, 'c', 't', $3)",
+        Uuid::new_v4(),
+        c.project,
+    )
+    .await;
+    exec(
+        "INSERT INTO contributions (id, project_id, project_hmac, consent_record_id, \
+         verification_token, terms_version, org_id) VALUES ($1, $2, 'h', \
+         (SELECT id FROM benchmark_consent WHERE project_id = $2), 't', 'v1', $3)",
+        Uuid::new_v4(),
+        c.project,
+    )
+    .await;
+    exec(
+        "INSERT INTO anonymous_contributions (id, prompt_run_id, project_id, project_hmac, \
+         consent_record_id, terms_version, sealed_payload, org_id) VALUES ($1, \
+         (SELECT r.id FROM prompt_runs r JOIN prompts p ON p.id = r.prompt_id \
+          WHERE p.project_id = $2), $2, 'h', \
+         (SELECT id FROM benchmark_consent WHERE project_id = $2), 'v1', '{}', $3)",
         Uuid::new_v4(),
         c.project,
     )
@@ -426,6 +451,15 @@ async fn backfill_moves_hosted_rows_under_a_non_superuser_owner(pool: PgPool) {
         assert_eq!(done.rows_affected(), 1);
     }
 
+    let legacy_rows = snapshot(&pool).await;
+    let under_conflicting_prompt = [
+        "prompts",
+        "prompt_runs",
+        "mentions",
+        "citations",
+        "extracted_claims",
+        "anonymous_contributions",
+    ];
     transfer_ownership(&pool).await;
     let owner = pool_as(&pool, MIGRATOR_ROLE).await;
     let (superuser, bypass): (bool, bool) =
@@ -461,13 +495,6 @@ async fn backfill_moves_hosted_rows_under_a_non_superuser_owner(pool: PgPool) {
             "{table}: {org:?}"
         );
     }
-    let under_conflicting_prompt = [
-        "prompts",
-        "prompt_runs",
-        "mentions",
-        "citations",
-        "extracted_claims",
-    ];
     for (table, org) in owners(&pool, &ambiguous).await {
         if under_conflicting_prompt.contains(&table) {
             // Claims keep the organization_id they were written with.
@@ -477,6 +504,60 @@ async fn backfill_moves_hosted_rows_under_a_non_superuser_owner(pool: PgPool) {
             assert_eq!(org, Some(a), "unambiguous sibling {table}");
         }
     }
+
+    // Rows moved, per table: hosted A, hosted B and the unambiguous rows of the
+    // conflicting chain. Claims and facts of B already named B.
+    let mut updated = std::collections::BTreeMap::new();
+    for (table, id, org, _) in snapshot(&pool).await {
+        let before = legacy_rows
+            .iter()
+            .find(|row| row.0 == table && row.1 == id)
+            .expect("same rows");
+        *updated.entry(table).or_insert(0) += i64::from(before.2 != org);
+    }
+    let expected: std::collections::BTreeMap<String, i64> = std::iter::once("projects")
+        .chain(GUARDED)
+        .chain(BY_ORGANIZATION_ID)
+        .map(|table| {
+            let moved = match table {
+                "extracted_claims" | "brand_ground_truth_facts" => 1,
+                t if under_conflicting_prompt.contains(&t) => 2,
+                _ => 3,
+            };
+            (table.to_string(), moved)
+        })
+        .collect();
+    assert_eq!(updated, expected);
+
+    // The verification query reports the rows left alone: the chain under the
+    // conflicting prompt, and everything under the unknown organization.
+    let report: Vec<(String, i64)> = sqlx::raw_sql(VERIFICATION)
+        .fetch_all(&owner)
+        .await
+        .expect("verification query")
+        .iter()
+        .map(|row| (row.get("table_name"), row.get("ambiguous_rows")))
+        .collect();
+    let expected: std::collections::BTreeMap<String, i64> = std::iter::once("projects")
+        .chain(GUARDED)
+        .chain(BY_ORGANIZATION_ID)
+        .map(|table| {
+            let both = under_conflicting_prompt.contains(&table);
+            (table.to_string(), 1 + i64::from(both))
+        })
+        .collect();
+    assert_eq!(
+        report
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>(),
+        expected
+    );
+    let leftovers: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pg_policy WHERE polname = 'tenant_verify_70_2'")
+            .fetch_one(&pool)
+            .await
+            .expect("policies");
+    assert_eq!(leftovers, 0, "the verification query leaves nothing behind");
 
     // A moved key authenticates into the owning organization.
     let runtime = runtime_pool(&pool).await;
@@ -837,6 +918,17 @@ async fn stripe_resolver_is_executable_by_write_roles_only(pool: PgPool) {
     .await
     .expect("read-only grants");
     assert!(!may_execute(READER_ROLE).await, "PUBLIC is revoked");
+    let (returns, public): (String, bool) = sqlx::query_as(
+        "SELECT p.prorettype::regtype::text, \
+         EXISTS (SELECT 1 FROM aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a \
+                 WHERE a.grantee = 0 AND a.privilege_type = 'EXECUTE') \
+         FROM pg_proc p WHERE p.oid = $1::regprocedure",
+    )
+    .bind(RESOLVER)
+    .fetch_one(&pool)
+    .await
+    .expect("function");
+    assert_eq!((returns.as_str(), public), ("uuid", false));
 
     // Role created after the migration: the runbook statement grants it.
     let provisioning = RUNBOOK
@@ -1064,10 +1156,41 @@ async fn write_through_repositories(db: &PgPool, check: &PgPool, org: Uuid) {
         )
         .await
         .expect("delivery");
-    BenchmarkConsentRepo::new(db)
+    let consent = BenchmarkConsentRepo::new(db)
         .record_optin(project, "v1", None, None)
         .await
         .expect("consent");
+    let storage = Storage::from_pool(db.clone());
+    let domain = format!("{}.example", Uuid::new_v4().simple());
+    storage
+        .entities()
+        .upsert(&domain, "Acme", "brand")
+        .await
+        .expect("entity");
+    storage
+        .contributions()
+        .insert(&IdentifiedContribution {
+            project_id: project,
+            project_hmac: "h".into(),
+            consent_record_id: consent,
+            verification_token: "t".into(),
+            terms_version: "v1".into(),
+            entity_domain: domain,
+        })
+        .await
+        .expect("contribution");
+    storage
+        .anonymous_contributions()
+        .insert(&AnonymousContributionToStore {
+            prompt_run_id: run,
+            project_id: project,
+            project_hmac: "h".into(),
+            consent_record_id: consent,
+            terms_version: "v1".into(),
+            sealed_payload: serde_json::json!({}),
+        })
+        .await
+        .expect("anonymous contribution");
     let project_uuid = Uuid::from_bytes(project.0.to_bytes());
     RecommendationsRepo::new(db)
         .insert(NewRecommendation {
@@ -1132,6 +1255,51 @@ async fn write_through_repositories(db: &PgPool, check: &PgPool, org: Uuid) {
         );
         assert_eq!(other, other_before, "{table}: a row was misattributed");
     }
+
+    // Renaming an empty brand copies the project row under its new id.
+    let empty = ProjectId::new();
+    projects
+        .insert(&ProjectRow {
+            id: empty,
+            name: format!("empty-{empty}"),
+            organization_id: Some(org),
+            tenant_id: None,
+            created_at: now,
+        })
+        .await
+        .expect("empty project");
+    ApiKeyRepo::new(db)
+        .insert(empty, "k", &format!("hash-{empty}"), "p")
+        .await
+        .expect("key");
+    let before_rename = ownership_counts(check, org).await;
+    let renamed = ProjectId::new();
+    projects
+        .rename_on_empty(
+            empty,
+            renamed,
+            &format!("renamed-{renamed}"),
+            &[],
+            &serde_json::json!([]),
+            None,
+            &[],
+        )
+        .await
+        .expect("rename");
+    let stored: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT org_id, organization_id FROM projects WHERE id = $1")
+            .bind(Uuid::from_bytes(renamed.0.to_bytes()))
+            .fetch_one(check)
+            .await
+            .expect("renamed project");
+    assert_eq!(stored, (org, Some(org)), "the copy keeps its organization");
+    let after = ownership_counts(check, org).await;
+    for ((table, _, other), (_, _, other_before)) in after.into_iter().zip(before_rename) {
+        assert_eq!(
+            other, other_before,
+            "{table}: the rename misattributed a row"
+        );
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1170,5 +1338,322 @@ async fn every_repository_insert_stamps_the_owning_organization(pool: PgPool) {
                 .await
                 .expect("created");
         assert_eq!(stored, expected);
+    }
+}
+
+/// A hosted project for `org`, as written before this story.
+async fn legacy(pool: &PgPool, org: Uuid) -> Chain {
+    let dflt = default_org(pool).await;
+    seed_chain(pool, dflt, Some(org)).await
+}
+
+fn project_id(id: Uuid) -> ProjectId {
+    ProjectId(ulid::Ulid::from_bytes(*id.as_bytes()))
+}
+
+async fn legacy_tenants(pool: &PgPool) -> [(Uuid, Chain); 2] {
+    migrator_through(LAST_PRE_STORY_VERSION)
+        .run(pool)
+        .await
+        .expect("pre-story migrations");
+    let a = new_org(pool, "a").await;
+    let b = new_org(pool, "b").await;
+    let tenants = [(a, legacy(pool, a).await), (b, legacy(pool, b).await)];
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .expect("story migrations");
+    tenants
+}
+
+#[sqlx::test(migrations = false)]
+async fn project_in_org_isolates_backfilled_legacy_rows_under_a_non_owner_role(pool: PgPool) {
+    let [(a, chain_a), (b, chain_b)] = legacy_tenants(&pool).await;
+    let runtime = runtime_pool(&pool).await;
+    let (superuser, bypass): (bool, bool) =
+        sqlx::query_as("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user")
+            .fetch_one(&runtime)
+            .await
+            .expect("role flags");
+    assert!(!superuser && !bypass);
+    let identity = IdentityRepo::new(&runtime);
+    for (org, chain, owns) in [
+        (a, &chain_a, true),
+        (b, &chain_a, false),
+        (b, &chain_b, true),
+        (a, &chain_b, false),
+    ] {
+        assert_eq!(
+            identity
+                .project_in_org(org, project_id(chain.project))
+                .await
+                .expect("project_in_org"),
+            owns
+        );
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn ownership_callers_resolve_backfilled_legacy_rows(pool: PgPool) {
+    let [(a, chain_a), (b, chain_b)] = legacy_tenants(&pool).await;
+    let runtime = runtime_pool(&pool).await;
+    let billing = BillingRepo::new(&runtime);
+    for (org, other, chain) in [(a, b, &chain_a), (b, a, &chain_b)] {
+        // The two public callers of resolve_project_org.
+        assert_eq!(
+            AnalyticsAgentRepo::new(&runtime)
+                .project_org(chain.project)
+                .await
+                .expect("agent"),
+            Some(org)
+        );
+        assert_eq!(
+            DashboardsRepo::new(&runtime)
+                .project_org(chain.project)
+                .await
+                .expect("dashboards"),
+            Some(org)
+        );
+        for (candidate, owns) in [(org, true), (other, false)] {
+            assert_eq!(
+                billing
+                    .verify_project_org(chain.project, candidate)
+                    .await
+                    .expect("verify"),
+                owns
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_contradictory_project_belongs_to_no_organization(pool: PgPool) {
+    migrator_through(LAST_PRE_STORY_VERSION)
+        .run(&pool)
+        .await
+        .expect("pre-story migrations");
+    let a = new_org(&pool, "a").await;
+    let b = new_org(&pool, "b").await;
+    // org_id says A, organization_id says B.
+    let chain = seed_chain(&pool, a, Some(a)).await;
+    sqlx::query("UPDATE projects SET organization_id = $1 WHERE id = $2")
+        .bind(b)
+        .bind(chain.project)
+        .execute(&pool)
+        .await
+        .expect("contradiction");
+    sqlx::migrate!("./migrations")
+        .run(&pool)
+        .await
+        .expect("story migrations");
+    let runtime = runtime_pool(&pool).await;
+
+    assert_eq!(
+        lookup_project_org(&runtime, chain.project)
+            .await
+            .expect("lookup"),
+        None
+    );
+    assert_eq!(
+        AnalyticsAgentRepo::new(&runtime)
+            .project_org(chain.project)
+            .await
+            .expect("resolve"),
+        None
+    );
+    for org in [a, b] {
+        assert!(!IdentityRepo::new(&runtime)
+            .project_in_org(org, project_id(chain.project))
+            .await
+            .expect("in org"));
+        assert!(!BillingRepo::new(&runtime)
+            .verify_project_org(chain.project, org)
+            .await
+            .expect("verify"));
+    }
+    for kind in [WorkKind::Project, WorkKind::ScheduleProject] {
+        let found = discover_background_work(&runtime, kind, Utc::now(), None)
+            .await
+            .expect("discover");
+        assert!(found.is_empty(), "{kind:?}");
+    }
+    let unowned = discover_background_work(&runtime, WorkKind::UnownedProject, Utc::now(), None)
+        .await
+        .expect("unowned");
+    assert_eq!(unowned.len(), 1);
+    assert_eq!(unowned[0].work_id, chain.project);
+}
+
+/// Inserts that leave `org_id` to its default. `$1` is the new id, `$2` the
+/// parent and `$3` a unique string.
+const UNSTAMPED: [(&str, &str, &str); 16] = [
+    ("prompts", "project", "INSERT INTO prompts (id, project_id, name, text) VALUES ($1, $2, $3, 't')"),
+    ("prompt_runs", "prompt", "INSERT INTO prompt_runs (id, prompt_id, provider, provider_model_version, started_at, status) VALUES ($1, $2, 'openai', $3, now(), 'ok')"),
+    ("mentions", "run", "INSERT INTO mentions (id, prompt_run_id, entity, char_offset, rank, matched_text) VALUES ($1, $2, $3, 0, 1, 'e')"),
+    ("citations", "run", "INSERT INTO citations (id, prompt_run_id, domain) VALUES ($1, $2, $3)"),
+    ("schedules", "project", "INSERT INTO schedules (id, project_id, name, cron, prompts, providers) VALUES ($1, $2, $3, '* * * * *', '[]', '[]')"),
+    ("schedule_ticks", "schedule", "INSERT INTO schedule_ticks (id, schedule_id, tick_ts, status, claimed_at) VALUES ($1, $2, clock_timestamp(), 'claimed', now())"),
+    ("webhooks", "project", "INSERT INTO webhooks (id, project_id, name, target_url, secret_ciphertext, event_kinds) VALUES ($1, $2, $3, 'https://example.com', 's', '[]')"),
+    ("webhook_deliveries", "webhook", "INSERT INTO webhook_deliveries (id, webhook_id, event_id, event_kind, attempt, status) VALUES ($1, $2, gen_random_uuid(), $3, 1, 'pending')"),
+    ("api_keys", "project", "INSERT INTO api_keys (id, project_id, name, sha256_hash, prefix) VALUES ($1, $2, $3, $3, 'p')"),
+    ("notification_targets", "project", "INSERT INTO notification_targets (id, project_id, name, channel, config, event_kinds) VALUES ($1, $2, $3, 'slack', '{}', '[]')"),
+    ("benchmark_consent", "project", "INSERT INTO benchmark_consent (id, project_id, event, terms_version) VALUES ($1, $2, 'optin', $3)"),
+    ("recommendations", "project", "INSERT INTO recommendations (id, project_id, kind, severity, confidence_band, state, summary, payload, traceability, reproducibility_class, input_fingerprint, engine_version) VALUES ($1, $2, 'k', 's', 'c', 'generated', 's', '{}', '{}', 'r', $3, '1')"),
+    ("audit_runs", "project", "INSERT INTO audit_runs (id, project_id, target, overall_score, pages_crawled, report) VALUES ($1, $2, $3, 1, 1, '{}')"),
+    ("alert_rules", "project", "INSERT INTO alert_rules (id, project_id, name, condition, target) VALUES ($1, $2, $3, 'c', 't')"),
+    ("contributions", "project", "INSERT INTO contributions (id, project_id, project_hmac, consent_record_id, verification_token, terms_version) VALUES ($1, $2, $3, (SELECT id FROM benchmark_consent WHERE project_id = $2 LIMIT 1), 't', 'v1')"),
+    ("anonymous_contributions", "project", "INSERT INTO anonymous_contributions (id, prompt_run_id, project_id, project_hmac, consent_record_id, terms_version, sealed_payload) VALUES ($1, (SELECT r.id FROM prompt_runs r JOIN prompts p ON p.id = r.prompt_id WHERE p.project_id = $2 AND r.provider_model_version = 'spare'), $2, $3, (SELECT id FROM benchmark_consent WHERE project_id = $2 LIMIT 1), 'v1', '{}')"),
+];
+
+#[sqlx::test(migrations = "./migrations")]
+async fn unstamped_child_inserts_need_a_scope_under_a_hosted_parent(pool: PgPool) {
+    assert_eq!(UNSTAMPED.map(|(table, ..)| table).len(), GUARDED.len());
+    for table in GUARDED {
+        assert!(UNSTAMPED.iter().any(|(t, ..)| *t == table), "{table}");
+    }
+    let dflt = default_org(&pool).await;
+    let a = new_org(&pool, "a").await;
+    let hosted = seed_chain(&pool, a, Some(a)).await;
+    let self_host = seed_chain(&pool, dflt, None).await;
+    // A run without a contribution yet, for each project.
+    for (chain, org) in [(&hosted, a), (&self_host, dflt)] {
+        sqlx::query(
+            "INSERT INTO prompt_runs (id, prompt_id, provider, provider_model_version, \
+             started_at, status, org_id) VALUES (gen_random_uuid(), $1, 'openai', 'spare', \
+             now(), 'ok', $2)",
+        )
+        .bind(chain.prompt)
+        .bind(org)
+        .execute(&pool)
+        .await
+        .expect("spare run");
+    }
+    let runtime = runtime_pool(&pool).await;
+    let parent = |chain: &Chain, kind: &str| match kind {
+        "project" => chain.project,
+        "prompt" => chain.prompt,
+        "run" => chain.run,
+        "schedule" => chain.schedule,
+        "webhook" => chain.webhook,
+        other => panic!("{other}"),
+    };
+
+    for (table, kind, sql) in UNSTAMPED {
+        let unscoped = sqlx::query(sql)
+            .bind(Uuid::new_v4())
+            .bind(parent(&hosted, kind))
+            .bind(Uuid::new_v4().to_string())
+            .execute(&pool)
+            .await;
+        rejected_by_guard(unscoped, table);
+
+        let id = Uuid::new_v4();
+        let mut tx = runtime.begin().await.expect("begin");
+        sqlx::query("SELECT set_config('app.org', $1, true)")
+            .bind(a.to_string())
+            .execute(&mut *tx)
+            .await
+            .expect("scope");
+        sqlx::query(sql)
+            .bind(id)
+            .bind(parent(&hosted, kind))
+            .bind(Uuid::new_v4().to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap_or_else(|e| panic!("{table} in scope: {e}"));
+        let org: Uuid = sqlx::query_scalar(&format!("SELECT org_id FROM {table} WHERE id = $1"))
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await
+            .expect("stored");
+        assert_eq!(org, a, "{table}");
+        tx.rollback().await.expect("rollback");
+
+        sqlx::query(sql)
+            .bind(Uuid::new_v4())
+            .bind(parent(&self_host, kind))
+            .bind(Uuid::new_v4().to_string())
+            .execute(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("{table} self-host: {e}"));
+    }
+}
+
+/// Every tenant table and its owning-organization column.
+fn tenant_columns() -> Vec<(&'static str, &'static str)> {
+    std::iter::once("projects")
+        .chain(GUARDED)
+        .chain(["plugin_installs"])
+        .map(|t| (t, "org_id"))
+        .chain(BY_ORGANIZATION_ID.map(|t| (t, "organization_id")))
+        .collect()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn no_tenant_table_is_readable_or_writable_across_organizations(pool: PgPool) {
+    let a = new_org(&pool, "a").await;
+    let b = new_org(&pool, "b").await;
+    for org in [a, b] {
+        seed_chain(&pool, org, Some(org)).await;
+        // Plugin installs have no project: the scope names their organization.
+        with_org(
+            org,
+            PluginInstallsRepo::new(&pool).insert(NewPluginInstall {
+                plugin_name: &format!("plugin-{}", org.simple()),
+                plugin_version: "1.0.0",
+                publisher_pubkey_fingerprint: "f",
+                installed_by_actor: "a",
+                capability_set: serde_json::json!([]),
+                signature_verified: true,
+                signing_trust_root: "r",
+            }),
+        )
+        .await
+        .expect("plugin");
+    }
+    let runtime = runtime_pool(&pool).await;
+
+    for (table, column) in tenant_columns() {
+        let total = || async {
+            sqlx::query_as::<_, (i64, i64)>(&format!(
+                "SELECT count(*) FILTER (WHERE {column} = $1), \
+                 count(*) FILTER (WHERE {column} = $2) FROM {table}"
+            ))
+            .bind(a)
+            .bind(b)
+            .fetch_one(&pool)
+            .await
+            .expect("totals")
+        };
+        let before = total().await;
+        assert!(before.0 > 0 && before.1 > 0, "{table} is seeded for both");
+
+        for (own, other) in [(a, b), (b, a)] {
+            let mut tx = runtime.begin().await.expect("begin");
+            sqlx::query("SELECT set_config('app.org', $1, true)")
+                .bind(own.to_string())
+                .execute(&mut *tx)
+                .await
+                .expect("scope");
+            let visible: Vec<Uuid> =
+                sqlx::query_scalar(&format!("SELECT DISTINCT {column} FROM {table}"))
+                    .fetch_all(&mut *tx)
+                    .await
+                    .unwrap_or_else(|e| panic!("read {table}: {e}"));
+            assert_eq!(visible, [own], "{table}");
+            for statement in [
+                format!("UPDATE {table} SET {column} = {column} WHERE {column} = $1"),
+                format!("DELETE FROM {table} WHERE {column} = $1"),
+            ] {
+                let done = sqlx::query(&statement)
+                    .bind(other)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap_or_else(|e| panic!("{statement}: {e}"));
+                assert_eq!(done.rows_affected(), 0, "{statement}");
+            }
+            tx.commit().await.expect("commit");
+        }
+        assert_eq!(total().await, before, "{table}");
     }
 }

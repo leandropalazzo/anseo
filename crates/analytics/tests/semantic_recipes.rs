@@ -759,6 +759,35 @@ const APP_ROLE: &str = "analytics_recipes_app";
 
 /// A pool whose every connection is a NOSUPERUSER NOBYPASSRLS role: the sqlx
 /// test user is a superuser, which PostgreSQL exempts from row-level security.
+/// Set `org_id` to `org` on the rows under `project`'s prompts whose
+/// `organization_id` is `named`.
+async fn move_rows_naming(pool: &PgPool, project: Uuid, named: Uuid, org: Uuid) {
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await
+        .expect("triggers off");
+    let prompts = "SELECT id FROM prompts WHERE project_id = $3";
+    let runs = format!("SELECT id FROM prompt_runs WHERE prompt_id IN ({prompts})");
+    for (table, under) in [
+        ("prompt_runs", format!("prompt_id IN ({prompts})")),
+        ("mentions", format!("prompt_run_id IN ({runs})")),
+        ("citations", format!("prompt_run_id IN ({runs})")),
+    ] {
+        let moved = sqlx::query(&format!(
+            "UPDATE {table} SET org_id = $2 WHERE organization_id = $1 AND {under}"
+        ))
+        .bind(named)
+        .bind(org)
+        .bind(project)
+        .execute(&mut *tx)
+        .await
+        .expect("move");
+        assert!(moved.rows_affected() > 0, "{table}");
+    }
+    tx.commit().await.expect("commit");
+}
+
 async fn rls_pool(pool: &PgPool) -> PgPool {
     // Roles are cluster-wide and tests run concurrently.
     sqlx::query(&format!(
@@ -1159,9 +1188,12 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
     .expect("role");
     assert!(!bypasses, "row-level security must apply to this role");
 
-    // Row-level security on its own shows A its rows and none of B's. The row
-    // that names B while hanging under A's prompt is A's by `org_id`; the
-    // recipes below still exclude it.
+    // Model the legacy row that names B while hanging under A's prompt as it
+    // exists after the backfill: a third-organization org_id is left unchanged.
+    // The parent guard refuses to create one now, so triggers are off here.
+    move_rows_naming(&pool, uuid_of(a.brand), b.org, b.org).await;
+
+    // Row-level security on its own shows A its rows and none of B's.
     let restricted_storage = Storage::from_pool(restricted.clone());
     let mut tx = guarded_transaction(&restricted_storage, a.org, EngineConfig::default())
         .await
@@ -1171,15 +1203,7 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
             .fetch_all(&mut *tx)
             .await
             .expect("citations");
-    assert_eq!(
-        visible,
-        [
-            "acme.com",
-            "foreign-row.example",
-            "globex.com",
-            "review.example"
-        ]
-    );
+    assert_eq!(visible, ["acme.com", "globex.com", "review.example"]);
     let projects: Vec<String> = sqlx::query_scalar("SELECT name FROM projects ORDER BY name")
         .fetch_all(&mut *tx)
         .await
@@ -1232,5 +1256,49 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
             }
         }
     }
+
+    // The other legacy shape, A's `org_id` on a row naming B: row security
+    // shows it to A, and the recipes' organization predicate still drops it.
+    move_rows_naming(&pool, uuid_of(a.brand), b.org, a.org).await;
+    for database in [&restricted, &pool] {
+        assert_hand_computed(database, a.ctx(), now).await;
+        for recipe in RECIPES {
+            let w = widget_at(database, a.ctx(), recipe, now).await.to_string();
+            for foreign in ["foreign-row", "Hooli"] {
+                assert!(!w.contains(foreign), "{recipe} leaked {foreign}");
+            }
+        }
+    }
     restricted.close().await;
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn analytics_read_policies_are_gone_and_never_enabled(pool: PgPool) {
+    let policies: Vec<String> = sqlx::query_scalar(
+        "SELECT polname::text FROM pg_policy WHERE polname LIKE 'rls\\_analytics\\_%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("policies");
+    assert_eq!(policies, Vec::<String>::new());
+
+    let org: Uuid = sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+        .fetch_one(&pool)
+        .await
+        .expect("org");
+    let mut tx = guarded_transaction(
+        &Storage::from_pool(pool.clone()),
+        org,
+        EngineConfig::default(),
+    )
+    .await
+    .expect("tx");
+    let (scope, analytics_read): (String, Option<String>) = sqlx::query_as(
+        "SELECT current_setting('app.org'), current_setting('app.analytics_read', true)",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .expect("settings");
+    assert_eq!(scope, org.to_string());
+    assert_eq!(analytics_read, None);
 }

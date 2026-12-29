@@ -54,8 +54,11 @@ pub fn inherit_scope<F: Future>(fut: F) -> impl Future<Output = F::Output> {
 /// tenant is known (`discover_background_work`, Story 70.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkKind {
-    /// Active projects; the work id is the project id.
+    /// Active owned projects; the work id is the project id.
     Project,
+    /// Active projects whose `organization_id` contradicts their `org_id`, so
+    /// no organization owns them. Callers log and skip them.
+    UnownedProject,
     /// Projects with an unpaused schedule; the work id is the project id.
     ScheduleProject,
     /// Pending webhook deliveries that are due; the work id is the delivery id.
@@ -69,6 +72,7 @@ impl WorkKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Project => "project",
+            Self::UnownedProject => "unowned_project",
             Self::ScheduleProject => "schedule_project",
             Self::WebhookDelivery => "webhook_delivery",
             Self::StaleTick => "stale_tick",
@@ -108,7 +112,8 @@ pub async fn discover_background_work(
 }
 
 /// The organization that owns a project, or `None` when the project does not
-/// exist. Runs before any organization is known.
+/// exist or its `organization_id` contradicts its `org_id`. Runs before any
+/// organization is known.
 pub async fn lookup_project_org(
     pool: &PgPool,
     project_id: Uuid,

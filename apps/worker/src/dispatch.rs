@@ -580,6 +580,17 @@ pub async fn fan_out_dispatch(
     run_quota: Arc<dyn RunQuota>,
     credit_gate: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<FanOutReport, WorkerError> {
+    // Fail closed: a project no organization owns is never run, only reported.
+    for work in
+        discover_background_work(storage.pool(), WorkKind::UnownedProject, now, None).await?
+    {
+        tracing::error!(
+            event = "worker.fanout.unknown_organization",
+            project = %work.work_id,
+            org_id = %work.org_id,
+            "project's organization_id contradicts its org_id; skipping dispatch"
+        );
+    }
     let projects = discover_background_work(storage.pool(), WorkKind::Project, now, None).await?;
 
     if projects.is_empty() {

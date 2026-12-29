@@ -13,19 +13,17 @@ use sqlx::PgPool;
 enum Class {
     /// Rows belong to one organization; every insert names it.
     Tenant,
-    /// Cross-organization benchmark data; not backfilled or guarded.
-    Platform,
 }
 
 /// Every table whose `org_id` defaults to `default_org_id()`.
 const DEFAULT_ORG_TABLES: [(&str, Class); 18] = [
     ("alert_rules", Class::Tenant),
-    ("anonymous_contributions", Class::Platform),
+    ("anonymous_contributions", Class::Tenant),
     ("api_keys", Class::Tenant),
     ("audit_runs", Class::Tenant),
     ("benchmark_consent", Class::Tenant),
     ("citations", Class::Tenant),
-    ("contributions", Class::Platform),
+    ("contributions", Class::Tenant),
     ("mentions", Class::Tenant),
     ("notification_targets", Class::Tenant),
     ("plugin_installs", Class::Tenant),
@@ -41,6 +39,26 @@ const DEFAULT_ORG_TABLES: [(&str, Class); 18] = [
 
 /// Tenant tables without `org_id`: ownership is `organization_id`.
 const ORGANIZATION_ID_TABLES: [&str; 2] = ["brand_ground_truth_facts", "extracted_claims"];
+
+const REPOSITORIES: &str =
+    "crates/storage/tests/tenant_org_scope.rs::every_repository_insert_stamps_the_owning_organization";
+const API: &str =
+    "apps/api/tests/tenant_org_scope.rs::hosted_writes_and_requests_stay_in_their_organization";
+const BACKGROUND: &str = "apps/worker/tests/tenant_background.rs::\
+     scheduled_runs_webhooks_and_reaping_stay_in_their_organization";
+
+/// The test that asserts the owning organization of the rows each production
+/// insert path writes: by source file, else the repository test.
+fn covering_test(file: &str) -> &'static str {
+    match file {
+        "apps/api/src/routes/bundle_import.rs"
+        | "apps/api/src/routes/schedules.rs"
+        | "crates/providers/src/persistence.rs" => API,
+        "crates/scheduler/src/dispatch.rs" | "crates/scheduler/src/worker.rs" => BACKGROUND,
+        f if f.starts_with("crates/storage/src/repositories/") => REPOSITORIES,
+        other => panic!("{other}: no test covers this insert path"),
+    }
+}
 
 /// Production insert paths: source file and the table it writes.
 const INSERT_PATHS: [(&str, &str); 25] = [
@@ -245,4 +263,17 @@ fn every_production_insert_path_is_listed_and_names_the_organization() {
         .map(|(f, t)| (f.to_string(), t.to_string()))
         .collect();
     assert_eq!(found, listed, "inventory and source disagree");
+}
+
+#[test]
+fn every_inventoried_path_has_a_named_test() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for (file, table) in INSERT_PATHS {
+        let (test_file, name) = covering_test(file).split_once("::").expect("file::test");
+        let source = std::fs::read_to_string(root.join(test_file)).expect("test file");
+        assert!(
+            source.contains(&format!("async fn {name}(")),
+            "{file} ({table}): {name} is missing from {test_file}"
+        );
+    }
 }

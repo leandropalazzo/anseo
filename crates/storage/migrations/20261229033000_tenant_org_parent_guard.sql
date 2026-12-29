@@ -9,8 +9,9 @@
 -- changes org_id or the parent key, so rows the backfill reported as ambiguous
 -- can still change status; they cannot be re-attributed or re-parented wrongly.
 --
--- Not covered: plugin_installs (organization-level, no parent) and the
--- platform-wide benchmark tables anonymous_contributions and contributions.
+-- contributions and anonymous_contributions are checked against their project.
+--
+-- Not covered: plugin_installs (organization-level, no parent).
 
 -- A hosted project's row-security column is its organization_id. Rows whose
 -- organization_id names no organization are left alone.
@@ -75,7 +76,7 @@ BEGIN
     -- recommendations.project_id has no foreign key: a project that does not
     -- exist at all has no owner to contradict.
     IF NOT owned AND TG_ARGV[1] = 'projects' THEN
-        owned := lookup_project_org(parent) IS NULL;
+        owned := NOT tenant_project_exists(parent);
     END IF;
     PERFORM set_config('app.org', previous, true);
 
@@ -111,6 +112,8 @@ BEGIN
         ['api_keys', 'project_id', 'projects'],
         ['notification_targets', 'project_id', 'projects'],
         ['benchmark_consent', 'project_id', 'projects'],
+        ['contributions', 'project_id', 'projects'],
+        ['anonymous_contributions', 'project_id', 'projects'],
         ['prompt_runs', 'prompt_id', 'prompts'],
         ['mentions', 'prompt_run_id', 'prompt_runs'],
         ['citations', 'prompt_run_id', 'prompt_runs'],

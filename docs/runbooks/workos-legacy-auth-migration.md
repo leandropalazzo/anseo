@@ -37,20 +37,37 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anseo_app;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public
     GRANT USAGE, SELECT ON SEQUENCES TO anseo_app;
--- The Stripe webhook resolves a customer to its organization before any
--- tenant scope exists. PUBLIC cannot execute this function.
+```
+
+The Stripe webhook resolves a customer to its organization with
+`resolve_org_by_stripe_customer` before any tenant scope exists, and `PUBLIC`
+cannot execute it. What you have to do depends on when `anseo_app` is created:
+
+- **Role created before the migrations are applied** (a new database): run the
+  block above as written, including `ALTER DEFAULT PRIVILEGES` as the migration
+  role, then apply the migrations. The migration grants the function to the
+  role. Run nothing else.
+- **Role created after the migrations are applied** (an existing database, or a
+  replacement role): run the block above, then run this statement as the
+  migration role:
+
+```sql
 GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer(TEXT) TO anseo_app;
 ```
 
-The last statement needs the migrations applied. On a new database, apply them
-first, then run it. A migration also grants it to write-privileged runtime roles
-that already exist when it runs, so either order works. Do not grant it to
-read-only or analytics roles.
+Do not grant it to read-only or analytics roles.
 
 On each release, apply the migrations before starting the new API:
 
 ```bash
 sqlx migrate run --source crates/storage/migrations --database-url "$MIGRATION_DATABASE_URL"
+```
+
+The organization backfill leaves rows it cannot attribute unchanged and reports
+their number per table. To list them afterwards:
+
+```bash
+psql "$MIGRATION_DATABASE_URL" -f crates/storage/verification/tenant_org_ambiguous_rows.sql
 ```
 
 The API skips its boot-time migration when the database already holds exactly

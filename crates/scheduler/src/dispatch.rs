@@ -384,9 +384,15 @@ pub async fn run_schedule_now<'a>(
     if current_org().is_some() {
         return run.await;
     }
-    // The job's organization comes from the project row. A project that cannot
-    // be resolved has no schedules to run.
+    // The job's organization comes from the project row. Without one the job
+    // does not run.
     let Some(owner) = lookup_project_org(pool.raw(), project_id).await? else {
+        tracing::error!(
+            event = "scheduler.run_now_unknown_organization",
+            project_id = %project_id,
+            schedule_id = %schedule_id,
+            "no organization owns the project; schedule not run"
+        );
         return Ok(None);
     };
     with_org(owner, run).await

@@ -9,11 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anseo_core::{quota::Unlimited, Config, ProviderName};
+use anseo_scheduler::dispatch::run_schedule_now;
 use anseo_scheduler::webhooks::{fanout::enqueue_event, poller::poll_once};
 use anseo_scheduler::worker::reap_orphans;
 use anseo_storage::tenant::current_org;
 use anseo_storage::Storage;
-use anseo_worker::dispatch::{fan_out_dispatch, DEFAULT_MAX_PROJECT_CONCURRENCY};
+use anseo_worker::dispatch::{
+    fan_out_dispatch, BillingCreditGate, DEFAULT_MAX_PROJECT_CONCURRENCY,
+};
 use anseo_worker::etl::{in_project_org, ClaimedEtlJob};
 use sqlx::{Executor, PgPool};
 use uuid::Uuid;
@@ -194,10 +197,10 @@ async fn scheduled_runs_webhooks_and_reaping_stay_in_their_organization(pool: Pg
             .fetch_all(&pool)
             .await
             .expect("children");
-            assert!(orgs.iter().all(|org| *org == t.org), "{table}");
+            assert!(!orgs.is_empty(), "{table}: none produced");
+            assert!(orgs.iter().all(|org| *org == t.org), "{table}: {orgs:?}");
         }
     }
-    assert!(!orgs_in(&pool, "citations").await.is_empty());
 
     // Delivery creation from an unscoped producer.
     for t in [&a, &b] {
@@ -262,6 +265,56 @@ async fn scheduled_runs_webhooks_and_reaping_stay_in_their_organization(pool: Pg
             .await
             .expect("claimed");
     assert_eq!(claimed, 0);
+    for tick in &reaped {
+        let status: String = sqlx::query_scalar("SELECT status FROM schedule_ticks WHERE id = $1")
+            .bind(tick.tick_id)
+            .fetch_one(&pool)
+            .await
+            .expect("reaped tick");
+        assert_eq!(status, "rolled_forward");
+    }
+}
+
+/// Managed runs debit the organization that owns the job, and no other.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn credit_debits_run_in_the_jobs_organization(pool: PgPool) {
+    let a = tenant(&pool, "Acme").await;
+    let b = tenant(&pool, "Initech").await;
+    for t in [&a, &b] {
+        Storage::from_pool(pool.clone())
+            .credits()
+            .grant_monthly_credits(
+                t.org,
+                4000,
+                chrono::Utc::now() + chrono::Duration::days(10),
+                None,
+            )
+            .await
+            .expect("credits");
+    }
+    let storage = Arc::new(Storage::from_pool(restricted(&pool).await));
+    let gate = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+    let report = fan_out_dispatch(
+        &storage,
+        &config(),
+        &registry(),
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        Some(gate),
+    )
+    .await
+    .expect("fan-out");
+    assert_eq!((report.ok_projects, report.failed_projects), (2, 0));
+    let debits: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT org_id FROM credit_ledger WHERE reason = 'debit' ORDER BY org_id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("debits");
+    assert_eq!(debits, sorted(vec![a.org, b.org]));
+    assert_eq!(orgs_in(&pool, "prompt_runs").await, debits);
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -295,6 +348,56 @@ async fn work_without_an_owning_organization_fails_closed(pool: PgPool) {
     .await
     .expect_err("unknown organization");
     assert!(!ran.load(Ordering::SeqCst), "the job must not run");
+
+    // A project whose organization_id contradicts its org_id has no owner: it
+    // is reported, never run.
+    let other = tenant(&pool, "Initech").await;
+    let mut tx = pool.begin().await.expect("begin");
+    sqlx::query("SET LOCAL session_replication_role = replica")
+        .execute(&mut *tx)
+        .await
+        .expect("triggers off");
+    sqlx::query("UPDATE projects SET organization_id = $1 WHERE id = $2")
+        .bind(a.org)
+        .bind(other.project)
+        .execute(&mut *tx)
+        .await
+        .expect("contradiction");
+    tx.commit().await.expect("commit");
+    let report = fan_out_dispatch(
+        &storage,
+        &config(),
+        &registry(),
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        None,
+    )
+    .await
+    .expect("fan-out");
+    assert_eq!((report.ok_projects, report.failed_projects), (1, 0));
+    let manual = run_schedule_now(
+        storage.tenant_pool(),
+        &storage,
+        &config(),
+        &registry(),
+        other.schedule,
+        other.project,
+        "manual",
+        chrono::Utc::now(),
+        None,
+        None,
+    )
+    .await
+    .expect("run now");
+    assert!(manual.is_none());
+    let ran: i64 = sqlx::query_scalar("SELECT count(*) FROM schedule_ticks WHERE schedule_id = $1")
+        .bind(other.schedule)
+        .fetch_one(&pool)
+        .await
+        .expect("ticks");
+    assert_eq!(ran, 0);
 
     let org = a.org;
     in_project_org(&runtime, job(a.project), async move {

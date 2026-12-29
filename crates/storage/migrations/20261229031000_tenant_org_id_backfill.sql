@@ -2,11 +2,13 @@
 -- organization on rows written before every insert stamped it. Forward-only
 -- and idempotent: a second run changes nothing.
 --
--- Owner of a project: projects.organization_id when it names an organization,
--- otherwise projects.org_id. Every other row takes the owner of its project.
--- A row is left unchanged, and counted, when the organization_id values along
--- its parent chain disagree with that owner, when its org_id is already a third
--- organization, or when projects.organization_id names no organization.
+-- Only hosted projects are touched: owner = projects.organization_id. Rows of a
+-- project whose organization_id is NULL (self-host) are left unchanged. Every
+-- other row takes the owner of its project. A row is left unchanged, and
+-- counted, when the organization_id values along its parent chain disagree with
+-- that owner, when its org_id is already a third organization, or when
+-- projects.organization_id names no organization. To list such rows later, run
+-- crates/storage/verification/tenant_org_ambiguous_rows.sql.
 --
 -- Runs under a NOSUPERUSER NOBYPASSRLS table owner with FORCE ROW LEVEL
 -- SECURITY. Moving a row between organizations cannot satisfy the org_id
@@ -28,6 +30,7 @@ DECLARE
         ['notification_targets', 'org_id'],
         ['api_keys', 'org_id'],
         ['benchmark_consent', 'org_id'],
+        ['contributions', 'org_id'],
         ['recommendations', 'org_id'],
         ['audit_runs', 'org_id'],
         ['alert_rules', 'org_id'],
@@ -36,6 +39,7 @@ DECLARE
         ['webhook_deliveries', 'org_id'],
         ['mentions', 'org_id'],
         ['citations', 'org_id'],
+        ['anonymous_contributions', 'org_id'],
         -- No org_id column: their policies read COALESCE(organization_id, tenant_id).
         ['extracted_claims', 'organization_id'],
         ['brand_ground_truth_facts', 'organization_id']
@@ -78,9 +82,11 @@ BEGIN
     CREATE TEMP TABLE tenant_owner ON COMMIT DROP AS
     SELECT p.id                                                 AS project_id,
            COALESCE(o.id, p.org_id)                             AS target,
-           (p.organization_id IS NOT NULL AND o.id IS NULL)     AS unknown_org
+           -- The project itself cannot be attributed, so nothing under it is.
+           (o.id IS NULL OR p.org_id NOT IN (dflt, o.id))       AS blocked
       FROM projects p
-      LEFT JOIN organizations o ON o.id = p.organization_id;
+      LEFT JOIN organizations o ON o.id = p.organization_id
+     WHERE p.organization_id IS NOT NULL;
 
     CREATE TEMP TABLE tenant_attribution (
         tbl      TEXT    NOT NULL,
@@ -91,7 +97,7 @@ BEGIN
     ) ON COMMIT DROP;
 
     INSERT INTO tenant_attribution
-    SELECT 'projects', p.id, p.org_id, w.target, w.unknown_org
+    SELECT 'projects', p.id, p.org_id, w.target, w.blocked
       FROM projects p JOIN tenant_owner w ON w.project_id = p.id;
 
     -- Children of a project that carry their own organization_id.
@@ -102,7 +108,7 @@ BEGIN
         EXECUTE format(
             'INSERT INTO tenant_attribution
              SELECT %L, x.id, x.org_id, w.target,
-                    w.unknown_org
+                    w.blocked
                     OR COALESCE(x.organization_id, w.target) <> w.target
                     OR x.org_id NOT IN ($1, w.target)
                FROM %I x JOIN tenant_owner w ON w.project_id = x.project_id',
@@ -114,7 +120,7 @@ BEGIN
         EXECUTE format(
             'INSERT INTO tenant_attribution
              SELECT %L, x.id, x.org_id, w.target,
-                    w.unknown_org OR x.org_id NOT IN ($1, w.target)
+                    w.blocked OR x.org_id NOT IN ($1, w.target)
                FROM %I x JOIN tenant_owner w ON w.project_id = x.project_id',
             tbl, tbl
         ) USING dflt;
@@ -122,7 +128,7 @@ BEGIN
 
     INSERT INTO tenant_attribution
     SELECT 'prompt_runs', r.id, r.org_id, w.target,
-           w.unknown_org
+           w.blocked
            OR COALESCE(r.organization_id, w.target) <> w.target
            OR COALESCE(p.organization_id, w.target) <> w.target
            OR p.org_id NOT IN (dflt, w.target)
@@ -133,7 +139,7 @@ BEGIN
 
     INSERT INTO tenant_attribution
     SELECT 'schedule_ticks', t.id, t.org_id, w.target,
-           w.unknown_org
+           w.blocked
            OR COALESCE(t.organization_id, w.target) <> w.target
            OR COALESCE(s.organization_id, w.target) <> w.target
            OR s.org_id NOT IN (dflt, w.target)
@@ -144,7 +150,7 @@ BEGIN
 
     INSERT INTO tenant_attribution
     SELECT 'webhook_deliveries', d.id, d.org_id, w.target,
-           w.unknown_org
+           w.blocked
            OR COALESCE(d.organization_id, w.target) <> w.target
            OR COALESCE(h.organization_id, w.target) <> w.target
            OR h.org_id NOT IN (dflt, w.target)
@@ -157,7 +163,7 @@ BEGIN
         EXECUTE format(
             'INSERT INTO tenant_attribution
              SELECT %L, x.id, x.org_id, w.target,
-                    w.unknown_org
+                    w.blocked
                     OR COALESCE(x.organization_id, w.target) <> w.target
                     OR COALESCE(r.organization_id, w.target) <> w.target
                     OR COALESCE(p.organization_id, w.target) <> w.target
@@ -172,9 +178,39 @@ BEGIN
         ) USING dflt;
     END LOOP;
 
+    -- Contributions have no organization_id of their own: the project, the
+    -- consent record and (anonymous tier) the prompt run must agree.
+    INSERT INTO tenant_attribution
+    SELECT 'contributions', x.id, x.org_id, w.target,
+           w.blocked
+           OR COALESCE(b.organization_id, w.target) <> w.target
+           OR b.org_id NOT IN (dflt, w.target)
+           OR b.project_id <> x.project_id
+           OR x.org_id NOT IN (dflt, w.target)
+      FROM contributions x
+      JOIN benchmark_consent b ON b.id = x.consent_record_id
+      JOIN tenant_owner w ON w.project_id = x.project_id;
+
+    INSERT INTO tenant_attribution
+    SELECT 'anonymous_contributions', x.id, x.org_id, w.target,
+           w.blocked
+           OR COALESCE(b.organization_id, w.target) <> w.target
+           OR b.org_id NOT IN (dflt, w.target)
+           OR b.project_id <> x.project_id
+           OR COALESCE(r.organization_id, w.target) <> w.target
+           OR COALESCE(p.organization_id, w.target) <> w.target
+           OR r.org_id NOT IN (dflt, w.target)
+           OR p.project_id <> x.project_id
+           OR x.org_id NOT IN (dflt, w.target)
+      FROM anonymous_contributions x
+      JOIN benchmark_consent b ON b.id = x.consent_record_id
+      JOIN prompt_runs r ON r.id = x.prompt_run_id
+      JOIN prompts p ON p.id = r.prompt_id
+      JOIN tenant_owner w ON w.project_id = x.project_id;
+
     INSERT INTO tenant_attribution
     SELECT 'extracted_claims', c.id, COALESCE(c.organization_id, c.tenant_id, dflt), w.target,
-           w.unknown_org
+           w.blocked
            OR COALESCE(r.organization_id, w.target) <> w.target
            OR COALESCE(p.organization_id, w.target) <> w.target
            OR COALESCE(c.organization_id, c.tenant_id, dflt) NOT IN (dflt, w.target)
@@ -186,7 +222,7 @@ BEGIN
     INSERT INTO tenant_attribution
     SELECT 'brand_ground_truth_facts', f.id,
            COALESCE(f.organization_id, f.tenant_id, dflt), w.target,
-           w.unknown_org OR COALESCE(f.organization_id, f.tenant_id, dflt) NOT IN (dflt, w.target)
+           w.blocked OR COALESCE(f.organization_id, f.tenant_id, dflt) NOT IN (dflt, w.target)
       FROM brand_ground_truth_facts f
       JOIN tenant_owner w ON w.project_id = f.project_id;
 

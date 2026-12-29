@@ -1250,6 +1250,9 @@ async fn ensure_credits_roles(pool: &PgPool) {
         )
         .await
         .expect("create credits role");
+        // The EXECUTE grant mirrors the provisioning step in
+        // docs/runbooks/workos-legacy-auth-migration.md section 1.1 for a
+        // runtime role created after the migrations.
         pool.execute(
             format!(
                 "GRANT USAGE ON SCHEMA public TO {role}; \

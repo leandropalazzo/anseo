@@ -1198,6 +1198,29 @@ async fn the_shared_view_works_as_a_non_owner_runtime_role(pool: PgPool) {
     let tables = citation_tables(&body);
     assert!(!tables.is_empty(), "{body}");
     assert!(tables[0]["rows"].to_string().contains("7919"), "{body}");
+
+    // The authenticated reads see the organization's dashboard under the same
+    // role, and another organization sees nothing of it.
+    let member = self::app(&runtime, org);
+    let (status, list) = call(&member, "GET", "/api/v1/dashboards", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(
+        list["dashboards"].as_array().expect("list").len(),
+        1,
+        "{list}"
+    );
+    let (status, data) = call(&member, "GET", &url(&dashboard, "/data"), None).await;
+    assert_eq!(status, StatusCode::OK, "{data}");
+    assert!(data.to_string().contains("7919"), "{data}");
+
+    let outsider = self::app(&runtime, new_org(&pool).await);
+    let (status, list) = call(&outsider, "GET", "/api/v1/dashboards", None).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["dashboards"], json!([]));
+    for uri in [url(&dashboard, ""), url(&dashboard, "/data")] {
+        let (status, body) = call(&outsider, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+    }
     runtime.close().await;
 }
 

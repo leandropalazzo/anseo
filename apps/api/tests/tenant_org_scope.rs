@@ -6,6 +6,8 @@ use std::io::Write as _;
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
+use anseo_authz::policy::StoragePolicy;
+use anseo_core::access::{AccessPolicy, CallerContext, Decision};
 use anseo_core::api_key::{generate as gen_key, API_KEY_HEADER};
 use anseo_core::{Config, ProjectId, ProviderName};
 use anseo_providers::{persistence::persist_records, Orchestrator, OrchestratorFilter};
@@ -20,7 +22,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 const ROLE: &str = "tenant702_api";
-const OPERATOR_KEY: &str = "ogeo_operator_admin_surface_key_00";
+const OPERATOR_KEY: &str = "tenant-702-operator-key";
 
 fn router_over(pool: &PgPool, boot_brand: &str) -> axum::Router {
     std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY);
@@ -342,6 +344,27 @@ providers:
                 .expect("project");
         project
     });
+
+    // A brand persisted for the first time creates its project in A too.
+    let mut fresh = config.clone();
+    fresh.brand.name = "Umbrella".into();
+    let mock = anseo_providers::MockProvider::new(ProviderName::Openai)
+        .accept_model(ProviderName::Openai.default_model())
+        .queue_response("Umbrella, see https://example.com".to_string());
+    let mut registry: anseo_providers::ProviderRegistry = HashMap::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock));
+    let new_records = Orchestrator::new(fresh.clone(), registry)
+        .run_all(OrchestratorFilter::default())
+        .await;
+    with_org(a.org, persist_records(&storage, &fresh, &new_records))
+        .await
+        .expect("persist a new brand");
+    let stored: (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT org_id, organization_id FROM projects WHERE name = 'Umbrella'")
+            .fetch_one(&pool)
+            .await
+            .expect("new project");
+    assert_eq!(stored, (a.org, Some(a.org)));
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -384,5 +407,70 @@ async fn self_host_flows_and_keys_stay_on_the_default_organization(pool: PgPool)
             .expect("default org");
     for table in ["projects", "api_keys", "schedules"] {
         assert_eq!(orgs_of(&pool, table).await, [default_org], "{table}");
+    }
+}
+
+/// A member of `org` holding `role`, with a grant on `brand` when given.
+async fn member(pool: &PgPool, org: Uuid, role: &str, brand: Option<Uuid>) -> CallerContext {
+    let operator: Uuid =
+        sqlx::query_scalar("INSERT INTO operators (login) VALUES ($1) RETURNING id")
+            .bind(format!("authz-{}", Uuid::new_v4().simple()))
+            .fetch_one(pool)
+            .await
+            .expect("operator");
+    sqlx::query(
+        "INSERT INTO operator_org_roles (operator_id, org_id, role) VALUES ($1, $2, $3::org_role)",
+    )
+    .bind(operator)
+    .bind(org)
+    .bind(role)
+    .execute(pool)
+    .await
+    .expect("role");
+    if let Some(brand) = brand {
+        sqlx::query(
+            "INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)",
+        )
+        .bind(operator)
+        .bind(brand)
+        .bind(org)
+        .execute(pool)
+        .await
+        .expect("grant");
+    }
+    CallerContext {
+        org_id: org,
+        operator_id: Some(operator),
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn storage_policy_isolates_brands_between_organizations(pool: PgPool) {
+    let admin = router_over(&pool, "Acme");
+    let a = import_tenant(&pool, &admin, "Acme").await;
+    let b = import_tenant(&pool, &admin, "Initech").await;
+    let brand = |t: &Tenant| Uuid::from_bytes(t.project.0.to_bytes());
+    let mut members = Vec::new();
+    for tenant in [&a, &b] {
+        members.push([
+            member(&pool, tenant.org, "owner", None).await,
+            member(&pool, tenant.org, "viewer", Some(brand(tenant))).await,
+        ]);
+    }
+    let storage = Arc::new(Storage::from_pool(restricted(&pool).await));
+    let policy = StoragePolicy::new(storage);
+    for (own, other, contexts) in [(&a, &b, &members[0]), (&b, &a, &members[1])] {
+        for ctx in contexts {
+            let decision = policy.can_access_brand(ctx, brand(own)).await;
+            assert!(
+                matches!(decision, Decision::Allow { .. }),
+                "own brand: {decision:?}"
+            );
+            let decision = policy.can_access_brand(ctx, brand(other)).await;
+            assert!(
+                matches!(decision, Decision::Deny { .. }),
+                "other organization's brand: {decision:?}"
+            );
+        }
     }
 }
