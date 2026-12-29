@@ -2,7 +2,7 @@
 //! isolated under a NOSUPERUSER NOBYPASSRLS non-owner role.
 
 use std::collections::HashMap;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::sync::Arc;
 
 use anseo_api::routes::ingest::decide_contribution;
@@ -307,6 +307,20 @@ async fn hosted_writes_and_requests_stay_in_their_organization(pool: PgPool) {
         .expect("schedules");
     assert_eq!(untouched, 2);
 
+    // A project created through the API carries its organization in both
+    // columns.
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &a.key,
+        a.brand,
+        Some(json!({"name": "Hooli"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(project_orgs(&pool, "Hooli").await, (a.org, Some(a.org)));
+
     // Provider persistence in A's scope.
     let config = Config::from_yaml_str(
         r#"
@@ -367,12 +381,7 @@ providers:
     with_org(a.org, persist_records(&storage, &fresh, &new_records))
         .await
         .expect("persist a new brand");
-    let stored: (Uuid, Option<Uuid>) =
-        sqlx::query_as("SELECT org_id, organization_id FROM projects WHERE name = 'Umbrella'")
-            .fetch_one(&pool)
-            .await
-            .expect("new project");
-    assert_eq!(stored, (a.org, Some(a.org)));
+    assert_eq!(project_orgs(&pool, "Umbrella").await, (a.org, Some(a.org)));
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -416,6 +425,69 @@ async fn self_host_flows_and_keys_stay_on_the_default_organization(pool: PgPool)
     for table in ["projects", "api_keys", "schedules"] {
         assert_eq!(orgs_of(&pool, table).await, [default_org], "{table}");
     }
+
+    let (status, body) = call(
+        &app,
+        Method::POST,
+        "/v1/projects",
+        &key,
+        BRAND,
+        Some(json!({"name": "self-host-second"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        project_orgs(&pool, "self-host-second").await,
+        (default_org, None)
+    );
+}
+
+async fn project_orgs(pool: &PgPool, name: &str) -> (Uuid, Option<Uuid>) {
+    sqlx::query_as("SELECT org_id, organization_id FROM projects WHERE name = $1")
+        .bind(name)
+        .fetch_one(pool)
+        .await
+        .expect("project")
+}
+
+/// The guard's rejection reaches the client as a conflict.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn bundle_import_answers_conflict_when_the_parent_guard_rejects_a_row(pool: PgPool) {
+    let admin = router_over(&pool, "Acme");
+    let a = import_tenant(&pool, &admin, "Acme").await;
+    let b = import_tenant(&pool, &admin, "Initech").await;
+
+    // A's project is skipped as a duplicate; the new prompt under it is B's.
+    let mut json = String::new();
+    flate2::read::GzDecoder::new(a.bundle.as_slice())
+        .read_to_string(&mut json)
+        .expect("decompress");
+    let mut document: Value = serde_json::from_str(&json).expect("bundle");
+    document["projects"][0]["prompts"][0]["id"] = json!(Uuid::new_v4());
+    // Prompt names are unique per project.
+    document["projects"][0]["prompts"][0]["name"] = json!("another");
+    document["projects"][0]["prompts"][0]["runs"] = json!([]);
+    let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gzip.write_all(document.to_string().as_bytes())
+        .expect("compress");
+
+    let (status, body) = send(
+        &admin,
+        Method::POST,
+        &format!("/v1/orgs/{}/import/bundle", b.org),
+        OPERATOR_KEY,
+        None,
+        "application/gzip",
+        gzip.finish().expect("compress"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(
+        body,
+        json!({"error": "bundle ids belong to another organization"})
+    );
+    let prompts = orgs_of(&pool, "prompts").await;
+    assert_eq!(prompts.len(), 2, "nothing was attached: {prompts:?}");
 }
 
 /// A member of `org` holding `role`, with a grant on `brand` when given.
