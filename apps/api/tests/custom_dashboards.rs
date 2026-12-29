@@ -1117,12 +1117,6 @@ async fn concurrent_shared_renders_are_capped_per_link(pool: PgPool) {
 async fn the_shared_view_works_as_a_non_owner_runtime_role(pool: PgPool) {
     const ROLE: &str = "dashboards_api_runtime";
     let org = seed(&pool).await;
-    // The brand belongs to the organization under its row-level security column.
-    sqlx::query("UPDATE projects SET org_id = organization_id WHERE id = $1")
-        .bind(brand_uuid())
-        .execute(&pool)
-        .await
-        .expect("project org");
     let prompt = Uuid::new_v4();
     sqlx::query(
         "INSERT INTO prompts (id, project_id, name, text, org_id) \
@@ -1136,6 +1130,24 @@ async fn the_shared_view_works_as_a_non_owner_runtime_role(pool: PgPool) {
     .expect("prompt");
     seed_run(&pool, org, prompt, 2, 3).await;
     seed_run(&pool, org, prompt, 40, 7919).await;
+    // As the repository write paths leave them: ownership only in
+    // projects.organization_id and org_id at the default organization.
+    for table in ["prompts", "prompt_runs", "mentions", "citations"] {
+        sqlx::query(&format!(
+            "UPDATE {table} SET org_id = default_org_id() WHERE org_id = $1"
+        ))
+        .bind(org)
+        .execute(&pool)
+        .await
+        .expect("default org_id");
+    }
+    let defaulted: bool =
+        sqlx::query_scalar("SELECT org_id = default_org_id() FROM projects WHERE id = $1")
+            .bind(brand_uuid())
+            .fetch_one(&pool)
+            .await
+            .expect("project org");
+    assert!(defaulted);
     let owner = app(&pool, org);
     let dashboard = create(&owner, json!({"template_id": "executive_overview"})).await;
     let links = url(&dashboard, "/share-links");

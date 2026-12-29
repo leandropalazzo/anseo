@@ -101,6 +101,8 @@ pub struct RunOutcome {
 }
 
 /// Open the org-scoped, read-only, time-limited transaction recipes run in.
+/// It also enables the analytics read policies from migration
+/// `20261229025000`.
 pub async fn guarded_transaction(
     storage: &Storage,
     org_id: Uuid,
@@ -110,10 +112,13 @@ pub async fn guarded_transaction(
     sqlx::query("SET TRANSACTION READ ONLY")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("SELECT set_config('statement_timeout', $1, true)")
-        .bind(config.statement_timeout_ms.to_string())
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "SELECT set_config('statement_timeout', $1, true), \
+         set_config('app.analytics_read', 'on', true)",
+    )
+    .bind(config.statement_timeout_ms.to_string())
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 
