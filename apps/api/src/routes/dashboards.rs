@@ -728,7 +728,7 @@ fn widget_brands(widgets: &[WidgetRow]) -> Vec<Uuid> {
 
 /// `None` when the creator may not see some widget. Otherwise the declared
 /// capabilities required by the widgets present now, limited to those the
-/// creator holds, so a capability-gated widget added later stays withheld.
+/// creator holds, so a widget added later that needs a capability outside this set stays withheld.
 fn pinned_capabilities(
     catalog: &Catalog,
     widgets: &[WidgetRow],
