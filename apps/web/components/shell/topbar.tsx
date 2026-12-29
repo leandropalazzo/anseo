@@ -1,12 +1,14 @@
 "use client";
 
+import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 
 import { ThemeToggle } from "@/app/theme-toggle";
 import { KBD } from "@/components/ui/kbd";
-import { NAV_GROUPS } from "@/components/shell/sidebar";
-import { fetchAnomalies } from "@/lib/api/anomalies";
+import { useDeployment } from "@/components/shell/deployment-switch";
+import { ProjectSwitcher } from "@/components/shell/project-switcher";
+import { NAV_GROUPS, visibleNavGroups } from "@/components/shell/sidebar";
 import { Icon, ICON_DEFAULTS, type LucideIcon } from "@/lib/icons";
 
 /** Derive route → label map from the canonical NAV_GROUPS source of truth. */
@@ -32,6 +34,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = buildRouteTitles();
 
 function titleForPath(pathname: string): string {
   if (pathname === "/" || pathname === "") return ROUTE_TITLES[""];
+  if (pathname.startsWith("/app/dashboards")) return "Dashboards";
   const seg = pathname.split("/").filter(Boolean)[0] ?? "";
   return ROUTE_TITLES[seg] ?? seg.charAt(0).toUpperCase() + seg.slice(1);
 }
@@ -53,9 +56,13 @@ export function Topbar({ onOpenPalette }: TopbarProps) {
   // — a fetch failure simply leaves the badge off.
   useEffect(() => {
     let active = true;
-    fetchAnomalies("7d")
-      .then((items) => {
-        if (active) setAlertCount(items.length);
+    fetch("/api/analytics/anomalies?window=7d", { cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error("Anomalies could not be loaded.");
+        return response.json() as Promise<{ count: number }>;
+      })
+      .then(({ count }) => {
+        if (active) setAlertCount(count);
       })
       .catch(() => {});
     return () => {
@@ -86,10 +93,15 @@ export function Topbar({ onOpenPalette }: TopbarProps) {
         background: "color-mix(in oklch, var(--bg-elev) 92%, transparent)",
       }}
     >
-      <div className="flex items-center justify-between gap-[12px] px-[18px] py-[8px]">
-        <Breadcrumbs project={project} title={title} />
-        <div className="flex items-center gap-[8px]">
-          <SearchTrigger onClick={onOpenPalette} />
+      <div className="flex items-center justify-between gap-[12px] px-[18px] py-[8px] max-md:gap-[6px] max-md:px-[10px]">
+        <div className="flex min-w-0 items-center gap-[8px]">
+          <MobileNav key={pathname} onOpenPalette={onOpenPalette} />
+          <Breadcrumbs project={project} title={title} />
+        </div>
+        <div className="flex items-center gap-[8px] max-md:gap-[4px]">
+          <div className="max-md:hidden">
+            <SearchTrigger onClick={onOpenPalette} />
+          </div>
           <IconBtn
             icon={Icon.Refresh}
             tooltip="Re-sync"
@@ -112,19 +124,72 @@ export function Topbar({ onOpenPalette }: TopbarProps) {
 function Breadcrumbs({ project, title }: { project: string; title: string }) {
   return (
     <div className="flex min-w-0 items-center gap-[8px]">
-      <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+      <span className="max-md:hidden font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
         {project}
       </span>
       <Icon.ChevronRight
         size={11}
         strokeWidth={ICON_DEFAULTS.strokeWidth}
-        className="text-[color:var(--text-faint)]"
+        className="max-md:hidden text-[color:var(--text-faint)]"
       />
-      <span className="whitespace-nowrap font-[family-name:var(--font-display)] text-[16px] font-medium tracking-[var(--display-tracking)] text-[color:var(--text)]">
+      <span className="truncate font-[family-name:var(--font-display)] text-[16px] font-medium tracking-[var(--display-tracking)] text-[color:var(--text)]">
         {title}
       </span>
     </div>
   );
+}
+
+/** Stands in for the sidebar below 768px. */
+function MobileNav({ onOpenPalette }: { onOpenPalette: () => void }) {
+  // Links mount only while open, so they never duplicate the sidebar's text.
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="relative md:hidden"
+      data-testid="mobile-nav"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer list-none border border-[color:var(--border)] px-[8px] py-[3px] text-[length:var(--font-size-sm)]">
+        Menu
+      </summary>
+      {open && (
+        // The panel must not clip: the project dropdown extends past the switcher.
+        <div className="absolute left-0 top-full z-20 mt-[4px] flex w-[220px] flex-col border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[6px]">
+          <MobileProjectSwitcher />
+          <button
+            type="button"
+            className="mt-[6px] flex cursor-pointer items-center gap-[6px] border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[8px] py-[6px] text-left text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+            onClick={(event) => {
+              const menu = event.currentTarget.closest("details");
+              setOpen(false);
+              if (menu) {
+                menu.open = false;
+                // The palette returns focus to whatever held it when it opened.
+                menu.querySelector("summary")?.focus();
+              }
+              onOpenPalette();
+            }}
+          >
+            <Icon.Search size={12} strokeWidth={ICON_DEFAULTS.strokeWidth} aria-hidden />
+            Search or run a command
+          </button>
+          <nav aria-label="Mobile" className="mt-[6px] flex max-h-[60vh] flex-col overflow-y-auto">
+            {visibleNavGroups().flatMap((g) => g.items).map((item) => (
+              <Link key={item.href} href={item.href} className="px-[8px] py-[6px] text-[color:var(--text)]">
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+        </div>
+      )}
+    </details>
+  );
+}
+
+/** Mounted with the menu, so the serve tier is only read once it is opened. */
+function MobileProjectSwitcher() {
+  const deployment = useDeployment();
+  return <ProjectSwitcher deployment={deployment} />;
 }
 
 function SearchTrigger({ onClick }: { onClick: () => void }) {

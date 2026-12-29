@@ -596,6 +596,9 @@
           "name": {
             "type": "string"
           },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardItemPermissions"
+          },
           "pinned_at": {
             "format": "date-time",
             "nullable": true,
@@ -629,6 +632,7 @@
           "id",
           "is_pinned",
           "name",
+          "permissions",
           "pinned_at",
           "template_id",
           "updated_at",
@@ -884,10 +888,71 @@
               "$ref": "#/components/schemas/DashboardSummary"
             },
             "type": "array"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardPermissions"
           }
         },
         "required": [
-          "dashboards"
+          "dashboards",
+          "permissions"
+        ],
+        "type": "object"
+      },
+      "DashboardPermissions": {
+        "properties": {
+          "can_view_billing": {
+            "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative.",
+            "type": "boolean"
+          },
+          "can_write": {
+            "description": "The caller may create and change dashboards.",
+            "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may create a share link for it."
+          },
+          "can_duplicate": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may duplicate it."
+          }
+        },
+        "required": [
+          "can_view_billing",
+          "can_write"
+        ],
+        "type": "object"
+      },
+      "DashboardItemPermissions": {
+        "properties": {
+          "can_view_billing": {
+            "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative.",
+            "type": "boolean"
+          },
+          "can_write": {
+            "description": "The caller may create and change dashboards.",
+            "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may create a share link for it."
+          },
+          "can_duplicate": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may duplicate it."
+          },
+          "permissions_unavailable": {
+            "type": "boolean",
+            "description": "A permission check could not be completed, so a `false` above may not be a denial. Retry later."
+          }
+        },
+        "required": [
+          "can_duplicate",
+          "can_share",
+          "can_view_billing",
+          "can_write",
+          "permissions_unavailable"
         ],
         "type": "object"
       },
@@ -1051,6 +1116,9 @@
           },
           "widget_count": {
             "type": "integer"
+          },
+          "permissions": {
+            "$ref": "#/components/schemas/DashboardItemPermissions"
           }
         },
         "required": [
@@ -1061,6 +1129,7 @@
           "id",
           "is_pinned",
           "name",
+          "permissions",
           "pinned_at",
           "template_id",
           "updated_at",
@@ -5632,6 +5701,67 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "name": "window_days",
+            "in": "query",
+            "required": false,
+            "description": "Session-only override of the saved window. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 366
+            }
+          },
+          {
+            "name": "end_date",
+            "in": "query",
+            "required": false,
+            "description": "Session-only override of the saved end date. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "providers",
+            "in": "query",
+            "required": false,
+            "description": "Session-only comma-separated provider override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "domain",
+            "in": "query",
+            "required": false,
+            "description": "Session-only domain override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "compare",
+            "in": "query",
+            "required": false,
+            "description": "Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "previous_period",
+                "none"
+              ]
+            }
+          },
+          {
+            "name": "override",
+            "in": "query",
+            "required": false,
+            "description": "Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. With override=false and no filter keys, or with no query, the saved filters are used. A non-empty set of filter keys also replaces the saved set for this read, unless override=false, which is rejected. Nothing is stored.",
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -5653,7 +5783,7 @@
                 }
               }
             },
-            "description": "Invalid path parameter."
+            "description": "Invalid path parameter, invalid filter override, or invalid_parameters."
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -5676,7 +5806,7 @@
                 }
               }
             },
-            "description": "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
+            "description": "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."
           },
           "500": {
             "content": {

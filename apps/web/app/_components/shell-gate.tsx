@@ -15,7 +15,11 @@ import { AppShell } from "@/components/shell/app-shell";
  */
 export function ShellGate({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const bare = pathname === "/onboarding" || pathname?.startsWith("/onboarding/");
+  const bare =
+    pathname === "/onboarding" ||
+    pathname?.startsWith("/onboarding/") ||
+    // Public read-only links carry no signed-in chrome.
+    pathname?.startsWith("/shared/dashboards/");
   if (bare) return <>{children}</>;
   return <AppShell>{children}</AppShell>;
 }

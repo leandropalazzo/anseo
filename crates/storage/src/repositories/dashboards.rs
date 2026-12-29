@@ -360,6 +360,21 @@ impl<'a> DashboardsRepo<'a> {
         Ok(rows)
     }
 
+    /// Recipe ids and stored parameters of every widget, for capability and brand flags.
+    pub async fn widget_recipes(
+        &self,
+        org_id: Uuid,
+    ) -> Result<Vec<(Uuid, String, Value)>, DashboardError> {
+        let mut tx = self.read_tx(org_id).await?;
+        let rows: Vec<(Uuid, String, Value)> = sqlx::query_as(
+            "SELECT dashboard_id, recipe_id, params FROM dashboard_widgets WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        Ok(rows)
+    }
+
     pub async fn get(
         &self,
         org_id: Uuid,

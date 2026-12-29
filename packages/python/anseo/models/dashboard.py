@@ -10,6 +10,7 @@ from attrs import field as _attrs_field
 
 if TYPE_CHECKING:
     from ..models.dashboard_global_filters import DashboardGlobalFilters
+    from ..models.dashboard_item_permissions import DashboardItemPermissions
     from ..models.dashboard_widget import DashboardWidget
 
 
@@ -27,6 +28,7 @@ class Dashboard:
         id (UUID):
         is_pinned (bool):
         name (str):
+        permissions (DashboardItemPermissions):
         pinned_at (datetime.datetime | None):
         template_id (None | str):
         updated_at (datetime.datetime):
@@ -41,6 +43,7 @@ class Dashboard:
     id: UUID
     is_pinned: bool
     name: str
+    permissions: DashboardItemPermissions
     pinned_at: datetime.datetime | None
     template_id: None | str
     updated_at: datetime.datetime
@@ -67,6 +70,8 @@ class Dashboard:
         is_pinned = self.is_pinned
 
         name = self.name
+
+        permissions = self.permissions.to_dict()
 
         pinned_at: None | str
         if isinstance(self.pinned_at, datetime.datetime):
@@ -101,6 +106,7 @@ class Dashboard:
                 "id": id,
                 "is_pinned": is_pinned,
                 "name": name,
+                "permissions": permissions,
                 "pinned_at": pinned_at,
                 "template_id": template_id,
                 "updated_at": updated_at,
@@ -114,6 +120,7 @@ class Dashboard:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.dashboard_global_filters import DashboardGlobalFilters
+        from ..models.dashboard_item_permissions import DashboardItemPermissions
         from ..models.dashboard_widget import DashboardWidget
 
         d = dict(src_dict)
@@ -148,6 +155,8 @@ class Dashboard:
         is_pinned = d.pop("is_pinned")
 
         name = d.pop("name")
+
+        permissions = DashboardItemPermissions.from_dict(d.pop("permissions"))
 
         def _parse_pinned_at(data: object) -> datetime.datetime | None:
             if data is None:
@@ -203,6 +212,7 @@ class Dashboard:
             id=id,
             is_pinned=is_pinned,
             name=name,
+            permissions=permissions,
             pinned_at=pinned_at,
             template_id=template_id,
             updated_at=updated_at,

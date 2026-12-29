@@ -56,7 +56,7 @@ use anseo_storage::repositories::dashboards::{
 };
 use axum::body::{Body, Bytes};
 use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Extension, Path, Request, State};
+use axum::extract::{Extension, Path, RawQuery, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -604,10 +604,141 @@ fn widget_json(w: &WidgetRow) -> Value {
     })
 }
 
-fn dashboard_json((row, widgets): &(DashboardRow, Vec<WidgetRow>)) -> Value {
+/// What the caller may do, so a client never has to guess it from a role
+/// name. Same policy call as enforcement; anything but an explicit allow is
+/// reported as `false`. Without a caller context (self-host single-tenant)
+/// every capability is held.
+struct CallerPermissions {
+    can_write: bool,
+    can_view_billing: bool,
+    /// A check could not be completed, so a `false` above may not be a denial.
+    unavailable: bool,
+}
+
+async fn caller_permissions(state: &AppState, caller: Option<CallerContext>) -> CallerPermissions {
+    let Some(ctx) = caller else {
+        return CallerPermissions {
+            can_write: true,
+            can_view_billing: true,
+            unavailable: false,
+        };
+    };
+    let write = state.policy.authorize(&ctx, WRITE).await;
+    let billing = state.policy.authorize(&ctx, caps::BILLING_READ).await;
+    CallerPermissions {
+        can_write: matches!(write, Decision::Allow { .. }),
+        can_view_billing: matches!(billing, Decision::Allow { .. }),
+        unavailable: matches!(write, Decision::Unavailable)
+            || matches!(billing, Decision::Unavailable),
+    }
+}
+
+async fn permissions_json(state: &AppState, caller: Option<CallerContext>) -> Value {
+    let permissions = caller_permissions(state, caller).await;
+    json!({
+        "can_write": permissions.can_write,
+        "can_view_billing": permissions.can_view_billing,
+    })
+}
+
+struct CallerGrants {
+    permissions: CallerPermissions,
+    granted: Vec<String>,
+    grants_known: bool,
+}
+
+async fn caller_grants(state: &AppState, caller: Option<CallerContext>) -> CallerGrants {
+    let permissions = caller_permissions(state, caller).await;
+    let granted = granted_capabilities(state, caller).await;
+    CallerGrants {
+        permissions,
+        grants_known: granted.is_ok(),
+        granted: granted.unwrap_or_default(),
+    }
+}
+
+fn brand_ids_from_params<'a>(params: impl IntoIterator<Item = &'a Value>) -> Vec<Uuid> {
+    let mut brands: Vec<Uuid> = params
+        .into_iter()
+        .filter_map(|params| {
+            params
+                .get("brand_id")
+                .and_then(Value::as_str)
+                .and_then(semantic::params::parse_id)
+        })
+        .collect();
+    brands.sort();
+    brands.dedup();
+    brands
+}
+
+/// Caller permissions plus whether this dashboard can be shared or duplicated.
+/// Duplicate matches the duplicate route: write access and every widget recipe
+/// capability. Share also requires a brand grant for every widget brand, which
+/// share-link creation checks and duplicate does not.
+async fn dashboard_permissions(
+    state: &AppState,
+    caller: Option<CallerContext>,
+    grants: &CallerGrants,
+    recipe_ids: &[String],
+    brands: &[Uuid],
+    brand_cache: &mut std::collections::HashMap<Uuid, Option<bool>>,
+) -> Result<Value, Response> {
+    let catalog = catalog()?;
+    let holds_widgets = grants.grants_known
+        && recipe_ids
+            .iter()
+            .all(|recipe_id| may_hold(catalog, recipe_id, &grants.granted));
+    let mut holds_brands = true;
+    let mut unavailable = grants.permissions.unavailable || !grants.grants_known;
+    for brand in brands {
+        // `None` when the brand check could not be completed.
+        let allowed = if let Some(allowed) = brand_cache.get(brand) {
+            *allowed
+        } else {
+            let allowed = match brand_decision(state, caller, *brand).await {
+                Decision::Allow { .. } => Some(true),
+                Decision::Deny { .. } => Some(false),
+                Decision::Unavailable => None,
+            };
+            brand_cache.insert(*brand, allowed);
+            allowed
+        };
+        holds_brands &= allowed == Some(true);
+        unavailable |= allowed.is_none();
+    }
+    let can_duplicate = grants.permissions.can_write && holds_widgets;
+    let can_share = can_duplicate && holds_brands;
+    Ok(json!({
+        "can_write": grants.permissions.can_write,
+        "can_view_billing": grants.permissions.can_view_billing,
+        "can_share": can_share,
+        "can_duplicate": can_duplicate,
+        "permissions_unavailable": unavailable,
+    }))
+}
+
+async fn dashboard_json(
+    state: &AppState,
+    caller: Option<CallerContext>,
+    (row, widgets): &(DashboardRow, Vec<WidgetRow>),
+) -> Result<Value, Response> {
     let mut out = dashboard_summary(row);
     out["widgets"] = widgets.iter().map(widget_json).collect();
-    out
+    let recipe_ids: Vec<String> = widgets.iter().map(|w| w.recipe_id.clone()).collect();
+    let brands = widget_brands(widgets);
+    let grants = caller_grants(state, caller).await;
+    let mut brand_cache = std::collections::HashMap::new();
+    out["permissions"] = dashboard_permissions(
+        state,
+        caller,
+        &grants,
+        &recipe_ids,
+        &brands,
+        &mut brand_cache,
+    )
+    .await?;
+    Ok(out)
 }
 
 fn share_link_json(link: &ShareLinkRow) -> Value {
@@ -641,15 +772,44 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
         .list(actor.org_id)
         .await
         .map_err(storage_error)?;
-    let dashboards: Vec<Value> = rows
-        .iter()
-        .map(|r| {
-            let mut out = dashboard_summary(&r.dashboard);
-            out["widget_count"] = r.widget_count.into();
-            out
-        })
-        .collect();
-    Ok(ok(json!({ "dashboards": dashboards })))
+    let recipes = state
+        .storage
+        .dashboards()
+        .widget_recipes(actor.org_id)
+        .await
+        .map_err(storage_error)?;
+    let grants = caller_grants(&state, actor.caller).await;
+    let mut brand_cache = std::collections::HashMap::new();
+    let mut dashboards = Vec::with_capacity(rows.len());
+    for r in &rows {
+        let mut out = dashboard_summary(&r.dashboard);
+        out["widget_count"] = r.widget_count.into();
+        let recipe_ids: Vec<String> = recipes
+            .iter()
+            .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
+            .map(|(_, recipe_id, _)| recipe_id.clone())
+            .collect();
+        let brands = brand_ids_from_params(
+            recipes
+                .iter()
+                .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
+                .map(|(_, _, params)| params),
+        );
+        out["permissions"] = dashboard_permissions(
+            &state,
+            actor.caller,
+            &grants,
+            &recipe_ids,
+            &brands,
+            &mut brand_cache,
+        )
+        .await?;
+        dashboards.push(out);
+    }
+    let permissions = permissions_json(&state, actor.caller).await;
+    Ok(ok(
+        json!({ "dashboards": dashboards, "permissions": permissions }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -741,7 +901,9 @@ async fn create(
         )
         .await
         .map_err(storage_error)?;
-    Ok(created(dashboard_json(&dashboard)))
+    Ok(created(
+        dashboard_json(&state, actor.caller, &dashboard).await?,
+    ))
 }
 
 /// The template widgets a holder of `granted` may instantiate. The others are
@@ -837,7 +999,7 @@ async fn read_one(
         .get(actor.org_id, id)
         .await
         .map_err(storage_error)?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await?))
 }
 
 #[derive(Deserialize)]
@@ -876,7 +1038,7 @@ async fn update(
         .update(actor.org_id, actor.operator_id, id, &patch)
         .await
         .map_err(storage_error)?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await?))
 }
 
 async fn remove(
@@ -920,7 +1082,9 @@ async fn duplicate(
         })
         .await
         .map_err(storage_error)?;
-    Ok(created(dashboard_json(&dashboard)))
+    Ok(created(
+        dashboard_json(&state, actor.caller, &dashboard).await?,
+    ))
 }
 
 async fn set_pinned(state: AppState, caller: Caller, key: Key, id: String, pinned: bool) -> Reply {
@@ -932,7 +1096,7 @@ async fn set_pinned(state: AppState, caller: Caller, key: Key, id: String, pinne
         .set_pinned(actor.org_id, actor.operator_id, id, pinned)
         .await
         .map_err(storage_error)?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await?))
 }
 
 async fn pin(
@@ -1252,7 +1416,7 @@ async fn layout(
             ),
             e => storage_error(e),
         })?;
-    Ok(ok(dashboard_json(&dashboard)))
+    Ok(ok(dashboard_json(&state, actor.caller, &dashboard).await?))
 }
 
 // ---------------------------------------------------------------------------
@@ -1418,11 +1582,109 @@ fn compare_json(filters: &GlobalFilters) -> Value {
     json!({"requested": requested, "applied": requested})
 }
 
+fn percent_decode(input: &str) -> Result<String, Response> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("");
+                let value = u8::from_str_radix(hex, 16).map_err(|_| {
+                    invalid("invalid_global_filters", "unknown filter or wrong type")
+                })?;
+                out.push(value);
+                i += 2;
+            }
+            b'%' => {
+                return Err(invalid(
+                    "invalid_global_filters",
+                    "unknown filter or wrong type",
+                ));
+            }
+            byte => out.push(byte),
+        }
+        i += 1;
+    }
+    String::from_utf8(out)
+        .map_err(|_| invalid("invalid_global_filters", "unknown filter or wrong type"))
+}
+
+async fn override_filters(
+    state: &AppState,
+    org_id: Uuid,
+    query: Option<String>,
+) -> Result<Option<GlobalFilters>, Response> {
+    let Some(query) = query.filter(|q| !q.is_empty()) else {
+        return Ok(None);
+    };
+    let mut value = Map::new();
+    let mut explicit = false;
+    let mut disabled = false;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (key, raw) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = percent_decode(key)?;
+        let raw = percent_decode(raw)?;
+        if key == "override" {
+            match raw.as_str() {
+                "true" | "1" => explicit = true,
+                "false" | "0" => disabled = true,
+                _ => {
+                    return Err(invalid(
+                        "invalid_global_filters",
+                        "override must be a boolean",
+                    ));
+                }
+            }
+            continue;
+        }
+        match key.as_str() {
+            "window_days" => {
+                let days: i64 = raw.parse().map_err(|_| {
+                    invalid("invalid_global_filters", "window_days must be an integer")
+                })?;
+                value.insert(key, days.into());
+            }
+            "providers" => {
+                let providers: Vec<Value> = raw
+                    .split(',')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| Value::String(p.to_string()))
+                    .collect();
+                value.insert(key, Value::Array(providers));
+            }
+            "end_date" | "domain" | "compare" => {
+                value.insert(key, Value::String(raw));
+            }
+            _ => {
+                return Err(invalid(
+                    "invalid_global_filters",
+                    "unknown filter or wrong type",
+                ));
+            }
+        }
+    }
+    if disabled && (explicit || !value.is_empty()) {
+        return Err(invalid(
+            "invalid_global_filters",
+            "override=false cannot be combined with filter overrides",
+        ));
+    }
+    if value.is_empty() && !explicit {
+        return Ok(None);
+    }
+    let checked = check_filters(state, org_id, Some(Value::Object(value))).await?;
+    let filters = serde_json::from_value(checked).map_err(|e| internal("filters", e))?;
+    Ok(Some(filters))
+}
+
 async fn data(
     State(state): State<AppState>,
     caller: Caller,
     key: Key,
     id: Result<Path<String>, PathRejection>,
+    RawQuery(query): RawQuery,
 ) -> Reply {
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
@@ -1434,7 +1696,10 @@ async fn data(
         .get(actor.org_id, id)
         .await
         .map_err(storage_error)?;
-    let filters = saved_filters(&dashboard)?;
+    let filters = match override_filters(&state, actor.org_id, query).await? {
+        Some(filters) => filters,
+        None => saved_filters(&dashboard)?,
+    };
     let granted = granted_capabilities(&state, actor.caller).await?;
     let mut rendered = Vec::with_capacity(widgets.len());
     for w in &widgets {
@@ -1465,7 +1730,7 @@ async fn data(
     }
     Ok(ok(json!({
         "dashboard_id": dashboard.id,
-        "global_filters": dashboard.global_filters,
+        "global_filters": serde_json::to_value(&filters).map_err(|e| internal("filters", e))?,
         "compare": compare_json(&filters),
         "widgets": rendered,
     })))

@@ -64,6 +64,7 @@ import type {
   Error,
   GenerateRecommendationsAccepted,
   GetBillingCredits200,
+  GetDashboardDataParams,
   GrafanaCrawlerQuery,
   GrafanaCrawlerSeries,
   IngestRunRequest,
@@ -1649,21 +1650,30 @@ export type getDashboardDataResponseError = (getDashboardDataResponse400 | getDa
 
 export type getDashboardDataResponse = (getDashboardDataResponseSuccess | getDashboardDataResponseError)
 
-export const getGetDashboardDataUrl = (id: string,) => {
+export const getGetDashboardDataUrl = (id: string,
+    params?: GetDashboardDataParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
 
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
 
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/v1/dashboards/${encodeURIComponent(String(id))}/data`
+  return stringifiedParams.length > 0 ? `/v1/dashboards/${encodeURIComponent(String(id))}/data?${stringifiedParams}` : `/v1/dashboards/${encodeURIComponent(String(id))}/data`
 }
 
 /**
  * Also served at `/api/v1/dashboards/{id}/data` with identical authentication and schemas.
  * @summary Run every widget through the guarded recipe executor.
  */
-export const getDashboardData = async (id: string, options?: RequestInit): Promise<getDashboardDataResponse> => {
+export const getDashboardData = async (id: string,
+    params?: GetDashboardDataParams, options?: RequestInit): Promise<getDashboardDataResponse> => {
 
-  return fetchClient<getDashboardDataResponse>(getGetDashboardDataUrl(id),
+  return fetchClient<getDashboardDataResponse>(getGetDashboardDataUrl(id,params),
   {
     ...options,
     method: 'GET'

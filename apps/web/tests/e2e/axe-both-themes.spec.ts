@@ -28,6 +28,7 @@ const ROUTES: ReadonlyArray<{ path: string; testId: string }> = [
   { path: "/mcp", testId: "mcp-page" },
   { path: "/settings", testId: "settings-page" },
   { path: "/setup", testId: "setup-page" },
+  { path: "/app/dashboards", testId: "dashboards-page" },
 ];
 
 const THEMES = ["light", "dark"] as const;

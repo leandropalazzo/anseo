@@ -10,6 +10,7 @@ from attrs import field as _attrs_field
 
 if TYPE_CHECKING:
     from ..models.dashboard_global_filters import DashboardGlobalFilters
+    from ..models.dashboard_item_permissions import DashboardItemPermissions
 
 
 T = TypeVar("T", bound="DashboardSummary")
@@ -31,6 +32,7 @@ class DashboardSummary:
         updated_at (datetime.datetime):
         updated_by (None | UUID):
         widget_count (int):
+        permissions (DashboardItemPermissions):
     """
 
     created_at: datetime.datetime
@@ -45,6 +47,7 @@ class DashboardSummary:
     updated_at: datetime.datetime
     updated_by: None | UUID
     widget_count: int
+    permissions: DashboardItemPermissions
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -86,6 +89,8 @@ class DashboardSummary:
 
         widget_count = self.widget_count
 
+        permissions = self.permissions.to_dict()
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update(
@@ -102,6 +107,7 @@ class DashboardSummary:
                 "updated_at": updated_at,
                 "updated_by": updated_by,
                 "widget_count": widget_count,
+                "permissions": permissions,
             }
         )
 
@@ -110,6 +116,7 @@ class DashboardSummary:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.dashboard_global_filters import DashboardGlobalFilters
+        from ..models.dashboard_item_permissions import DashboardItemPermissions
 
         d = dict(src_dict)
         created_at = datetime.datetime.fromisoformat(d.pop("created_at"))
@@ -185,6 +192,8 @@ class DashboardSummary:
 
         widget_count = d.pop("widget_count")
 
+        permissions = DashboardItemPermissions.from_dict(d.pop("permissions"))
+
         dashboard_summary = cls(
             created_at=created_at,
             created_by=created_by,
@@ -198,6 +207,7 @@ class DashboardSummary:
             updated_at=updated_at,
             updated_by=updated_by,
             widget_count=widget_count,
+            permissions=permissions,
         )
 
         dashboard_summary.additional_properties = d

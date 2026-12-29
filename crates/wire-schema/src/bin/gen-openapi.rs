@@ -1686,6 +1686,12 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         properties[extra_name] = extra;
         shape(properties)
     };
+    let dashboard = {
+        let mut properties = summary.clone();
+        properties["widgets"] = array(reference("DashboardWidget"));
+        properties["permissions"] = reference("DashboardItemPermissions");
+        shape(properties)
+    };
     let rendered = |with_id: bool| {
         let mut properties = json!({
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
@@ -1703,9 +1709,10 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         });
         schema
     };
+    let compare_values = json!(["previous_period", "none"]);
     let compare = shape(json!({
-        "requested": { "type": "string", "enum": ["previous_period", "none"] },
-        "applied": { "type": "string", "enum": ["previous_period", "none"] }
+        "requested": { "type": "string", "enum": compare_values },
+        "applied": { "type": "string", "enum": compare_values }
     }));
     let share_link = json!({
         "id": uuid, "expires_at": time, "revoked_at": nullable_time,
@@ -1723,7 +1730,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                 "end_date": { "type": "string", "format": "date" },
                 "providers": array(string.clone()),
                 "domain": string,
-                "compare": { "type": "string", "enum": ["previous_period", "none"], "description": "Compare with the previous period (the default), or `none` to remove the comparison." }
+                "compare": { "type": "string", "enum": compare_values, "description": "Compare with the previous period (the default), or `none` to remove the comparison." }
             }
         },
         "DashboardWidget": shape(json!({
@@ -1731,9 +1738,37 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h,
             "options": object, "created_at": time, "updated_at": time
         })),
-        "Dashboard": with("widgets", array(reference("DashboardWidget"))),
-        "DashboardSummary": with("widget_count", integer.clone()),
-        "DashboardList": shape(json!({ "dashboards": array(reference("DashboardSummary")) })),
+        "DashboardPermissions": ({
+            let mut permissions = shape(json!({
+            "can_write": { "type": "boolean", "description": "The caller may create and change dashboards." },
+            "can_view_billing": { "type": "boolean", "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative." },
+            "can_share": { "type": "boolean", "description": "Present on a dashboard: the caller may create a share link for it." },
+            "can_duplicate": { "type": "boolean", "description": "Present on a dashboard: the caller may duplicate it." }
+        }));
+            // The top-level list permissions describe the caller only.
+            permissions["required"] = json!(["can_view_billing", "can_write"]);
+            permissions
+        }),
+        "DashboardItemPermissions": shape(json!({
+            "can_write": { "type": "boolean", "description": "The caller may create and change dashboards." },
+            "can_view_billing": { "type": "boolean", "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative." },
+            "can_share": { "type": "boolean", "description": "Present on a dashboard: the caller may create a share link for it." },
+            "can_duplicate": { "type": "boolean", "description": "Present on a dashboard: the caller may duplicate it." },
+            "permissions_unavailable": { "type": "boolean", "description": "A permission check could not be completed, so a `false` above may not be a denial. Retry later." }
+        })),
+        "Dashboard": dashboard,
+        "DashboardSummary": ({
+            let mut item = with("widget_count", integer.clone());
+            item["properties"]["permissions"] = reference("DashboardItemPermissions");
+            let required = item["required"].as_array_mut().expect("summary required fields");
+            required.push(json!("permissions"));
+            required.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
+            item
+        }),
+        "DashboardList": shape(json!({
+            "dashboards": array(reference("DashboardSummary")),
+            "permissions": reference("DashboardPermissions")
+        })),
         "DashboardCreateRequest": request(json!([]), json!({
             "name": name, "description": description,
             "template_id": { "type": "string", "enum": ["executive_overview", "multi_llm_sov", "technical_readiness_apex_parity", "agency_client_report"] },
@@ -1957,6 +1992,75 @@ fn add_dashboards(spec: &mut serde_json::Value) {
                     .push(json!({ "name": name, "in": "path", "required": true, "schema": uuid }));
             }
         }
+        if operation_id == "getDashboardData" {
+            let filters = json!([
+                {
+                    "name": "window_days",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only override of the saved window. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 366
+                    }
+                },
+                {
+                    "name": "end_date",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only override of the saved end date. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string",
+                        "format": "date"
+                    }
+                },
+                {
+                    "name": "providers",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only comma-separated provider override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string"
+                    }
+                },
+                {
+                    "name": "domain",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only domain override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string"
+                    }
+                },
+                {
+                    "name": "compare",
+                    "in": "query",
+                    "required": false,
+                    "description": "Session-only comparison override. Not stored. When any session override is present, omitted filter keys are cleared for that read rather than kept from the saved filters.",
+                    "schema": {
+                        "type": "string",
+                        "enum": compare_values
+                    }
+                },
+                {
+                    "name": "override",
+                    "in": "query",
+                    "required": false,
+                    "description": "Set to true to apply only the filter query keys in this request, including an empty set. Omitted filter keys are cleared for this read. With override=false and no filter keys, or with no query, the saved filters are used. A non-empty set of filter keys also replaces the saved set for this read, unless override=false, which is rejected. Nothing is stored.",
+                    "schema": {
+                        "type": "boolean"
+                    }
+                }
+            ]);
+            parameters.extend(
+                filters
+                    .as_array()
+                    .expect("filter parameters")
+                    .iter()
+                    .cloned(),
+            );
+        }
         let mut success = json!({ "description": "Success." });
         if !response.is_empty() {
             success["content"] = content(reference(response));
@@ -2048,7 +2152,6 @@ fn add_dashboards(spec: &mut serde_json::Value) {
         "duplicateDashboard",
         "pinDashboard",
         "unpinDashboard",
-        "getDashboardData",
         "listDashboardShareLinks",
         "revokeDashboardShareLink",
         "deleteDashboardWidget",
@@ -2140,6 +2243,18 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
         );
     }
+    set_desc(
+        spec,
+        "getDashboardData",
+        "400",
+        "Invalid path parameter, invalid filter override, or invalid_parameters.",
+    );
+    set_desc(
+        spec,
+        "getDashboardData",
+        "404",
+        "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
     set_desc(
         spec,
         "duplicateDashboard",

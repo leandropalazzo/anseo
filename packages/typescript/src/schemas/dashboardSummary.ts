@@ -3,6 +3,7 @@
  * DO NOT EDIT BY HAND. Regenerate with `make -C infra/codegen ts`.
  */
 import type { DashboardGlobalFilters } from './dashboardGlobalFilters';
+import type { DashboardItemPermissions } from './dashboardItemPermissions';
 
 export interface DashboardSummary {
   created_at: string;
@@ -25,4 +26,5 @@ export interface DashboardSummary {
   /** @nullable */
   updated_by: string | null;
   widget_count: number;
+  permissions: DashboardItemPermissions;
 }

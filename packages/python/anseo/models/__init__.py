@@ -123,8 +123,10 @@ from .dashboard_data_widgets_item_options import DashboardDataWidgetsItemOptions
 from .dashboard_data_widgets_item_widget_type import DashboardDataWidgetsItemWidgetType
 from .dashboard_global_filters import DashboardGlobalFilters
 from .dashboard_global_filters_compare import DashboardGlobalFiltersCompare
+from .dashboard_item_permissions import DashboardItemPermissions
 from .dashboard_layout_item import DashboardLayoutItem
 from .dashboard_list import DashboardList
+from .dashboard_permissions import DashboardPermissions
 from .dashboard_share_link import DashboardShareLink
 from .dashboard_share_link_created import DashboardShareLinkCreated
 from .dashboard_share_link_list import DashboardShareLinkList
@@ -165,6 +167,7 @@ from .gate_finding_severity import GateFindingSeverity
 from .gate_summary import GateSummary
 from .generate_recommendations_accepted import GenerateRecommendationsAccepted
 from .get_billing_credits_response_200 import GetBillingCreditsResponse200
+from .get_dashboard_data_compare import GetDashboardDataCompare
 from .grafana_crawler_query import GrafanaCrawlerQuery
 from .grafana_crawler_series import GrafanaCrawlerSeries
 from .ingest_run_response import IngestRunResponse
@@ -399,8 +402,10 @@ __all__ = (
     "DashboardDataWidgetsItemWidgetType",
     "DashboardGlobalFilters",
     "DashboardGlobalFiltersCompare",
+    "DashboardItemPermissions",
     "DashboardLayoutItem",
     "DashboardList",
+    "DashboardPermissions",
     "DashboardShareLink",
     "DashboardShareLinkCreated",
     "DashboardShareLinkList",
@@ -431,6 +436,7 @@ __all__ = (
     "GateSummary",
     "GenerateRecommendationsAccepted",
     "GetBillingCreditsResponse200",
+    "GetDashboardDataCompare",
     "GrafanaCrawlerQuery",
     "GrafanaCrawlerSeries",
     "IngestRunResponse",
