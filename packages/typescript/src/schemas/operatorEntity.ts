@@ -10,16 +10,16 @@ import type { OperatorEntityVerificationMethod } from './operatorEntityVerificat
  * Story 48.4 — an entity (claimed brand) as seen by the operator entity-admin surface.
  */
 export interface OperatorEntity {
-  domain: string;
-  display_name: string;
-  role: OperatorEntityRole;
   claim_status: OperatorEntityClaimStatus;
+  created_at: string;
+  display_name: string;
+  domain: string;
   /** @nullable */
-  verified_at?: string | null;
+  grace_period_start?: string | null;
+  role: OperatorEntityRole;
+  updated_at: string;
   /** @nullable */
   verification_method?: OperatorEntityVerificationMethod;
   /** @nullable */
-  grace_period_start?: string | null;
-  created_at: string;
-  updated_at: string;
+  verified_at?: string | null;
 }

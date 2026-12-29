@@ -16,6 +16,7 @@ pub mod comparisons;
 pub mod contributions;
 pub mod cost;
 pub mod crawlers;
+pub mod dashboards;
 pub mod density_check;
 pub mod disputes;
 pub mod dsar;

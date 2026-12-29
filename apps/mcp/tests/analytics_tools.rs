@@ -296,3 +296,103 @@ async fn the_four_tools_return_exactly_what_the_real_api_returns(pool: PgPool) {
     };
     assert_eq!(error.details, Some(direct));
 }
+
+// ---------------------------------------------------------------------------
+// Organization roles (needs Postgres)
+// ---------------------------------------------------------------------------
+
+struct FixedCaller(anseo_core::access::CallerContext);
+
+#[async_trait::async_trait]
+impl anseo_core::access::CallerResolver for FixedCaller {
+    async fn resolve(
+        &self,
+        _scope: &anseo_core::access::AuthScope,
+        _parts: &axum::http::request::Parts,
+    ) -> Result<Option<anseo_core::access::CallerContext>, anseo_core::access::ResolveError> {
+        Ok(Some(self.0))
+    }
+}
+
+/// The MCP server is a proxy, so `run_recipe` is governed by the role behind
+/// its credential, as enforced by the API it calls.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn run_recipe_needs_billing_read_for_credit_data(pool: PgPool) {
+    let key = seed(&pool).await;
+    let org: Uuid = sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'mcp-parity'")
+        .fetch_one(&pool)
+        .await
+        .expect("org");
+    anseo_core::forbid_keyring();
+    for (role, allowed) in [
+        ("owner", true),
+        ("admin", true),
+        ("billing", true),
+        ("operator", false),
+        ("viewer", false),
+    ] {
+        let operator: Uuid =
+            sqlx::query_scalar("INSERT INTO operators (login) VALUES ($1) RETURNING id")
+                .bind(format!("mcp-{role}"))
+                .fetch_one(&pool)
+                .await
+                .expect("operator");
+        sqlx::query(
+            "INSERT INTO operator_org_roles (operator_id, org_id, role) \
+             VALUES ($1, $2, $3::org_role)",
+        )
+        .bind(operator)
+        .bind(org)
+        .bind(role)
+        .execute(&pool)
+        .await
+        .expect("role");
+
+        let storage = std::sync::Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
+        let (events, _rx) = anseo_scheduler::worker::event_channel();
+        let state = anseo_api::AppState::new(
+            storage.clone(),
+            anseo_core::project_id_for_name(BRAND),
+            events,
+            std::sync::Arc::new(BRAND.to_string()),
+        )
+        .with_policy(std::sync::Arc::new(
+            anseo_authz::policy::StoragePolicy::new(storage),
+        ))
+        .with_caller_resolver(std::sync::Arc::new(FixedCaller(
+            anseo_core::access::CallerContext {
+                org_id: org,
+                operator_id: Some(operator),
+            },
+        )));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let base = format!("http://{}", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            axum::serve(listener, anseo_api::router(state))
+                .await
+                .expect("serve");
+        });
+        let api = ApiClient::new(base, key.clone(), BRAND.into()).expect("client");
+
+        let result = tool(
+            &api,
+            "run_recipe",
+            json!({"recipe_id": "credit_burn_and_margin_forecast"}),
+        )
+        .await;
+        if allowed {
+            let widget = result.unwrap_or_else(|e| panic!("{role}: {e:?}"));
+            assert_eq!(widget["recipe_id"], "credit_burn_and_margin_forecast");
+        } else {
+            let McpToolError::Upstream(error) = *result.expect_err(role) else {
+                panic!("{role}: expected an upstream error");
+            };
+            assert!(
+                error.message.contains("auth_forbidden (HTTP 403)"),
+                "{role}"
+            );
+        }
+    }
+}

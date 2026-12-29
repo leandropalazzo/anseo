@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
@@ -67,7 +67,7 @@ class AuditReport:
         return field_dict
 
     @classmethod
-    def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+    def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.gate_summary import GateSummary
         from ..models.page_audit import PageAudit
 
@@ -91,9 +91,9 @@ class AuditReport:
             try:
                 if not isinstance(data, dict):
                     raise TypeError()
-                gate_type_1 = GateSummary.from_dict(data)
+                gate_type_0 = GateSummary.from_dict(data)
 
-                return gate_type_1
+                return gate_type_0
             except (TypeError, ValueError, AttributeError, KeyError):
                 pass
             return cast(GateSummary | None | Unset, data)

@@ -4,11 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use anseo_core::access::caps;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::lint::lint_template;
+use super::lint::{lint_capability, lint_template};
 
 const CATALOG_YAML: &str = include_str!("catalog.yaml");
 const RECIPES_YAML: &str = include_str!("recipes.yaml");
@@ -166,11 +167,71 @@ pub struct Recipe {
     pub output_shape: String,
     pub chart_type: String,
     pub brand_scoped: bool,
+    /// Capability a caller needs, on top of organization read access, to see
+    /// this recipe's data. Mandatory when the recipe is not brand-scoped,
+    /// because no brand grant protects it.
+    #[serde(default)]
+    pub required_capability: Option<String>,
     pub parameters: Vec<ParamDef>,
     pub metrics: Vec<String>,
     pub sources: Vec<String>,
     pub templates: Vec<TemplateRef>,
     pub freshness: FreshnessRef,
+}
+
+/// Declarable `required_capability` values and the access-policy slug each one
+/// is enforced as.
+const RECIPE_CAPABILITIES: &[(&str, &str)] = &[("billing:read", caps::BILLING_READ)];
+
+/// The access-policy slug of a declared capability; `None` when unknown.
+pub fn capability_slug(declared: &str) -> Option<&'static str> {
+    RECIPE_CAPABILITIES
+        .iter()
+        .find(|(name, _)| *name == declared)
+        .map(|(_, slug)| *slug)
+}
+
+/// Every declarable capability, as `(declared name, access-policy slug)`.
+pub fn recipe_capabilities() -> &'static [(&'static str, &'static str)] {
+    RECIPE_CAPABILITIES
+}
+
+/// What a caller needs before a recipe may run for them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate<'a> {
+    /// Brand-scoped with no extra capability: brand grants protect it.
+    Open,
+    Requires {
+        declared: &'a str,
+        slug: &'static str,
+    },
+    /// Nothing protects the recipe, or its capability is unknown: nobody may
+    /// run it.
+    Closed,
+}
+
+impl Recipe {
+    /// Fails closed independently of catalog validation.
+    pub fn gate(&self) -> Gate<'_> {
+        match self.required_capability.as_deref().map(str::trim) {
+            None | Some("") if self.brand_scoped => Gate::Open,
+            None | Some("") => Gate::Closed,
+            Some(declared) => match capability_slug(declared) {
+                Some(slug) => Gate::Requires { declared, slug },
+                None => Gate::Closed,
+            },
+        }
+    }
+
+    /// Whether a holder of the `granted` declared capabilities may see this
+    /// recipe's data.
+    pub fn permitted_by(&self, granted: &[String]) -> bool {
+        match self.gate() {
+            Gate::Open => true,
+            Gate::Requires { declared, .. } => granted.iter().any(|g| g == declared),
+            Gate::Closed => false,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -349,6 +410,8 @@ impl Catalog {
                     return fail(format!("recipe `{id}` references unknown metric `{m}`"));
                 }
             }
+            lint_capability(r.brand_scoped, r.required_capability.as_deref())
+                .map_err(|e| CatalogError(format!("recipe `{id}` {e}")))?;
             unique("parameter", r.parameters.iter().map(|p| p.name.as_str()))?;
             for t in &r.templates {
                 self.lint(&format!("{id}.{}", t.id), t.binds.len())?;
@@ -578,6 +641,43 @@ mod tests {
             ),
             "monotonic",
         );
+    }
+
+    #[test]
+    fn an_unprotected_recipe_fails_closed() {
+        const DECLARED: &str = "    required_capability: billing:read\n";
+        assert!(RECIPES_YAML.contains(DECLARED));
+        for (replacement, needle) in [
+            ("", "declares no required_capability"),
+            (
+                "    required_capability: '  '\n",
+                "declares no required_capability",
+            ),
+            ("    required_capability: billing:raed\n", "unknown"),
+        ] {
+            let recipes = RECIPES_YAML.replacen(DECLARED, replacement, 1);
+            let err = load(CATALOG_YAML, &recipes).expect_err("must fail closed");
+            assert!(err.0.contains(needle), "unexpected error: {err}");
+        }
+    }
+
+    #[test]
+    fn the_runtime_gate_fails_closed_without_catalog_validation() {
+        let mut recipe = catalog()
+            .unwrap()
+            .recipe("credit_burn_and_margin_forecast")
+            .unwrap()
+            .clone();
+        let billing = vec!["billing:read".to_string()];
+        assert!(recipe.permitted_by(&billing) && !recipe.permitted_by(&[]));
+        for declared in [None, Some(String::new()), Some("nope".to_string())] {
+            recipe.required_capability = declared;
+            assert_eq!(recipe.gate(), Gate::Closed);
+            assert!(!recipe.permitted_by(&billing));
+        }
+        recipe.brand_scoped = true;
+        recipe.required_capability = None;
+        assert_eq!(recipe.gate(), Gate::Open);
     }
 
     #[test]

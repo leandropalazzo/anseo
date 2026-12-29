@@ -45,6 +45,8 @@ pub enum AgentError {
     Upstream(UpstreamError),
     /// A recipe query failed or timed out.
     RecipeUnavailable,
+    /// The model chose a recipe the caller is not permitted to run.
+    RecipeForbidden,
 }
 
 pub struct Answer {
@@ -63,6 +65,8 @@ pub struct Agent<'a> {
     pub client: LlmClient,
     pub context: RunContext,
     pub brand_visible: &'a BrandCheck<'a>,
+    /// Recipe capabilities the caller holds.
+    pub granted: Vec<String>,
     /// Removed from the answer should an endpoint ever echo them.
     pub secrets: Vec<anseo_core::Secret>,
 }
@@ -236,6 +240,13 @@ impl Agent<'_> {
         parameters: Value,
         budgets: &mut Budgets,
     ) -> Result<(String, bool), AgentError> {
+        // Ends the question: nothing runs and the model sees no result.
+        if catalog
+            .recipe(recipe_id)
+            .is_some_and(|r| !r.permitted_by(&self.granted))
+        {
+            return Err(AgentError::RecipeForbidden);
+        }
         if budgets.executions >= MAX_RECIPE_EXECUTIONS {
             return Ok((
                 bounded_output(budgets, error_text("recipe execution limit reached")),

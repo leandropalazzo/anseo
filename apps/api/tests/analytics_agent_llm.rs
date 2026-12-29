@@ -102,6 +102,7 @@ async fn ask(
             default_brand: Uuid::new_v4(),
         },
         brand_visible: &visible,
+        granted: vec![],
         secrets: vec![Secret::new(KEY)],
     };
     agent.answer(question).await
@@ -332,4 +333,25 @@ fn configuration_debug_output_never_contains_the_key() {
     assert!(config.default_endpoint.is_some());
     assert!(!format!("{config:?}").contains(KEY));
     assert!(!format!("{:?}", Arc::new(config)).contains(KEY));
+}
+
+#[tokio::test]
+async fn a_recipe_beyond_the_callers_capabilities_is_never_executed() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(tool_reply(&[(
+            "run_recipe",
+            json!({"recipe_id": "credit_burn_and_margin_forecast", "parameters": {}}),
+        )]))
+        .mount(&server)
+        .await;
+
+    // The database is unreachable, so any query would surface differently.
+    let outcome = ask(&server, "m", "credit burn?", Duration::from_secs(10)).await;
+    assert!(matches!(outcome, Err(AgentError::RecipeForbidden)));
+    assert_eq!(
+        bodies(&server).await.len(),
+        1,
+        "no result reaches the model"
+    );
 }

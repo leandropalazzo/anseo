@@ -48,6 +48,13 @@ fn build_spec() -> serde_json::Value {
         ],
         "components": {
             "parameters": {
+                "ResolvedProjectHeader": {
+                    "name": "X-Anseo-Project",
+                    "in": "header",
+                    "required": false,
+                    "schema": { "type": "string" },
+                    "description": "Identifies the target project. An unknown or ambiguous value returns 404 `project_not_found`. If the header is omitted and there is not exactly one active project, the request also returns 404 `project_not_found`."
+                },
                 "ProjectHeader": {
                     "name": "X-Anseo-Project",
                     "in": "header",
@@ -1140,6 +1147,7 @@ fn build_spec() -> serde_json::Value {
         }
     });
     add_governed_analytics(&mut spec);
+    add_dashboards(&mut spec);
     spec
 }
 
@@ -1161,10 +1169,11 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
     }
     let error = |description: &str| response(description, "Error");
     let unauthorized = json!({ "$ref": "#/components/responses/Unauthorized" });
-    let project = json!({ "$ref": "#/components/parameters/ProjectHeader" });
+    let project = json!({ "$ref": "#/components/parameters/ResolvedProjectHeader" });
     let recipe_id = json!({ "name": "recipe_id", "in": "path", "required": true, "schema": { "type": "string" } });
     let query = |name: &str, kind: &str| json!({ "name": name, "in": "query", "required": false, "schema": { "type": kind } });
-    let byok_forbidden = error("`byok_requires_agency_or_enterprise`, or a missing capability.");
+    let byok_forbidden =
+        error("`byok_requires_agency_or_enterprise`, a missing capability, or `brand_forbidden`.");
 
     merge(
         &mut spec["components"]["schemas"],
@@ -1219,7 +1228,8 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "defaults": { "type": "object" },
                     "output_shape": { "type": "object" },
                     "lineage": { "$ref": "#/components/schemas/AnalyticsLineage" },
-                    "freshness_rule": { "type": "string" }
+                    "freshness_rule": { "type": "string" },
+                    "required_capability": { "type": "string", "nullable": true }
                 }
             },
             "AnalyticsMetricListResponse": {
@@ -1237,9 +1247,10 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             },
             "AnalyticsParameterError": {
                 "type": "object",
-                "required": ["error", "missing_parameters", "unused_parameters", "type_mismatches"],
+                "required": ["error", "message", "missing_parameters", "unused_parameters", "type_mismatches"],
                 "properties": {
                     "error": { "type": "string", "enum": ["invalid_parameters"] },
+                    "message": { "type": "string" },
                     "missing_parameters": { "type": "array", "items": { "type": "string" } },
                     "unused_parameters": { "type": "array", "items": { "type": "string" } },
                     "type_mismatches": { "type": "array", "items": {
@@ -1354,15 +1365,20 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "status": { "type": "string", "enum": ["ok", "no_match"] },
                     "answer": { "type": "string" },
                     "widget": {
-                        "type": "object",
                         "nullable": true,
-                        "allOf": [{ "$ref": "#/components/schemas/WidgetSpec" }],
+                        "oneOf": [
+                            { "$ref": "#/components/schemas/WidgetSpec" },
+                            { "nullable": true, "enum": [null] }
+                        ],
                         "description": "Null when no recipe matched."
                     },
                     "lineage": {
-                        "type": "object",
                         "nullable": true,
-                        "allOf": [{ "$ref": "#/components/schemas/AnalyticsLineage" }]
+                        "oneOf": [
+                            { "$ref": "#/components/schemas/AnalyticsLineage" },
+                            { "nullable": true, "enum": [null] }
+                        ],
+                        "description": "Null when no recipe matched."
                     },
                     "credits_charged": { "type": "integer", "enum": [0] },
                     "fair_use": {
@@ -1427,7 +1443,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "operationId": "getAnalyticsRecipe",
                 "summary": "One governed recipe with parameter schema and lineage.",
                 "parameters": [project, recipe_id],
-                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe.") }
+                "responses": { "200": response("Recipe.", "AnalyticsRecipe"), "401": unauthorized, "404": error("Unknown recipe, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.") }
             } },
             "/v1/analytics/recipes/{recipe_id}/run": { "post": {
                 "operationId": "runAnalyticsRecipe",
@@ -1438,8 +1454,8 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": response("Pin-ready widget.", "WidgetSpec"),
                     "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
                     "401": unauthorized,
-                    "404": error("Unknown recipe, brand or domain."),
-                    "503": error("Recipe time limit exceeded.")
+                    "404": error("Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."),
+                    "503": error("Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed.")
                 }
             } },
             "/v1/analytics/metrics": { "get": {
@@ -1457,10 +1473,10 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": response("Answer.", "AnalyticsAskResponse"),
                     "400": error("Invalid question."),
                     "401": unauthorized,
-                    "403": byok_forbidden,
+                    "403": error("`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."),
                     "429": response("Per-organization fair-use cap; see Retry-After.", "AnalyticsFairUseError"),
                     "502": error("`analytics_llm_error`: unusable model response."),
-                    "503": error("`analytics_llm_unavailable` or fair-use state unavailable.")
+                    "503": error("`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability, plan, or caller-resolution check could not be completed.")
                 }
             } },
             "/v1/analytics/byok": {
@@ -1475,13 +1491,13 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "summary": "Create or rotate the BYOK endpoint (Agency and Enterprise).",
                     "parameters": [project],
                     "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AnalyticsByokRequest" } } } },
-                    "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "400": error("Invalid endpoint, model or key."), "401": unauthorized, "403": byok_forbidden, "503": error("Key vault unavailable.") }
+                    "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "400": error("Invalid endpoint, model or key."), "401": unauthorized, "403": byok_forbidden, "503": error("Key vault unavailable, or service_unavailable when a capability, plan, caller-resolution, or brand access check could not be completed.") }
                 },
                 "delete": {
                     "operationId": "deleteAnalyticsByok",
                     "summary": "Delete the BYOK endpoint and key (Agency and Enterprise).",
                     "parameters": [project],
-                    "responses": { "204": { "description": "Deleted." }, "401": unauthorized, "403": byok_forbidden, "404": error("Not configured.") }
+                    "responses": { "204": { "description": "Deleted." }, "401": unauthorized, "403": byok_forbidden, "404": error("Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.") }
                 }
             },
             "/v1/analytics/byok/use-managed-default": { "post": {
@@ -1491,13 +1507,788 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "responses": {
                     "200": { "description": "Switched.", "content": { "application/json": { "schema": { "type": "object", "properties": { "use_managed_default": { "type": "boolean" } } } } } },
                     "401": unauthorized,
-                    "403": error("Requires an Owner or Admin."),
-                    "404": error("Not configured.")
+                    "403": error("Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."),
+                    "404": error("Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.")
                 }
             } }
         }),
     );
+    let error_response = |description: &str| {
+        json!({
+            "description": description,
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+        })
+    };
+    let add = |spec: &mut serde_json::Value,
+               path: &str,
+               method: &str,
+               status: &str,
+               description: &str| {
+        spec["paths"][path][method]["responses"][status] = error_response(description);
+    };
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(spec, path, method, "400", "Invalid query parameter.");
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(spec, path, method, "403", "Missing capability.");
+    }
+    add(
+        spec,
+        "/v1/analytics/recipes/{recipe_id}",
+        "get",
+        "403",
+        "Missing capability.",
+    );
+    add(
+        spec,
+        "/v1/analytics/recipes/{recipe_id}/run",
+        "post",
+        "403",
+        "Missing capability, or the recipe or brand is not permitted.",
+    );
+    add(
+        spec,
+        "/v1/analytics/byok/use-managed-default",
+        "post",
+        "503",
+        "service_unavailable: a capability, caller-resolution, or brand access check could not be completed.",
+    );
+    for (path, method) in [
+        ("/v1/analytics/byok", "get"),
+        ("/v1/analytics/byok", "delete"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "503",
+            "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed.",
+        );
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/recipes/{recipe_id}", "get"),
+        ("/v1/analytics/metrics", "get"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "503",
+            "service_unavailable: a capability or caller-resolution check could not be completed.",
+        );
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/recipes/{recipe_id}", "get"),
+        ("/v1/analytics/recipes/{recipe_id}/run", "post"),
+        ("/v1/analytics/metrics", "get"),
+        ("/v1/analytics/ask", "post"),
+        ("/v1/analytics/byok", "get"),
+        ("/v1/analytics/byok", "post"),
+        ("/v1/analytics/byok", "delete"),
+        ("/v1/analytics/byok/use-managed-default", "post"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "500",
+            "internal_error: the request could not be completed.",
+        );
+    }
+    for (path, method) in [
+        ("/v1/analytics/recipes", "get"),
+        ("/v1/analytics/metrics", "get"),
+        ("/v1/analytics/ask", "post"),
+        ("/v1/analytics/byok", "get"),
+        ("/v1/analytics/byok", "post"),
+    ] {
+        add(
+            spec,
+            path,
+            method,
+            "404",
+            "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.",
+        );
+    }
+    add(
+        spec,
+        "/v1/analytics/recipes/{recipe_id}",
+        "get",
+        "400",
+        "Invalid path parameter.",
+    );
+
     document_api_alias(spec);
+}
+
+/// Story 69.2 — Citation Intelligence custom dashboards. Every path except the
+/// public share view is authenticated, and all are also mounted under `/api/v1`.
+fn add_dashboards(spec: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    fn reference(schema: &str) -> Value {
+        json!({ "$ref": format!("#/components/schemas/{schema}") })
+    }
+    fn content(schema: Value) -> Value {
+        json!({ "application/json": { "schema": schema } })
+    }
+    fn request(required: Value, properties: Value) -> Value {
+        if required.as_array().is_some_and(|a| a.is_empty()) {
+            json!({ "type": "object", "additionalProperties": false, "properties": properties })
+        } else {
+            json!({ "type": "object", "additionalProperties": false, "required": required, "properties": properties })
+        }
+    }
+    fn shape(properties: Value) -> Value {
+        let required: Vec<String> = properties
+            .as_object()
+            .map(|p| p.keys().cloned().collect())
+            .unwrap_or_default();
+        json!({ "type": "object", "required": required, "properties": properties })
+    }
+    fn array(items: Value) -> Value {
+        json!({ "type": "array", "items": items })
+    }
+
+    let string = json!({ "type": "string" });
+    let uuid = json!({ "type": "string", "format": "uuid" });
+    let time = json!({ "type": "string", "format": "date-time" });
+    let nullable_uuid = json!({ "type": "string", "format": "uuid", "nullable": true });
+    let nullable_time = json!({ "type": "string", "format": "date-time", "nullable": true });
+    let object = json!({ "type": "object" });
+    let integer = json!({ "type": "integer" });
+    let widget_type = json!({ "type": "string", "enum": ["kpi", "time_series", "provider_bar", "citation_matrix", "readiness_scatter", "claim_gap_list"] });
+    let x = json!({ "type": "integer", "minimum": 0, "maximum": 11 });
+    let y = json!({ "type": "integer", "minimum": 0, "maximum": 10000 });
+    let w = json!({ "type": "integer", "minimum": 1, "maximum": 12, "description": "x + w must not exceed 12." });
+    let h = json!({ "type": "integer", "minimum": 1, "maximum": 24 });
+    let name = json!({ "type": "string", "minLength": 1, "maxLength": 120 });
+    let description = json!({ "type": "string", "maxLength": 1000, "nullable": true });
+    let title = json!({ "type": "string", "maxLength": 120, "nullable": true });
+
+    let summary = json!({
+        "id": uuid, "name": string, "description": description,
+        "template_id": { "type": "string", "nullable": true },
+        "global_filters": reference("DashboardGlobalFilters"), "is_pinned": { "type": "boolean" },
+        "pinned_at": nullable_time, "created_by": nullable_uuid, "updated_by": nullable_uuid,
+        "created_at": time, "updated_at": time
+    });
+    let with = |extra_name: &str, extra: Value| {
+        let mut properties = summary.clone();
+        properties[extra_name] = extra;
+        shape(properties)
+    };
+    let rendered = |with_id: bool| {
+        let mut properties = json!({
+            "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h, "options": object,
+            "widget": { "nullable": true, "oneOf": [reference("WidgetSpec"), json!({"nullable": true, "enum": [null]})] }
+        });
+        if with_id {
+            properties["widget_id"] = uuid.clone();
+        }
+        let mut schema = shape(properties);
+        schema["properties"]["error"] = json!({
+            "type": "object",
+            "description": "Present when `widget` is null.",
+            "required": ["code"],
+            "properties": { "code": { "type": "string", "enum": ["billing_forbidden", "brand_forbidden", "brand_not_found", "domain_not_found", "invalid_parameters", "recipe_timeout", "recipe_failed"] } }
+        });
+        schema
+    };
+    let compare = shape(json!({
+        "requested": { "type": "string", "enum": ["previous_period", "none"] },
+        "applied": { "type": "string", "enum": ["previous_period", "none"] }
+    }));
+    let share_link = json!({
+        "id": uuid, "expires_at": time, "revoked_at": nullable_time,
+        "created_by": nullable_uuid, "created_at": time, "active": { "type": "boolean" }
+    });
+    let mut created_link = share_link.clone();
+    created_link["token"] = json!({ "type": "string", "description": "Returned only here." });
+    created_link["url"] = string.clone();
+
+    let schemas = json!({
+        "DashboardGlobalFilters": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "window_days": { "type": "integer", "minimum": 1, "maximum": 366 },
+                "end_date": { "type": "string", "format": "date" },
+                "providers": array(string.clone()),
+                "domain": string,
+                "compare": { "type": "string", "enum": ["previous_period", "none"], "description": "Compare with the previous period (the default), or `none` to remove the comparison." }
+            }
+        },
+        "DashboardWidget": shape(json!({
+            "id": uuid, "recipe_id": string, "recipe_version": integer, "params": object,
+            "widget_type": widget_type, "title": title, "x": x, "y": y, "w": w, "h": h,
+            "options": object, "created_at": time, "updated_at": time
+        })),
+        "Dashboard": with("widgets", array(reference("DashboardWidget"))),
+        "DashboardSummary": with("widget_count", integer.clone()),
+        "DashboardList": shape(json!({ "dashboards": array(reference("DashboardSummary")) })),
+        "DashboardCreateRequest": request(json!([]), json!({
+            "name": name, "description": description,
+            "template_id": { "type": "string", "enum": ["executive_overview", "multi_llm_sov", "technical_readiness_apex_parity", "agency_client_report"] },
+            "global_filters": reference("DashboardGlobalFilters")
+        })),
+        "DashboardUpdateRequest": request(json!([]), json!({
+            "name": name, "description": description, "global_filters": reference("DashboardGlobalFilters")
+        })),
+        "DashboardWidgetCreateRequest": request(json!(["recipe_id", "widget_type"]), json!({
+            "recipe_id": string, "recipe_version": integer, "params": object, "widget_type": widget_type,
+            "title": title, "x": x, "y": y, "w": w, "h": h, "options": object
+        })),
+        "DashboardWidgetUpdateRequest": request(json!([]), json!({
+            "params": object, "widget_type": widget_type, "title": title,
+            "x": x, "y": y, "w": w, "h": h, "options": object
+        })),
+        "DashboardLayout": array(request(json!(["widget_id", "x", "y", "w", "h"]), json!({
+            "widget_id": uuid, "x": x, "y": y, "w": w, "h": h
+        }))),
+        "DashboardData": shape(json!({
+            "dashboard_id": uuid, "global_filters": reference("DashboardGlobalFilters"),
+            "compare": compare, "widgets": array(rendered(true))
+        })),
+        "SharedDashboard": shape(json!({
+            "name": string, "description": description,
+            "global_filters": reference("DashboardGlobalFilters"),
+            "compare": compare, "widgets": array(rendered(false))
+        })),
+        "DashboardTemplateList": shape(json!({ "templates": array(shape(json!({
+            "template_id": string, "version": integer, "name": string, "description": string,
+            "widgets": array(shape(json!({
+                "recipe_id": string, "recipe_version": integer, "widget_type": widget_type,
+                "title": string, "params": object, "x": x, "y": y, "w": w, "h": h
+            })))
+        }))) })),
+        "DashboardShareLinkRequest": request(json!([]), json!({
+            "expires_in_days": { "type": "integer", "minimum": 1, "maximum": 30, "default": 7 }
+        })),
+        "DashboardShareLink": shape(share_link),
+        "DashboardShareLinkCreated": shape(created_link),
+        "DashboardShareLinkList": shape(json!({ "share_links": array(reference("DashboardShareLink")) }))
+    });
+    if let (Some(target), Value::Object(extra)) =
+        (spec["components"]["schemas"].as_object_mut(), schemas)
+    {
+        target.extend(extra);
+    }
+
+    // (path, method, operationId, summary, request schema, success status, response schema)
+    type Operation = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+    );
+    const OPERATIONS: [Operation; 17] = [
+        (
+            "/v1/dashboards",
+            "get",
+            "listDashboards",
+            "List dashboards, pinned first.",
+            "",
+            "200",
+            "DashboardList",
+        ),
+        (
+            "/v1/dashboards",
+            "post",
+            "createDashboard",
+            "Create an empty dashboard or one from a starter template.",
+            "DashboardCreateRequest",
+            "201",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}",
+            "get",
+            "getDashboard",
+            "A dashboard with its widgets and filter preset.",
+            "",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}",
+            "patch",
+            "updateDashboard",
+            "Rename, describe or change the filter preset.",
+            "DashboardUpdateRequest",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}",
+            "delete",
+            "deleteDashboard",
+            "Soft delete.",
+            "",
+            "204",
+            "",
+        ),
+        (
+            "/v1/dashboards/{id}/duplicate",
+            "post",
+            "duplicateDashboard",
+            "Deep copy a dashboard and its widgets.",
+            "",
+            "201",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/pin",
+            "post",
+            "pinDashboard",
+            "Pin a dashboard.",
+            "",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/unpin",
+            "post",
+            "unpinDashboard",
+            "Unpin a dashboard.",
+            "",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/widgets",
+            "post",
+            "addDashboardWidget",
+            "Bind a governed recipe as a widget.",
+            "DashboardWidgetCreateRequest",
+            "201",
+            "DashboardWidget",
+        ),
+        (
+            "/v1/dashboards/{id}/widgets/{widget_id}",
+            "patch",
+            "updateDashboardWidget",
+            "Change a widget's title, widget_type, parameters, options or position.",
+            "DashboardWidgetUpdateRequest",
+            "200",
+            "DashboardWidget",
+        ),
+        (
+            "/v1/dashboards/{id}/widgets/{widget_id}",
+            "delete",
+            "deleteDashboardWidget",
+            "Remove a widget.",
+            "",
+            "204",
+            "",
+        ),
+        (
+            "/v1/dashboards/{id}/layout",
+            "put",
+            "setDashboardLayout",
+            "Atomically move widgets.",
+            "DashboardLayout",
+            "200",
+            "Dashboard",
+        ),
+        (
+            "/v1/dashboards/{id}/data",
+            "get",
+            "getDashboardData",
+            "Run every widget through the guarded recipe executor.",
+            "",
+            "200",
+            "DashboardData",
+        ),
+        (
+            "/v1/dashboard-templates",
+            "get",
+            "listDashboardTemplates",
+            "The four starter templates.",
+            "",
+            "200",
+            "DashboardTemplateList",
+        ),
+        (
+            "/v1/dashboards/{id}/share-links",
+            "post",
+            "createDashboardShareLink",
+            "Create a read-only expiring link. The token is returned once.",
+            "DashboardShareLinkRequest",
+            "201",
+            "DashboardShareLinkCreated",
+        ),
+        (
+            "/v1/dashboards/{id}/share-links",
+            "get",
+            "listDashboardShareLinks",
+            "Share link metadata. Never tokens or hashes.",
+            "",
+            "200",
+            "DashboardShareLinkList",
+        ),
+        (
+            "/v1/dashboards/{id}/share-links/{link_id}",
+            "delete",
+            "revokeDashboardShareLink",
+            "Revoke a share link.",
+            "",
+            "204",
+            "",
+        ),
+    ];
+
+    for (path, method, operation_id, summary, body, status, response) in OPERATIONS {
+        let mut parameters =
+            vec![json!({ "$ref": "#/components/parameters/ResolvedProjectHeader" })];
+        for name in ["id", "widget_id", "link_id"] {
+            if path.contains(&format!("{{{name}}}")) {
+                parameters
+                    .push(json!({ "name": name, "in": "path", "required": true, "schema": uuid }));
+            }
+        }
+        let mut success = json!({ "description": "Success." });
+        if !response.is_empty() {
+            success["content"] = content(reference(response));
+        }
+        let error = |description: &str| json!({ "description": description, "content": content(reference("Error")) });
+        let mut operation = json!({
+            "operationId": operation_id,
+            "summary": summary,
+            "description": format!("Also served at `/api{path}` with identical authentication and schemas."),
+            "parameters": parameters,
+            "responses": {
+                "400": error("Invalid input, unknown recipe or template, or a SQL field."),
+                "401": { "$ref": "#/components/responses/Unauthorized" },
+                "403": error("Missing capability."),
+                "404": error("dashboard_not_found, widget not found, brand_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project)."),
+                "422": error("Dashboard or widget limit reached.")
+            }
+        });
+        operation["responses"][status] = success;
+        if !body.is_empty() {
+            operation["requestBody"] = json!({
+                "required": body != "DashboardShareLinkRequest",
+                "content": content(reference(body))
+            });
+        }
+        spec["paths"][path][method] = operation;
+    }
+
+    for (path, item) in spec["paths"].as_object_mut().into_iter().flatten() {
+        if !path.starts_with("/v1/dashboard") {
+            continue;
+        }
+        for (method, operation) in item.as_object_mut().into_iter().flatten() {
+            let Some(operation_id) = operation.get("operationId").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let keeps_422 = matches!(
+                operation_id,
+                "createDashboard" | "duplicateDashboard" | "addDashboardWidget"
+            );
+            let drops_400 = matches!(operation_id, "listDashboards" | "listDashboardTemplates");
+            if let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(|r| r.as_object_mut())
+            {
+                if !keeps_422 {
+                    responses.remove("422");
+                }
+                if drops_400 {
+                    responses.remove("400");
+                }
+            }
+            let _ = method;
+        }
+    }
+
+    for (path, method) in [
+        ("/v1/dashboards", "post"),
+        ("/v1/dashboards/{id}", "patch"),
+        ("/v1/dashboards/{id}/widgets", "post"),
+        ("/v1/dashboards/{id}/widgets/{widget_id}", "patch"),
+        ("/v1/dashboards/{id}/layout", "put"),
+        ("/v1/dashboards/{id}/share-links", "post"),
+    ] {
+        spec["paths"][path][method]["responses"]["413"] = json!({
+            "description": "payload_too_large: the request body exceeds the size limit.",
+            "content": content(reference("Error"))
+        });
+    }
+
+    for operation_id in ["listDashboards", "listDashboardTemplates"] {
+        for item in spec["paths"]
+            .as_object_mut()
+            .into_iter()
+            .flatten()
+            .map(|(_, item)| item)
+        {
+            for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
+                if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
+                    operation["responses"]["404"]["description"] =
+                        json!("project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.");
+                }
+            }
+        }
+    }
+    for operation_id in [
+        "getDashboard",
+        "deleteDashboard",
+        "duplicateDashboard",
+        "pinDashboard",
+        "unpinDashboard",
+        "getDashboardData",
+        "listDashboardShareLinks",
+        "revokeDashboardShareLink",
+        "deleteDashboardWidget",
+    ] {
+        for item in spec["paths"]
+            .as_object_mut()
+            .into_iter()
+            .flatten()
+            .map(|(_, item)| item)
+        {
+            for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
+                if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
+                    if let Some(bad) = operation["responses"].get_mut("400") {
+                        bad["description"] = json!("Invalid path parameter.");
+                    }
+                }
+            }
+        }
+    }
+
+    spec["paths"]["/v1/dashboards/{id}/share-links"]["post"]["responses"]["403"]["description"] = json!("Missing capability, or brand_forbidden when a widget brand is not visible to this operator.");
+    spec["paths"]["/v1/dashboards/{id}/share-links"]["post"]["responses"]["409"] = json!({
+        "description": "share_conflict: the dashboard changed while the share link was being created; retry.",
+        "content": content(reference("Error"))
+    });
+
+    for (path, item) in spec["paths"].as_object_mut().into_iter().flatten() {
+        if !path.starts_with("/v1/dashboard") {
+            continue;
+        }
+        for operation in item
+            .as_object_mut()
+            .into_iter()
+            .flat_map(|o| o.values_mut())
+        {
+            if let Some(responses) = operation
+                .get_mut("responses")
+                .and_then(|r| r.as_object_mut())
+            {
+                responses.insert(
+                    "503".into(),
+                    json!({
+                        "description": "service_unavailable: a capability or caller-resolution check could not be completed.",
+                        "content": content(reference("Error"))
+                    }),
+                );
+            }
+        }
+    }
+
+    let set_desc =
+        |spec: &mut serde_json::Value, operation_id: &str, status: &str, description: &str| {
+            for item in spec["paths"]
+                .as_object_mut()
+                .into_iter()
+                .flatten()
+                .map(|(_, item)| item)
+            {
+                for operation in item.as_object_mut().into_iter().flatten().map(|(_, op)| op) {
+                    if operation.get("operationId").and_then(|v| v.as_str()) == Some(operation_id) {
+                        if let Some(response) = operation
+                            .get_mut("responses")
+                            .and_then(|r| r.get_mut(status))
+                        {
+                            response["description"] = json!(description);
+                        }
+                    }
+                }
+            }
+        };
+    set_desc(
+        spec,
+        "createDashboard",
+        "404",
+        "brand_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    for operation_id in [
+        "getDashboard",
+        "deleteDashboard",
+        "pinDashboard",
+        "unpinDashboard",
+        "getDashboardData",
+        "listDashboardShareLinks",
+    ] {
+        set_desc(
+            spec,
+            operation_id,
+            "404",
+            "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+        );
+    }
+    set_desc(
+        spec,
+        "duplicateDashboard",
+        "404",
+        "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(spec, "duplicateDashboard", "403", "Missing capability.");
+    set_desc(
+        spec,
+        "duplicateDashboard",
+        "422",
+        "dashboard_limit_exceeded.",
+    );
+    set_desc(spec, "createDashboard", "422", "dashboard_limit_exceeded.");
+    set_desc(spec, "addDashboardWidget", "422", "widget_limit_exceeded.");
+    set_desc(
+        spec,
+        "addDashboardWidget",
+        "404",
+        "dashboard_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(
+        spec,
+        "updateDashboardWidget",
+        "404",
+        "dashboard_not_found, widget_not_found, brand_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(
+        spec,
+        "deleteDashboardWidget",
+        "404",
+        "dashboard_not_found, widget_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(
+        spec,
+        "updateDashboard",
+        "404",
+        "dashboard_not_found, domain_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(
+        spec,
+        "setDashboardLayout",
+        "404",
+        "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(
+        spec,
+        "setDashboardLayout",
+        "400",
+        "Invalid input, invalid path parameter, unknown_widget, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "createDashboardShareLink",
+        "404",
+        "dashboard_not_found or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    set_desc(
+        spec,
+        "createDashboardShareLink",
+        "400",
+        "Invalid input, invalid path parameter, invalid_expiry, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "createDashboard",
+        "400",
+        "Invalid input, unknown template, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "updateDashboard",
+        "400",
+        "Invalid input, invalid path parameter, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "addDashboardWidget",
+        "400",
+        "Invalid input, unknown recipe, invalid path parameter, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "updateDashboardWidget",
+        "400",
+        "Invalid input, unknown recipe, invalid path parameter, or a SQL field.",
+    );
+    set_desc(
+        spec,
+        "revokeDashboardShareLink",
+        "404",
+        "dashboard_not_found, share_link_not_found, or project_not_found (unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project).",
+    );
+    for operation_id in [
+        "createDashboard",
+        "addDashboardWidget",
+        "updateDashboardWidget",
+        "getDashboardData",
+        "createDashboardShareLink",
+    ] {
+        set_desc(
+            spec,
+            operation_id,
+            "503",
+            "service_unavailable: a capability, brand, or caller-resolution check could not be completed.",
+        );
+    }
+
+    spec["paths"]["/v1/shared/dashboards/{token}"]["get"] = json!({
+        "operationId": "getSharedDashboard",
+        "summary": "Public read-only view of a shared dashboard.",
+        "description": "Also served at `/api/v1/shared/dashboards/{token}`. Every response carries `Cache-Control: no-store`, `X-Robots-Tag: noindex, nofollow` and `Referrer-Policy: no-referrer`.",
+        "security": [],
+        "parameters": [{ "name": "token", "in": "path", "required": true, "schema": string }],
+        "responses": {
+            "200": { "description": "Dashboard and widget data.", "content": content(reference("SharedDashboard")) },
+            "404": { "description": "Unknown, expired or revoked link, or a link whose dashboard was deleted.", "content": content(reference("Error")) },
+            "429": {
+                "description": "rate_limited: too many renders for this share link or its organization. No widget was rendered; retry after the number of seconds in `Retry-After`.",
+                "headers": { "Retry-After": { "description": "Seconds to wait before retrying.", "schema": { "type": "integer", "minimum": 1 } } },
+                "content": content(reference("Error"))
+            }
+        }
+    });
+    if let Some(paths) = spec["paths"].as_object_mut() {
+        for (path, item) in paths.iter_mut() {
+            if !path.starts_with("/v1/dashboard") && path != "/v1/shared/dashboards/{token}" {
+                continue;
+            }
+            for operation in item
+                .as_object_mut()
+                .into_iter()
+                .flat_map(|o| o.values_mut())
+            {
+                if let Some(responses) = operation
+                    .get_mut("responses")
+                    .and_then(|r| r.as_object_mut())
+                {
+                    responses.insert(
+                        "500".into(),
+                        json!({
+                            "description": "internal_error: the request could not be completed.",
+                            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+                        }),
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// Story 69.1 — every governed analytics route is also mounted under `/api/v1`.
@@ -1672,7 +2463,7 @@ mod tests {
         let answer = &schemas["AnalyticsAskResponse"]["properties"]["widget"];
         assert_eq!(answer["nullable"], true);
         assert_eq!(
-            answer["allOf"][0]["$ref"],
+            answer["oneOf"][0]["$ref"],
             "#/components/schemas/WidgetSpec"
         );
 
@@ -1688,6 +2479,25 @@ mod tests {
             }
         }
         assert_eq!(documented, 9);
+    }
+
+    #[test]
+    fn spec_includes_dashboard_paths() {
+        let spec = build_spec();
+        let operations: usize = spec["paths"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| {
+                path.starts_with("/v1/dashboard") || path.starts_with("/v1/shared/")
+            })
+            .map(|(_, item)| item.as_object().unwrap().len())
+            .sum();
+        assert_eq!(operations, 18);
+        assert_eq!(
+            spec["paths"]["/v1/shared/dashboards/{token}"]["get"]["security"],
+            serde_json::json!([])
+        );
     }
 
     #[test]

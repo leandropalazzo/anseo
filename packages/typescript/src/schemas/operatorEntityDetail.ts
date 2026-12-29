@@ -8,17 +8,17 @@ import type { OperatorVerificationAttempt } from './operatorVerificationAttempt'
  * Story 48.4 — entity detail: the OperatorEntity fields plus its verification_attempts (newest-first).
  */
 export interface OperatorEntityDetail {
-  domain: string;
-  display_name?: string;
-  role?: string;
   claim_status?: string;
+  created_at?: string;
+  display_name?: string;
+  domain: string;
   /** @nullable */
-  verified_at?: string | null;
+  grace_period_start?: string | null;
+  role?: string;
+  updated_at?: string;
+  verification_attempts: OperatorVerificationAttempt[];
   /** @nullable */
   verification_method?: string | null;
   /** @nullable */
-  grace_period_start?: string | null;
-  created_at?: string;
-  updated_at?: string;
-  verification_attempts: OperatorVerificationAttempt[];
+  verified_at?: string | null;
 }

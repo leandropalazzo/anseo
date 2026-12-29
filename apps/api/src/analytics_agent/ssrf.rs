@@ -90,7 +90,7 @@ pub async fn vet(
     allow_test_loopback: bool,
 ) -> Result<Vetted, EndpointError> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.len() > 2048 {
+    if trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
         return Err(EndpointError::Shape);
     }
     let url = reqwest::Url::parse(trimmed).map_err(|_| EndpointError::Shape)?;

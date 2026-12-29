@@ -260,6 +260,11 @@ impl Storage {
         repositories::oidc_sso::OidcSsoRepo::new(&self.pool)
     }
 
+    /// Story 69.2 — Citation Intelligence custom dashboards, widgets, and share links.
+    pub fn dashboards(&self) -> repositories::dashboards::DashboardsRepo<'_> {
+        repositories::dashboards::DashboardsRepo::new(&self.pool)
+    }
+
     /// Story 69.1 — Analytics Agent fair-use counters and BYOK endpoint.
     pub fn analytics_agent(&self) -> repositories::analytics_agent::AnalyticsAgentRepo<'_> {
         repositories::analytics_agent::AnalyticsAgentRepo::new(&self.pool)

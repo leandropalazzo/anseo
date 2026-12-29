@@ -6,9 +6,11 @@ pub mod analytics_agent;
 pub mod billing_gate;
 pub mod boot;
 pub mod color_validator;
+pub mod dashboards;
 pub mod extension;
 pub mod extractors;
 pub mod middleware;
+pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
 
@@ -178,6 +180,8 @@ pub struct AppState {
     /// Story 69.1 — Analytics Agent configuration. Unconfigured by default:
     /// `/analytics/ask` answers 503 while governed recipes keep working.
     pub analytics_agent: Arc<analytics_agent::AnalyticsAgentConfig>,
+    /// Render limits of the public dashboard share route (Story 69.2).
+    pub share_rate_limit: dashboards::share_limit::ShareRateLimiter,
 }
 
 impl AppState {
@@ -215,6 +219,7 @@ impl AppState {
             billing_client: None,
             credit_gate: None,
             analytics_agent: Arc::default(),
+            share_rate_limit: Default::default(),
         }
     }
 
@@ -281,6 +286,12 @@ impl AppState {
     /// Replace the entitlements gate (default [`PlanEntitlements`]).
     pub fn with_entitlements(mut self, entitlements: Arc<dyn Entitlements>) -> Self {
         self.entitlements = entitlements;
+        self
+    }
+
+    /// Replace the render limits of the public dashboard share route.
+    pub fn with_share_limits(mut self, limits: dashboards::share_limit::ShareLimits) -> Self {
+        self.share_rate_limit = dashboards::share_limit::ShareRateLimiter::new(limits);
         self
     }
 
@@ -405,16 +416,38 @@ pub fn router_with(
         .iter()
         .fold(v1_routes, |routes, ext| routes.merge(ext.tenant_routes()));
 
-    let v1_surface = gate_tenant_surface(
-        v1_routes.merge(routes::analytics_agent::byok_router()),
-        &state,
-    )
-    .merge(gate_governed_analytics(&state));
-    // Story 69.1 — the governed analytics API is also served at `/api/v1`,
-    // behind the identical layer stack.
+    let v1_surface = gate_tenant_surface(v1_routes, &state)
+        .merge(
+            gate_tenant_surface(routes::analytics_agent::byok_router(), &state).layer(
+                axum::middleware::from_fn(routes::dashboards::json_unauthorized),
+            ),
+        )
+        .merge(
+            gate_governed_analytics(&state).layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            )),
+        )
+        .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
+            routes::dashboards::json_unauthorized,
+        )));
+    // Story 69.1 and 69.2 — the governed analytics API, BYOK routes and
+    // authenticated dashboard routes are also served at `/api/v1`, behind the
+    // identical layer stack.
     let analytics_alias_surface =
         gate_tenant_surface(routes::analytics_agent::byok_router(), &state)
-            .merge(gate_governed_analytics(&state));
+            .layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            ))
+            .merge(
+                gate_governed_analytics(&state).layer(axum::middleware::from_fn(
+                    routes::dashboards::json_unauthorized,
+                )),
+            )
+            .merge(gate_dashboards(&state).layer(axum::middleware::from_fn(
+                routes::dashboards::json_unauthorized,
+            )))
+            // Story 69.2 — public share view, authorized by its token alone.
+            .merge(routes::dashboards::public_router());
 
     // Story 36.3 — operator-scoped project registry. These endpoints manage
     // the *set* of projects, so they are project-agnostic: gated by
@@ -553,7 +586,9 @@ pub fn router_with(
     let v1_public_surface = routes::badge::v1_router()
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
-        .merge(routes::site_events::v1_router());
+        .merge(routes::site_events::v1_router())
+        // Story 69.2 — public share view, authorized by its token alone.
+        .merge(routes::dashboards::public_router());
     let v1_public_surface = merge_family(
         v1_public_surface,
         legacy,
@@ -639,6 +674,16 @@ fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<App
 fn gate_governed_analytics(state: &AppState) -> Router<AppState> {
     gate_authenticated(
         routes::analytics_agent::governed_router(),
+        state,
+        ProjectGuard::ResolveOnly,
+    )
+}
+
+/// Story 69.2 — dashboards are organization-wide, so they use the same stack as
+/// the governed analytics reads; handlers check capabilities and brand access.
+fn gate_dashboards(state: &AppState) -> Router<AppState> {
+    gate_authenticated(
+        routes::dashboards::router(),
         state,
         ProjectGuard::ResolveOnly,
     )

@@ -155,6 +155,18 @@ fn bind_numbers(sql: &str) -> BTreeSet<usize> {
     found
 }
 
+/// A recipe that is not brand-scoped exposes organization-wide data that no
+/// brand grant protects, so it must name the capability that does. A declared
+/// capability must be one the catalog knows how to enforce.
+pub fn lint_capability(brand_scoped: bool, declared: Option<&str>) -> Result<(), String> {
+    match declared.map(str::trim) {
+        None | Some("") if brand_scoped => Ok(()),
+        None | Some("") => Err("is not brand-scoped and declares no required_capability".into()),
+        Some(name) if super::catalog::capability_slug(name).is_some() => Ok(()),
+        Some(name) => Err(format!("declares unknown required_capability `{name}`")),
+    }
+}
+
 /// Validate one template. `bind_count` is the number of values the recipe
 /// declares for it.
 pub fn lint_template(sql: &str, bind_count: usize) -> Result<(), String> {

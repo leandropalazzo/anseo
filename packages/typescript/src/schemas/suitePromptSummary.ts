@@ -7,7 +7,7 @@
  * Story 40.5 — one canonical GEO benchmark prompt slug exposed for instrumentation parity helpers.
  */
 export interface SuitePromptSummary {
+  description: string;
   slug: string;
   version: string;
-  description: string;
 }

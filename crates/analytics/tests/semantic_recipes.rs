@@ -1165,6 +1165,47 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
         );
     }
 
+    // With org_id still defaulted, an RLS-subject role reads the same rows
+    // through the analytics policies and none of another organization's.
+    let legacy = rls_pool(&pool).await;
+    let legacy_storage = Storage::from_pool(legacy.clone());
+    let mut tx = guarded_transaction(&legacy_storage, a.org, EngineConfig::default())
+        .await
+        .expect("tx");
+    let visible: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT domain FROM citations ORDER BY domain")
+            .fetch_all(&mut *tx)
+            .await
+            .expect("citations");
+    assert_eq!(visible, ["acme.com", "globex.com", "review.example"]);
+    let projects: Vec<String> = sqlx::query_scalar("SELECT name FROM projects ORDER BY name")
+        .fetch_all(&mut *tx)
+        .await
+        .expect("projects");
+    assert_eq!(projects, ["Acme"]);
+    tx.rollback().await.expect("rollback");
+    let mut plain = legacy_storage
+        .begin_in_org(a.org)
+        .await
+        .expect("plain transaction");
+    let hidden: i64 = sqlx::query_scalar("SELECT count(*) FROM citations")
+        .fetch_one(&mut *plain)
+        .await
+        .expect("citations");
+    assert_eq!(hidden, 0, "outside analytics the existing policies apply");
+    plain.rollback().await.expect("rollback");
+    assert_hand_computed(&legacy, a.ctx(), now).await;
+    for recipe in RECIPES {
+        let w = widget_at(&legacy, a.ctx(), recipe, now).await.to_string();
+        for foreign in ["tenant-b-only", "foreign-row", "Umbrella", "Hooli"] {
+            assert!(
+                !w.contains(foreign),
+                "{recipe} leaked {foreign} (RLS role, default org_id)"
+            );
+        }
+    }
+    legacy.close().await;
+
     // Phase 2: under a non-superuser NOBYPASSRLS role with org_id populated
     // per migration 20260617220000_rls_enable.sql, Postgres RLS itself confines
     // rows to the active app.org and all six recipes still match.

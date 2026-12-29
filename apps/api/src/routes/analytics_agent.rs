@@ -18,6 +18,7 @@ use anseo_analytics::semantic::{self, RecipeError, RunContext};
 use anseo_core::access::{caps, CallerContext, Decision};
 use anseo_core::Secret;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Extension, Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -34,6 +35,7 @@ use crate::analytics_agent::{ssrf, LlmEndpoint};
 use crate::extractors::ProjectScope;
 use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
+use crate::recipe_access::{enforce_recipe, forbidden, granted_capabilities};
 use crate::AppState;
 
 const MAX_QUESTION_CHARS: usize = 2_000;
@@ -42,7 +44,8 @@ const DEFAULT_RETRY_AFTER: u64 = 30;
 type Caller = Option<Extension<CallerContext>>;
 type Key = Option<Extension<AuthenticatedProject>>;
 
-/// Organization-wide read routes: every organization role may call them.
+/// Organization-wide read routes: `org:read` admits every organization role.
+/// A recipe's `required_capability` can still refuse execution.
 pub fn governed_router() -> Router<AppState> {
     let read = || Extension(RequiredCapability(caps::ORG_READ));
     Router::new()
@@ -228,9 +231,16 @@ pub struct SearchParams {
 async fn search_recipes(
     State(state): State<AppState>,
     caller: Caller,
-    Query(params): Query<SearchParams>,
+    params: Result<Query<SearchParams>, QueryRejection>,
 ) -> Result<Json<Value>, Response> {
     require_cap(&state, &caller, caps::ORG_READ).await?;
+    let Query(params) = params.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "query, topic and limit must match the documented types",
+        )
+    })?;
     semantic::search_recipes(
         params.query.as_deref(),
         params.topic.as_deref(),
@@ -243,8 +253,15 @@ async fn search_recipes(
 async fn get_recipe(
     State(state): State<AppState>,
     caller: Caller,
-    Path(recipe_id): Path<String>,
+    recipe_id: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, Response> {
+    let Path(recipe_id) = recipe_id.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "path parameter is not valid UTF-8",
+        )
+    })?;
     require_cap(&state, &caller, caps::ORG_READ).await?;
     semantic::get_recipe(&recipe_id)
         .map_err(|e| internal("catalog", e))?
@@ -260,9 +277,16 @@ pub struct MetricParams {
 async fn list_metrics(
     State(state): State<AppState>,
     caller: Caller,
-    Query(params): Query<MetricParams>,
+    params: Result<Query<MetricParams>, QueryRejection>,
 ) -> Result<Json<Value>, Response> {
     require_cap(&state, &caller, caps::ORG_READ).await?;
+    let Query(params) = params.map_err(|_| {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "query must be a string",
+        )
+    })?;
     semantic::list_metrics(params.query.as_deref())
         .map(Json)
         .map_err(|e| internal("catalog", e))
@@ -280,16 +304,39 @@ async fn run_recipe(
     caller: Caller,
     key: Key,
     scope: ProjectScope,
-    Path(recipe_id): Path<String>,
+    recipe_id: Result<Path<String>, PathRejection>,
     body: Result<Json<RunRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
-    require_cap(&state, &caller, caps::ORG_READ).await?;
-    let Json(request) = body.map_err(|_| {
-        error(
+    let Path(recipe_id) = recipe_id.map_err(|_| {
+        (
             StatusCode::BAD_REQUEST,
-            "invalid_request",
-            "expected a JSON object with a `parameters` object",
+            Json(json!({
+                "error": "invalid_parameters",
+                "message": "path parameter is not valid UTF-8",
+                "missing_parameters": [],
+                "unused_parameters": [],
+                "type_mismatches": [],
+            })),
         )
+            .into_response()
+    })?;
+    require_cap(&state, &caller, caps::ORG_READ).await?;
+    let catalog = semantic::catalog().map_err(|e| internal("catalog", e))?;
+    if let Some(recipe) = catalog.recipe(&recipe_id) {
+        enforce_recipe(&state, caller.as_ref().map(|c| c.0), recipe).await?;
+    }
+    let Json(request) = body.map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "invalid_parameters",
+                "message": "expected a JSON object with a `parameters` object",
+                "missing_parameters": [],
+                "unused_parameters": [],
+                "type_mismatches": [],
+            })),
+        )
+            .into_response()
     })?;
     let default_brand = project_uuid(scope.id());
     let key_project = key.map(|Extension(AuthenticatedProject(p))| project_uuid(p));
@@ -323,6 +370,7 @@ async fn run_recipe(
             StatusCode::BAD_REQUEST,
             Json(json!({
                 "error": "invalid_parameters",
+                "message": "invalid parameters",
                 "missing_parameters": report.missing_parameters,
                 "unused_parameters": report.unused_parameters,
                 "type_mismatches": report.type_mismatches,
@@ -506,6 +554,7 @@ async fn ask(
     }
 
     let ctx = caller.map(|c| c.0);
+    let granted = granted_capabilities(&state, ctx).await?;
     let visibility_state = state.clone();
     let visible = move |brand: Uuid| -> Pin<Box<dyn Future<Output = bool> + Send>> {
         let state = visibility_state.clone();
@@ -520,6 +569,7 @@ async fn ask(
             default_brand,
         },
         brand_visible: &visible,
+        granted,
         secrets: vec![llm_key],
     };
     let answer = agent.answer(question).await.map_err(|e| {
@@ -536,6 +586,9 @@ async fn ask(
                 "analytics_llm_error",
                 "the language model returned an unusable response",
             ),
+            AgentError::RecipeForbidden => {
+                forbidden("the answer needs data this operator is not permitted to read")
+            }
             AgentError::RecipeUnavailable => error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "recipe_unavailable",
