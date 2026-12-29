@@ -1834,6 +1834,60 @@ async fn share_flag_is_false_without_a_widget_brand_grant(pool: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn unregistered_widget_brand_gates_share_but_not_duplicate(pool: PgPool) {
+    let org = seed(&pool).await;
+    let owner = member_app(&pool, org, "owner", false).await;
+    let operator = member_app(&pool, org, "operator", false).await;
+    let dashboard = create(&owner, json!({"template_id": "multi_llm_sov"})).await;
+    let widgets = dashboard["widgets"].as_array().expect("widgets");
+    for widget in widgets
+        .iter()
+        .filter(|w| w["recipe_id"] != "provider_sov_trend")
+    {
+        let (status, body) = call(
+            &owner,
+            "DELETE",
+            &url(&dashboard, &format!("/widgets/{}", id(widget))),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    }
+    let (_, remaining) = call(&owner, "GET", &url(&dashboard, ""), None).await;
+    let remaining = remaining["widgets"].as_array().expect("widgets");
+    assert_eq!(remaining.len(), 1);
+    let brand = remaining[0]["params"]["brand_id"].clone();
+    assert!(brand.is_string(), "{remaining:?}");
+
+    let owner_permissions = read_permissions(&owner, &dashboard, "owner").await;
+    assert_eq!(owner_permissions["can_share"], true, "{owner_permissions}");
+    assert_eq!(
+        owner_permissions["can_duplicate"], true,
+        "{owner_permissions}"
+    );
+
+    let permissions = read_permissions(&operator, &dashboard, "operator without brand").await;
+    assert_eq!(permissions["can_share"], false, "{permissions}");
+    assert_eq!(permissions["can_duplicate"], true, "{permissions}");
+
+    let (status, denied) = call(
+        &operator,
+        "POST",
+        &url(&dashboard, "/share-links"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(denied["error"], "brand_forbidden", "{denied}");
+
+    let (status, copy) = call(&operator, "POST", &url(&dashboard, "/duplicate"), None).await;
+    assert_eq!(status, StatusCode::CREATED, "{copy}");
+    assert_eq!(copy["widgets"][0]["params"]["brand_id"], brand, "{copy}");
+    assert_eq!(copy["permissions"]["can_share"], false, "{copy}");
+    assert_eq!(copy["permissions"]["can_duplicate"], true, "{copy}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn empty_session_override_clears_saved_filters_and_is_not_persisted(pool: PgPool) {
     let org = seed(&pool).await;
     let app = app(&pool, org);

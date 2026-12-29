@@ -288,6 +288,7 @@ function renderWidget(widget, filters) {
   const r = findRecipe(widget.recipe_id);
   if (!r) return unavailableSpec(widget);
   const params = { ...widget.params };
+  if (!r.params.includes("brand_id")) delete params.brand_id;
   for (const key of ["window_days", "end_date", "providers", "domain"]) {
     if (filters[key] != null && r.params.includes(key)) params[key] = filters[key];
   }
@@ -493,7 +494,7 @@ function dashboardRoutes(method, parts, data, searchParams) {
     if (data.template_id && !template) return fail(400, "unknown_template", "unknown template_id");
     const name = (data.name ?? template?.name ?? "").trim();
     if (!name || name.length > 120) return fail(400, "invalid_name", "name must be 1 to 120 characters");
-    const widgets = (template?.widgets ?? []).map((w) => newWidget({ ...w, params: bindParams(w.recipe_id, w.params) }));
+    const widgets = (template?.widgets ?? []).map((w) => newWidget({ ...w, params: findRecipe(w.recipe_id) ? bindParams(w.recipe_id, w.params) : { ...w.params, brand_id: BRAND_ID } }));
     return reply(
       201,
       view(newDashboard({ name, description: data.description ?? template?.description ?? null, template_id: data.template_id ?? null, widgets })),
