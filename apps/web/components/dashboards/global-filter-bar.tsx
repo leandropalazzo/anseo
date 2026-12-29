@@ -22,6 +22,7 @@ export function GlobalFilterBar({
   canSave,
   saving = false,
   error,
+  onRetryError,
   onChange,
   onSave,
 }: {
@@ -31,6 +32,7 @@ export function GlobalFilterBar({
   saving?: boolean;
   /** Server validation message for the last save or refresh. */
   error?: string | null;
+  onRetryError?: () => void;
   onChange: (filters: GlobalFilters) => void;
   onSave: () => void;
 }) {
@@ -174,7 +176,19 @@ export function GlobalFilterBar({
         </p>
       )}
       {rangeError && <ErrorNote>The end date must be on or after the start date.</ErrorNote>}
-      {error && <ErrorNote>{error}</ErrorNote>}
+      {error && (
+        <ErrorNote>
+          {error}
+          {onRetryError && (
+            <>
+              {" "}
+              <button type="button" className={BUTTON} onClick={onRetryError}>
+                Retry filters
+              </button>
+            </>
+          )}
+        </ErrorNote>
+      )}
       <div className="flex flex-wrap items-center gap-[8px]">
         {canSave ? (
           <button type="button" className={BUTTON} disabled={saving || filtersEqual(value, saved)} onClick={onSave}>

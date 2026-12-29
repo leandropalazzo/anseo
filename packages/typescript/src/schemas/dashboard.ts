@@ -3,7 +3,7 @@
  * DO NOT EDIT BY HAND. Regenerate with `make -C infra/codegen ts`.
  */
 import type { DashboardGlobalFilters } from './dashboardGlobalFilters';
-import type { DashboardPermissions } from './dashboardPermissions';
+import type { DashboardItemPermissions } from './dashboardItemPermissions';
 import type { DashboardWidget } from './dashboardWidget';
 
 export interface Dashboard {
@@ -19,7 +19,7 @@ export interface Dashboard {
   id: string;
   is_pinned: boolean;
   name: string;
-  permissions: DashboardPermissions;
+  permissions: DashboardItemPermissions;
   /** @nullable */
   pinned_at: string | null;
   /** @nullable */

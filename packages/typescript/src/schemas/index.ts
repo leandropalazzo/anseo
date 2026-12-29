@@ -117,6 +117,7 @@ export * from './dashboardDataWidgetsItemOptions';
 export * from './dashboardDataWidgetsItemWidgetType';
 export * from './dashboardGlobalFilters';
 export * from './dashboardGlobalFiltersCompare';
+export * from './dashboardItemPermissions';
 export * from './dashboardLayout';
 export * from './dashboardLayoutItem';
 export * from './dashboardList';

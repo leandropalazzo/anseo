@@ -123,6 +123,7 @@ from .dashboard_data_widgets_item_options import DashboardDataWidgetsItemOptions
 from .dashboard_data_widgets_item_widget_type import DashboardDataWidgetsItemWidgetType
 from .dashboard_global_filters import DashboardGlobalFilters
 from .dashboard_global_filters_compare import DashboardGlobalFiltersCompare
+from .dashboard_item_permissions import DashboardItemPermissions
 from .dashboard_layout_item import DashboardLayoutItem
 from .dashboard_list import DashboardList
 from .dashboard_permissions import DashboardPermissions
@@ -401,6 +402,7 @@ __all__ = (
     "DashboardDataWidgetsItemWidgetType",
     "DashboardGlobalFilters",
     "DashboardGlobalFiltersCompare",
+    "DashboardItemPermissions",
     "DashboardLayoutItem",
     "DashboardList",
     "DashboardPermissions",

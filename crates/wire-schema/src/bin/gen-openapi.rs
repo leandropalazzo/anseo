@@ -1652,7 +1652,7 @@ fn add_dashboards(spec: &mut serde_json::Value) {
     let dashboard = {
         let mut properties = summary.clone();
         properties["widgets"] = array(reference("DashboardWidget"));
-        properties["permissions"] = reference("DashboardPermissions");
+        properties["permissions"] = reference("DashboardItemPermissions");
         shape(properties)
     };
     let rendered = |with_id: bool| {
@@ -1710,10 +1710,19 @@ fn add_dashboards(spec: &mut serde_json::Value) {
             permissions["required"] = json!(["can_view_billing", "can_write"]);
             permissions
         }),
+        "DashboardItemPermissions": shape(json!({
+            "can_write": { "type": "boolean", "description": "The caller may create and change dashboards." },
+            "can_view_billing": { "type": "boolean", "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative." },
+            "can_share": { "type": "boolean", "description": "Present on a dashboard: the caller may create a share link for it." },
+            "can_duplicate": { "type": "boolean", "description": "Present on a dashboard: the caller may duplicate it." }
+        })),
         "Dashboard": dashboard,
         "DashboardSummary": ({
             let mut item = with("widget_count", integer.clone());
-            item["properties"]["permissions"] = reference("DashboardPermissions");
+            item["properties"]["permissions"] = reference("DashboardItemPermissions");
+            let required = item["required"].as_array_mut().expect("summary required fields");
+            required.push(json!("permissions"));
+            required.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
             item
         }),
         "DashboardList": shape(json!({

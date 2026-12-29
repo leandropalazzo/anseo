@@ -460,7 +460,7 @@ test("without owners, admins, and billing members, billing data is withheld and 
   await expect(card(page, `${name} (copy)`)).toHaveCount(0);
 
   await expect(page.getByRole("button", { name: `Share ${name}` })).toBeDisabled();
-  await expect(card(page, name).getByText("Share and Duplicate are unavailable because this dashboard includes billing analytics")).toBeVisible();
+  await expect(card(page, name).getByText("Share and Duplicate are unavailable because you do not have permission to access all analytics on this dashboard")).toBeVisible();
 
   await page.getByRole("button", { name: "Ask Citation Intelligence" }).click();
   const drawer = page.getByTestId("ask-drawer");

@@ -572,7 +572,7 @@
             "type": "string"
           },
           "permissions": {
-            "$ref": "#/components/schemas/DashboardPermissions"
+            "$ref": "#/components/schemas/DashboardItemPermissions"
           },
           "pinned_at": {
             "format": "date-time",
@@ -892,6 +892,33 @@
         ],
         "type": "object"
       },
+      "DashboardItemPermissions": {
+        "properties": {
+          "can_view_billing": {
+            "description": "The caller may see billing analytics. Per-widget `billing_forbidden` withholding stays authoritative.",
+            "type": "boolean"
+          },
+          "can_write": {
+            "description": "The caller may create and change dashboards.",
+            "type": "boolean"
+          },
+          "can_share": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may create a share link for it."
+          },
+          "can_duplicate": {
+            "type": "boolean",
+            "description": "Present on a dashboard: the caller may duplicate it."
+          }
+        },
+        "required": [
+          "can_duplicate",
+          "can_share",
+          "can_view_billing",
+          "can_write"
+        ],
+        "type": "object"
+      },
       "DashboardShareLink": {
         "properties": {
           "active": {
@@ -1054,7 +1081,7 @@
             "type": "integer"
           },
           "permissions": {
-            "$ref": "#/components/schemas/DashboardPermissions"
+            "$ref": "#/components/schemas/DashboardItemPermissions"
           }
         },
         "required": [
@@ -1065,6 +1092,7 @@
           "id",
           "is_pinned",
           "name",
+          "permissions",
           "pinned_at",
           "template_id",
           "updated_at",

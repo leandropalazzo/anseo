@@ -9,6 +9,7 @@ import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dash
 
 interface SessionRun {
   key: string;
+  attempt: number;
   data: DashboardDataResponse;
   states: Record<string, WidgetState>;
   error: string | null;
@@ -32,15 +33,19 @@ export function useWidgetStates(
   dashboard: Dashboard | null,
   data: DashboardDataResponse | null,
   filters: GlobalFilters,
-): { states: Record<string, WidgetState>; filterError: string | null } {
+  savedDataStale = false,
+): { states: Record<string, WidgetState>; filterError: string | null; retryFilter: () => void } {
   const [run, setRun] = useState<SessionRun | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retryFilter = () => setAttempt((current) => current + 1);
 
   const saved = useMemo<Record<string, WidgetState>>(
     () => (data ? statesOf(data) : {}),
     [data],
   );
 
-  const session = dashboard !== null && !filtersEqual(filters, dashboard.global_filters);
+  const session =
+    dashboard !== null && (savedDataStale || !filtersEqual(filters, dashboard.global_filters));
   const key = session
     ? JSON.stringify([dashboard.id, normalizeFilters(filters)])
     : "";
@@ -58,7 +63,7 @@ export function useWidgetStates(
     if (!current) return undefined;
     void getDashboardData(current.id, applied)
       .then((next) => {
-        if (active && data) setRun({ key, data, states: statesOf(next), error: null });
+        if (active && data) setRun({ key, attempt, data, states: statesOf(next), error: null });
       })
       .catch((e: unknown) => {
         if (!active) return;
@@ -69,16 +74,16 @@ export function useWidgetStates(
             isWithheld(saved[w.id]?.error) ? saved[w.id] : { spec: null, error: "filter_failed" },
           ]),
         );
-        if (data) setRun({ key, data, states: failed, error: message });
+        if (data) setRun({ key, attempt, data, states: failed, error: message });
       });
     return () => {
       active = false;
     };
-  }, [key, ready, data, saved]);
+  }, [key, ready, data, saved, attempt]);
 
-  if (!ready) return { states: {}, filterError: null };
-  if (!session) return { states: saved, filterError: null };
-  if (run?.key !== key || run.data !== data) {
+  if (!ready) return { states: {}, filterError: null, retryFilter };
+  if (!session) return { states: saved, filterError: null, retryFilter };
+  if (run?.key !== key || run.data !== data || run.attempt !== attempt) {
     return {
       states: Object.fromEntries(
         dashboard.widgets.map((w) => [
@@ -87,7 +92,8 @@ export function useWidgetStates(
         ]),
       ),
       filterError: null,
+      retryFilter,
     };
   }
-  return { states: run.states, filterError: run.error };
+  return { states: run.states, filterError: run.error, retryFilter };
 }

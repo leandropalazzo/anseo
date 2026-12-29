@@ -7,7 +7,6 @@ import { useEffect, useState, useTransition } from "react";
 import { ThemeToggle } from "@/app/theme-toggle";
 import { KBD } from "@/components/ui/kbd";
 import { NAV_GROUPS } from "@/components/shell/sidebar";
-import { fetchAnomalies } from "@/lib/api/anomalies";
 import { Icon, ICON_DEFAULTS, type LucideIcon } from "@/lib/icons";
 
 /** Derive route → label map from the canonical NAV_GROUPS source of truth. */
@@ -55,9 +54,13 @@ export function Topbar({ onOpenPalette }: TopbarProps) {
   // — a fetch failure simply leaves the badge off.
   useEffect(() => {
     let active = true;
-    fetchAnomalies("7d")
-      .then((items) => {
-        if (active) setAlertCount(items.length);
+    fetch("/api/analytics/anomalies?window=7d", { cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error("Anomalies could not be loaded.");
+        return response.json() as Promise<{ count: number }>;
+      })
+      .then(({ count }) => {
+        if (active) setAlertCount(count);
       })
       .catch(() => {});
     return () => {

@@ -107,6 +107,8 @@ export function DashboardLibrary() {
       router.push(`/app/dashboards/${created.id}`);
     });
 
+  // Quota is separate from permission: the server returns 422 above this limit.
+  const atLimit = (dashboards?.length ?? 0) >= 100;
   const needle = search.trim().toLowerCase();
   const shown = sortDashboards(dashboards ?? []).filter((d) =>
     `${d.name} ${d.description ?? ""}`.toLowerCase().includes(needle),
@@ -152,6 +154,11 @@ export function DashboardLibrary() {
         </ErrorNote>
       )}
       {actionError && <ErrorNote>{actionError}</ErrorNote>}
+      {canWrite && atLimit && (
+        <p id="dashboard-limit-note" role="status" className={CARD + " m-0 px-[12px] py-[8px]"}>
+          This organization has reached the limit of 100 dashboards. Delete a dashboard before duplicating another.
+        </p>
+      )}
 
       <section aria-label="Your dashboards" className="flex flex-col gap-[10px]">
         <p className={KICKER}>Library</p>
@@ -198,9 +205,9 @@ export function DashboardLibrary() {
                   <button
                     type="button"
                     className={BUTTON}
-                    disabled={busy || duplicateLocked(d)}
+                    disabled={busy || duplicateLocked(d) || atLimit}
                     aria-label={`Duplicate ${d.name}`}
-                    aria-describedby={duplicateLocked(d) ? `billing-note-${d.id}` : undefined}
+                    aria-describedby={duplicateLocked(d) ? `billing-note-${d.id}` : atLimit ? "dashboard-limit-note" : undefined}
                     onClick={() => void act(() => duplicateDashboard(d.id))}
                   >
                     Duplicate

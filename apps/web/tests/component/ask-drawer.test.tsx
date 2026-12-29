@@ -123,6 +123,131 @@ describe("AskDrawer", () => {
     expect(screen.queryByTestId("unavailable-notice")).toBeNull();
   });
 
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it.each(["success", "failure"])("ignores an older recipe run that ends in %s after a newer question", async (outcome) => {
+    const original = globalThis.fetch;
+    const oldRun = deferred<Response>();
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (String(path).endsWith("/run")) return oldRun.promise;
+      return original(path, init);
+    });
+    open();
+    fireEvent.click(screen.getByRole("button", { name: "Browse governed recipes" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Share of voice by provider/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Run recipe" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Ask a question" }));
+    askReply = () =>
+      json(200, {
+        status: "no_match",
+        answer: "",
+        widget: null,
+        lineage: null,
+        credits_charged: 0,
+        fair_use: {},
+        suggested_recipes: [],
+      });
+    ask("a newer question");
+    expect(await screen.findByText("No governed analysis matches")).toBeInTheDocument();
+
+    await act(async () => {
+      if (outcome === "success") oldRun.resolve(json(200, makeSpec()));
+      else oldRun.reject(new Error("old run failed"));
+    });
+
+    expect(screen.getByText("No governed analysis matches")).toBeInTheDocument();
+    expect(screen.queryByTestId("recipe-panel")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pin to Dashboard" })).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("ignores an older answer when a newer recipe selection finishes first", async () => {
+    const original = globalThis.fetch;
+    const oldAsk = deferred<Response>();
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path === "/api/analytics/ask") return oldAsk.promise;
+      return original(path, init);
+    });
+    open();
+    ask();
+    fireEvent.click(screen.getByRole("button", { name: "Browse governed recipes" }));
+    fireEvent.click(await screen.findByRole("button", { name: /Share of voice by provider/ }));
+    await screen.findByTestId("recipe-panel");
+
+    await act(async () => {
+      oldAsk.resolve(okAnswer("An older answer."));
+    });
+
+    expect(screen.getByTestId("recipe-panel")).toBeInTheDocument();
+    expect(screen.queryByTestId("widget-preview")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Pin to Dashboard" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ask a question" }));
+    expect(screen.queryByText("An older answer.")).toBeNull();
+    expect(screen.getByRole("button", { name: "Ask" })).toBeEnabled();
+  });
+
+  it("cannot pin a previous result while a newer request is pending", async () => {
+    open();
+    ask();
+    await screen.findByRole("button", { name: "Pin to Dashboard" });
+
+    const original = globalThis.fetch;
+    const next = deferred<Response>();
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path === "/api/analytics/ask") return next.promise;
+      return original(path, init);
+    });
+    ask("another question");
+    expect(screen.queryByRole("button", { name: "Pin to Dashboard" })).toBeNull();
+
+    await act(async () => {
+      next.resolve(okAnswer("A newer answer."));
+    });
+    expect(await screen.findByRole("button", { name: "Pin to Dashboard" })).toBeInTheDocument();
+    expect(screen.getByTestId("answer-text")).toHaveTextContent("A newer answer.");
+  });
+
+  it("does not add a stale widget when a newer question starts while pinning creates a dashboard", async () => {
+    const original = globalThis.fetch;
+    const creation = deferred<Response>();
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path === "/api/dashboards" && init.method === "POST") {
+        calls.push({ method: "POST", path, body: undefined });
+        return creation.promise;
+      }
+      return original(path, init);
+    });
+    open();
+    ask();
+    fireEvent.click(await screen.findByRole("button", { name: "Pin to Dashboard" }));
+    fireEvent.change(await screen.findByRole("combobox", { name: "Dashboard" }), {
+      target: { value: "__new__" },
+    });
+    fireEvent.change(screen.getByLabelText("New dashboard name"), { target: { value: "New board" } });
+    fireEvent.click(screen.getByRole("button", { name: "Pin widget" }));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/dashboards" && c.method === "POST")).toBe(true));
+
+    askReply = () => okAnswer("The latest answer.");
+    ask("a later question");
+    await waitFor(() => expect(screen.getByTestId("answer-text")).toHaveTextContent("The latest answer."));
+    await screen.findByRole("button", { name: "Pin to Dashboard" });
+
+    await act(async () => {
+      creation.resolve(json(201, { id: "created", name: "New board" }));
+    });
+    expect(calls.filter((c) => c.path.endsWith("/widgets"))).toHaveLength(0);
+    expect(screen.getByTestId("answer-text")).toHaveTextContent("The latest answer.");
+  });
+
   it("does not let a viewer pin", async () => {
     open(false);
     ask();

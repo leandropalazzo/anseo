@@ -10,7 +10,7 @@ from attrs import field as _attrs_field
 
 if TYPE_CHECKING:
     from ..models.dashboard_global_filters import DashboardGlobalFilters
-    from ..models.dashboard_permissions import DashboardPermissions
+    from ..models.dashboard_item_permissions import DashboardItemPermissions
     from ..models.dashboard_widget import DashboardWidget
 
 
@@ -28,7 +28,7 @@ class Dashboard:
         id (UUID):
         is_pinned (bool):
         name (str):
-        permissions (DashboardPermissions):
+        permissions (DashboardItemPermissions):
         pinned_at (datetime.datetime | None):
         template_id (None | str):
         updated_at (datetime.datetime):
@@ -43,7 +43,7 @@ class Dashboard:
     id: UUID
     is_pinned: bool
     name: str
-    permissions: DashboardPermissions
+    permissions: DashboardItemPermissions
     pinned_at: datetime.datetime | None
     template_id: None | str
     updated_at: datetime.datetime
@@ -120,7 +120,7 @@ class Dashboard:
     @classmethod
     def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.dashboard_global_filters import DashboardGlobalFilters
-        from ..models.dashboard_permissions import DashboardPermissions
+        from ..models.dashboard_item_permissions import DashboardItemPermissions
         from ..models.dashboard_widget import DashboardWidget
 
         d = dict(src_dict)
@@ -156,7 +156,7 @@ class Dashboard:
 
         name = d.pop("name")
 
-        permissions = DashboardPermissions.from_dict(d.pop("permissions"))
+        permissions = DashboardItemPermissions.from_dict(d.pop("permissions"))
 
         def _parse_pinned_at(data: object) -> datetime.datetime | None:
             if data is None:

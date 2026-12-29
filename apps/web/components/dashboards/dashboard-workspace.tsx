@@ -47,6 +47,8 @@ function withPositions(dashboard: Dashboard, items: ReadonlyArray<GridItem>): Da
 export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [data, setData] = useState<DashboardDataResponse | null>(null);
+  // Loaded data that no longer matches a preset saved before a failed reload.
+  const [staleData, setStaleData] = useState<DashboardDataResponse | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [override, setOverride] = useState<GlobalFilters | null>(null);
@@ -75,8 +77,10 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
       setDashboard(loaded);
       setData(rendered);
       setLoadError(null);
+      return true;
     } catch (e) {
       setLoadError(errorMessage(e));
+      return false;
     }
   }, [dashboardId]);
 
@@ -86,7 +90,12 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
 
   const saved = dashboard?.global_filters ?? {};
   const filters = override ?? saved;
-  const { states, filterError } = useWidgetStates(dashboard, data, filters);
+  const { states, filterError, retryFilter } = useWidgetStates(
+    dashboard,
+    data,
+    filters,
+    data !== null && staleData === data,
+  );
   // Read-only until the server says otherwise, and again if a load fails.
   const canWrite =
     dashboard !== null && loadError === null && parsePermissions(dashboard.permissions).can_write;
@@ -120,9 +129,19 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
     setSaving(true);
     setPresetError(null);
     try {
-      await updateDashboard(dashboardId, { global_filters: normalizeFilters(filters) });
-      await load();
-      setOverride(null);
+      const requested = normalizeFilters(filters);
+      const updated = await updateDashboard(dashboardId, { global_filters: requested });
+      // The save is committed even if the reload fails, so show the saved preset.
+      if (await load()) {
+        setOverride(null);
+      } else {
+        // The save is committed even though the reload failed. Show the saved
+        // preset and read its widget data separately from the stale response.
+        const committed = updated?.global_filters ?? requested;
+        setDashboard((current) => current && { ...current, global_filters: committed });
+        setStaleData(data);
+        setOverride(null);
+      }
     } catch (e) {
       setPresetError(errorMessage(e));
     } finally {
@@ -219,6 +238,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         canSave={canWrite}
         saving={saving}
         error={presetError ?? filterError}
+        onRetryError={!presetError && filterError ? retryFilter : undefined}
         onChange={(next) => {
           setPresetError(null);
           setOverride(next);
@@ -226,7 +246,14 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         onSave={() => void savePreset()}
       />
 
-      {loadError && <ErrorNote>{loadError}</ErrorNote>}
+      {loadError && (
+        <ErrorNote>
+          {loadError}{" "}
+          <button type="button" className={BUTTON} onClick={() => void load()}>
+            Retry
+          </button>
+        </ErrorNote>
+      )}
       {toast && (
         <div role="alert" data-testid="toast" className={`${CARD} flex flex-wrap items-center justify-between gap-[8px] !border-[color:var(--danger)] px-[12px] py-[8px]`}>
           <span>{toast}</span>
