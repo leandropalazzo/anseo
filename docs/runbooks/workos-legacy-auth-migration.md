@@ -237,6 +237,9 @@ key, whether a project key or the operator key, answers
 - `POST /v1/audit` fetches only public `http` and `https` addresses. Private,
   loopback and other internal addresses are refused on every redirect.
 - Creating a project whose name is already taken answers `409 project_exists`.
+- Brand claims (`POST /v1/entities`, `/v1/verification/start` and
+  `/v1/verification/check`) are self-host only, so no tenant can claim a brand
+  when hosted.
 - `/v1/setup/status` reports only which providers are configured.
 - `/v1/analytics/ask` costs no Run Credits. Its fair-use limit is shared by the
   organization's users and keys.

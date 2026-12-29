@@ -754,9 +754,6 @@ pub fn router_with(
     )
 }
 
-/// The tenant-surface layer stack: tenant authentication (API key, or a WorkOS
-/// access token when a verifier is configured), caller resolution, project
-/// guard, geo gate, capability check and per-org rate limit.
 /// The operator-key gate. A hosted deployment also refuses a request that
 /// carries a Bearer token beside the key.
 fn gate_operator_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
@@ -770,6 +767,9 @@ fn gate_operator_surface(routes: Router<AppState>, state: &AppState) -> Router<A
     }
 }
 
+/// The tenant-surface layer stack: tenant authentication (API key, or a WorkOS
+/// access token when a verifier is configured), caller resolution, project
+/// guard, geo gate, capability check and per-org rate limit.
 fn gate_tenant_surface(routes: Router<AppState>, state: &AppState) -> Router<AppState> {
     gate_authenticated(routes, state, ProjectGuard::Brand)
 }
