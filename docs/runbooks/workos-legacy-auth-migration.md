@@ -236,7 +236,9 @@ key, whether a project key or the operator key, answers
   `anseo.yaml`.
 - `POST /v1/audit` fetches only public `http` and `https` addresses. Private,
   loopback and other internal addresses are refused on every redirect.
-- Creating a project whose name is already taken answers `409 project_exists`.
+- Creating a project, or renaming a brand, to a name that is already taken
+  answers `409 project_exists`. A rename keeps the project's grants, BYO keys,
+  history and dashboard references.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.

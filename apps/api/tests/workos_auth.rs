@@ -1913,6 +1913,153 @@ async fn hosted_audits_fetch_only_public_web_addresses(admin: PgPool) {
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    tenant_fixture(&admin, "bbb").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let operator = member_without_grant(&admin, "user_o", "operator", &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let op = token("user_o", Some(&a.workos_org), Some("operator"));
+
+    let body = Some(json!({"name": "fresh-brand"}));
+    let (status, text) = call(&api, "POST", "/v1/projects", &op, None, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let old = project_id_for_name("fresh-brand");
+    let old_uuid = brand_uuid(old);
+
+    for sql in [
+        "INSERT INTO org_provider_keys (org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, 'openai', decode(repeat('00', 16), 'hex'), decode(repeat('00', 12), 'hex'), 'abcd')",
+        "INSERT INTO audit_runs (id, org_id, project_id, target, overall_score, pages_crawled, report) \
+         VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
+        "INSERT INTO brand_ground_truth_facts (id, organization_id, project_id, entity, fact_key, fact_value) \
+         VALUES (gen_random_uuid(), $1, $2, 'fresh', 'k', 'v')",
+    ] {
+        sqlx::query(sql)
+            .bind(a.org)
+            .bind(old_uuid)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    for sql in [
+        "INSERT INTO crawler_events (project_id, ts, bot_id, path, status, source_adapter, raw_event_id, privacy_mode) \
+         VALUES ($1, now(), 'bot', '/', 200, 'test', 'e1', 'raw')",
+        "INSERT INTO contribution_resolutions (project_id, token_hash, decision) VALUES ($1, 'h', 'resolved')",
+    ] {
+        sqlx::query(sql).bind(old_uuid).execute(&admin).await.unwrap();
+    }
+
+    let body = Some(json!({"name": "board", "template_id": "executive_overview"}));
+    let (status, text) = call(
+        &api,
+        "POST",
+        "/v1/dashboards",
+        &owner,
+        Some("fresh-brand"),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let dashboard: Uuid = json_body(&text)["id"].as_str().unwrap().parse().unwrap();
+    let (status, text) = call(
+        &api,
+        "POST",
+        &format!("/v1/dashboards/{dashboard}/share-links"),
+        &owner,
+        Some("fresh-brand"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    // A widget may name its brand in ULID form.
+    sqlx::query(
+        "UPDATE dashboard_widgets SET params = jsonb_set(params, '{brand_id}', to_jsonb($1::text)) \
+         WHERE id = (SELECT id FROM dashboard_widgets WHERE dashboard_id = $2 LIMIT 1)",
+    )
+    .bind(old.to_string())
+    .bind(dashboard)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let uri = "/v1/setup/brand";
+    let body = Some(json!({"name": "brand-bbb"}));
+    let (status, text) = call(&api, "PUT", uri, &owner, Some("fresh-brand"), body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("project_exists"), "{text}");
+    assert!(!text.contains("duplicate key"), "{text}");
+
+    let body = Some(json!({"name": "renamed-brand"}));
+    let (status, text) = call(&api, "PUT", uri, &owner, Some("fresh-brand"), body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let new = project_id_for_name("renamed-brand");
+    let new_uuid = brand_uuid(new);
+
+    for table in [
+        "brand_grants",
+        "org_provider_keys",
+        "audit_runs",
+        "brand_ground_truth_facts",
+        "crawler_events",
+        "contribution_resolutions",
+    ] {
+        let rows: Vec<Uuid> = sqlx::query_scalar(&format!(
+            "SELECT project_id FROM {table} WHERE project_id IN ($1, $2)"
+        ))
+        .bind(old_uuid)
+        .bind(new_uuid)
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(rows, vec![new_uuid], "{table}");
+    }
+    let granted: Uuid =
+        sqlx::query_scalar("SELECT project_id FROM brand_grants WHERE operator_id = $1")
+            .bind(operator)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(granted, new_uuid);
+    let (status, text) = call(&api, "GET", uri, &op, Some("renamed-brand"), None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let brands: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT params->>'brand_id' FROM dashboard_widgets WHERE dashboard_id = $1",
+    )
+    .bind(dashboard)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(brands, vec![new_uuid.to_string()]);
+    let shared: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT unnest(authorized_brand_ids) FROM dashboard_share_links WHERE dashboard_id = $1",
+    )
+    .bind(dashboard)
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(shared, vec![new_uuid]);
+
+    // Append-only verdicts block a rename instead of being left behind.
+    sqlx::query(
+        "INSERT INTO accuracy_verdicts (claim_id, entity, status, rationale, org_id, project_id) \
+         VALUES (gen_random_uuid(), 'e', 'accurate', 'r', $1, $2)",
+    )
+    .bind(a.org)
+    .bind(new_uuid)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let body = Some(json!({"name": "again-brand"}));
+    let (status, text) = call(&api, "PUT", uri, &owner, Some("renamed-brand"), body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("rename_blocked_has_verdicts"), "{text}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
     use anseo_authz::policy::StoragePolicy;
     use anseo_core::access::{AccessPolicy, CallerContext, Decision};
@@ -2487,6 +2634,42 @@ async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) 
 
     let (status, body) = operator_call(&api, "GET", "/v1/plugins", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPool) {
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+
+    for (uri, credential) in [("/v1/prompts", key.as_str()), ("/v1/plugins", OPERATOR_KEY)] {
+        for authorization in [
+            format!("Bearer\t{bearer}"),
+            format!("bearer\t {bearer}"),
+            "Bearer".to_string(),
+        ] {
+            let request = Request::builder()
+                .uri(uri)
+                .header("authorization", &authorization)
+                .header(API_KEY_HEADER, credential)
+                .body(Body::empty())
+                .unwrap();
+            let response = api.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{uri}");
+        }
+    }
+
+    let request = Request::builder()
+        .uri("/v1/projects")
+        .header("authorization", format!("Bearer\t{bearer}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
 }
 
 /// Site analytics and the plugin surface belong to the platform operator when

@@ -228,10 +228,37 @@ async fn put_brand(
             )
             .await
             .map_err(|e| {
+                use crate::routes::projects::is_unique_violation;
+                use anseo_storage::repositories::projects::RENAME_BLOCKED_BY_VERDICTS;
+                if matches!(
+                    e,
+                    anseo_storage::Error::Conflict(RENAME_BLOCKED_BY_VERDICTS)
+                ) {
+                    return err(
+                        StatusCode::CONFLICT,
+                        "rename_blocked_has_verdicts",
+                        "this project has accuracy verdicts and cannot be renamed".to_string(),
+                    );
+                }
+                if !state.auth_provider.is_workos() {
+                    return err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "rename_failed",
+                        e.to_string(),
+                    );
+                }
+                if is_unique_violation(&e) {
+                    return err(
+                        StatusCode::CONFLICT,
+                        "project_exists",
+                        format!("the project name `{name}` is not available"),
+                    );
+                }
+                tracing::error!(error = %e, "brand rename failed");
                 err(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     "rename_failed",
-                    e.to_string(),
+                    "failed to rename the brand".to_string(),
                 )
             })?;
     } else {

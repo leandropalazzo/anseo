@@ -255,7 +255,7 @@ async fn create_project(
     ))
 }
 
-fn is_unique_violation(error: &anseo_storage::Error) -> bool {
+pub(crate) fn is_unique_violation(error: &anseo_storage::Error) -> bool {
     matches!(
         error,
         anseo_storage::Error::Sqlx(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505")

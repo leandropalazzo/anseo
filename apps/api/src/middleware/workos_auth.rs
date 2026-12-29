@@ -328,8 +328,27 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
 
 fn bearer_token(request: &Request<Body>) -> Option<&str> {
     let value = request.headers().get(AUTHORIZATION)?.to_str().ok()?;
-    let (scheme, token) = value.split_once(' ')?;
+    let (scheme, token) = value
+        .trim_start()
+        .split_once(|c: char| c.is_ascii_whitespace())?;
     scheme.eq_ignore_ascii_case("bearer").then(|| token.trim())
+}
+
+/// Whether any `Authorization` value uses the Bearer scheme, however it is
+/// separated from the token and whether or not a token follows.
+fn has_bearer(request: &Request<Body>) -> bool {
+    request
+        .headers()
+        .get_all(AUTHORIZATION)
+        .iter()
+        .any(|value| {
+            let value = value.as_bytes().trim_ascii_start();
+            let scheme = value
+                .split(|b| b.is_ascii_whitespace())
+                .next()
+                .unwrap_or_default();
+            scheme.eq_ignore_ascii_case(b"bearer")
+        })
 }
 
 fn has_api_key(request: &Request<Body>) -> bool {
@@ -677,7 +696,7 @@ async fn hosted_key_request(state: AppState, mut request: Request<Body>, next: N
 /// Refuses a Bearer token sent together with an API key. Mounted in front of
 /// the operator-key surfaces of a hosted deployment.
 pub async fn refuse_mixed_credentials(request: Request<Body>, next: Next) -> Response {
-    if bearer_token(&request).is_some() && has_api_key(&request) {
+    if has_bearer(&request) && has_api_key(&request) {
         return mixed_credentials();
     }
     next.run(request).await
@@ -690,12 +709,11 @@ pub async fn require_tenant_auth(
     next: Next,
 ) -> Response {
     let token = bearer_token(&request).map(str::to_owned);
-    if state.auth_provider.is_workos() {
-        match (&token, has_api_key(&request)) {
-            (Some(_), true) => return mixed_credentials(),
-            (None, true) => return hosted_key_request(state, request, next).await,
-            _ => {}
+    if state.auth_provider.is_workos() && has_api_key(&request) {
+        if has_bearer(&request) {
+            return mixed_credentials();
         }
+        return hosted_key_request(state, request, next).await;
     }
     let (Some(verifier), Some(token), false) = (state.workos.clone(), token, has_api_key(&request))
     else {
