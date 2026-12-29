@@ -134,9 +134,18 @@ async fn discover(url: &str) -> Result<OpenIdConfiguration, AuthnError> {
 }
 
 /// Minimum interval between JWKS refreshes forced by an unknown `kid`, or
-/// retried after a failed load. The `kid` is attacker-controlled, so without
-/// this every forged token would cost one request to the identity provider.
+/// retried after a failed load once keys are loaded. The `kid` is
+/// attacker-controlled, so without this every forged token would cost one
+/// request to the identity provider.
 pub const UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// Wait after a failed JWKS load while no keys have loaded yet. Nothing can be
+/// verified until then, so recovery is sooner than the usual cooldown.
+pub const INITIAL_LOAD_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+
+/// Limit on one JWKS fetch. A refresh holds the refresh lock, so a hung
+/// identity provider must not hold it indefinitely.
+pub const JWKS_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Verifies WorkOS AuthKit access tokens against the published JWKS.
 pub struct WorkOsTokenVerifier {
@@ -154,6 +163,10 @@ impl WorkOsTokenVerifier {
     /// Resolve the JWKS URL and issuer (from discovery for whichever is not
     /// configured) and build the verifier.
     pub async fn from_config(config: WorkOsConfig) -> Result<Self, AuthnError> {
+        Self::build(config, JWKS_FETCH_TIMEOUT).await
+    }
+
+    async fn build(config: WorkOsConfig, fetch_timeout: Duration) -> Result<Self, AuthnError> {
         let (jwks_url, issuer) = match (&config.jwks_url, &config.issuer) {
             (Some(jwks), Some(issuer)) => (jwks.clone(), issuer.clone()),
             (jwks, issuer) => {
@@ -166,7 +179,7 @@ impl WorkOsTokenVerifier {
         };
         require_secure_url(&jwks_url)?;
         Ok(Self {
-            jwks: JwksClient::new(jwks_url),
+            jwks: JwksClient::with_timeout(jwks_url, fetch_timeout)?,
             forced_refresh: Arc::new(tokio::sync::Mutex::new(None)),
             loaded: Arc::new(AtomicBool::new(false)),
             issuer,
@@ -183,6 +196,8 @@ impl WorkOsTokenVerifier {
     ///
     /// An unknown `kid` refreshes the JWKS at most once before the token is
     /// rejected, and no more often than [`UNKNOWN_KID_REFRESH_COOLDOWN`].
+    /// While no keys have loaded, a failed load is retried after
+    /// [`INITIAL_LOAD_RETRY_BACKOFF`].
     pub async fn verify(&self, token: &str) -> Result<WorkOsClaims, AuthnError> {
         let kid = header_kid(token)?;
         let key = match self.jwks.decoding_key(Some(&kid))? {
@@ -222,7 +237,12 @@ impl WorkOsTokenVerifier {
             return Ok(key);
         }
         let loaded = self.loaded.load(Ordering::Acquire);
-        if forced.is_some_and(|at| at.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN) {
+        let cooldown = if loaded {
+            UNKNOWN_KID_REFRESH_COOLDOWN
+        } else {
+            INITIAL_LOAD_RETRY_BACKOFF
+        };
+        if forced.is_some_and(|at| at.elapsed() < cooldown) {
             return Err(if loaded {
                 unknown()
             } else {
@@ -237,7 +257,14 @@ impl WorkOsTokenVerifier {
         let loaded_flag = Arc::clone(&self.loaded);
         let wanted = kid.to_string();
         tokio::spawn(async move {
-            jwks.refresh().await?;
+            if let Err(e) = jwks.refresh().await {
+                // The short backoff counts from the failure, so a slow or
+                // timed-out fetch does not use it up.
+                if !loaded {
+                    *forced = Some(Instant::now());
+                }
+                return Err(e);
+            }
             loaded_flag.store(true, Ordering::Release);
             let key = jwks
                 .decoding_key(Some(&wanted))?
@@ -317,4 +344,227 @@ fn header_kid(token: &str) -> Result<String, AuthnError> {
         .filter(|k| !k.is_empty())
         .map(str::to_string)
         .ok_or_else(|| malformed("header has no kid"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jsonwebtoken::{encode, EncodingKey, Header};
+    use rsa::pkcs1::EncodeRsaPrivateKey;
+    use rsa::traits::PublicKeyParts;
+    use serde_json::json;
+    use std::sync::OnceLock;
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    const CLIENT_ID: &str = "client_test_703";
+    const ISSUER: &str = "https://auth.example.test/user_management/client_test_703";
+
+    fn key() -> &'static rsa::RsaPrivateKey {
+        static CELL: OnceLock<rsa::RsaPrivateKey> = OnceLock::new();
+        CELL.get_or_init(|| rsa::RsaPrivateKey::new(&mut rand::thread_rng(), 2048).unwrap())
+    }
+
+    fn jwks() -> serde_json::Value {
+        let public = key().to_public_key();
+        json!({ "keys": [{
+            "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "kid-1",
+            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        }]})
+    }
+
+    fn token(kid: &str) -> String {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(kid.into());
+        let claims = json!({
+            "sub": "user_1", "sid": "session_1", "iss": ISSUER,
+            "client_id": CLIENT_ID, "iat": now, "exp": now + 600,
+        });
+        let der = key().to_pkcs1_der().unwrap();
+        encode(&header, &claims, &EncodingKey::from_rsa_der(der.as_bytes())).unwrap()
+    }
+
+    fn config(server: &MockServer) -> WorkOsConfig {
+        WorkOsConfig {
+            client_id: CLIENT_ID.into(),
+            issuer: Some(ISSUER.into()),
+            jwks_url: Some(format!("{}/jwks", server.uri())),
+            ..Default::default()
+        }
+    }
+
+    async fn serve(server: &MockServer, response: ResponseTemplate) {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(response)
+            .mount(server)
+            .await;
+    }
+
+    async fn fetches(server: &MockServer) -> usize {
+        server.received_requests().await.unwrap().len()
+    }
+
+    /// Move the last refresh `by` into the past.
+    async fn age(verifier: &WorkOsTokenVerifier, by: Duration) {
+        let mut forced = verifier.forced_refresh.lock().await;
+        let at = forced.expect("a refresh was stamped");
+        *forced = Some(at.checked_sub(by).unwrap());
+    }
+
+    #[tokio::test]
+    async fn jwks_limits_are_the_agreed_values() {
+        let server = MockServer::start().await;
+        let verifier = WorkOsTokenVerifier::from_config(config(&server))
+            .await
+            .unwrap();
+        assert_eq!(verifier.jwks.timeout, Some(JWKS_FETCH_TIMEOUT));
+        assert_eq!(UNKNOWN_KID_REFRESH_COOLDOWN, Duration::from_secs(60));
+        assert_eq!(INITIAL_LOAD_RETRY_BACKOFF, Duration::from_secs(5));
+        assert_eq!(JWKS_FETCH_TIMEOUT, Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn a_hung_jwks_fetch_times_out_and_frees_the_refresh_lock() {
+        let server = MockServer::start().await;
+        serve(
+            &server,
+            ResponseTemplate::new(200)
+                .set_body_json(jwks())
+                .set_delay(Duration::from_secs(30)),
+        )
+        .await;
+        let timeout = Duration::from_millis(200);
+        let verifier = WorkOsTokenVerifier::build(config(&server), timeout)
+            .await
+            .unwrap();
+        let valid = token("kid-1");
+
+        let started = Instant::now();
+        let result = tokio::time::timeout(Duration::from_secs(5), verifier.verify(&valid))
+            .await
+            .expect("the fetch is bounded");
+        assert!(
+            matches!(result, Err(AuthnError::JwksFetch(_))),
+            "{result:?}"
+        );
+        assert!(started.elapsed() >= timeout);
+
+        let stamped = verifier
+            .forced_refresh
+            .try_lock()
+            .expect("the refresh lock is free")
+            .expect("the failed load is stamped");
+        assert!(
+            stamped >= started + timeout,
+            "the backoff starts when the fetch fails"
+        );
+
+        serve(&server, ResponseTemplate::new(200).set_body_json(jwks())).await;
+        age(&verifier, INITIAL_LOAD_RETRY_BACKOFF).await;
+        verifier.verify(&valid).await.expect("recovers");
+    }
+
+    #[tokio::test]
+    async fn a_failed_first_load_is_retried_after_the_short_backoff() {
+        let server = MockServer::start().await;
+        serve(&server, ResponseTemplate::new(500)).await;
+        let verifier = WorkOsTokenVerifier::from_config(config(&server))
+            .await
+            .unwrap();
+        let valid = token("kid-1");
+
+        assert!(matches!(
+            verifier.verify(&valid).await,
+            Err(AuthnError::JwksFetch(_))
+        ));
+        assert_eq!(fetches(&server).await, 1);
+
+        serve(&server, ResponseTemplate::new(200).set_body_json(jwks())).await;
+        age(
+            &verifier,
+            INITIAL_LOAD_RETRY_BACKOFF - Duration::from_secs(2),
+        )
+        .await;
+        assert!(matches!(
+            verifier.verify(&valid).await,
+            Err(AuthnError::JwksFetch(_))
+        ));
+        assert_eq!(fetches(&server).await, 0, "still inside the backoff");
+
+        age(&verifier, Duration::from_secs(2)).await;
+        verifier.verify(&valid).await.expect("retried and loaded");
+        assert_eq!(fetches(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn loaded_keys_keep_the_full_cooldown() {
+        let server = MockServer::start().await;
+        serve(&server, ResponseTemplate::new(200).set_body_json(jwks())).await;
+        let verifier = WorkOsTokenVerifier::from_config(config(&server))
+            .await
+            .unwrap();
+        verifier.verify(&token("kid-1")).await.expect("first load");
+
+        // A failed refresh after keys loaded waits the full cooldown.
+        serve(&server, ResponseTemplate::new(500)).await;
+        let unknown = token("kid-2");
+        assert!(matches!(
+            verifier.verify(&unknown).await,
+            Err(AuthnError::JwksFetch(_))
+        ));
+        assert_eq!(fetches(&server).await, 1);
+
+        age(
+            &verifier,
+            UNKNOWN_KID_REFRESH_COOLDOWN - Duration::from_secs(5),
+        )
+        .await;
+        assert!(matches!(
+            verifier.verify(&unknown).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+        assert_eq!(fetches(&server).await, 1, "still inside the cooldown");
+
+        serve(&server, ResponseTemplate::new(200).set_body_json(jwks())).await;
+        age(&verifier, Duration::from_secs(5)).await;
+        assert!(matches!(
+            verifier.verify(&unknown).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+        assert_eq!(fetches(&server).await, 1, "refreshed after the cooldown");
+
+        // An unknown kid after a successful refresh waits the full cooldown too.
+        age(&verifier, INITIAL_LOAD_RETRY_BACKOFF * 2).await;
+        assert!(matches!(
+            verifier.verify(&unknown).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+        assert_eq!(fetches(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_kid_on_the_first_load_keeps_the_full_cooldown() {
+        let server = MockServer::start().await;
+        serve(&server, ResponseTemplate::new(200).set_body_json(jwks())).await;
+        let verifier = WorkOsTokenVerifier::from_config(config(&server))
+            .await
+            .unwrap();
+        let unknown = token("kid-2");
+        assert!(matches!(
+            verifier.verify(&unknown).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+        age(&verifier, INITIAL_LOAD_RETRY_BACKOFF * 2).await;
+        assert!(matches!(
+            verifier.verify(&unknown).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+        assert_eq!(fetches(&server).await, 1);
+    }
 }

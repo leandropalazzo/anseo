@@ -7,6 +7,7 @@
 //! The `alg: none` header is unconditionally rejected (AC-2 adversarial test).
 
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use jsonwebtoken::jwk::{AlgorithmParameters, JwkSet};
@@ -31,6 +32,8 @@ pub struct JwksClient {
     jwks_url: String,
     http: reqwest::Client,
     cache: Arc<RwLock<Option<JwkSet>>>,
+    #[cfg(test)]
+    pub(crate) timeout: Option<Duration>,
 }
 
 impl JwksClient {
@@ -39,7 +42,25 @@ impl JwksClient {
             jwks_url,
             http: reqwest::Client::new(),
             cache: Arc::new(RwLock::new(None)),
+            #[cfg(test)]
+            timeout: None,
         }
+    }
+
+    /// A client whose every fetch, including reading the body, must finish
+    /// within `timeout`.
+    pub fn with_timeout(jwks_url: String, timeout: Duration) -> Result<Self, AuthnError> {
+        let http = reqwest::Client::builder()
+            .timeout(timeout)
+            .build()
+            .map_err(|e| AuthnError::JwksFetch(e.to_string()))?;
+        Ok(Self {
+            jwks_url,
+            http,
+            cache: Arc::new(RwLock::new(None)),
+            #[cfg(test)]
+            timeout: Some(timeout),
+        })
     }
 
     /// Fetch and cache the JWKS from the IdP.
