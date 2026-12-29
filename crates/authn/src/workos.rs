@@ -8,11 +8,13 @@
 //! * `org_id` is a WorkOS identifier (`org_…`), never an Anseo UUID;
 //! * there is no MFA-completion claim, so none is read.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use jsonwebtoken::{decode, Algorithm, Validation};
+use jsonwebtoken::{decode, Algorithm, DecodingKey, Validation};
 use serde::Deserialize;
 
 use crate::{AuthnError, JwksClient};
@@ -131,9 +133,18 @@ async fn discover(url: &str) -> Result<OpenIdConfiguration, AuthnError> {
         .map_err(fetch_error)
 }
 
+/// Minimum interval between JWKS refreshes forced by an unknown `kid`, or
+/// retried after a failed load. The `kid` is attacker-controlled, so without
+/// this every forged token would cost one request to the identity provider.
+pub const UNKNOWN_KID_REFRESH_COOLDOWN: Duration = Duration::from_secs(60);
+
 /// Verifies WorkOS AuthKit access tokens against the published JWKS.
 pub struct WorkOsTokenVerifier {
     jwks: JwksClient,
+    /// When a refresh that counts against the cooldown last started. The lock
+    /// also makes concurrent refreshes single-flight.
+    forced_refresh: Arc<tokio::sync::Mutex<Option<Instant>>>,
+    loaded: Arc<AtomicBool>,
     issuer: String,
     client_id: String,
     audience: Option<String>,
@@ -156,6 +167,8 @@ impl WorkOsTokenVerifier {
         require_secure_url(&jwks_url)?;
         Ok(Self {
             jwks: JwksClient::new(jwks_url),
+            forced_refresh: Arc::new(tokio::sync::Mutex::new(None)),
+            loaded: Arc::new(AtomicBool::new(false)),
             issuer,
             client_id: config.client_id,
             audience: config.audience,
@@ -168,18 +181,13 @@ impl WorkOsTokenVerifier {
 
     /// Verify a raw JWT (no `Bearer ` prefix).
     ///
-    /// An unknown `kid` refreshes the JWKS exactly once before the token is
-    /// rejected.
+    /// An unknown `kid` refreshes the JWKS at most once before the token is
+    /// rejected, and no more often than [`UNKNOWN_KID_REFRESH_COOLDOWN`].
     pub async fn verify(&self, token: &str) -> Result<WorkOsClaims, AuthnError> {
         let kid = header_kid(token)?;
         let key = match self.jwks.decoding_key(Some(&kid))? {
             Some(key) => key,
-            None => {
-                self.jwks.refresh().await?;
-                self.jwks
-                    .decoding_key(Some(&kid))?
-                    .ok_or_else(|| AuthnError::NoMatchingKey(Some(kid.clone())))?
-            }
+            None => self.refreshed_key(&kid).await?,
         };
 
         let mut validation = Validation::new(Algorithm::RS256);
@@ -204,6 +212,45 @@ impl WorkOsTokenVerifier {
             })?
             .claims;
         self.check_claims(claims)
+    }
+
+    async fn refreshed_key(&self, kid: &str) -> Result<DecodingKey, AuthnError> {
+        let unknown = || AuthnError::NoMatchingKey(Some(kid.to_string()));
+        let mut forced = Arc::clone(&self.forced_refresh).lock_owned().await;
+        // Another request may have refreshed while this one waited.
+        if let Some(key) = self.jwks.decoding_key(Some(kid))? {
+            return Ok(key);
+        }
+        let loaded = self.loaded.load(Ordering::Acquire);
+        if forced.is_some_and(|at| at.elapsed() < UNKNOWN_KID_REFRESH_COOLDOWN) {
+            return Err(if loaded {
+                unknown()
+            } else {
+                AuthnError::JwksFetch("no signing keys loaded; retrying after cooldown".into())
+            });
+        }
+        // Stamped before the fetch so a failing provider is limited too.
+        *forced = Some(Instant::now());
+        // The refresh runs on its own task and keeps the lock, so a caller that
+        // goes away mid-fetch neither abandons the load nor frees the cooldown.
+        let jwks = self.jwks.clone();
+        let loaded_flag = Arc::clone(&self.loaded);
+        let wanted = kid.to_string();
+        tokio::spawn(async move {
+            jwks.refresh().await?;
+            loaded_flag.store(true, Ordering::Release);
+            let key = jwks
+                .decoding_key(Some(&wanted))?
+                .ok_or(AuthnError::NoMatchingKey(Some(wanted)))?;
+            // A first load that served its token was not forced by an unknown
+            // `kid`, so it leaves the allowance for a key rotation unspent.
+            if !loaded {
+                *forced = None;
+            }
+            Ok(key)
+        })
+        .await
+        .map_err(|e| AuthnError::JwksFetch(e.to_string()))?
     }
 
     fn check_claims(&self, claims: RawWorkOsClaims) -> Result<WorkOsClaims, AuthnError> {

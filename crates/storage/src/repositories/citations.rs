@@ -18,9 +18,12 @@ impl<'a> CitationRepo<'a> {
             r#"
             INSERT INTO citations (
                 id, prompt_run_id, url, domain, frequency, source_type,
-                organization_id, tenant_id, created_at
+                organization_id, tenant_id, created_at, org_id
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9,
+                COALESCE((SELECT org_id FROM prompt_runs WHERE id = $2), default_org_id())
+            )
             "#,
             row.id as CitationId,
             row.prompt_run_id as PromptRunId,

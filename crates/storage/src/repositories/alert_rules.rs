@@ -49,8 +49,9 @@ impl<'a> AlertRulesRepo<'a> {
         channels: &[String],
     ) -> Result<AlertRuleRecord, sqlx::Error> {
         sqlx::query_as::<_, AlertRuleRecord>(
-            "INSERT INTO alert_rules (project_id, name, condition, target, channels) \
-             VALUES ($1, $2, $3, $4, $5) \
+            "INSERT INTO alert_rules (project_id, name, condition, target, channels, org_id) \
+             VALUES ($1, $2, $3, $4, $5, \
+                     COALESCE((SELECT org_id FROM projects WHERE id = $1), default_org_id())) \
              RETURNING id, name, condition, target, channels, status, created_at",
         )
         .bind(project_id)

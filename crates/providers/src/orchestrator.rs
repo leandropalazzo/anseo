@@ -277,29 +277,32 @@ impl Orchestrator {
                     let credential_mode = credential_mode.clone();
                     let request_parameters = request_parameters.clone();
 
-                    handles.push(tokio::spawn(async move {
-                        let _permit = semaphore
-                            .acquire_owned()
+                    // The task inherits the caller's tenant scope (Story 70.2).
+                    handles.push(tokio::spawn(anseo_storage::tenant::inherit_scope(
+                        async move {
+                            let _permit = semaphore
+                                .acquire_owned()
+                                .await
+                                .expect("semaphore is never closed");
+                            execute_single(
+                                provider,
+                                project_id,
+                                prompt_id,
+                                prompt_name,
+                                provider_name,
+                                model,
+                                prompt_text,
+                                timeout,
+                                org_id,
+                                billing_project_id,
+                                hook,
+                                credential_mode,
+                                is_managed_registered,
+                                request_parameters.clone(),
+                            )
                             .await
-                            .expect("semaphore is never closed");
-                        execute_single(
-                            provider,
-                            project_id,
-                            prompt_id,
-                            prompt_name,
-                            provider_name,
-                            model,
-                            prompt_text,
-                            timeout,
-                            org_id,
-                            billing_project_id,
-                            hook,
-                            credential_mode,
-                            is_managed_registered,
-                            request_parameters.clone(),
-                        )
-                        .await
-                    }));
+                        },
+                    )));
                 }
             }
         }

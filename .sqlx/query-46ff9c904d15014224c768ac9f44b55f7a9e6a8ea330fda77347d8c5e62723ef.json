@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)\n            VALUES (\n                $1, $2, $3, $4, $5,\n                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),\n                default_org_id()\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "TextArray",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "46ff9c904d15014224c768ac9f44b55f7a9e6a8ea330fda77347d8c5e62723ef"
+}

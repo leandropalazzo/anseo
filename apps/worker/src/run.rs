@@ -21,7 +21,7 @@ use anseo_scheduler::worker::reap_orphans;
 use anseo_storage::Storage;
 use uuid::Uuid;
 
-use crate::etl::{drain_etl_jobs, run_migration};
+use crate::etl::{drain_etl_jobs, in_project_org, run_migration};
 use crate::verification::{HickoryTxtResolver, REVERIFY_INTERVAL};
 use crate::{DEFAULT_ETL_CITATION_LIMIT, DEFAULT_ETL_DAYS, DEFAULT_ETL_MAX_JOBS_PER_SWEEP};
 
@@ -369,7 +369,13 @@ async fn run_tick(
     }
 
     // Story 31-4: drain enqueued ClickHouse ETL jobs in the same tick.
-    let etl_runner = |job| run_migration(pool, job, DEFAULT_ETL_DAYS, DEFAULT_ETL_CITATION_LIMIT);
+    let etl_runner = |job| {
+        in_project_org(
+            pool,
+            job,
+            run_migration(pool, job, DEFAULT_ETL_DAYS, DEFAULT_ETL_CITATION_LIMIT),
+        )
+    };
     match drain_etl_jobs(pool, DEFAULT_ETL_MAX_JOBS_PER_SWEEP, etl_runner).await {
         Ok(processed) if processed > 0 => {
             tracing::info!(event = "etl.sweep_complete", processed, "drained ETL jobs")

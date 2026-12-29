@@ -16,6 +16,7 @@
 
 use std::future::Future;
 
+use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use sqlx::postgres::{PgQueryResult, PgRow, PgStatement, PgTypeInfo};
@@ -34,6 +35,93 @@ pub async fn with_org<F: Future>(org_id: Uuid, fut: F) -> F::Output {
 /// The tenant organization of the current task, if any.
 pub fn current_org() -> Option<Uuid> {
     TENANT_ORG.try_with(|org| *org).ok()
+}
+
+/// Carry the caller's tenant scope into a future that will run elsewhere, for
+/// example on a `tokio::spawn`ed task (Story 70.2). The organization is read
+/// when this is called, not when the future is polled.
+pub fn inherit_scope<F: Future>(fut: F) -> impl Future<Output = F::Output> {
+    let org = current_org();
+    async move {
+        match org {
+            Some(org) => with_org(org, fut).await,
+            None => fut.await,
+        }
+    }
+}
+
+/// Background work that can be discovered across organizations before any
+/// tenant is known (`discover_background_work`, Story 70.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkKind {
+    /// Active owned projects; the work id is the project id.
+    Project,
+    /// Active projects whose `organization_id` contradicts their `org_id`, so
+    /// no organization owns them. Callers log and skip them.
+    UnownedProject,
+    /// Projects with an unpaused schedule; the work id is the project id.
+    ScheduleProject,
+    /// Pending webhook deliveries that are due; the work id is the delivery id.
+    WebhookDelivery,
+    /// Ticks claimed before the cutoff and never completed; the work id is the
+    /// tick id.
+    StaleTick,
+}
+
+impl WorkKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::UnownedProject => "unowned_project",
+            Self::ScheduleProject => "schedule_project",
+            Self::WebhookDelivery => "webhook_delivery",
+            Self::StaleTick => "stale_tick",
+        }
+    }
+}
+
+/// One piece of discovered work: identifiers and timestamps, no tenant content.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::FromRow)]
+pub struct DiscoveredWork {
+    pub work_id: Uuid,
+    pub org_id: Uuid,
+}
+
+/// Discover work of `kind` across organizations, oldest first. `limit` bounds
+/// the result. Inside a tenant scope only that organization's work is returned.
+///
+/// Works under a role subject to row security without any extra privilege.
+pub async fn discover_background_work(
+    pool: &PgPool,
+    kind: WorkKind,
+    before: DateTime<Utc>,
+    limit: Option<i64>,
+) -> Result<Vec<DiscoveredWork>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT work_id, org_id FROM discover_background_work($1, $2, $3) \
+         WHERE $4::uuid IS NULL OR org_id = $4 \
+         ORDER BY due_at NULLS FIRST, queued_at, work_id \
+         LIMIT $3",
+    )
+    .bind(kind.as_str())
+    .bind(before)
+    .bind(limit)
+    .bind(current_org())
+    .fetch_all(pool)
+    .await
+}
+
+/// The organization that owns a project, or `None` when the project does not
+/// exist or its `organization_id` contradicts its `org_id`. Runs before any
+/// organization is known.
+pub async fn lookup_project_org(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT lookup_project_org($1)")
+        .bind(project_id)
+        .fetch_one(pool)
+        .await
 }
 
 /// A borrowed pool that applies the current tenant scope.

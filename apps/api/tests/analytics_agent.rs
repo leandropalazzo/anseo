@@ -118,7 +118,7 @@ async fn seed(pool: &PgPool) -> Uuid {
             .await
             .expect("org");
     let project = Uuid::from_u128(anseo_core::project_id_for_name(BRAND).into_ulid().0);
-    // The real write path: ownership in `organization_id`, `org_id` defaulted.
+    // The real write path stamps both ownership columns.
     anseo_storage::Storage::from_pool(pool.clone())
         .projects()
         .insert(&anseo_storage::models::ProjectRow {
@@ -671,8 +671,8 @@ async fn another_organizations_brand_and_domain_are_404(pool: PgPool) {
     .expect("org");
     let rival_brand = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO projects (id, name, organization_id, site_url) \
-         VALUES ($1, 'rival-brand', $2, 'https://rival.example')",
+        "INSERT INTO projects (id, name, organization_id, org_id, site_url) \
+         VALUES ($1, 'rival-brand', $2, $2, 'https://rival.example')",
     )
     .bind(rival_brand)
     .bind(other)

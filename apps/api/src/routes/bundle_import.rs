@@ -151,12 +151,7 @@ async fn import_bundle(
         .bind(proj.created_at)
         .execute(pool)
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({"error": format!("db error: {e}")})),
-            )
-        })?;
+        .map_err(insert_error)?;
 
         if inserted.rows_affected() == 0 {
             skipped += 1;
@@ -189,12 +184,7 @@ async fn import_bundle(
             .bind(prompt.created_at)
             .execute(pool)
             .await
-            .map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({"error": format!("db error: {e}")})),
-                )
-            })?;
+            .map_err(insert_error)?;
 
             if p_inserted.rows_affected() == 0 {
                 skipped += 1;
@@ -232,12 +222,7 @@ async fn import_bundle(
                 .bind(run.created_at)
                 .execute(pool)
                 .await
-                .map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(serde_json::json!({"error": format!("db error: {e}")})),
-                    )
-                })?;
+                .map_err(insert_error)?;
 
                 if r_inserted.rows_affected() == 0 {
                     skipped += 1;
@@ -258,4 +243,24 @@ async fn import_bundle(
             skipped_duplicate_ids: skipped,
         }),
     ))
+}
+
+/// A bundle that names a parent owned by another organization is a conflict,
+/// not a server fault (Story 70.2 parent guard).
+fn insert_error(e: sqlx::Error) -> (StatusCode, Json<serde_json::Value>) {
+    let owned_elsewhere = e
+        .as_database_error()
+        .and_then(|d| d.constraint())
+        .is_some_and(|c| c == "tenant_org_parent_guard");
+    if owned_elsewhere {
+        (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({"error": "bundle ids belong to another organization"})),
+        )
+    } else {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error": format!("db error: {e}")})),
+        )
+    }
 }

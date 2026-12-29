@@ -260,6 +260,108 @@ async fn unknown_kid_refreshes_exactly_once() {
 }
 
 #[tokio::test]
+async fn unknown_kids_cannot_force_repeated_refreshes() {
+    let server = mock_idp().await;
+    let v = verifier(&server).await;
+    v.verify(&sign(&claims())).await.expect("warm the cache");
+
+    let forged: Vec<String> = (0..5)
+        .map(|i| {
+            sign_as(
+                Algorithm::RS256,
+                &format!("kid-forged-{i}"),
+                &claims(),
+                &encoding(signing_key()),
+            )
+        })
+        .collect();
+    for token in &forged {
+        assert!(matches!(
+            v.verify(token).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+    }
+    assert_eq!(jwks_fetches(&server).await, 2, "one refresh per window");
+    v.verify(&sign(&claims()))
+        .await
+        .expect("known keys unaffected");
+}
+
+fn forged(kid: &str) -> String {
+    sign_as(Algorithm::RS256, kid, &claims(), &encoding(signing_key()))
+}
+
+#[tokio::test]
+async fn unknown_kids_before_any_load_cause_one_refresh() {
+    let server = mock_idp().await;
+    let v = verifier(&server).await;
+    for i in 0..5 {
+        assert!(matches!(
+            v.verify(&forged(&format!("kid-forged-{i}"))).await,
+            Err(AuthnError::NoMatchingKey(_))
+        ));
+    }
+    assert_eq!(jwks_fetches(&server).await, 1, "one refresh per window");
+    v.verify(&sign(&claims()))
+        .await
+        .expect("loaded keys verify");
+}
+
+#[tokio::test]
+async fn a_failed_first_load_is_not_retried_within_the_cooldown() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let v = WorkOsTokenVerifier::from_config(WorkOsConfig {
+        client_id: CLIENT_ID.into(),
+        issuer: Some(ISSUER.into()),
+        jwks_url: Some(format!("{}/sso/jwks/{CLIENT_ID}", server.uri())),
+        ..Default::default()
+    })
+    .await
+    .expect("explicit urls");
+
+    for token in [sign(&claims()), forged("kid-forged"), sign(&claims())] {
+        assert!(matches!(
+            v.verify(&token).await,
+            Err(AuthnError::JwksFetch(_))
+        ));
+    }
+    assert_eq!(jwks_fetches(&server).await, 1, "one attempt per window");
+}
+
+#[tokio::test]
+async fn an_abandoned_first_load_still_completes() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(jwks())
+                .set_delay(std::time::Duration::from_millis(300)),
+        )
+        .mount(&server)
+        .await;
+    let v = WorkOsTokenVerifier::from_config(WorkOsConfig {
+        client_id: CLIENT_ID.into(),
+        issuer: Some(ISSUER.into()),
+        jwks_url: Some(format!("{}/sso/jwks/{CLIENT_ID}", server.uri())),
+        ..Default::default()
+    })
+    .await
+    .expect("explicit urls");
+    let token = sign(&claims());
+    let abandoned =
+        tokio::time::timeout(std::time::Duration::from_millis(50), v.verify(&token)).await;
+    assert!(abandoned.is_err(), "the caller gave up mid-fetch");
+    v.verify(&token)
+        .await
+        .expect("the load finished without its caller");
+    assert_eq!(jwks_fetches(&server).await, 1, "one fetch");
+}
+
+#[tokio::test]
 async fn missing_kid_and_garbage_are_rejected() {
     let server = mock_idp().await;
     let v = verifier(&server).await;

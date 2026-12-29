@@ -149,7 +149,7 @@ async fn seed(pool: &PgPool) -> String {
     let project_id = anseo_core::project_id_for_name(BRAND);
     let project = Uuid::from_bytes(project_id.into_ulid().to_bytes());
     let (prompt, run) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
         .bind(project)
         .bind(BRAND)
         .bind(org)
@@ -157,27 +157,30 @@ async fn seed(pool: &PgPool) -> String {
         .await
         .expect("project");
     sqlx::query(
-        "INSERT INTO prompts (id, project_id, name, text) VALUES ($1, $2, 'best', 'best?')",
+        "INSERT INTO prompts (id, project_id, name, text, org_id) \
+         VALUES ($1, $2, 'best', 'best?', $3)",
     )
     .bind(prompt)
     .bind(project)
+    .bind(org)
     .execute(pool)
     .await
     .expect("prompt");
     sqlx::query(
         "INSERT INTO prompt_runs (id, prompt_id, provider, provider_model_version, started_at, \
-         finished_at, status) VALUES ($1, $2, 'openai', 'v1', now() - interval '1 day', \
-         now() - interval '1 day', 'ok')",
+         finished_at, status, org_id) VALUES ($1, $2, 'openai', 'v1', now() - interval '1 day', \
+         now() - interval '1 day', 'ok', $3)",
     )
     .bind(run)
     .bind(prompt)
+    .bind(org)
     .execute(pool)
     .await
     .expect("run");
     for (rank, entity) in [BRAND, "Globex"].into_iter().enumerate() {
         sqlx::query(
-            "INSERT INTO mentions (id, prompt_run_id, entity, char_offset, rank, matched_text) \
-             VALUES ($1, $2, $3, 0, $4, $3)",
+            "INSERT INTO mentions (id, prompt_run_id, entity, char_offset, rank, matched_text, org_id) \
+             VALUES ($1, $2, $3, 0, $4, $3, (SELECT org_id FROM prompt_runs WHERE id = $2))",
         )
         .bind(Uuid::new_v4())
         .bind(run)

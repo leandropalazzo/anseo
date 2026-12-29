@@ -64,8 +64,8 @@ impl<'a> PluginInstallsRepo<'a> {
             INSERT INTO plugin_installs
                 (id, plugin_name, plugin_version, publisher_pubkey_fingerprint,
                  installed_by_actor, capability_set, signature_verified,
-                 signing_trust_root)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                 signing_trust_root, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE($9, default_org_id()))
             "#,
         )
         .bind(id)
@@ -76,6 +76,8 @@ impl<'a> PluginInstallsRepo<'a> {
         .bind(install.capability_set)
         .bind(install.signature_verified)
         .bind(install.signing_trust_root)
+        // An install has no parent row: it belongs to the requesting tenant.
+        .bind(crate::tenant::current_org())
         .execute(self.pool)
         .await?;
         Ok(id)

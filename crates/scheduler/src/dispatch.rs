@@ -27,7 +27,10 @@ use anseo_providers::{
     Orchestrator, OrchestratorFilter, PreFlightHook, PromptRunRecord, PromptRunStatus,
     ProviderRegistry,
 };
-use anseo_storage::tenant::TenantPool;
+use anseo_storage::tenant::{
+    current_org, discover_background_work, lookup_project_org, with_org, DiscoveredWork,
+    TenantPool, WorkKind,
+};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use sqlx::Row;
@@ -75,6 +78,41 @@ pub async fn discover_due_schedules_scoped<'a>(
     project_id: Option<Uuid>,
     now: DateTime<Utc>,
 ) -> Result<Vec<DueSchedule>, WorkerError> {
+    let pool = pool.into();
+    if current_org().is_some() {
+        return due_schedules_in_scope(pool, project_id, now).await;
+    }
+    let mut due = Vec::new();
+    for work in schedule_projects(pool, project_id, now).await? {
+        due.extend(
+            with_org(
+                work.org_id,
+                due_schedules_in_scope(pool, Some(work.work_id), now),
+            )
+            .await?,
+        );
+    }
+    Ok(due)
+}
+
+/// The projects with unpaused schedules, each with its owning organization.
+async fn schedule_projects(
+    pool: TenantPool<'_>,
+    project_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<Vec<DiscoveredWork>, WorkerError> {
+    let mut work =
+        discover_background_work(pool.raw(), WorkKind::ScheduleProject, now, None).await?;
+    work.retain(|w| project_id.is_none_or(|p| p == w.work_id));
+    Ok(work)
+}
+
+/// The due schedules of the current tenant scope's organization.
+async fn due_schedules_in_scope(
+    pool: TenantPool<'_>,
+    project_id: Option<Uuid>,
+    now: DateTime<Utc>,
+) -> Result<Vec<DueSchedule>, WorkerError> {
     let rows = sqlx::query(
         r#"
         SELECT
@@ -94,10 +132,12 @@ pub async fn discover_due_schedules_scoped<'a>(
         FROM schedules s
         WHERE s.paused = FALSE
           AND ($1::uuid IS NULL OR s.project_id = $1)
+          AND ($2::uuid IS NULL OR s.org_id = $2)
         "#,
     )
     .bind(project_id)
-    .fetch_all(pool.into())
+    .bind(current_org())
+    .fetch_all(pool)
     .await?;
 
     let mut due = Vec::new();
@@ -182,7 +222,57 @@ pub async fn dispatch_due_schedules_scoped<'a>(
     hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Vec<LifecycleEvent>, WorkerError> {
     let pool = pool.into();
-    let due = discover_due_schedules_scoped(pool, project_id, now).await?;
+    if current_org().is_some() {
+        return dispatch_in_scope(
+            pool,
+            storage,
+            base_config,
+            registry,
+            project_id,
+            claimed_by,
+            now,
+            org_id,
+            hook,
+        )
+        .await;
+    }
+    // No tenant yet: each project's ticks run in its owning organization.
+    let mut events = Vec::new();
+    for work in schedule_projects(pool, project_id, now).await? {
+        events.extend(
+            with_org(
+                work.org_id,
+                dispatch_in_scope(
+                    pool,
+                    storage,
+                    base_config,
+                    registry,
+                    Some(work.work_id),
+                    claimed_by,
+                    now,
+                    org_id,
+                    hook.clone(),
+                ),
+            )
+            .await?,
+        );
+    }
+    Ok(events)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn dispatch_in_scope(
+    pool: TenantPool<'_>,
+    storage: &Storage,
+    base_config: &Config,
+    registry: &ProviderRegistry,
+    project_id: Option<Uuid>,
+    claimed_by: &str,
+    now: DateTime<Utc>,
+    org_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
+) -> Result<Vec<LifecycleEvent>, WorkerError> {
+    let due = due_schedules_in_scope(pool, project_id, now).await?;
     let mut events = Vec::new();
     for d in due {
         let ClaimOutcome::Claimed { tick_id } =
@@ -279,6 +369,48 @@ pub async fn run_schedule_now<'a>(
     hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Option<RunNowOutcome>, WorkerError> {
     let pool = pool.into();
+    let run = run_now_in_scope(
+        pool,
+        storage,
+        base_config,
+        registry,
+        schedule_id,
+        project_id,
+        claimed_by,
+        now,
+        org_id,
+        hook,
+    );
+    if current_org().is_some() {
+        return run.await;
+    }
+    // The job's organization comes from the project row. Without one the job
+    // does not run.
+    let Some(owner) = lookup_project_org(pool.raw(), project_id).await? else {
+        tracing::error!(
+            event = "scheduler.run_now_unknown_organization",
+            project_id = %project_id,
+            schedule_id = %schedule_id,
+            "no organization owns the project; schedule not run"
+        );
+        return Ok(None);
+    };
+    with_org(owner, run).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_now_in_scope(
+    pool: TenantPool<'_>,
+    storage: &Storage,
+    base_config: &Config,
+    registry: &ProviderRegistry,
+    schedule_id: Uuid,
+    project_id: Uuid,
+    claimed_by: &str,
+    now: DateTime<Utc>,
+    org_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
+) -> Result<Option<RunNowOutcome>, WorkerError> {
     let Some(row) = sqlx::query(
         r#"
         SELECT name, cron, prompts, providers, credential_mode
@@ -574,9 +706,10 @@ async fn insert_scheduled_run(
         INSERT INTO prompt_runs (
             id, prompt_id, provider, provider_model_version, provider_region,
             started_at, finished_at, raw_response, request_parameters,
-            status, error_kind, schedule_tick_id, created_at
+            status, error_kind, schedule_tick_id, created_at, org_id
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13,
+                COALESCE((SELECT org_id FROM prompts WHERE id = $2), default_org_id()))
         "#,
     )
     .bind(run_id)
@@ -806,18 +939,20 @@ mod tests {
         .expect("seed org");
 
         let project_id = Uuid::from_u128(ulid::Ulid::new().0);
-        sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
-            .bind(project_id)
-            .bind("d3a-project")
-            .bind(org_id)
-            .execute(&pool)
-            .await
-            .expect("seed project");
+        sqlx::query(
+            "INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)",
+        )
+        .bind(project_id)
+        .bind("d3a-project")
+        .bind(org_id)
+        .execute(&pool)
+        .await
+        .expect("seed project");
 
         let schedule_id = Uuid::from_u128(ulid::Ulid::new().0);
         sqlx::query(
-            "INSERT INTO schedules (id, project_id, name, cron, prompts, providers) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+            "INSERT INTO schedules (id, project_id, name, cron, prompts, providers, org_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, (SELECT org_id FROM projects WHERE id = $2))",
         )
         .bind(schedule_id)
         .bind(project_id)
@@ -830,8 +965,8 @@ mod tests {
         .expect("seed schedule");
 
         sqlx::query(
-            "INSERT INTO prompts (id, project_id, name, text, created_at) \
-             VALUES ($1, $2, $3, $4, now())",
+            "INSERT INTO prompts (id, project_id, name, text, created_at, org_id) \
+             VALUES ($1, $2, $3, $4, now(), (SELECT org_id FROM projects WHERE id = $2))",
         )
         .bind(Uuid::from_u128(ulid::Ulid::new().0))
         .bind(project_id)

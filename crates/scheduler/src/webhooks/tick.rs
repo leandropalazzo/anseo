@@ -166,7 +166,7 @@ async fn drop_and_maybe_disable(
         .bind(format!(
             "auto-disabled after {consecutive} consecutive permanent-failed deliveries"
         ))
-        .execute(storage.pool())
+        .execute(storage.tenant_pool())
         .await;
         return Ok(DispatchResult::DroppedAndWebhookAutoDisabled);
     }

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO projects (id, name, organization_id, tenant_id, created_at, org_id)\n            VALUES (\n                $1, $2,\n                COALESCE($3, NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default'))),\n                $4, $5,\n                COALESCE((SELECT id FROM organizations WHERE id = $3), default_org_id())\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4956051e65707eeb03eda846fb7c31ab89e419a9597786d3701ee81e0dc4f3ee"
+}

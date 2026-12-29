@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            INSERT INTO citations (\n                id, prompt_run_id, url, domain, frequency, source_type,\n                organization_id, tenant_id, created_at, org_id\n            )\n            VALUES (\n                $1, $2, $3, $4, $5, $6, $7, $8, $9,\n                COALESCE((SELECT org_id FROM prompt_runs WHERE id = $2), default_org_id())\n            )\n            ",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d5216a520f0314ae7785bc92a573052454c8a1dd0eca690f799a9a81bdd4e5ef"
+}

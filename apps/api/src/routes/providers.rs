@@ -176,7 +176,7 @@ pub(crate) async fn require_byok_plan(
     // Lazily apply due subscription transitions so an expired Agency sub is
     // downgraded before we read the plan (Story 60.2 lifecycle helpers).
     let pool = state.storage.pool();
-    if let Ok(mut tx) = pool.begin().await {
+    if let Ok(mut tx) = state.storage.begin_in_org(org_id).await {
         let billing = anseo_storage::repositories::billing::BillingRepo::new(pool);
         let _ = billing.expire_due_topups_in_tx(&mut tx, org_id).await;
         let _ = billing

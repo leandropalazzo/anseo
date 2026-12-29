@@ -156,7 +156,7 @@ impl PreFlightHook for BillingCreditGate {
     ) -> Result<Option<std::sync::Arc<dyn anseo_providers::Provider>>, PreFlightError> {
         // 1. Apply due subscription lifecycle helpers before reading the plan.
         let pool = self.storage.pool();
-        if let Ok(mut tx) = pool.begin().await {
+        if let Ok(mut tx) = self.storage.begin_in_org(org_id).await {
             let billing = anseo_storage::repositories::billing::BillingRepo::new(pool);
             let _ = billing.expire_due_topups_in_tx(&mut tx, org_id).await;
             let _ = billing

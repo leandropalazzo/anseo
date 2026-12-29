@@ -529,7 +529,7 @@ async fn do_install(
         serde_json::to_value(&verified.manifest.capabilities).unwrap_or_else(|_| json!([]));
     let signed = matches!(verified.status, SignatureStatus::Signed);
     let actor = "dashboard";
-    let audit_id = PluginInstallsRepo::new(state.storage.pool())
+    let audit_id = PluginInstallsRepo::new(state.storage.tenant_pool())
         .insert(NewPluginInstall {
             plugin_name: &verified.id,
             plugin_version: &verified.version,
@@ -556,7 +556,7 @@ async fn record_unsigned_install(
     id: &str,
     version: &str,
 ) -> Result<Json<InstallResult>, ApiError> {
-    let audit_id = PluginInstallsRepo::new(state.storage.pool())
+    let audit_id = PluginInstallsRepo::new(state.storage.tenant_pool())
         .insert(NewPluginInstall {
             plugin_name: id,
             plugin_version: version,
@@ -585,7 +585,7 @@ async fn remove_handler(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let removed = PluginInstallsRepo::new(state.storage.pool())
+    let removed = PluginInstallsRepo::new(state.storage.tenant_pool())
         .mark_removed(&id, Some("dashboard remove"))
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, "db_error", e.to_string()))?;

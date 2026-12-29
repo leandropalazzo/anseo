@@ -108,8 +108,9 @@ impl<'a> RecommendationsRepo<'a> {
                 (id, project_id, kind, severity, confidence_band, state,
                  summary, payload, traceability, reproducibility_class,
                  reproducibility_note, tags, input_fingerprint, engine_version,
-                 plugin_source)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                 plugin_source, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                    COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
             ON CONFLICT (project_id, kind, input_fingerprint)
                 WHERE state NOT IN ('dismissed','measured','stale')
                 DO NOTHING

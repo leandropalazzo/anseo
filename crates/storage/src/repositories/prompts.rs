@@ -21,8 +21,8 @@ impl<'a> PromptRepo<'a> {
         let proj = uuid::Uuid::from_bytes(row.project_id.into_ulid().to_bytes());
         sqlx::query(
             r#"
-            INSERT INTO prompts (id, project_id, name, text, tags, organization_id, tenant_id, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+            INSERT INTO prompts (id, project_id, name, text, tags, organization_id, tenant_id, created_at, org_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id()))
             "#,
         )
         .bind(pid)

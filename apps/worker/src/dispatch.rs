@@ -33,6 +33,7 @@ use anseo_providers::{PreFlightHook, ProviderRegistry};
 use anseo_scheduler::dispatch::dispatch_due_schedules_scoped;
 use anseo_scheduler::events::LifecycleEvent;
 use anseo_scheduler::worker::WorkerError;
+use anseo_storage::tenant::{discover_background_work, with_org, WorkKind};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use sqlx::Executor;
@@ -317,7 +318,7 @@ impl PreFlightHook for BillingCreditGate {
 
         // 1. Apply due subscription lifecycle helpers before reading the plan.
         let pool = self.storage.pool();
-        if let Ok(mut tx) = pool.begin().await {
+        if let Ok(mut tx) = self.storage.begin_in_org(org_id).await {
             let billing = anseo_storage::repositories::billing::BillingRepo::new(pool);
             let _ = billing.expire_due_topups_in_tx(&mut tx, org_id).await;
             let _ = billing
@@ -559,6 +560,9 @@ async fn project_config(
 
 /// Fan the schedule-dispatch sweep out across every active project.
 ///
+/// Projects are discovered across organizations; each project's reads and
+/// writes then run in its owning organization's tenant scope (Story 70.2).
+///
 /// Re-reads the active project list, then runs each project's scoped dispatch
 /// in a bounded, fault-isolated task. Returns a [`FanOutReport`] whose `events`
 /// the caller publishes; per-project last-run-age is logged here.
@@ -576,7 +580,18 @@ pub async fn fan_out_dispatch(
     run_quota: Arc<dyn RunQuota>,
     credit_gate: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<FanOutReport, WorkerError> {
-    let projects = storage.projects().list_projects().await?;
+    // Fail closed: a project no organization owns is never run, only reported.
+    for work in
+        discover_background_work(storage.pool(), WorkKind::UnownedProject, now, None).await?
+    {
+        tracing::error!(
+            event = "worker.fanout.unknown_organization",
+            project = %work.work_id,
+            org_id = %work.org_id,
+            "project's organization_id contradicts its org_id; skipping dispatch"
+        );
+    }
+    let projects = discover_background_work(storage.pool(), WorkKind::Project, now, None).await?;
 
     if projects.is_empty() {
         tracing::debug!(
@@ -586,24 +601,48 @@ pub async fn fan_out_dispatch(
         return Ok(FanOutReport::default());
     }
 
+    let default_org: Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+            .fetch_one(storage.pool())
+            .await?;
+
     // Per-project last-run-age surfacing: the age of each project's most recent
     // schedule tick (any status) as of `now`. Read once up front so a panic in
     // a dispatch task can't suppress the observability line.
-    let last_run_ages = last_run_ages(storage, now).await;
+    let mut last_run_ages: HashMap<Uuid, Option<i64>> = HashMap::new();
 
     // Build one dispatch future per project, each scoped to that project's
     // brand-overlaid config. Config-build errors are folded into the future as a
     // contained `Failed` so the project still appears in the report.
     let mut units: Vec<ProjectUnit> = Vec::with_capacity(projects.len());
-    for project in &projects {
-        let project_id = project.id;
-        let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
-        let project_name = project.name.clone();
-        // Story 20.13: capture org_id for GUC context. Falls back gracefully to
-        // None for legacy single-tenant projects that have no organization yet.
-        let project_org_id = project.organization_id;
+    let mut unit_ids: Vec<Uuid> = Vec::with_capacity(projects.len());
+    for work in &projects {
+        let project_uuid = work.work_id;
+        let owner = work.org_id;
+        let project_id =
+            anseo_core::ProjectId::from_ulid(ulid::Ulid::from_bytes(*project_uuid.as_bytes()));
 
-        let cfg = project_config(storage, base_config, project_id).await;
+        let Some(project) = with_org(owner, storage.projects().get(project_id)).await? else {
+            tracing::error!(
+                event = "worker.fanout.unknown_organization",
+                project = %project_uuid,
+                org_id = %owner,
+                "project is not readable in its organization; skipping dispatch"
+            );
+            continue;
+        };
+        let project_name = project.name.clone();
+        // The organization billed for this project's runs: the hosted binding,
+        // else a non-default owner. Self-host projects have none.
+        let billing_org = project
+            .organization_id
+            .or((owner != default_org).then_some(owner));
+        last_run_ages.insert(
+            project_uuid,
+            with_org(owner, last_run_age(storage, project_uuid, now)).await,
+        );
+
+        let cfg = with_org(owner, project_config(storage, base_config, project_id)).await;
         // `Storage` isn't `Clone`, but its `PgPool` is (Arc-backed); rebuild a
         // per-task `Storage` from the shared pool so each project's sweep owns
         // its handle without contending on a borrow.
@@ -613,73 +652,49 @@ pub async fn fan_out_dispatch(
 
         let run_quota = Arc::clone(&run_quota);
         let credit_gate = credit_gate.clone();
-        let fut = async move {
+        let fut = with_org(owner, async move {
             let cfg = cfg?;
 
-            // Story 20.13 (AC-1): Set app.org GUC before any dispatch work.
-            // Uses SET LOCAL (is_local=true) so the GUC is transaction-scoped
-            // and resets at transaction end — no bleed to the next unit.
-            // AC-2: missing org_id → fail closed (skip this unit's dispatch).
-            if let Some(org_id) = project_org_id {
-                let mut conn = task_storage
-                    .pool()
-                    .acquire()
-                    .await
-                    .map_err(WorkerError::Database)?;
-                if let Err(e) = set_org_guc(&mut conn, org_id).await {
-                    tracing::warn!(
-                        event = "worker.fanout.guc_set_failed",
-                        project = %project_uuid,
-                        org_id = %org_id,
-                        error = %e,
-                        "failed to set app.org GUC — skipping dispatch for this org unit"
-                    );
-                    return Err(e);
-                }
-                // conn is dropped here — GUC set was for pre-flight check.
-                // dispatch_due_schedules_scoped acquires its own connections
-                // internally and sets the GUC per-query within its own txn.
-
-                // Story 57.3 [p4-cap-1] — Per-org daily run cap via RunQuota seam.
-                // AC5: when a credit gate is active, it IS the quota mechanism
-                // (pre-flight debit enforces the limit per-run). Skip the
-                // plan-based daily cap to avoid double-gating.
-                if credit_gate.is_none() {
-                    match run_quota.check(org_id).await {
-                        QuotaDecision::Allowed => {}
-                        QuotaDecision::Exceeded {
-                            cap,
-                            ref plan,
+            // Story 57.3 [p4-cap-1] — Per-org daily run cap via RunQuota seam.
+            // AC5: when a credit gate is active, it IS the quota mechanism
+            // (pre-flight debit enforces the limit per-run). Skip the
+            // plan-based daily cap to avoid double-gating.
+            if let (Some(org_id), None) = (billing_org, credit_gate.as_ref()) {
+                match run_quota.check(org_id).await {
+                    QuotaDecision::Allowed => {}
+                    QuotaDecision::Exceeded {
+                        cap,
+                        ref plan,
+                        runs_today,
+                    } => {
+                        tracing::info!(
+                            event = "worker.fanout.org_run_cap_exceeded",
+                            org_id = %org_id,
+                            plan = %plan,
                             runs_today,
-                        } => {
-                            tracing::info!(
-                                event = "worker.fanout.org_run_cap_exceeded",
-                                org_id = %org_id,
-                                plan = %plan,
-                                runs_today,
-                                cap,
-                                "org daily run cap reached — skipping dispatch this tick"
-                            );
-                            run_quota.on_exceeded(org_id, cap, runs_today).await;
-                            return Ok(vec![]);
-                        }
+                            cap,
+                            "org daily run cap reached — skipping dispatch this tick"
+                        );
+                        run_quota.on_exceeded(org_id, cap, runs_today).await;
+                        return Ok(vec![]);
                     }
                 }
             }
 
             dispatch_due_schedules_scoped(
-                task_storage.pool(),
+                task_storage.tenant_pool(),
                 &task_storage,
                 &cfg,
                 &registry,
                 Some(project_uuid),
                 &claimed_by,
                 now,
-                project_org_id,
+                billing_org,
                 credit_gate,
             )
             .await
-        };
+        });
+        unit_ids.push(project_uuid);
         units.push(ProjectUnit {
             name: project_name,
             fut: Box::pin(fut),
@@ -689,8 +704,8 @@ pub async fn fan_out_dispatch(
     let outcomes = run_isolated(units, max_concurrency).await;
 
     let mut report = FanOutReport::default();
-    for (project_name, outcome) in outcomes {
-        let age = last_run_ages.get(&project_name).copied().flatten();
+    for (project_uuid, (project_name, outcome)) in unit_ids.into_iter().zip(outcomes) {
+        let age = last_run_ages.get(&project_uuid).copied().flatten();
         match outcome {
             ProjectOutcome::Ok(mut events) => {
                 report.ok_projects += 1;
@@ -784,45 +799,27 @@ async fn run_isolated(
     out
 }
 
-/// Compute each project's last-run-age (seconds since its most recent schedule
-/// tick, any status) keyed by project name. `None` for a project that has
-/// never ticked. Best-effort: a read error yields an empty map (observability
-/// only — it must not affect dispatch).
-async fn last_run_ages(storage: &Storage, now: DateTime<Utc>) -> HashMap<String, Option<i64>> {
-    let rows = sqlx::query!(
-        r#"
-        SELECT
-            p.name AS name,
-            (
-                SELECT MAX(t.tick_ts)
-                FROM schedule_ticks t
-                JOIN schedules s ON s.id = t.schedule_id
-                WHERE s.project_id = p.id
-            ) AS "last_tick_ts?"
-        FROM projects p
-        WHERE p.archived_at IS NULL
-        "#,
+/// A project's last-run-age: seconds since its most recent schedule tick (any
+/// status), or `None` when it never ticked. Best-effort observability: a read
+/// error yields `None` and must not affect dispatch.
+async fn last_run_age(storage: &Storage, project_id: Uuid, now: DateTime<Utc>) -> Option<i64> {
+    let last: Result<Option<DateTime<Utc>>, sqlx::Error> = sqlx::query_scalar(
+        "SELECT MAX(t.tick_ts) FROM schedule_ticks t \
+         JOIN schedules s ON s.id = t.schedule_id \
+         WHERE s.project_id = $1",
     )
-    .fetch_all(storage.pool())
+    .bind(project_id)
+    .fetch_one(storage.tenant_pool())
     .await;
-
-    match rows {
-        Ok(rows) => rows
-            .into_iter()
-            .map(|r| {
-                let age = r
-                    .last_tick_ts
-                    .map(|t: DateTime<Utc>| (now - t).num_seconds());
-                (r.name, age)
-            })
-            .collect(),
+    match last {
+        Ok(last) => last.map(|t| (now - t).num_seconds()),
         Err(err) => {
             tracing::warn!(
                 event = "worker.fanout.last_run_age_failed",
                 error = %err,
                 "failed to read per-project last-run-age; continuing without it"
             );
-            HashMap::new()
+            None
         }
     }
 }
@@ -1056,18 +1053,20 @@ prompts:
     async fn seed_project_with_org_and_schedule(pool: &PgPool, label: &str, org_id: Uuid) -> Uuid {
         let project_id = ProjectId::new();
         let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
-        sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
-            .bind(project_uuid)
-            .bind(format!("brand-{label}"))
-            .bind(org_id)
-            .execute(pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)",
+        )
+        .bind(project_uuid)
+        .bind(format!("brand-{label}"))
+        .bind(org_id)
+        .execute(pool)
+        .await
+        .unwrap();
 
         let prompt_id = Uuid::from_u128(ulid::Ulid::new().0);
         sqlx::query(
-            r#"INSERT INTO prompts (id, project_id, name, text, created_at)
-               VALUES ($1, $2, $3, $4, now())"#,
+            r#"INSERT INTO prompts (id, project_id, name, text, created_at, org_id)
+               VALUES ($1, $2, $3, $4, now(), (SELECT org_id FROM projects WHERE id = $2))"#,
         )
         .bind(prompt_id)
         .bind(project_uuid)
@@ -1080,8 +1079,8 @@ prompts:
         let schedule_id = Uuid::from_u128(ulid::Ulid::new().0);
         sqlx::query(
             r#"INSERT INTO schedules
-               (id, project_id, name, cron, prompts, providers, paused, created_at)
-               VALUES ($1, $2, $3, 'hourly', $4, $5, FALSE, now() - interval '2 days')"#,
+               (id, project_id, name, cron, prompts, providers, paused, created_at, org_id)
+               VALUES ($1, $2, $3, 'hourly', $4, $5, FALSE, now() - interval '2 days', (SELECT org_id FROM projects WHERE id = $2))"#,
         )
         .bind(schedule_id)
         .bind(project_uuid)

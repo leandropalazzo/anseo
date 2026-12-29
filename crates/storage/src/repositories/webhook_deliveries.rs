@@ -71,8 +71,9 @@ impl<'a> WebhookDeliveryRepo<'a> {
             r#"
             INSERT INTO webhook_deliveries
                 (id, webhook_id, event_id, event_kind, attempt, status,
-                 next_attempt_at, payload_jsonb)
-            VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7)
+                 next_attempt_at, payload_jsonb, org_id)
+            VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7,
+                    COALESCE((SELECT org_id FROM webhooks WHERE id = $2), default_org_id()))
             "#,
         )
         .bind(id)
@@ -209,6 +210,40 @@ impl<'a> WebhookDeliveryRepo<'a> {
                 })
             })
             .collect()
+    }
+
+    /// One delivery, if it is still pending and due at `now`.
+    pub async fn get_due(
+        &self,
+        id: Uuid,
+        now: DateTime<Utc>,
+    ) -> Result<Option<PendingDelivery>, Error> {
+        let row = sqlx::query(
+            r#"
+            SELECT id, webhook_id, event_id, event_kind, attempt,
+                   next_attempt_at, payload_jsonb
+            FROM webhook_deliveries
+            WHERE id = $1
+              AND status = 'pending'
+              AND (next_attempt_at IS NULL OR next_attempt_at <= $2)
+            "#,
+        )
+        .bind(id)
+        .bind(now)
+        .fetch_optional(self.pool)
+        .await?;
+        row.map(|r| {
+            Ok(PendingDelivery {
+                id: r.try_get("id")?,
+                webhook_id: r.try_get("webhook_id")?,
+                event_id: r.try_get("event_id")?,
+                event_kind: r.try_get("event_kind")?,
+                attempt: r.try_get("attempt")?,
+                next_attempt_at: r.try_get("next_attempt_at")?,
+                payload_jsonb: r.try_get("payload_jsonb")?,
+            })
+        })
+        .transpose()
     }
 
     /// Count consecutive permanently-dropped deliveries on this webhook

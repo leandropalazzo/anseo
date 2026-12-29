@@ -48,7 +48,7 @@ async fn seed_org(pool: &PgPool) -> Uuid {
 async fn seed_project(pool: &PgPool, org_id: Uuid) -> Uuid {
     let name = format!("proj-{}", Uuid::new_v4().simple());
     let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, organization_id) VALUES ($1, $2, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
         .bind(project_id)
         .bind(&name)
         .bind(org_id)
