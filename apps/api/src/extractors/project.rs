@@ -290,7 +290,7 @@ async fn ensure_brand_visible(
     };
     // Convert ProjectId (ULID-backed) to Uuid for the policy call.
     let brand_uuid = Uuid::from_bytes(scope.id.0.to_bytes());
-    match state.policy.can_access_brand(&ctx, brand_uuid).await {
+    match state.brand_access(&ctx, brand_uuid).await {
         Decision::Allow { .. } => Ok(()),
         Decision::Deny { .. } => Err(forbidden_body()),
         Decision::Unavailable => Err((

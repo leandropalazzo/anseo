@@ -1750,13 +1750,12 @@ async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
     };
     let own = brand_uuid(a.project);
     let (_idp, _pool, state) = app(&admin).await;
-    let policies: [Arc<dyn AccessPolicy>; 3] = [
+    let policies: [Arc<dyn AccessPolicy>; 2] = [
         Arc::new(StoragePolicy::hosted(Arc::new(Storage::from_pool(
             admin.clone(),
         )))),
-        // What a hosted server installs, and a deployment's own policy under it.
+        // What a hosted server installs.
         state.policy.clone(),
-        state.with_policy(Arc::new(AllowAll)).policy,
     ];
     for policy in policies {
         let unbound = policy.can_access_brand(&ctx, own).await;
@@ -1773,18 +1772,35 @@ async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
         assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
     }
 
+    // A deployment's own policy cannot widen the key either.
+    let overlaid = state.with_policy(Arc::new(AllowAll));
+    let unbound = overlaid.brand_access(&ctx, own).await;
+    assert!(matches!(unbound, Decision::Deny { .. }), "{unbound:?}");
+    let bound = with_key_project(own, overlaid.brand_access(&ctx, own)).await;
+    assert!(matches!(bound, Decision::Allow { .. }), "{bound:?}");
+    for brand in [brand_uuid(second), brand_uuid(b.project)] {
+        let denied = with_key_project(own, overlaid.brand_access(&ctx, brand)).await;
+        assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
+    }
+    let foreign = brand_uuid(b.project);
+    let denied = with_key_project(foreign, overlaid.brand_access(&ctx, foreign)).await;
+    assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
+
     // Self-host is unchanged.
     let legacy = StoragePolicy::new(Arc::new(Storage::from_pool(admin.clone())));
     let allowed = legacy.can_access_brand(&ctx, brand_uuid(b.project)).await;
     assert!(matches!(allowed, Decision::Allow { .. }), "{allowed:?}");
 }
 
-/// The hosted policy decides as the storage-backed matrix policy does.
+/// The hosted policy decides as the role matrix and the storage-backed matrix
+/// policy do, for every role and capability and for brand grants.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_policy_agrees_with_the_storage_policy(admin: PgPool) {
     use anseo_api::middleware::hosted_policy::HostedPolicy;
+    use anseo_authz::matrix::ALL_ROLES;
     use anseo_authz::policy::StoragePolicy;
     use anseo_core::access::{AccessPolicy, CallerContext, Decision};
+    use anseo_storage::key_scope::with_key_project;
 
     let a = tenant_fixture(&admin, "aaa").await;
     let second = add_project(&admin, a.org, "brand-second").await;
@@ -1798,24 +1814,41 @@ async fn hosted_policy_agrees_with_the_storage_policy(admin: PgPool) {
         Decision::Unavailable => "unavailable".to_string(),
     };
 
-    let mut callers = vec![None];
-    for role in ["owner", "admin", "billing", "operator", "viewer"] {
-        callers.push(Some(
-            member(&admin, &format!("user_{role}"), role, &[&a]).await,
-        ));
+    let mut callers = vec![(None, Some(Role::Operator))];
+    for &role in ALL_ROLES {
+        let slug = ["owner", "admin", "billing", "operator", "viewer"]
+            .into_iter()
+            .find(|slug| Role::from_slug(slug) == Some(role))
+            .expect("every matrix role has a slug");
+        let id = member(&admin, &format!("user_{slug}"), slug, &[&a]).await;
+        callers.push((Some(id), Some(role)));
+        let bare = member_without_grant(&admin, &format!("bare_{slug}"), slug, &a).await;
+        callers.push((Some(bare), Some(role)));
     }
-    callers.push(Some(member(&admin, "user_b", "owner", &[&b]).await));
-    for operator_id in callers {
+    callers.push((Some(member(&admin, "user_b", "owner", &[&b]).await), None));
+    for (operator_id, role) in callers {
         let ctx = CallerContext {
             org_id: a.org,
             operator_id,
         };
-        for cap in ALL_CAPABILITIES.iter().map(|c| c.slug()).chain(["unknown"]) {
+        for &cap in ALL_CAPABILITIES {
+            let decided = hosted.authorize(&ctx, cap.slug()).await;
+            let expected = role.is_some_and(|role| is_allowed(role, cap));
             assert_eq!(
-                kind(hosted.authorize(&ctx, cap).await),
-                kind(reference.authorize(&ctx, cap).await),
-                "{operator_id:?} {cap}"
+                matches!(decided, Decision::Allow { .. }),
+                expected,
+                "{operator_id:?} {role:?} {cap:?}: {decided:?}"
             );
+            assert_eq!(
+                kind(decided),
+                kind(reference.authorize(&ctx, cap.slug()).await),
+                "{operator_id:?} {cap:?}"
+            );
+        }
+        for cap in ["unknown", "Run_Read", ""] {
+            let decided = hosted.authorize(&ctx, cap).await;
+            assert!(matches!(decided, Decision::Deny { .. }), "{cap:?}");
+            assert_eq!(kind(decided), kind(reference.authorize(&ctx, cap).await));
         }
         for brand in [a.project, second, b.project] {
             let brand = brand_uuid(brand);
@@ -1823,6 +1856,368 @@ async fn hosted_policy_agrees_with_the_storage_policy(admin: PgPool) {
                 kind(hosted.can_access_brand(&ctx, brand).await),
                 kind(reference.can_access_brand(&ctx, brand).await),
                 "{operator_id:?} {brand}"
+            );
+        }
+    }
+
+    // Brand grants decide for operator and viewer; owner and admin see every
+    // brand of the organization and billing sees none.
+    for (slug, granted, ungranted) in [
+        ("owner", true, true),
+        ("admin", true, true),
+        ("billing", false, false),
+        ("operator", true, false),
+        ("viewer", true, false),
+    ] {
+        let id = member(&admin, &format!("grant_{slug}"), slug, &[&a]).await;
+        let ctx = CallerContext {
+            org_id: a.org,
+            operator_id: Some(id),
+        };
+        for (brand, expected) in [
+            (a.project, granted),
+            (second, ungranted),
+            (b.project, false),
+        ] {
+            let brand = brand_uuid(brand);
+            let decided = hosted.can_access_brand(&ctx, brand).await;
+            assert_eq!(
+                matches!(decided, Decision::Allow { .. }),
+                expected,
+                "{slug} {brand}: {decided:?}"
+            );
+            assert_eq!(
+                kind(decided),
+                kind(reference.can_access_brand(&ctx, brand).await)
+            );
+        }
+        sqlx::query(
+            "INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)",
+        )
+        .bind(id)
+        .bind(second)
+        .bind(a.org)
+        .execute(&admin)
+        .await
+        .unwrap();
+        let brand = brand_uuid(second);
+        let decided = hosted.can_access_brand(&ctx, brand).await;
+        assert_eq!(
+            matches!(decided, Decision::Allow { .. }),
+            granted,
+            "{slug} after a grant: {decided:?}"
+        );
+        assert_eq!(
+            kind(decided),
+            kind(reference.can_access_brand(&ctx, brand).await)
+        );
+    }
+
+    let key = CallerContext {
+        org_id: a.org,
+        operator_id: None,
+    };
+    let own = brand_uuid(a.project);
+    for brand in [a.project, second, b.project] {
+        let brand = brand_uuid(brand);
+        assert_eq!(
+            kind(with_key_project(own, hosted.can_access_brand(&key, brand)).await),
+            kind(with_key_project(own, reference.can_access_brand(&key, brand)).await),
+        );
+    }
+}
+
+/// Unknown roles and capabilities and failed lookups never allow.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_policy_fails_closed(admin: PgPool) {
+    use anseo_api::middleware::hosted_policy::HostedPolicy;
+    use anseo_core::access::{caps, AccessPolicy, CallerContext, Decision};
+    use anseo_storage::key_scope::with_key_project;
+
+    let a = tenant_fixture(&admin, "aaa").await;
+    let owner = member(&admin, "user_owner", "owner", &[&a]).await;
+    let viewer = member(&admin, "user_viewer", "viewer", &[&a]).await;
+    admin
+        .execute("ALTER TYPE org_role ADD VALUE 'auditor'")
+        .await
+        .unwrap();
+    let stranger = member(&admin, "user_auditor", "auditor", &[&a]).await;
+    let pool = restricted_pool(&admin).await;
+    let hosted = HostedPolicy::new(Arc::new(Storage::from_pool(pool.clone())));
+    let ctx = |operator_id| CallerContext {
+        org_id: a.org,
+        operator_id,
+    };
+    let brand = brand_uuid(a.project);
+
+    let unknown = ctx(Some(stranger));
+    for cap in ALL_CAPABILITIES {
+        let d = hosted.authorize(&unknown, cap.slug()).await;
+        assert!(matches!(d, Decision::Deny { .. }), "{cap:?}: {d:?}");
+    }
+    let d = hosted.can_access_brand(&unknown, brand).await;
+    assert!(matches!(d, Decision::Deny { .. }), "{d:?}");
+
+    for caller in [ctx(Some(owner)), ctx(None)] {
+        for cap in ["unknown", "", "ORG_READ"] {
+            let d = hosted.authorize(&caller, cap).await;
+            assert!(matches!(d, Decision::Deny { .. }), "{cap:?}: {d:?}");
+        }
+    }
+
+    // Each lookup failing on its own.
+    let revoke = |table: &'static str| {
+        let admin = admin.clone();
+        async move {
+            admin
+                .execute(format!("REVOKE SELECT ON {table} FROM {APP_ROLE}").as_str())
+                .await
+                .unwrap();
+        }
+    };
+    let restore = |table: &'static str| {
+        let admin = admin.clone();
+        async move {
+            admin
+                .execute(format!("GRANT SELECT ON {table} TO {APP_ROLE}").as_str())
+                .await
+                .unwrap();
+        }
+    };
+
+    revoke("brand_grants").await;
+    let d = hosted.can_access_brand(&ctx(Some(viewer)), brand).await;
+    assert!(matches!(d, Decision::Unavailable), "{d:?}");
+    restore("brand_grants").await;
+
+    revoke("operator_org_roles").await;
+    let d = hosted.authorize(&ctx(Some(owner)), caps::ORG_READ).await;
+    assert!(matches!(d, Decision::Unavailable), "{d:?}");
+    let d = hosted.can_access_brand(&ctx(Some(owner)), brand).await;
+    assert!(matches!(d, Decision::Unavailable), "{d:?}");
+    restore("operator_org_roles").await;
+
+    revoke("projects").await;
+    let d = hosted.can_access_brand(&ctx(Some(owner)), brand).await;
+    assert!(matches!(d, Decision::Unavailable), "{d:?}");
+    let d = with_key_project(brand, hosted.can_access_brand(&ctx(None), brand)).await;
+    assert!(matches!(d, Decision::Unavailable), "{d:?}");
+    restore("projects").await;
+
+    let d = hosted.authorize(&ctx(Some(owner)), caps::ORG_READ).await;
+    assert!(matches!(d, Decision::Allow { .. }), "{d:?}");
+
+    // Through the router: a stored unknown role is refused, and a failed
+    // policy lookup answers 503.
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state.clone());
+    let bearer = token("user_auditor", Some(&a.workos_org), Some("owner"));
+    let (status, text) = call(&api, "GET", "/v1/prompts", &bearer, None, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+
+    pool.close().await;
+    let api = router(state.with_policy(Arc::new(hosted)));
+    let bearer = token("user_owner", Some(&a.workos_org), Some("owner"));
+    let (status, text) = call(&api, "GET", "/v1/prompts", &bearer, None, None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+}
+
+fn legacy_state(pool: &PgPool) -> AppState {
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    AppState::new(
+        Arc::new(Storage::from_pool(pool.clone())),
+        ProjectId::new(),
+        events,
+        Arc::new("unused".to_string()),
+    )
+}
+
+/// Only hosted mode installs the hosted policy, and a deployment's own policy
+/// is kept as it is, whichever order the two are set in.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_policy_is_installed_only_when_hosted_and_keeps_an_overlay(admin: PgPool) {
+    use anseo_core::access::{caps, AccessPolicy, CallerContext, Decision};
+
+    let a = tenant_fixture(&admin, "aaa").await;
+    let viewer = member(&admin, "user_viewer", "viewer", &[&a]).await;
+    let ctx = CallerContext {
+        org_id: a.org,
+        operator_id: Some(viewer),
+    };
+    let (_idp, verifier) = verifier().await;
+
+    for state in [
+        legacy_state(&admin),
+        legacy_state(&admin).with_auth_provider(AuthProvider::Legacy),
+    ] {
+        let d = state.policy.authorize(&ctx, caps::BILLING_UPDATE).await;
+        assert!(matches!(d, Decision::Allow { role: None }), "{d:?}");
+    }
+    for state in [
+        legacy_state(&admin).with_auth_provider(AuthProvider::Workos),
+        legacy_state(&admin).with_workos(verifier.clone()),
+        legacy_state(&admin)
+            .with_auth_provider(AuthProvider::Workos)
+            .with_workos(verifier.clone()),
+    ] {
+        let d = state.policy.authorize(&ctx, caps::BILLING_UPDATE).await;
+        assert!(matches!(d, Decision::Deny { .. }), "{d:?}");
+        let d = state.policy.authorize(&ctx, caps::ORG_READ).await;
+        assert!(
+            matches!(&d, Decision::Allow { role: Some(r) } if r == "viewer"),
+            "{d:?}"
+        );
+    }
+
+    let overlay: Arc<dyn AccessPolicy> = Arc::new(AllowAll);
+    let mut assigned = legacy_state(&admin);
+    assigned.policy = overlay.clone();
+    for state in [
+        legacy_state(&admin)
+            .with_policy(overlay.clone())
+            .with_workos(verifier.clone()),
+        legacy_state(&admin)
+            .with_workos(verifier.clone())
+            .with_policy(overlay.clone()),
+        legacy_state(&admin)
+            .with_policy(overlay.clone())
+            .with_auth_provider(AuthProvider::Workos),
+        assigned.with_workos(verifier.clone()),
+    ] {
+        assert!(Arc::ptr_eq(&state.policy, &overlay));
+    }
+}
+
+/// Records every caller the access policy is asked about.
+#[derive(Default)]
+struct SeenCallers(std::sync::Mutex<Vec<anseo_core::access::CallerContext>>);
+
+#[async_trait::async_trait]
+impl anseo_core::access::AccessPolicy for SeenCallers {
+    async fn authorize(
+        &self,
+        ctx: &anseo_core::access::CallerContext,
+        _capability: &str,
+    ) -> anseo_core::access::Decision {
+        self.0.lock().unwrap().push(*ctx);
+        anseo_core::access::Decision::Deny {
+            detail: "recorded".into(),
+        }
+    }
+    async fn can_access_brand(
+        &self,
+        ctx: &anseo_core::access::CallerContext,
+        _brand_id: Uuid,
+    ) -> anseo_core::access::Decision {
+        self.0.lock().unwrap().push(*ctx);
+        anseo_core::access::Decision::Deny {
+            detail: "recorded".into(),
+        }
+    }
+}
+
+async fn echo_caller(
+    axum::Extension(ctx): axum::Extension<anseo_core::access::CallerContext>,
+    axum::Extension(anseo_api::middleware::authz::CallerRoleSlug(role)): axum::Extension<
+        anseo_api::middleware::authz::CallerRoleSlug,
+    >,
+) -> axum::Json<Value> {
+    axum::Json(json!({"org": ctx.org_id, "operator": ctx.operator_id, "role": role}))
+}
+
+/// On every hosted route group, authorization sees the authenticated caller,
+/// and a request that fails authentication never reaches authorization.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn every_hosted_route_group_identifies_the_caller_before_authorizing(admin: PgPool) {
+    use anseo_api::middleware::workos_auth::require_tenant_auth;
+
+    let a = tenant_fixture(&admin, "aaa").await;
+    let owner = member(&admin, "user_owner", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let bearer = token("user_owner", Some(&a.workos_org), Some("owner"));
+    let (_idp, _pool, state) = app(&admin).await;
+    let seen = Arc::new(SeenCallers::default());
+    let api = router(state.clone().with_policy(seen.clone()));
+    let project = brand_uuid(a.project);
+
+    // (method, path, whether a hosted key may reach authorization there)
+    let groups = [
+        ("GET", "/api/runs".to_string(), true),
+        ("GET", "/v1/runs".to_string(), true),
+        ("GET", "/v1/prompts".to_string(), true),
+        ("POST", "/v1/prompt-runs".to_string(), true),
+        ("POST", format!("/v1/schedules/{}/run", Uuid::nil()), true),
+        ("GET", "/v1/projects".to_string(), true),
+        ("GET", "/v1/suite/prompts".to_string(), true),
+        ("GET", "/v1/billing/credits".to_string(), false),
+        (
+            "GET",
+            format!("/v1/projects/{project}/providers/byo-key"),
+            true,
+        ),
+        ("GET", "/v1/analytics/byok".to_string(), true),
+        ("GET", "/api/v1/analytics/byok".to_string(), true),
+        ("GET", "/v1/analytics/metrics".to_string(), true),
+        ("GET", "/api/v1/analytics/metrics".to_string(), true),
+        ("GET", "/v1/dashboards".to_string(), true),
+        ("GET", "/api/v1/dashboards".to_string(), true),
+    ];
+    for (method, uri, keys) in &groups {
+        let body = (*method != "GET").then(|| json!({}));
+        let (status, text) = call(&api, method, uri, "not-a-token", None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {text}");
+        let (status, text) =
+            call_with_key(&api, method, uri, "not-a-key", None, body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}: {text}");
+        assert!(seen.0.lock().unwrap().is_empty(), "{uri}");
+
+        let (status, text) = call(&api, method, uri, &bearer, None, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {text}");
+        let calls: Vec<_> = seen.0.lock().unwrap().drain(..).collect();
+        assert_eq!(calls.len(), 1, "{uri}");
+        assert_eq!(calls[0].org_id, a.org, "{uri}");
+        assert_eq!(calls[0].operator_id, Some(owner), "{uri}");
+
+        let (status, text) = call_with_key(&api, method, uri, &key, None, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {text}");
+        let calls: Vec<_> = seen.0.lock().unwrap().drain(..).collect();
+        assert_eq!(calls.len(), usize::from(*keys), "{uri}");
+        for ctx in calls {
+            assert_eq!(ctx.org_id, a.org, "{uri}");
+            assert_eq!(ctx.operator_id, None, "{uri}");
+        }
+    }
+
+    // The same middleware hands the identified caller to what runs behind it.
+    for (method, uri, keys) in &groups {
+        let pattern = if uri.contains("/schedules/") {
+            "/v1/schedules/:id/run"
+        } else if uri.ends_with("/providers/byo-key") {
+            "/v1/projects/:project_id/providers/byo-key"
+        } else {
+            uri.as_str()
+        };
+        let probe = Router::new()
+            .route(pattern, axum::routing::any(echo_caller))
+            .route_layer(axum::middleware::from_fn_with_state(
+                state.clone(),
+                require_tenant_auth,
+            ))
+            .with_state(state.clone());
+        let (status, text) = call(&probe, method, uri, &bearer, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        assert_eq!(
+            json_body(&text),
+            json!({"org": a.org, "operator": owner, "role": "owner"}),
+            "{uri}"
+        );
+        if *keys {
+            let (status, text) = call_with_key(&probe, method, uri, &key, None, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+            assert_eq!(
+                json_body(&text),
+                json!({"org": a.org, "operator": null, "role": "operator"}),
+                "{uri}"
             );
         }
     }
@@ -1919,12 +2314,23 @@ async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
     }
 
     // The rest of that surface is not platform state: the project registry is
-    // for customers, and the static suite catalog stays open to hosted keys.
+    // for customers, and the static suite catalog is open to every
+    // authenticated hosted caller.
     let owner = token("user_owner", Some(&a.workos_org), Some("owner"));
     let (status, text) = call(&api, "GET", "/v1/projects", &owner, None, None).await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    let (status, text) = call_with_key(&api, "GET", "/v1/suite/prompts", &key, None, None).await;
+    let (status, text) = call_with_key(&api, "GET", "/v1/projects", &key, None, None).await;
     assert_eq!(status, StatusCode::OK, "{text}");
+    let suite = "/v1/suite/prompts";
+    let (status, text) = call_with_key(&api, "GET", suite, &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    for role in ROLES {
+        let bearer = token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+        let (status, text) = call(&api, "GET", suite, &bearer, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{role}: {text}");
+    }
+    let (status, text) = anonymous(&api, suite).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{text}");
 }
 
 /// Hosted tenants see which providers are configured and nothing about the

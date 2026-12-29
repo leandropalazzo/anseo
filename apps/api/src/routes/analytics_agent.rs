@@ -157,7 +157,7 @@ async fn org_of(state: &AppState, caller: &Caller, project: Uuid) -> Result<Uuid
 async fn brand_decision(state: &AppState, caller: Option<CallerContext>, brand: Uuid) -> Decision {
     match caller {
         None => Decision::Allow { role: None },
-        Some(ctx) => state.policy.can_access_brand(&ctx, brand).await,
+        Some(ctx) => state.brand_access(&ctx, brand).await,
     }
 }
 

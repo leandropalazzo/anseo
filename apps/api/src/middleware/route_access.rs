@@ -158,6 +158,8 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
         ("GET", "/v1/setup/status") => rule(Tenant(Some(ORG_READ)), Organization),
         ("GET", "/v1/providers/openrouter/models") => rule(Tenant(Some(ORG_READ)), Organization),
         ("GET", "/v1/mcp/tools") => rule(Tenant(Some(ORG_READ)), Organization),
+        // A static, read-only catalog: every member and hosted key may read it.
+        ("GET", "/v1/suite/prompts") => rule(Tenant(Some(ORG_READ)), Organization),
         ("GET", "/v1/serve/status") => rule(Tenant(None), Organization),
 
         // ---- projects ---------------------------------------------------------
@@ -274,7 +276,6 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
         ("POST", "/v1/brands/:brand_id/accuracy/evaluate") => {
             rule(KeysOnly(RUN_CREATE), Path("brand_id"))
         }
-        ("GET", "/v1/suite/prompts") => rule(KeysOnly(PROMPT_READ), Organization),
 
         // ---- deployment-wide state ------------------------------------------------
         // A tenant's project key is not a deployment credential. ClickHouse

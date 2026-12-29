@@ -39,7 +39,11 @@ fn project_id(brand_id: Uuid) -> ProjectId {
 
 /// Brand access of a hosted API key: only its bound project, inside its
 /// organization. A key without a binding sees nothing.
-async fn key_brand_access(storage: &Storage, ctx: &CallerContext, brand_id: Uuid) -> Decision {
+pub(crate) async fn key_brand_access(
+    storage: &Storage,
+    ctx: &CallerContext,
+    brand_id: Uuid,
+) -> Decision {
     let Some(key_project) = anseo_storage::key_scope::current() else {
         return deny("this API key is not bound to a project");
     };
@@ -136,35 +140,5 @@ impl AccessPolicy for HostedPolicy {
             }
             _ => deny(format!("role {role} has no brand-data access")),
         }
-    }
-}
-
-/// A policy chosen by the deployment, which when hosted can only narrow the
-/// brand access of an API key.
-pub struct KeyBoundPolicy {
-    storage: Arc<Storage>,
-    inner: Arc<dyn AccessPolicy>,
-}
-
-impl KeyBoundPolicy {
-    pub fn new(storage: Arc<Storage>, inner: Arc<dyn AccessPolicy>) -> Self {
-        Self { storage, inner }
-    }
-}
-
-#[async_trait]
-impl AccessPolicy for KeyBoundPolicy {
-    async fn authorize(&self, ctx: &CallerContext, capability: &str) -> Decision {
-        self.inner.authorize(ctx, capability).await
-    }
-
-    async fn can_access_brand(&self, ctx: &CallerContext, brand_id: Uuid) -> Decision {
-        if ctx.operator_id.is_none() {
-            let bound = key_brand_access(&self.storage, ctx, brand_id).await;
-            if !matches!(bound, Decision::Allow { .. }) {
-                return bound;
-            }
-        }
-        self.inner.can_access_brand(ctx, brand_id).await
     }
 }

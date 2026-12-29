@@ -158,8 +158,9 @@ pub struct AppState {
     /// every call allows without a role). Composed deployments replace it via
     /// [`AppState::with_policy`].
     pub policy: Arc<dyn AccessPolicy>,
-    /// Whether `policy` is still the default, which hosted mode replaces.
-    default_policy: bool,
+    /// The default policy this state was built with. Hosted mode replaces
+    /// `policy` only while it is still this one.
+    default_policy: Arc<dyn AccessPolicy>,
     /// Story 57.2 — caller resolver seam. Defaults to [`NoCaller`] (always
     /// returns `Ok(None)` so no [`anseo_core::access::CallerContext`] is ever
     /// inserted). Composed deployments replace it via
@@ -212,6 +213,7 @@ impl AppState {
         configured_project: Arc<String>,
     ) -> Self {
         let plan_entitlements = Arc::new(PlanEntitlements::new(storage.clone()));
+        let default_policy: Arc<dyn AccessPolicy> = Arc::new(AllowAll);
         Self {
             storage,
             project_id,
@@ -224,8 +226,8 @@ impl AppState {
             loaded_plugins: Arc::new(Vec::new()),
             rate_limit: RateLimitStore::new(),
             hallucination: Arc::new(NoopEvaluator),
-            policy: Arc::new(AllowAll),
-            default_policy: true,
+            policy: default_policy.clone(),
+            default_policy,
             caller_resolver: Arc::new(NoCaller),
             entitlements: plan_entitlements,
             secret_store: None,
@@ -243,23 +245,33 @@ impl AppState {
     ///
     /// The WorkOS provider replaces the default [`AllowAll`] policy with
     /// [`middleware::hosted_policy::HostedPolicy`], so that roles and brand
-    /// access are checked. A policy set with [`AppState::with_policy`] is kept,
-    /// and still cannot widen an API key's brand access.
+    /// access are checked. A policy a deployment installed is left untouched.
     pub fn with_auth_provider(mut self, provider: AuthProvider) -> Self {
-        use middleware::hosted_policy::{HostedPolicy, KeyBoundPolicy};
-        let was_hosted = self.auth_provider.is_workos();
         self.auth_provider = provider;
-        if provider.is_workos() && !was_hosted {
-            self.policy = if self.default_policy {
-                Arc::new(HostedPolicy::new(self.storage.clone()))
-            } else {
-                Arc::new(KeyBoundPolicy::new(
-                    self.storage.clone(),
-                    self.policy.clone(),
-                ))
-            };
+        if provider.is_workos() && Arc::ptr_eq(&self.policy, &self.default_policy) {
+            self.policy = Arc::new(middleware::hosted_policy::HostedPolicy::new(
+                self.storage.clone(),
+            ));
         }
         self
+    }
+
+    /// Whether the caller may access the brand. A hosted API key is held to
+    /// its own project before the access policy is asked, so no policy can
+    /// widen it.
+    pub async fn brand_access(
+        &self,
+        ctx: &CallerContext,
+        brand_id: uuid::Uuid,
+    ) -> anseo_core::access::Decision {
+        if self.auth_provider.is_workos() && ctx.operator_id.is_none() {
+            let bound =
+                middleware::hosted_policy::key_brand_access(&self.storage, ctx, brand_id).await;
+            if !matches!(bound, anseo_core::access::Decision::Allow { .. }) {
+                return bound;
+            }
+        }
+        self.policy.can_access_brand(ctx, brand_id).await
     }
 
     /// Accept WorkOS access tokens on the tenant surface and select the WorkOS
@@ -321,15 +333,7 @@ impl AppState {
 
     /// Replace the access policy (default [`AllowAll`]).
     pub fn with_policy(mut self, policy: Arc<dyn AccessPolicy>) -> Self {
-        self.policy = if self.auth_provider.is_workos() {
-            Arc::new(middleware::hosted_policy::KeyBoundPolicy::new(
-                self.storage.clone(),
-                policy,
-            ))
-        } else {
-            policy
-        };
-        self.default_policy = false;
+        self.policy = policy;
         self
     }
 

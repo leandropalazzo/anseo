@@ -583,19 +583,37 @@ async fn bind_key_project(
     Ok(request)
 }
 
+/// Identify the authenticated caller on the request, before any authorization.
+fn identify(request: &mut Request<Body>, ctx: CallerContext, role: &str) {
+    request.extensions_mut().insert(ctx);
+    request
+        .extensions_mut()
+        .insert(CallerRoleSlug(role.to_string()));
+}
+
+/// The caller [`identify`] put on the request.
+fn identified(request: &Request<Body>) -> Option<(CallerContext, String)> {
+    let ctx = request.extensions().get::<CallerContext>().copied()?;
+    let CallerRoleSlug(role) = request.extensions().get::<CallerRoleSlug>()?;
+    Some((ctx, role.clone()))
+}
+
 /// Check a capability against the role matrix and the deployment's access
 /// policy, which may narrow the matrix further.
 async fn permit(
     state: &AppState,
-    ctx: &CallerContext,
-    role: &str,
+    caller: Option<(CallerContext, String)>,
     capability: &str,
     denied: &'static str,
 ) -> Result<(), Response> {
-    if !role_permits(role, capability) {
+    let Some((ctx, role)) = caller else {
+        return Err(Rejection::Forbidden(denied).into_response());
+    };
+    if !role_permits(&role, capability) {
         return Err(Rejection::Forbidden(denied).into_response());
     }
-    match anseo_storage::tenant::with_org(ctx.org_id, state.policy.authorize(ctx, capability)).await
+    match anseo_storage::tenant::with_org(ctx.org_id, state.policy.authorize(&ctx, capability))
+        .await
     {
         Decision::Allow { .. } => Ok(()),
         Decision::Deny { .. } => Err(Rejection::Forbidden(denied).into_response()),
@@ -604,11 +622,20 @@ async fn permit(
 }
 
 /// A hosted project API key: the `operator` role, on the key's project only.
-async fn hosted_key_request(state: AppState, request: Request<Body>, next: Next) -> Response {
+async fn hosted_key_request(state: AppState, mut request: Request<Body>, next: Next) -> Response {
     let key = match authenticate_api_key(&state, request.headers()).await {
         Ok(key) => key,
         Err(status) => return status.into_response(),
     };
+    let ApiKeyScope { org_id, project_id } = key.scope;
+    identify(
+        &mut request,
+        CallerContext {
+            org_id,
+            operator_id: None,
+        },
+        "operator",
+    );
     const CLOSED: &str = "this route is not available to API keys";
     let Some(rule) = matched_rule(&request) else {
         return Rejection::Forbidden(CLOSED).into_response();
@@ -622,14 +649,9 @@ async fn hosted_key_request(state: AppState, request: Request<Body>, next: Next)
         | Access::OperatorWhenHosted
         | Access::Public => return Rejection::Forbidden(CLOSED).into_response(),
     };
-    let ApiKeyScope { org_id, project_id } = key.scope;
-    let ctx = CallerContext {
-        org_id,
-        operator_id: None,
-    };
     if let Some(cap) = capability {
         let denied = "this API key does not permit this action";
-        if let Err(response) = permit(&state, &ctx, "operator", cap, denied).await {
+        if let Err(response) = permit(&state, identified(&request), cap, denied).await {
             return response;
         }
     }
@@ -639,15 +661,11 @@ async fn hosted_key_request(state: AppState, request: Request<Body>, next: Next)
     let response = anseo_storage::tenant::with_org(
         org_id,
         anseo_storage::key_scope::with_key_project(project_uuid, async move {
-            let mut request =
+            let request =
                 match bind_key_project(&inner, org_id, project_id, rule.project, request).await {
                     Ok(request) => request,
                     Err(response) => return response,
                 };
-            request.extensions_mut().insert(ctx);
-            request
-                .extensions_mut()
-                .insert(CallerRoleSlug("operator".to_string()));
             next.run(request).await
         }),
     )
@@ -688,6 +706,7 @@ pub async fn require_tenant_auth(
         Ok(identity) => identity,
         Err(rejection) => return rejection.into_response(),
     };
+    identify(&mut request, identity.ctx, &identity.role_slug);
 
     let rule = matched_rule(&request);
     let capability = request
@@ -701,8 +720,7 @@ pub async fn require_tenant_auth(
     let org_id = identity.ctx.org_id;
     if let Some(cap) = capability {
         let denied = "your role does not permit this action";
-        if let Err(response) = permit(&state, &identity.ctx, &identity.role_slug, cap, denied).await
-        {
+        if let Err(response) = permit(&state, identified(&request), cap, denied).await {
             return response;
         }
     }
@@ -717,10 +735,6 @@ pub async fn require_tenant_auth(
         } else {
             request.extensions_mut().insert(OrganizationRoute);
         }
-        request.extensions_mut().insert(identity.ctx);
-        request
-            .extensions_mut()
-            .insert(CallerRoleSlug(identity.role_slug));
         next.run(request).await
     })
     .await
