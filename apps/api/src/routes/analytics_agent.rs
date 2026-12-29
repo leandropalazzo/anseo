@@ -33,6 +33,7 @@ use crate::analytics_agent::config::ZeroEgress;
 use crate::analytics_agent::orchestrator::{Agent, AgentError};
 use crate::analytics_agent::{ssrf, LlmEndpoint};
 use crate::extractors::ProjectScope;
+use crate::key_limit::{key_forbidden, names_domain, KeyLimit};
 use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
 use crate::recipe_access::{enforce_recipe, forbidden, granted_capabilities};
@@ -342,6 +343,10 @@ async fn run_recipe(
     let key_project = key.map(|Extension(AuthenticatedProject(p))| project_uuid(p));
     let org_id = org_of(&state, &caller, key_project.unwrap_or(default_brand)).await?;
     let parameters = request.parameters.unwrap_or_else(|| json!({}));
+    if names_domain(&parameters) && KeyLimit::of(&state, caller.as_ref().map(|c| c.0)).is_limited()
+    {
+        return Err(key_forbidden());
+    }
 
     require_brand_access(
         &state,
@@ -569,6 +574,7 @@ async fn ask(
             default_brand,
         },
         brand_visible: &visible,
+        key_bound: KeyLimit::of(&state, ctx).is_limited(),
         granted,
         secrets: vec![llm_key],
     };

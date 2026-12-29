@@ -1,17 +1,24 @@
-//! Story 66.1 — WorkOS access-token authentication for the tenant `/v1`
-//! surface.
+//! Story 66.1 and 70.3 — authentication for the tenant surfaces.
 //!
-//! A request carrying a project API key takes the unchanged API-key path. With
-//! a WorkOS verifier configured, a `Bearer` token is verified, mapped to an
-//! Anseo operator, organization and role, limited to the routes in
-//! [`route_capability`], and run inside a transaction-local tenant scope.
-//! `operator` and `viewer` additionally need a brand grant for the project a
-//! request reads or changes.
+//! A self-host (legacy) deployment takes the unchanged project API-key path.
+//!
+//! A hosted (WorkOS) deployment accepts exactly one credential per request:
+//!
+//! * a `Bearer` token, verified and mapped to an Anseo operator, organization
+//!   and role, run inside a transaction-local tenant scope; `operator` and
+//!   `viewer` additionally need a brand grant for the project a request reads
+//!   or changes; or
+//! * a project API key, which acts with the `operator` role on its own project
+//!   only.
+//!
+//! What either may reach is decided per route by
+//! [`route_rule`](crate::middleware::route_access::route_rule).
 
 use std::str::FromStr;
 
 use anseo_core::access::{caps, CallerContext, Decision};
 use anseo_core::{ProjectId, PromptRunId};
+use anseo_storage::repositories::api_keys::ApiKeyScope;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, MatchedPath, RawPathParams, Request, State};
@@ -20,11 +27,16 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
+use ulid::Ulid;
+use uuid::Uuid;
 
-use crate::extractors::project::{not_found_body, project_header_value};
+use crate::extractors::project::{
+    not_found_body, project_header_value, OrganizationRoute, ProjectScope, DEFAULT_PROJECT_SENTINEL,
+};
 use crate::extractors::resolve_project;
-use crate::middleware::auth::{require_api_key, AuthenticatedProject};
+use crate::middleware::auth::{authenticate_api_key, require_api_key, AuthenticatedProject};
 use crate::middleware::authz::CallerRoleSlug;
+use crate::middleware::route_access::{route_rule, Access, ProjectSource, RouteRule};
 use crate::AppState;
 
 /// The claims of a verified access token that identity resolution reads.
@@ -199,8 +211,28 @@ impl IntoResponse for Rejection {
                 "identity lookup failed",
             ),
         };
-        (status, Json(json!({ "error": error, "detail": detail }))).into_response()
+        refused(status, error, detail)
     }
+}
+
+fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
+    (status, Json(json!({ "error": error, "detail": detail }))).into_response()
+}
+
+fn mixed_credentials() -> Response {
+    refused(
+        StatusCode::BAD_REQUEST,
+        "mixed_credentials",
+        "send either an access token or an API key, not both",
+    )
+}
+
+fn key_forbidden() -> Response {
+    refused(
+        StatusCode::FORBIDDEN,
+        "project_key_forbidden",
+        "this API key is limited to its own project",
+    )
 }
 
 fn unavailable(e: anseo_storage::Error) -> Rejection {
@@ -210,62 +242,18 @@ fn unavailable(e: anseo_storage::Error) -> Rejection {
 
 /// The routes a signed-in user may call, with the capability each needs.
 ///
-/// Deny by default: a route absent here is closed to access tokens even though
-/// API keys can reach it. Only routes whose data access honours the tenant
-/// scope belong in this table. `Some(None)` needs membership only.
+/// Deny by default: a route with no user-facing [`route_rule`] is closed to
+/// access tokens. `Some(None)` needs membership only.
 pub fn route_capability(method: &Method, path: &str) -> Option<Option<&'static str>> {
-    use caps::*;
-    let method = if method == Method::HEAD {
-        "GET"
-    } else {
-        method.as_str()
-    };
-    let capability = match (method, path) {
-        ("GET", "/v1/healthz") => return Some(None),
-        (
-            "GET",
-            "/v1/runs"
-            | "/v1/runs/:id"
-            | "/v1/runs/:id/mentions"
-            | "/v1/runs/:id/citations"
-            | "/v1/runs/:id/provenance"
-            | "/v1/runs/:id/responses"
-            | "/v1/citations/summary"
-            | "/v1/citations/trend"
-            | "/v1/visibility/trend"
-            | "/v1/visibility/overall"
-            | "/v1/visibility/sentiment"
-            | "/v1/comparisons"
-            | "/v1/anomalies"
-            | "/v1/analytics/citation-graph"
-            | "/v1/analytics/heatmap"
-            | "/v1/analytics/volatility"
-            | "/v1/recommendations"
-            | "/v1/recommendations/:id"
-            | "/v1/recommendations/metrics"
-            | "/v1/recommendations/intelligence",
-        ) => RUN_READ,
-        ("GET", "/v1/brands") => BRAND_READ,
-        (
-            "GET",
-            "/v1/prompts"
-            | "/v1/prompts/run-summary"
-            | "/v1/prompts/kpi-trend"
-            | "/v1/prompts/tag-summary"
-            | "/v1/schedules"
-            | "/v1/schedules/:id",
-        ) => PROMPT_READ,
-        ("POST", "/v1/prompts") => PROMPT_CREATE,
-        ("PUT", "/v1/prompts/:id") => PROMPT_UPDATE,
-        ("DELETE", "/v1/prompts/:id") => PROMPT_DELETE,
-        ("GET", "/v1/alert-rules") => WEBHOOK_READ,
-        ("POST", "/v1/alert-rules") => WEBHOOK_CREATE,
-        ("PATCH", "/v1/alert-rules/:name") => WEBHOOK_UPDATE,
-        ("DELETE", "/v1/alert-rules/:name") => WEBHOOK_DELETE,
-        ("PATCH", "/v1/recommendations/:id/state") => PROJECT_UPDATE,
-        _ => return None,
-    };
-    Some(Some(capability))
+    match route_rule(method, path)?.access {
+        Access::Tenant(capability) => Some(capability),
+        Access::UsersOnly(capability) => Some(Some(capability)),
+        Access::KeysOnly(_)
+        | Access::SelfHostOnly
+        | Access::Operator
+        | Access::OperatorWhenHosted
+        | Access::Public => None,
+    }
 }
 
 /// Map verified claims to an Anseo identity. Provisions nothing.
@@ -352,8 +340,92 @@ fn has_api_key(request: &Request<Body>) -> bool {
 
 /// Roles that see only the brands granted to them. `owner` and `admin` see
 /// every brand of the organization.
-fn needs_brand_grant(role: &str) -> bool {
+pub(crate) fn needs_brand_grant(role: &str) -> bool {
     matches!(role, "operator" | "viewer")
+}
+
+/// The rule of the matched route pattern.
+fn matched_rule(request: &Request<Body>) -> Option<RouteRule> {
+    let path = request.extensions().get::<MatchedPath>()?;
+    route_rule(request.method(), path.as_str())
+}
+
+/// The value of the path parameter `name`.
+async fn path_param(
+    state: &AppState,
+    request: Request<Body>,
+    name: &str,
+) -> Result<(Request<Body>, Option<String>), Response> {
+    let (mut parts, body) = request.into_parts();
+    let params = RawPathParams::from_request_parts(&mut parts, state)
+        .await
+        .map_err(IntoResponse::into_response)?;
+    let value = params
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v.to_string());
+    Ok((Request::from_parts(parts, body), value))
+}
+
+/// A project id written as a UUID or a ULID.
+fn parse_project(raw: &str) -> Option<ProjectId> {
+    Uuid::parse_str(raw)
+        .map(|u| ProjectId(Ulid::from_bytes(*u.as_bytes())))
+        .ok()
+        .or_else(|| ProjectId::from_str(raw).ok())
+}
+
+/// The project of the run named in `:id`. Those handlers read by run id alone,
+/// so the selected project does not bound them. `None` for a malformed id and
+/// for a run this organization cannot see; the handler reads nothing for either.
+async fn addressed_run_project(
+    state: &AppState,
+    request: Request<Body>,
+) -> Result<(Request<Body>, Option<ProjectId>), Response> {
+    let (request, raw) = path_param(state, request, "id").await?;
+    let Some(run_id) = raw.and_then(|id| PromptRunId::from_str(&id).ok()) else {
+        return Ok((request, None));
+    };
+    let Some(run) = state
+        .storage
+        .prompt_runs()
+        .get(run_id)
+        .await
+        .map_err(|e| unavailable(e).into_response())?
+    else {
+        return Ok((request, None));
+    };
+    let prompt = state
+        .storage
+        .prompts()
+        .get(run.prompt_id)
+        .await
+        .map_err(|e| unavailable(e).into_response())?
+        .ok_or_else(|| Rejection::Forbidden("you have no access to this brand").into_response())?;
+    Ok((request, Some(prompt.project_id)))
+}
+
+/// The live project row as a request scope.
+async fn scope_of(state: &AppState, id: ProjectId) -> Result<Option<ProjectScope>, Response> {
+    Ok(state
+        .storage
+        .projects()
+        .get_project(id)
+        .await
+        .map_err(|e| unavailable(e).into_response())?
+        .map(|row| ProjectScope {
+            id: row.id,
+            name: row.name,
+        }))
+}
+
+async fn owned_by(state: &AppState, org_id: Uuid, id: ProjectId) -> Result<bool, Response> {
+    state
+        .storage
+        .identity()
+        .project_in_org(org_id, id)
+        .await
+        .map_err(|e| unavailable(e).into_response())
 }
 
 async fn require_brand_grant(
@@ -376,97 +448,230 @@ async fn require_brand_grant(
     }
 }
 
-/// The project of the run a `/v1/runs/:id…` request addresses. Those handlers
-/// read by run id alone, so the selected project does not bound them. `None`
-/// for other routes and for a run this organization cannot see.
-async fn addressed_run_project(
-    state: &AppState,
-    request: Request<Body>,
-) -> Result<(Request<Body>, Option<ProjectId>), Response> {
-    let is_run_route = request
-        .extensions()
-        .get::<MatchedPath>()
-        .is_some_and(|p| p.as_str().starts_with("/v1/runs/:id"));
-    if !is_run_route {
-        return Ok((request, None));
-    }
-    let (mut parts, body) = request.into_parts();
-    let params = RawPathParams::from_request_parts(&mut parts, state)
-        .await
-        .map_err(IntoResponse::into_response)?;
-    let run_id = params
-        .iter()
-        .find(|(name, _)| *name == "id")
-        .and_then(|(_, id)| PromptRunId::from_str(id).ok());
-    let request = Request::from_parts(parts, body);
-    // A malformed id is refused by the handler, which reads nothing for it.
-    let Some(run_id) = run_id else {
-        return Ok((request, None));
-    };
-    let Some(run) = state
-        .storage
-        .prompt_runs()
-        .get(run_id)
-        .await
-        .map_err(|e| unavailable(e).into_response())?
-    else {
-        return Ok((request, None));
-    };
-    let prompt = state
-        .storage
-        .prompts()
-        .get(run.prompt_id)
-        .await
-        .map_err(|e| unavailable(e).into_response())?
-        .ok_or_else(|| Rejection::Forbidden("you have no access to this brand").into_response())?;
-    Ok((request, Some(prompt.project_id)))
+fn authorize_scope(request: &mut Request<Body>, scope: ProjectScope) {
+    request
+        .extensions_mut()
+        .insert(AuthenticatedProject(scope.id));
+    request.extensions_mut().insert(scope);
 }
 
-/// Resolve the project the request targets, enforce brand grants on it, and
-/// hand it to the handlers that read [`AuthenticatedProject`]. Must run inside
-/// the caller's tenant scope.
+/// Resolve the project a signed-in user's request targets, enforce brand grants
+/// on it, and hand it to the handlers. Must run inside the caller's tenant
+/// scope.
 async fn authorize_project(
     state: &AppState,
     identity: &Identity,
-    request: Request<Body>,
+    source: ProjectSource,
+    mut request: Request<Body>,
 ) -> Result<Request<Body>, Response> {
     let restricted = needs_brand_grant(&identity.role_slug);
     let header = project_header_value(request.headers());
-    let mut request = match resolve_project(&state.storage, None, header.as_deref()).await {
-        Ok(scope) => {
+    match source {
+        // Nothing is read by project before the handler decides. Name one only
+        // if the caller may see it, for the handlers that cross-check it.
+        ProjectSource::Organization | ProjectSource::Handler | ProjectSource::None => {
+            if source == ProjectSource::Organization {
+                request.extensions_mut().insert(OrganizationRoute);
+            }
+            if let Ok(scope) = resolve_project(&state.storage, None, header.as_deref()).await {
+                if owned_by(state, identity.ctx.org_id, scope.id).await?
+                    && (!restricted || require_brand_grant(state, identity, scope.id).await.is_ok())
+                {
+                    request
+                        .extensions_mut()
+                        .insert(AuthenticatedProject(scope.id));
+                }
+            }
+        }
+        ProjectSource::Selected | ProjectSource::Run => {
+            // Never fall through: the legacy `/api` handlers would otherwise
+            // read the boot-configured project.
+            let scope = resolve_project(&state.storage, None, header.as_deref())
+                .await
+                .map_err(|_| not_found_body())?;
+            // Named explicitly, as well as bounded by row security.
+            if !owned_by(state, identity.ctx.org_id, scope.id).await? {
+                return Err(not_found_body());
+            }
             if restricted {
                 require_brand_grant(state, identity, scope.id).await?;
             }
-            let mut request = request;
-            request
-                .extensions_mut()
-                .insert(AuthenticatedProject(scope.id));
-            request
+            authorize_scope(&mut request, scope);
+            if source == ProjectSource::Run && restricted {
+                let (returned, run_project) = addressed_run_project(state, request).await?;
+                request = returned;
+                if let Some(project_id) = run_project {
+                    require_brand_grant(state, identity, project_id).await?;
+                }
+            }
         }
-        // `project_header_guard` answers the same. A restricted role stops
-        // here so that no request reaches a handler without a grant check.
-        Err(_) if restricted => return Err(not_found_body()),
-        Err(_) => request,
-    };
-    if restricted {
-        let (returned, run_project) = addressed_run_project(state, request).await?;
-        request = returned;
-        if let Some(project_id) = run_project {
-            require_brand_grant(state, identity, project_id).await?;
+        ProjectSource::Path(name) => {
+            let (returned, raw) = path_param(state, request, name).await?;
+            request = returned;
+            let id = raw
+                .as_deref()
+                .and_then(parse_project)
+                .ok_or_else(not_found_body)?;
+            if !owned_by(state, identity.ctx.org_id, id).await? {
+                return Err(not_found_body());
+            }
+            if restricted {
+                require_brand_grant(state, identity, id).await?;
+            }
+            request.extensions_mut().insert(AuthenticatedProject(id));
+            if let Some(scope) = scope_of(state, id).await? {
+                request.extensions_mut().insert(scope);
+            }
         }
     }
     Ok(request)
 }
 
-/// Authentication for the tenant `/v1` surface.
+/// Hold a hosted API key to its own project, whichever way the request names a
+/// project. Must run inside the key's tenant and key scopes.
+async fn bind_key_project(
+    state: &AppState,
+    org_id: Uuid,
+    project_id: ProjectId,
+    source: ProjectSource,
+    mut request: Request<Body>,
+) -> Result<Request<Body>, Response> {
+    if !owned_by(state, org_id, project_id).await? {
+        return Err(key_forbidden());
+    }
+    let scope = scope_of(state, project_id)
+        .await?
+        .ok_or_else(not_found_body)?;
+
+    // A header may repeat the key's project and nothing else. A name this
+    // organization cannot see resolves to nothing.
+    if let Some(header) = project_header_value(request.headers()).filter(|h| {
+        let h = h.trim();
+        !h.is_empty() && !h.eq_ignore_ascii_case(DEFAULT_PROJECT_SENTINEL)
+    }) {
+        let named = resolve_project(&state.storage, None, Some(&header))
+            .await
+            .map_err(|_| not_found_body())?;
+        if named.id != project_id {
+            return Err(key_forbidden());
+        }
+    }
+
+    match source {
+        ProjectSource::Path(name) => {
+            let (returned, raw) = path_param(state, request, name).await?;
+            request = returned;
+            if raw.as_deref().and_then(parse_project) != Some(project_id) {
+                return Err(key_forbidden());
+            }
+        }
+        ProjectSource::Run => {
+            let (returned, run_project) = addressed_run_project(state, request).await?;
+            request = returned;
+            // The answer the run handlers give for a run that does not exist.
+            if run_project.is_some_and(|p| p != project_id) {
+                return Err(StatusCode::NOT_FOUND.into_response());
+            }
+        }
+        ProjectSource::Organization
+        | ProjectSource::Selected
+        | ProjectSource::Handler
+        | ProjectSource::None => {}
+    }
+
+    authorize_scope(&mut request, scope);
+    Ok(request)
+}
+
+/// Check a capability against the role matrix and the deployment's access
+/// policy, which may narrow the matrix further.
+async fn permit(
+    state: &AppState,
+    ctx: &CallerContext,
+    role: &str,
+    capability: &str,
+    denied: &'static str,
+) -> Result<(), Response> {
+    if !role_permits(role, capability) {
+        return Err(Rejection::Forbidden(denied).into_response());
+    }
+    match anseo_storage::tenant::with_org(ctx.org_id, state.policy.authorize(ctx, capability)).await
+    {
+        Decision::Allow { .. } => Ok(()),
+        Decision::Deny { .. } => Err(Rejection::Forbidden(denied).into_response()),
+        Decision::Unavailable => Err(Rejection::Unavailable.into_response()),
+    }
+}
+
+/// A hosted project API key: the `operator` role, on the key's project only.
+async fn hosted_key_request(state: AppState, request: Request<Body>, next: Next) -> Response {
+    let key = match authenticate_api_key(&state, request.headers()).await {
+        Ok(key) => key,
+        Err(status) => return status.into_response(),
+    };
+    const CLOSED: &str = "this route is not available to API keys";
+    let Some(rule) = matched_rule(&request) else {
+        return Rejection::Forbidden(CLOSED).into_response();
+    };
+    let capability = match rule.access {
+        Access::Tenant(capability) => capability,
+        Access::KeysOnly(capability) => Some(capability),
+        Access::UsersOnly(_)
+        | Access::SelfHostOnly
+        | Access::Operator
+        | Access::OperatorWhenHosted
+        | Access::Public => return Rejection::Forbidden(CLOSED).into_response(),
+    };
+    let ApiKeyScope { org_id, project_id } = key.scope;
+    let ctx = CallerContext {
+        org_id,
+        operator_id: None,
+    };
+    if let Some(cap) = capability {
+        let denied = "this API key does not permit this action";
+        if let Err(response) = permit(&state, &ctx, "operator", cap, denied).await {
+            return response;
+        }
+    }
+
+    let project_uuid = Uuid::from_bytes(project_id.0.to_bytes());
+    let inner = state.clone();
+    let response = anseo_storage::tenant::with_org(
+        org_id,
+        anseo_storage::key_scope::with_key_project(project_uuid, async move {
+            let mut request =
+                match bind_key_project(&inner, org_id, project_id, rule.project, request).await {
+                    Ok(request) => request,
+                    Err(response) => return response,
+                };
+            request.extensions_mut().insert(ctx);
+            request
+                .extensions_mut()
+                .insert(CallerRoleSlug("operator".to_string()));
+            next.run(request).await
+        }),
+    )
+    .await;
+    key.touch_last_used(&state);
+    response
+}
+
+/// Authentication for the tenant surfaces.
 pub async fn require_tenant_auth(
     State(state): State<AppState>,
     mut request: Request<Body>,
     next: Next,
 ) -> Response {
-    let verifier = state.workos.clone();
     let token = bearer_token(&request).map(str::to_owned);
-    let (Some(verifier), Some(token), false) = (verifier, token, has_api_key(&request)) else {
+    if state.auth_provider.is_workos() {
+        match (&token, has_api_key(&request)) {
+            (Some(_), true) => return mixed_credentials(),
+            (None, true) => return hosted_key_request(state, request, next).await,
+            _ => {}
+        }
+    }
+    let (Some(verifier), Some(token), false) = (state.workos.clone(), token, has_api_key(&request))
+    else {
         return require_api_key(State(state), request, next)
             .await
             .into_response();
@@ -484,38 +689,33 @@ pub async fn require_tenant_auth(
         Err(rejection) => return rejection.into_response(),
     };
 
-    let path = request.extensions().get::<MatchedPath>();
-    let Some(capability) = path.and_then(|path| route_capability(request.method(), path.as_str()))
-    else {
+    let rule = matched_rule(&request);
+    let capability = request
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|path| route_capability(request.method(), path.as_str()));
+    let (Some(rule), Some(capability)) = (rule, capability) else {
         return Rejection::Forbidden("this route is not available to signed-in users")
             .into_response();
     };
     let org_id = identity.ctx.org_id;
     if let Some(cap) = capability {
-        if !role_permits(&identity.role_slug, cap) {
-            return Rejection::Forbidden("your role does not permit this action").into_response();
-        }
-        // The deployment's access policy may narrow the matrix further.
-        let decision =
-            anseo_storage::tenant::with_org(org_id, state.policy.authorize(&identity.ctx, cap))
-                .await;
-        match decision {
-            Decision::Allow { .. } => {}
-            Decision::Deny { .. } => {
-                return Rejection::Forbidden("your role does not permit this action")
-                    .into_response()
-            }
-            Decision::Unavailable => return Rejection::Unavailable.into_response(),
+        let denied = "your role does not permit this action";
+        if let Err(response) = permit(&state, &identity.ctx, &identity.role_slug, cap, denied).await
+        {
+            return response;
         }
     }
 
     anseo_storage::tenant::with_org(org_id, async move {
         // Membership-only routes read no brand data.
         if capability.is_some() {
-            request = match authorize_project(&state, &identity, request).await {
+            request = match authorize_project(&state, &identity, rule.project, request).await {
                 Ok(request) => request,
                 Err(response) => return response,
             };
+        } else {
+            request.extensions_mut().insert(OrganizationRoute);
         }
         request.extensions_mut().insert(identity.ctx);
         request

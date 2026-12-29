@@ -17,9 +17,10 @@
 
 use anseo_core::api_key::{extract_api_key, looks_like_key, sha256_hex, API_KEY_HEADER};
 use anseo_core::ProjectId;
+use anseo_storage::repositories::api_keys::ApiKeyScope;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderName, StatusCode};
+use axum::http::{header::HeaderMap, HeaderName, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 
@@ -37,15 +38,67 @@ pub async fn require_api_key(
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    let key = authenticate_api_key(&state, request.headers()).await?;
+
+    request
+        .extensions_mut()
+        .insert(AuthenticatedProject(key.scope.project_id));
+
+    let response = anseo_storage::tenant::with_org(key.scope.org_id, next.run(request)).await;
+
+    // Touch last_used_at AFTER the response.
+    key.touch_last_used(&state);
+
+    Ok(response)
+}
+
+/// An active project API key presented by a request.
+pub(crate) struct PresentedKey {
+    pub scope: ApiKeyScope,
+    hash: String,
+}
+
+impl PresentedKey {
+    /// Record the use. A failure here doesn't change the auth outcome — it's
+    /// just an audit-quality update.
+    ///
+    /// Spawn semantics: one tokio task per authenticated request. The task
+    /// itself is a few hundred bytes; under DB pool exhaustion the queue of
+    /// pending tasks is bounded by the request rate × time the pool spends
+    /// exhausted, which the storage pool's `max_connections` caps in
+    /// practice. If a Phase 4 multi-host deployment changes that calculus
+    /// (large fan-out, no shared pool), reconsider — at that point a
+    /// bounded JoinSet or a periodic batched UPDATE becomes the right fix.
+    pub(crate) fn touch_last_used(self, state: &AppState) {
+        let storage = state.storage.clone();
+        let Self { scope, hash } = self;
+        // The task does not inherit the request's tenant scope, so set it again.
+        tokio::spawn(anseo_storage::tenant::with_org(scope.org_id, async move {
+            if let Err(err) = storage.api_keys().touch_last_used(&hash).await {
+                tracing::debug!(
+                    event = "auth.touch_failed",
+                    error = %err,
+                    "last_used_at update failed (non-fatal)"
+                );
+            }
+        }));
+    }
+}
+
+/// Look up the project API key in the request headers. `401` when there is
+/// none or it is not active.
+pub(crate) async fn authenticate_api_key(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<PresentedKey, StatusCode> {
     // Read the canonical `X-Anseo-API-Key` header, falling back to the
     // deprecated `X-OpenGEO-API-Key` for back-compat with pre-rename clients.
     // HeaderName::from_static caches statically and requires lowercase.
     let anseo_header: HeaderName = HeaderName::from_static("x-anseo-api-key");
     let legacy_header: HeaderName = HeaderName::from_static("x-opengeo-api-key");
-    let header_value = request
-        .headers()
+    let header_value = headers
         .get(&anseo_header)
-        .or_else(|| request.headers().get(&legacy_header))
+        .or_else(|| headers.get(&legacy_header))
         .and_then(|v| v.to_str().ok());
 
     let Some(token) = extract_api_key(header_value) else {
@@ -61,48 +114,18 @@ pub async fn require_api_key(
     // unauthenticated caller does not get to learn the auth backend is
     // ailing. Operators investigating a 401 storm should pivot on the
     // `auth.lookup_failed` tracing event below, not on HTTP status.
-    let key = match state.storage.api_keys().lookup_active(&hash).await {
-        Ok(Some(key)) => key,
-        Ok(None) => return Err(StatusCode::UNAUTHORIZED),
+    match state.storage.api_keys().lookup_active(&hash).await {
+        Ok(Some(scope)) => Ok(PresentedKey { scope, hash }),
+        Ok(None) => Err(StatusCode::UNAUTHORIZED),
         Err(err) => {
             tracing::warn!(
                 event = "auth.lookup_failed",
                 error = %err,
                 "api_keys lookup failed; treating as 401"
             );
-            return Err(StatusCode::UNAUTHORIZED);
+            Err(StatusCode::UNAUTHORIZED)
         }
-    };
-
-    request
-        .extensions_mut()
-        .insert(AuthenticatedProject(key.project_id));
-
-    let response = anseo_storage::tenant::with_org(key.org_id, next.run(request)).await;
-
-    // Touch last_used_at AFTER the response. A failure here doesn't change
-    // the auth outcome — it's just an audit-quality update.
-    //
-    // Spawn semantics: one tokio task per authenticated request. The task
-    // itself is a few hundred bytes; under DB pool exhaustion the queue of
-    // pending tasks is bounded by the request rate × time the pool spends
-    // exhausted, which the storage pool's `max_connections` caps in
-    // practice. If a Phase 4 multi-host deployment changes that calculus
-    // (large fan-out, no shared pool), reconsider — at that point a
-    // bounded JoinSet or a periodic batched UPDATE becomes the right fix.
-    let storage = state.storage.clone();
-    // The task does not inherit the request's tenant scope, so set it again.
-    tokio::spawn(anseo_storage::tenant::with_org(key.org_id, async move {
-        if let Err(err) = storage.api_keys().touch_last_used(&hash).await {
-            tracing::debug!(
-                event = "auth.touch_failed",
-                error = %err,
-                "last_used_at update failed (non-fatal)"
-            );
-        }
-    }));
-
-    Ok(response)
+    }
 }
 
 /// Header carrying the GitHub login of the operator performing the action

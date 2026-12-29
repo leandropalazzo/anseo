@@ -7,11 +7,15 @@
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use anseo_api::billing_gate::BillingCreditGate;
 use anseo_api::boot::{build_parts, db_role_readiness, ApiBootConfig};
+use anseo_api::middleware::route_access::{route_rule, Access};
 use anseo_api::middleware::workos_auth::{is_known_role, role_permits, AccessTokenVerifier};
 use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
+use anseo_core::access::AllowAll;
+use anseo_core::api_key::{API_KEY_HEADER, API_KEY_HEADER_LEGACY};
 use anseo_core::{project_id_for_name, ProjectId, PromptId, PromptRunId, ProviderName};
 use anseo_providers::mock::MockProvider;
 use anseo_providers::{Provider, ProviderRegistry};
@@ -35,6 +39,9 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[path = "support/route_table.rs"]
+mod route_table;
 
 const APP_ROLE: &str = "rls_workos_app";
 const ISSUER: &str = "https://auth.example.test";
@@ -668,10 +675,10 @@ async fn roles_membership_and_route_limits(admin: PgPool) {
         StatusCode::CREATED
     );
 
-    // Routes outside the table are closed to access tokens.
+    // Deployment-wide routes are closed to access tokens.
     for (method, uri) in [
-        ("GET", "/v1/setup/status"),
-        ("POST", "/v1/prompt-runs"),
+        ("POST", "/v1/setup/api-keys/openai"),
+        ("GET", "/v1/setup/clickhouse/status"),
         ("GET", "/v1/account/sessions"),
     ] {
         let (status, body) = call(
@@ -1256,19 +1263,25 @@ async fn manual_schedule_run_is_tenant_scoped(admin: PgPool) {
     let mock = MockProvider::new(ProviderName::Openai)
         .accept_model("gpt-4o-mini")
         .accept_model("gpt-4o")
+        .accept_model("gpt-6-luna")
         .queue_response("brand-aaa is a good choice");
     let mut registry = ProviderRegistry::new();
     registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    // A hosted API key's run is charged like any other (Story 70.3).
+    seed_credits(&admin, a.org, 400).await;
+    let gate = BillingCreditGate::new(state.storage.clone());
     let api = router(
         state
             .with_config(Some(Arc::new(config)))
-            .with_provider_registry(Some(Arc::new(registry))),
+            .with_provider_registry(Some(Arc::new(registry)))
+            .with_credit_gate(Some(Arc::new(gate))),
     );
 
     let uri = format!("/v1/schedules/{schedule}/run");
     let (status, body) = call_with_key(&api, "POST", &uri, &key, None, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("\"prompt_run_count\":1"), "{body}");
+    assert!(debits(&admin, a.org).await > 0, "the run was not charged");
 
     let (org, tick_status): (Uuid, String) = sqlx::query_as(
         "SELECT r.org_id, t.status FROM prompt_runs r \
@@ -1453,4 +1466,1524 @@ async fn operator_reads_span_organizations(admin: PgPool) {
             .unwrap();
     assert_eq!(linked, 0);
     assert_eq!(residual_app_org(&pool).await, "");
+}
+
+// ── Story 70.3 — caller identity, role checks and route capabilities ────────
+
+async fn seed_credits(admin: &PgPool, org: Uuid, qcr: i32) {
+    sqlx::query(
+        "INSERT INTO org_credit_balances \
+         (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at) \
+         VALUES ($1, 0, $2, now() + interval '30 days') \
+         ON CONFLICT (org_id) DO UPDATE SET topup_remaining_qcr = EXCLUDED.topup_remaining_qcr",
+    )
+    .bind(org)
+    .bind(qcr)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// Run Credits debited from the organization, in quarter credits.
+async fn debits(admin: &PgPool, org: Uuid) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COALESCE(-SUM(delta_qcr), 0)::bigint FROM credit_ledger \
+         WHERE org_id = $1 AND delta_qcr < 0",
+    )
+    .bind(org)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+fn brand_uuid(project: ProjectId) -> Uuid {
+    Uuid::from_bytes(project.into_ulid().to_bytes())
+}
+
+/// Every role on every route a signed-in user may reach, on every mount: the
+/// role check refuses exactly what the matrix refuses.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn five_role_matrix_on_every_user_route(admin: PgPool) {
+    const DENIED: &str = "your role does not permit this action";
+    const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ROLES {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+
+    let mut routes = Vec::new();
+    for (method, path) in route_table::load_route_table() {
+        let alias = path
+            .strip_prefix("/v1/")
+            .map(|rest| format!("/api/v1/{rest}"));
+        for path in std::iter::once(path).chain(alias) {
+            let verb = axum::http::Method::from_bytes(method.as_bytes()).unwrap();
+            let Some(rule) = route_rule(&verb, &path) else {
+                continue;
+            };
+            // `None` is a route every member may call.
+            let capability = match rule.access {
+                Access::Tenant(cap) => cap,
+                Access::UsersOnly(cap) => Some(cap),
+                _ => continue,
+            };
+            routes.push((method.clone(), path, capability));
+        }
+    }
+    assert!(routes.len() > 80, "only {} routes", routes.len());
+    assert!(routes.iter().any(|(_, _, cap)| cap.is_none()));
+
+    // The only server errors an allowed call may answer with here: this setup
+    // has no `anseo.yaml`, no Stripe client and no route to OpenRouter.
+    const EXPECTED_UNAVAILABLE: [(&str, &str); 7] = [
+        ("/v1/schedules/:id/run", "config_unavailable"),
+        ("/v1/recommendations/generate", "config_unavailable"),
+        ("/v1/billing/checkout", "billing_not_configured"),
+        ("/v1/billing/checkout", "service_unavailable"),
+        (
+            "/v1/billing/credit-packs/checkout",
+            "billing_not_configured",
+        ),
+        ("/v1/billing/portal", "billing_not_configured"),
+        (
+            "/v1/providers/openrouter/models",
+            "openrouter_catalog_unavailable",
+        ),
+    ];
+
+    for (method, path, capability) in &routes {
+        // The nil id names nothing, so an allowed call changes no seeded row.
+        let uri = route_table::concrete_path(path);
+        let mounted = path.strip_prefix("/api").unwrap_or(path);
+        for role in ROLES {
+            let t = token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+            let body = (method != "GET").then(|| json!({}));
+            let (status, text) = tokio::time::timeout(
+                Duration::from_secs(20),
+                call(&api, method, &uri, &t, Some(&a.brand), body),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("{role} {method} {path} did not answer"));
+            let denied = status == StatusCode::FORBIDDEN && text.contains(DENIED);
+            assert_eq!(
+                denied,
+                capability.is_some_and(|cap| !role_permits(role, cap)),
+                "{role} {method} {path} ({capability:?}): {status} {text}"
+            );
+            assert_ne!(status, StatusCode::UNAUTHORIZED, "{role} {method} {path}");
+            if status.is_server_error() {
+                assert!(
+                    EXPECTED_UNAVAILABLE.iter().any(|(route, code)| {
+                        *route == mounted && text.contains(&format!("\"{code}\""))
+                    }),
+                    "{role} {method} {path}: unexpected {status} {text}"
+                );
+            }
+        }
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_is_held_to_its_own_project(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    let own_run = seed_run(&admin, a.org, a.project, "run-own").await;
+    let other_run = seed_run(&admin, a.org, second, "run-other").await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let get = |uri: String, brand: Option<&'static str>| {
+        let api = api.clone();
+        let key = key.clone();
+        async move { call_with_key(&api, "GET", &uri, &key, brand, None).await }
+    };
+
+    // Its own project, named or not, on both mounts.
+    for uri in ["/v1/prompts", "/v1/runs", "/api/runs", "/healthz"] {
+        for brand in [None, Some("brand-aaa"), Some("default")] {
+            let (status, body) = get(uri.into(), brand).await;
+            assert_eq!(status, StatusCode::OK, "{uri} {brand:?}: {body}");
+        }
+    }
+    // A sibling project of the same organization, or another organization's.
+    for uri in [
+        "/v1/prompts",
+        "/v1/runs",
+        "/api/runs",
+        "/api/citations/summary",
+    ] {
+        let (status, body) = get(uri.into(), Some("brand-second")).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        assert!(body.contains("project_key_forbidden"), "{body}");
+        let (status, body) = get(uri.into(), Some("brand-bbb")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {body}");
+    }
+    // Run ids.
+    for mount in ["/v1", "/api"] {
+        let (status, body) = get(format!("{mount}/runs/{own_run}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for suffix in ["", "/mentions", "/citations", "/provenance", "/responses"] {
+            let (status, body) = get(format!("{mount}/runs/{other_run}{suffix}"), None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{mount}{suffix}: {body}");
+        }
+    }
+    // Path project ids.
+    let (status, body) = get(format!("/v1/projects/{}", a.project), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for other in [second, b.project] {
+        for uri in [
+            format!("/v1/projects/{other}"),
+            format!("/v1/projects/{}/providers/byo-key", brand_uuid(other)),
+            format!("/v1/brands/{}/accuracy", brand_uuid(other)),
+        ] {
+            let (status, body) = get(uri.clone(), None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {body}");
+        }
+    }
+    let (status, body) = get("/v1/projects".into(), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("brand-aaa"), "{body}");
+    assert!(!body.contains("brand-second") && !body.contains("brand-bbb"));
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+/// The calls `apps/mcp` makes with a project API key: allowed on its own
+/// project, refused elsewhere and on closed routes.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_mcp_calls_and_closed_routes(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    add_project(&admin, a.org, "brand-second").await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+
+    let metrics = "/v1/analytics/metrics";
+    let (status, body) = call_with_key(&api, "GET", metrics, &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let uri = "/v1/recommendations";
+    let (status, body) = call_with_key(&api, "GET", uri, &key, Some("brand-second"), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    for (method, uri) in [
+        ("POST", "/v1/setup/clickhouse/install"),
+        ("POST", "/v1/projects"),
+        ("POST", "/v1/setup/api-keys/openai"),
+        ("GET", "/v1/billing/credits"),
+        ("POST", "/v1/analytics/byok"),
+        ("GET", "/v1/mcp/calls"),
+        ("PUT", "/v1/setup/brand"),
+        (
+            "POST",
+            "/v1/analytics/recipes/credit_burn_and_margin_forecast/run",
+        ),
+    ] {
+        let body = (method != "GET").then(|| json!({"name": "x", "parameters": {}}));
+        let (status, text) = call_with_key(&api, method, uri, &key, None, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_sees_only_its_projects_dashboards(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    add_project(&admin, a.org, "brand-second").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+
+    let mut ids = Vec::new();
+    for brand in ["brand-aaa", "brand-second"] {
+        let body = Some(json!({"name": brand, "template_id": "executive_overview"}));
+        let uri = "/v1/dashboards";
+        let (status, text) = call(&api, "POST", uri, &owner, Some(brand), body).await;
+        assert_eq!(status, StatusCode::CREATED, "{text}");
+        let created: Value = serde_json::from_str(&text).unwrap();
+        ids.push(created["id"].as_str().unwrap().to_string());
+    }
+
+    for mount in ["/v1", "/api/v1"] {
+        let uri = format!("{mount}/dashboards");
+        let (status, body) = call_with_key(&api, "GET", &uri, &key, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains(&ids[0]) && !body.contains(&ids[1]), "{body}");
+        let other = format!("{mount}/dashboards/{}", ids[1]);
+        for (method, uri) in [
+            ("GET", other.clone()),
+            ("GET", format!("{other}/data")),
+            ("GET", format!("{other}/share-links")),
+            ("POST", format!("{other}/duplicate")),
+            ("POST", format!("{other}/pin")),
+            ("DELETE", other.clone()),
+        ] {
+            let (status, body) = call_with_key(&api, method, &uri, &key, None, None).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {body}");
+        }
+        let share = format!("{mount}/dashboards/{}/share-links", ids[0]);
+        let (status, body) = call_with_key(&api, "POST", &share, &key, None, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        let own = format!("{mount}/dashboards/{}", ids[0]);
+        let (status, body) = call_with_key(&api, "GET", &own, &key, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let permissions = &json_body(&body)["permissions"];
+        assert_eq!(permissions["can_write"], true, "{body}");
+        assert_eq!(permissions["can_share"], false, "{body}");
+        let (status, body) = call(&api, "GET", &own, &owner, Some("brand-aaa"), None).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_body(&body)["permissions"]["can_share"], true, "{body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
+    use anseo_authz::policy::StoragePolicy;
+    use anseo_core::access::{AccessPolicy, CallerContext, Decision};
+    use anseo_storage::key_scope::with_key_project;
+
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    let policy = StoragePolicy::hosted(Arc::new(Storage::from_pool(admin.clone())));
+    let ctx = CallerContext {
+        org_id: a.org,
+        operator_id: None,
+    };
+    let own = brand_uuid(a.project);
+
+    let unbound = policy.can_access_brand(&ctx, own).await;
+    assert!(matches!(unbound, Decision::Deny { .. }), "{unbound:?}");
+    let bound = with_key_project(own, policy.can_access_brand(&ctx, own)).await;
+    assert!(matches!(bound, Decision::Allow { .. }), "{bound:?}");
+    for brand in [brand_uuid(second), brand_uuid(b.project)] {
+        let denied = with_key_project(own, policy.can_access_brand(&ctx, brand)).await;
+        assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
+    }
+    // A binding to a project of another organization grants nothing.
+    let foreign = brand_uuid(b.project);
+    let denied = with_key_project(foreign, policy.can_access_brand(&ctx, foreign)).await;
+    assert!(matches!(denied, Decision::Deny { .. }), "{denied:?}");
+
+    // Self-host is unchanged.
+    let legacy = StoragePolicy::new(Arc::new(Storage::from_pool(admin.clone())));
+    let allowed = legacy.can_access_brand(&ctx, brand_uuid(b.project)).await;
+    assert!(matches!(allowed, Decision::Allow { .. }), "{allowed:?}");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn mixed_credentials_are_refused_on_every_tenant_surface(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let authorization = format!("Bearer {bearer}");
+
+    for (method, uri) in [
+        ("GET", "/healthz"),
+        ("GET", "/api/runs"),
+        ("GET", "/v1/prompts"),
+        ("GET", "/v1/projects"),
+        ("GET", "/v1/billing/credits"),
+        ("GET", "/v1/dashboards"),
+        ("GET", "/api/v1/dashboards"),
+        ("GET", "/api/v1/analytics/metrics"),
+        ("POST", "/v1/prompt-runs"),
+    ] {
+        for header in [API_KEY_HEADER, API_KEY_HEADER_LEGACY] {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", &authorization)
+                .header(header, &key)
+                .body(Body::empty())
+                .unwrap();
+            let response = api.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{method} {uri}");
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&body);
+            assert!(body.contains("mixed_credentials"), "{body}");
+            assert!(!body.contains(&key) && !body.contains(&bearer), "{body}");
+        }
+    }
+}
+
+/// Site analytics and the plugin surface belong to the platform operator when
+/// hosted: no customer role and no hosted API key reaches them.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
+    const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ROLES {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+
+    for (method, uri) in [
+        ("GET", "/v1/analytics/site-overview"),
+        ("GET", "/v1/analytics/funnels"),
+        ("GET", "/v1/plugins"),
+        ("GET", "/v1/marketplace/plugins"),
+        ("POST", "/v1/plugins/install"),
+        ("POST", "/v1/plugins/acme/upgrade"),
+        ("DELETE", "/v1/plugins/acme"),
+    ] {
+        let body = (method == "POST").then(|| json!({}));
+        let (status, text) = call_with_key(&api, method, uri, &key, None, body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+        for role in ROLES {
+            let bearer = token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+            let (status, text) = call(&api, method, uri, &bearer, None, body.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::UNAUTHORIZED,
+                "{role} {method} {uri}: {text}"
+            );
+        }
+        // Marketplace and upgrade would reach the plugin registry.
+        let expected = match uri {
+            "/v1/marketplace/plugins" | "/v1/plugins/acme/upgrade" => continue,
+            "/v1/plugins/install" => StatusCode::UNPROCESSABLE_ENTITY,
+            "/v1/plugins/acme" => StatusCode::NOT_FOUND,
+            _ => StatusCode::OK,
+        };
+        let (status, text) = operator_call(&api, method, uri, body).await;
+        assert_eq!(status, expected, "{method} {uri}: {text}");
+    }
+
+    // The rest of that surface is not platform state: the project registry is
+    // for customers, and the static suite catalog stays open to hosted keys.
+    let owner = token("user_owner", Some(&a.workos_org), Some("owner"));
+    let (status, text) = call(&api, "GET", "/v1/projects", &owner, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = call_with_key(&api, "GET", "/v1/suite/prompts", &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
+/// Hosted tenants see which providers are configured and nothing about the
+/// deployment itself.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_setup_status_withholds_deployment_details(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "viewer", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let viewer = token("user_a", Some(&a.workos_org), Some("viewer"));
+    let uri = "/v1/setup/status";
+
+    for (status, text) in [
+        call(&api, "GET", uri, &viewer, None, None).await,
+        call_with_key(&api, "GET", uri, &key, None, None).await,
+    ] {
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let body = json_body(&text);
+        assert!(!body["api_keys"].as_array().unwrap().is_empty(), "{text}");
+        assert!(body["postgres"]["schema_version"].is_null(), "{text}");
+        assert!(body["clickhouse"]["url"].is_null(), "{text}");
+        assert!(body["worker"]["queue_depth"].is_null(), "{text}");
+        assert_eq!(body["webhook_target"]["configured"], false, "{text}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn signed_in_users_reach_billing_byok_and_legacy_reads(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    for role in ["owner", "admin", "billing", "operator", "viewer"] {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+
+    let credits = "/v1/billing/credits";
+    for role in ["owner", "admin", "billing"] {
+        let (status, body) = call(&api, "GET", credits, &tok(role), None, None).await;
+        assert_eq!(status, StatusCode::OK, "{role}: {body}");
+    }
+    for role in ["operator", "viewer"] {
+        let (status, body) = call(&api, "GET", credits, &tok(role), None, None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
+    }
+
+    // Past authentication: the plan gate answers for the caller's own project.
+    let own = format!("/v1/projects/{}/providers/byo-key", brand_uuid(a.project));
+    let (status, body) = call(&api, "GET", &own, &tok("owner"), None, None).await;
+    assert!(
+        body.contains("byok_requires_agency_or_enterprise"),
+        "{status} {body}"
+    );
+    let other = format!("/v1/projects/{}/providers/byo-key", brand_uuid(b.project));
+    let (status, body) = call(&api, "GET", &other, &tok("owner"), None, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    // The legacy mount resolves the caller's project, never the boot project.
+    let owner = tok("owner");
+    let (status, body) = call(&api, "GET", "/api/runs", &owner, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(&api, "GET", "/api/runs", &owner, Some(&b.brand), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+}
+
+/// Hosted LLM calls outside the orchestrator are charged, and refused before
+/// the provider without a balance or a gate.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn suggestions_are_charged_before_the_provider_is_called(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    // One answer per charged call, in order: a refused call that reached the
+    // provider would leave the last one without.
+    let answer = r#"[{"name":"best-crm","text":"Best CRM?","category":"c"}]"#;
+    let mock = MockProvider::new(ProviderName::Openai)
+        .queue_response(answer)
+        .queue_response(answer)
+        .queue_response(answer)
+        .queue_response(answer);
+    let mut registry = ProviderRegistry::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    let state = state.with_provider_registry(Some(Arc::new(registry)));
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let ungated = router(state.clone());
+    let api = router(state.with_credit_gate(Some(Arc::new(gate))));
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let body = || Some(json!({"provider": "openai"}));
+    let uri = "/v1/prompts/suggest";
+
+    let (status, text) = call(&ungated, "POST", uri, &bearer, None, body()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{text}");
+    for uri in [uri, "/v1/setup/brand/suggest-competitors"] {
+        let (status, text) = call(&api, "POST", uri, &bearer, None, body()).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{uri}: {text}");
+        let (status, text) = call_with_key(&api, "POST", uri, &key, None, body()).await;
+        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{uri}: {text}");
+    }
+    assert_eq!(debits(&admin, a.org).await, 0);
+
+    seed_credits(&admin, a.org, 400).await;
+    let mut charged = 0;
+    for uri in [uri, "/v1/setup/brand/suggest-competitors"] {
+        for with_key in [false, true] {
+            let (status, text) = if with_key {
+                call_with_key(&api, "POST", uri, &key, None, body()).await
+            } else {
+                call(&api, "POST", uri, &bearer, None, body()).await
+            };
+            assert_eq!(status, StatusCode::OK, "{uri} key={with_key}: {text}");
+            assert!(text.contains("best-crm"), "{text}");
+            let total = debits(&admin, a.org).await;
+            assert!(total > charged, "{uri} key={with_key} was not charged");
+            charged = total;
+        }
+    }
+}
+
+/// A direct run by a signed-in user or a hosted key is debited.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn direct_runs_are_charged(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let config = anseo_core::Config::from_yaml_str(
+        "schema_version: \"0.1\"\nbrand:\n  name: brand-aaa\n\
+         prompts:\n  - name: prompt-aaa\n    text: q\nproviders:\n  - name: openai\n",
+    )
+    .unwrap();
+    let mock = MockProvider::new(ProviderName::Openai)
+        .accept_model("gpt-6-luna")
+        .queue_response("brand-aaa is a good choice")
+        .queue_response("brand-aaa is a good choice");
+    let mut registry = ProviderRegistry::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    seed_credits(&admin, a.org, 400).await;
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let api = router(
+        state
+            .with_config(Some(Arc::new(config)))
+            .with_provider_registry(Some(Arc::new(registry)))
+            .with_credit_gate(Some(Arc::new(gate))),
+    );
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let run = || Some(json!({"prompt_name": "prompt-aaa", "provider": "openai"}));
+    let uri = "/v1/prompt-runs";
+
+    let (status, text) = call(&api, "POST", uri, &bearer, None, run()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    assert!(text.contains("\"status\":\"ok\""), "{text}");
+    let after_user = debits(&admin, a.org).await;
+    assert!(after_user > 0, "the user's run was not charged");
+
+    let (status, text) = call_with_key(&api, "POST", uri, &key, None, run()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    assert!(text.contains("\"status\":\"ok\""), "{text}");
+    assert!(
+        debits(&admin, a.org).await > after_user,
+        "the key's run was not charged"
+    );
+}
+
+/// A manual schedule trigger by a signed-in user is paused without a balance
+/// and debited from the user's organization with one.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn signed_in_schedule_triggers_are_charged(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "operator", &[&a]).await;
+    let mut schedules = Vec::new();
+    for name in ["unfunded", "funded"] {
+        let schedule = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO schedules (id, project_id, name, cron, prompts, providers, org_id) \
+             VALUES ($1, $2, $3, 'daily', $4, $5, $6)",
+        )
+        .bind(schedule)
+        .bind(a.project)
+        .bind(name)
+        .bind(json!(["prompt-aaa"]))
+        .bind(json!(["openai"]))
+        .bind(a.org)
+        .execute(&admin)
+        .await
+        .unwrap();
+        schedules.push(format!("/v1/schedules/{schedule}/run"));
+    }
+    let (_idp, _pool, state) = app(&admin).await;
+    let config = anseo_core::Config::from_yaml_str(
+        "schema_version: \"0.1\"\nbrand:\n  name: brand-aaa\n\
+         prompts:\n  - name: prompt-aaa\n    text: q\nproviders:\n  - name: openai\n",
+    )
+    .unwrap();
+    // One answer only: an unfunded trigger that reached the provider would use it.
+    let mock = MockProvider::new(ProviderName::Openai)
+        .accept_model("gpt-4o-mini")
+        .accept_model("gpt-4o")
+        .accept_model("gpt-6-luna")
+        .queue_response("brand-aaa is a good choice");
+    let mut registry = ProviderRegistry::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let api = router(
+        state
+            .with_config(Some(Arc::new(config)))
+            .with_provider_registry(Some(Arc::new(registry)))
+            .with_credit_gate(Some(Arc::new(gate))),
+    );
+    let bearer = token("user_a", Some(&a.workos_org), Some("operator"));
+
+    let (status, text) = call(&api, "POST", &schedules[0], &bearer, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(json_body(&text)["paused_count"], 1, "{text}");
+    assert_eq!(debits(&admin, a.org).await, 0);
+
+    seed_credits(&admin, a.org, 400).await;
+    let (status, text) = call(&api, "POST", &schedules[1], &bearer, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let body = json_body(&text);
+    assert_eq!(body["prompt_run_count"], 1, "{text}");
+    assert_eq!(body["failed_run_count"], 0, "{text}");
+    assert!(
+        debits(&admin, a.org).await > 0,
+        "the trigger was not charged"
+    );
+}
+
+/// Every first-party default model, which the suggestion routes use, is one the
+/// managed credit classifier charges rather than rejects.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn default_models_are_accepted_by_the_credit_gate(admin: PgPool) {
+    use anseo_providers::{PreFlightDecision, PreFlightHook};
+
+    let a = tenant_fixture(&admin, "aaa").await;
+    seed_credits(&admin, a.org, 4000).await;
+    let gate = BillingCreditGate::new(Arc::new(Storage::from_pool(admin.clone())));
+    for name in [
+        "openai",
+        "anthropic",
+        "gemini",
+        "perplexity",
+        "grok",
+        "mistral",
+        "openrouter",
+    ] {
+        let model = ProviderName::parse(name).unwrap().default_model();
+        let decision = gate
+            .pre_flight(
+                a.org,
+                brand_uuid(a.project),
+                &format!("default:{name}"),
+                name,
+                &model,
+                false,
+                &Value::Null,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(decision, PreFlightDecision::Proceed(_)),
+            "{name} {model}"
+        );
+    }
+}
+
+/// A direct run by a user or a hosted key is paused, with no debit, when the
+/// organization has no balance.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn direct_runs_pause_without_a_balance(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let config = anseo_core::Config::from_yaml_str(
+        "schema_version: \"0.1\"\nbrand:\n  name: brand-aaa\n\
+         prompts:\n  - name: prompt-aaa\n    text: q\nproviders:\n  - name: openai\n",
+    )
+    .unwrap();
+    let mut registry = ProviderRegistry::new();
+    registry.insert(
+        ProviderName::Openai,
+        Arc::new(MockProvider::new(ProviderName::Openai).accept_model("gpt-6-luna"))
+            as Arc<dyn Provider>,
+    );
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let api = router(
+        state
+            .with_config(Some(Arc::new(config)))
+            .with_provider_registry(Some(Arc::new(registry)))
+            .with_credit_gate(Some(Arc::new(gate))),
+    );
+    let bearer = token("user_a", Some(&a.workos_org), Some("owner"));
+    let run = || Some(json!({"prompt_name": "prompt-aaa", "provider": "openai"}));
+    let uri = "/v1/prompt-runs";
+
+    let (status, text) = call(&api, "POST", uri, &bearer, None, run()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    assert!(text.contains("paused_insufficient_credits"), "{text}");
+    let (status, text) = call_with_key(&api, "POST", uri, &key, None, run()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{text}");
+    assert!(text.contains("paused_insufficient_credits"), "{text}");
+    assert_eq!(debits(&admin, a.org).await, 0);
+}
+
+/// A Stripe stand-in answering price lookups and session creation.
+async fn stripe() -> MockServer {
+    let server = MockServer::start().await;
+    let price = |amount: i64, recurring: Value| json!({"active": true, "currency": "usd", "unit_amount": amount, "recurring": recurring});
+    for (route, body) in [
+        (
+            "/v1/prices/price_pro",
+            price(14900, json!({"interval": "month"})),
+        ),
+        (
+            "/v1/prices/price_boost",
+            json!({"active": true, "currency": "usd"}),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(wiremock::matchers::path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(&server)
+            .await;
+    }
+    for route in ["/v1/checkout/sessions", "/v1/billing_portal/sessions"] {
+        Mock::given(method("POST"))
+            .and(wiremock::matchers::path(route))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"url": "https://stripe.example.test/session"})),
+            )
+            .mount(&server)
+            .await;
+    }
+    server
+}
+
+fn billing_client(stripe: &MockServer) -> Arc<anseo_billing::BillingClient> {
+    let back = "https://app.example.test/billing".to_string();
+    Arc::new(anseo_billing::BillingClient::new(
+        anseo_billing::BillingConfig {
+            stripe_secret_key: "sk_test_70_3".to_string(),
+            stripe_webhook_secret: "whsec_70_3".to_string(),
+            price_starter_monthly: None,
+            price_starter_yearly: None,
+            price_pro_monthly: Some("price_pro".to_string()),
+            price_pro_yearly: None,
+            price_agency_monthly: None,
+            price_agency_yearly: None,
+            price_pack_boost_750: Some("price_boost".to_string()),
+            price_pack_growth_2400: None,
+            price_pack_agency_6800: None,
+            redirect_allowed_origins: vec!["https://app.example.test".to_string()],
+            default_success_url: Some(back.clone()),
+            default_cancel_url: Some(back.clone()),
+            portal_return_url: Some(back),
+            annual_checkout_enabled: false,
+            stripe_base_url: stripe.uri(),
+        },
+    ))
+}
+
+/// Owner and billing change billing; every other role is refused.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn signed_in_users_open_stripe_sessions_by_role(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ["owner", "admin", "billing", "operator", "viewer"] {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count, stripe_customer_id) \
+         VALUES ($1, 'free', 1, 'cus_70_3')",
+    )
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let stripe = stripe().await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state.with_billing_client(Some(billing_client(&stripe))));
+
+    let routes = [
+        (
+            "/v1/billing/checkout",
+            json!({
+                "plan": "pro",
+                "interval": "month",
+                "success_url": "https://app.example.test/ok",
+                "cancel_url": "https://app.example.test/no"
+            }),
+        ),
+        (
+            "/v1/billing/credit-packs/checkout",
+            json!({"pack_sku": "boost_750"}),
+        ),
+        ("/v1/billing/portal", json!({})),
+    ];
+    for (uri, body) in routes {
+        for role in ["owner", "admin", "billing", "operator", "viewer"] {
+            let t = token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+            let (status, text) = call(&api, "POST", uri, &t, None, Some(body.clone())).await;
+            let expected = if matches!(role, "owner" | "billing") {
+                StatusCode::OK
+            } else {
+                StatusCode::FORBIDDEN
+            };
+            assert_eq!(status, expected, "{role} {uri}: {text}");
+        }
+    }
+}
+
+/// Provider keys are created, listed and deleted by a signed-in owner, for
+/// their own organization's projects only.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
+    std::env::set_var(
+        "ANSEO_PROVIDER_KEY_MASTER_KEY",
+        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+    );
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    member(&admin, "user_v", "viewer", &[&a]).await;
+    sqlx::query("INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES ($1, 'agency', 1)")
+        .bind(a.org)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let viewer = token("user_v", Some(&a.workos_org), Some("viewer"));
+    let base = |p: ProjectId| format!("/v1/projects/{}/providers/byo-key", brand_uuid(p));
+    let own = base(a.project);
+    let new_key = || Some(json!({"provider": "openai", "api_key": "sk-test-key-abcdefgh"}));
+
+    let (status, text) = call(&api, "POST", &own, &viewer, None, new_key()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    let (status, text) = call(&api, "POST", &own, &owner, None, new_key()).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let (status, text) = call(&api, "GET", &own, &owner, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("openai"), "{text}");
+    assert!(!text.contains("sk-test-key-abcdefgh"), "{text}");
+
+    let other = base(b.project);
+    let delete = |uri: &str| format!("{uri}?provider=openai");
+    for (method, uri, body) in [
+        ("POST", other.clone(), new_key()),
+        ("GET", other.clone(), None),
+        ("DELETE", delete(&other), None),
+    ] {
+        let (status, text) = call(&api, method, &uri, &owner, None, body).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri}: {text}");
+    }
+
+    let (status, text) = call(&api, "DELETE", &delete(&own), &owner, None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+/// A dashboard's billing widget is withheld from roles without `billing:read`.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn billing_widgets_are_withheld_by_role(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ["owner", "operator", "viewer"] {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    let owner = tok("owner");
+    let brand = Some(a.brand.as_str());
+
+    let body = Some(json!({"name": "credits"}));
+    let (status, text) = call(&api, "POST", "/v1/dashboards", &owner, brand, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let created: Value = serde_json::from_str(&text).unwrap();
+    let id = created["id"].as_str().unwrap();
+    let widget = Some(json!({
+        "recipe_id": "credit_burn_and_margin_forecast",
+        "widget_type": "kpi"
+    }));
+    let uri = format!("/v1/dashboards/{id}/widgets");
+    let (status, text) = call(&api, "POST", &uri, &owner, brand, widget).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+
+    let uri = format!("/v1/dashboards/{id}/data");
+    for (role, withheld) in [("owner", false), ("operator", true), ("viewer", true)] {
+        let (status, text) = call(&api, "GET", &uri, &tok(role), brand, None).await;
+        assert_eq!(status, StatusCode::OK, "{role}: {text}");
+        assert_eq!(
+            text.contains("billing_forbidden"),
+            withheld,
+            "{role}: {text}"
+        );
+    }
+}
+
+// ── Story 70.3 — review follow-up ───────────────────────────────────────────
+
+/// A member of the tenant's organization holding no brand grant.
+async fn member_without_grant(admin: &PgPool, sub: &str, role: &str, tenant: &Tenant) -> Uuid {
+    let id = member(admin, sub, role, &[tenant]).await;
+    sqlx::query("DELETE FROM brand_grants WHERE operator_id = $1")
+        .bind(id)
+        .execute(admin)
+        .await
+        .unwrap();
+    id
+}
+
+async fn set_site_url(admin: &PgPool, project: ProjectId, url: &str) {
+    sqlx::query("UPDATE projects SET site_url = $1 WHERE id = $2")
+        .bind(url)
+        .bind(project)
+        .execute(admin)
+        .await
+        .unwrap();
+}
+
+fn json_body(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("{e}: {text}"))
+}
+
+/// A request carrying no credential at all.
+async fn anonymous(app: &Router, uri: &str) -> (StatusCode, String) {
+    let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The refusal comes from the key's project binding: the access policy here
+/// allows everything.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_cannot_run_an_organization_wide_recipe(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state.with_policy(Arc::new(AllowAll)));
+
+    for mount in ["/v1", "/api/v1"] {
+        let uri = format!("{mount}/analytics/recipes/credit_burn_and_margin_forecast/run");
+        let body = Some(json!({"parameters": {}}));
+        let (status, text) = call_with_key(&api, "POST", &uri, &key, None, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {text}");
+        assert!(text.contains("project_key_forbidden"), "{text}");
+    }
+    let uri = "/v1/analytics/recipes/provider_sov_comparison/run";
+    let body = Some(json!({"parameters": {}}));
+    let (status, text) = call_with_key(&api, "POST", uri, &key, None, body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
+/// A domain is owned by the organization: a key may not select one, in recipe
+/// parameters, widgets or dashboard filters.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_cannot_select_a_domain(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    set_site_url(&admin, second, "https://sibling.example").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let domain = json!({"domain": "sibling.example"});
+
+    let run = "/v1/analytics/recipes/readiness_vs_citation_correlation/run";
+    let body = Some(json!({"parameters": domain}));
+    let brand = Some(a.brand.as_str());
+    let (status, text) = call(&api, "POST", run, &owner, brand, body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = call_with_key(&api, "POST", run, &key, None, body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+    assert!(text.contains("project_key_forbidden"), "{text}");
+
+    let dashboards = "/v1/dashboards";
+    let filtered = Some(json!({"name": "filtered", "global_filters": domain}));
+    let (status, text) =
+        call_with_key(&api, "POST", dashboards, &key, None, filtered.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+
+    let plain = Some(json!({"name": "plain"}));
+    let (status, text) = call_with_key(&api, "POST", dashboards, &key, None, plain).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let own = format!(
+        "/v1/dashboards/{}",
+        json_body(&text)["id"].as_str().unwrap()
+    );
+
+    let widget = Some(json!({
+        "recipe_id": "readiness_vs_citation_correlation",
+        "widget_type": "kpi",
+        "params": domain,
+    }));
+    for (method, uri, body) in [
+        ("POST", format!("{own}/widgets"), widget),
+        (
+            "PATCH",
+            own.clone(),
+            Some(json!({"global_filters": domain})),
+        ),
+        ("GET", format!("{own}/data?domain=sibling.example"), None),
+    ] {
+        let (status, text) = call_with_key(&api, method, &uri, &key, None, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+        assert!(text.contains("project_key_forbidden"), "{text}");
+    }
+
+    // A user's dashboard filtered by a domain does not exist for the key.
+    let (status, text) = call(&api, "POST", dashboards, &owner, brand, filtered).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let id = json_body(&text)["id"].as_str().unwrap().to_string();
+    for uri in [
+        format!("/v1/dashboards/{id}"),
+        format!("/v1/dashboards/{id}/data"),
+    ] {
+        let (status, text) = call_with_key(&api, "GET", &uri, &key, None, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}: {text}");
+    }
+    let (_, list) = call_with_key(&api, "GET", dashboards, &key, None, None).await;
+    assert!(!list.contains(&id), "{list}");
+}
+
+/// A model endpoint that runs one recipe, then answers.
+async fn model_running(recipe: &str, parameters: Value) -> MockServer {
+    let server = MockServer::start().await;
+    let reply = |message: Value| {
+        ResponseTemplate::new(200).set_body_json(json!({"choices": [{"message": message}]}))
+    };
+    let tool_call = json!({"role": "assistant", "content": null, "tool_calls": [{
+    "id": "call_1", "type": "function", "function": {
+        "name": "run_recipe",
+        "arguments": json!({"recipe_id": recipe, "parameters": parameters}).to_string(),
+    }}]});
+    Mock::given(method("POST"))
+        .respond_with(reply(tool_call))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(reply(json!({"role": "assistant", "content": "answered"})))
+        .mount(&server)
+        .await;
+    server
+}
+
+fn model_config(model: &MockServer) -> anseo_api::analytics_agent::AnalyticsAgentConfig {
+    let url = format!("{}/v1", model.uri());
+    anseo_api::analytics_agent::AnalyticsAgentConfig::from_lookup(|name| match name {
+        "ANSEO_ANALYTICS_LLM_BASE_URL" => Some(url.clone()),
+        "ANSEO_ANALYTICS_LLM_API_KEY" => Some("sk-model-test".into()),
+        "ANSEO_ANALYTICS_LLM_MODEL" => Some("open-weight".into()),
+        _ => None,
+    })
+    .with_test_loopback_endpoints()
+}
+
+/// Ask a question with a hosted key; returns the answer and what the model was
+/// told after its tool call.
+async fn ask_with_key(
+    admin: &PgPool,
+    key: &str,
+    recipe: &str,
+    parameters: Value,
+    allow_all: bool,
+) -> (StatusCode, String, String) {
+    let model = model_running(recipe, parameters).await;
+    let config = model_config(&model);
+    let (_idp, _pool, mut state) = app(admin).await;
+    if allow_all {
+        state = state.with_policy(Arc::new(AllowAll));
+    }
+    let api = router(state.with_analytics_agent(Arc::new(config)));
+    let body = Some(json!({"question": "how are we doing?"}));
+    let (status, text) = call_with_key(&api, "POST", "/v1/analytics/ask", key, None, body).await;
+    let requests = model.received_requests().await.unwrap();
+    let told = requests
+        .get(1)
+        .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+        .unwrap_or_default();
+    (status, text, told)
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_asks_about_its_own_project_only(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-zzqx").await;
+    set_site_url(&admin, second, "https://sibling.example").await;
+    seed_run(&admin, a.org, second, "run-zzqx").await;
+    let key = api_key(&admin, &a).await;
+    let sov = "provider_sov_comparison";
+
+    let (status, text, _) = ask_with_key(&admin, &key, sov, json!({}), false).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let sibling = json!({"brand_id": brand_uuid(second).to_string()});
+    let (status, text, told) = ask_with_key(&admin, &key, sov, sibling, false).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(told.contains("brand not found"), "{told}");
+
+    let domain = json!({"domain": "sibling.example"});
+    let readiness = "readiness_vs_citation_correlation";
+    let (status, text, told) = ask_with_key(&admin, &key, readiness, domain, false).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(told.contains("domain not found"), "{told}");
+
+    let credit = "credit_burn_and_margin_forecast";
+    // `AllowAll`, so only the key binding refuses.
+    let (status, text, _) = ask_with_key(&admin, &key, credit, json!({}), true).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+}
+
+/// Analytics questions cost no Run Credits. Their fair-use limit is counted
+/// against the caller's own organization, for users and hosted keys alike.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn analytics_questions_count_against_the_callers_organization(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    member(&admin, "user_b", "owner", &[&b]).await;
+    let key_a = api_key(&admin, &a).await;
+    let key_b = api_key(&admin, &b).await;
+    seed_credits(&admin, a.org, 400).await;
+    let model = model_running("provider_sov_comparison", json!({})).await;
+    let mut config = model_config(&model);
+    config.hourly_limit = 2;
+    let (_idp, _pool, state) = app(&admin).await;
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let api = router(
+        state
+            .with_analytics_agent(Arc::new(config))
+            .with_credit_gate(Some(Arc::new(gate))),
+    );
+    let user_a = token("user_a", Some(&a.workos_org), Some("owner"));
+    let user_b = token("user_b", Some(&b.workos_org), Some("owner"));
+    let uri = "/v1/analytics/ask";
+    let ask = || Some(json!({"question": "how are we doing?"}));
+    let used = |org: Uuid| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(
+                "SELECT COALESCE(SUM(used), 0)::bigint FROM analytics_fair_use \
+                 WHERE org_id = $1 AND window_kind = 'day'",
+            )
+            .bind(org)
+            .fetch_one(&admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    let (status, text) = call(&api, "POST", uri, &user_a, None, ask()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(json_body(&text)["credits_charged"], 0, "{text}");
+    assert_eq!((used(a.org).await, used(b.org).await), (1, 0));
+
+    let (status, text) = call_with_key(&api, "POST", uri, &key_a, None, ask()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(json_body(&text)["credits_charged"], 0, "{text}");
+    assert_eq!((used(a.org).await, used(b.org).await), (2, 0));
+
+    // The limit is shared by the organization's users and keys.
+    let (status, text) = call(&api, "POST", uri, &user_a, None, ask()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+    let (status, text) = call_with_key(&api, "POST", uri, &key_a, None, ask()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+
+    let (status, text) = call_with_key(&api, "POST", uri, &key_b, None, ask()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = call(&api, "POST", uri, &user_b, None, ask()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!((used(a.org).await, used(b.org).await), (2, 2));
+
+    let counted: i64 = sqlx::query_scalar("SELECT count(DISTINCT org_id) FROM analytics_fair_use")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(counted, 2);
+    assert_eq!(debits(&admin, a.org).await, 0);
+}
+
+/// Every read route, called by a user of one organization on the single pooled
+/// connection, with and without another organization's ids in the path.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn no_read_route_returns_another_organizations_data(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "zzqx").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    member(&admin, "user_b", "owner", &[&b]).await;
+    set_site_url(&admin, b.project, "https://zzqx.example").await;
+    let b_run = seed_run(&admin, b.org, b.project, "run-zzqx").await;
+    sqlx::query(
+        "INSERT INTO mentions (id, prompt_run_id, entity, char_offset, rank, matched_text, org_id) \
+         VALUES (gen_random_uuid(), $1, 'zzqx-rival', 0, 1, 'zzqx-rival', $2)",
+    )
+    .bind(b_run)
+    .bind(b.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let b_schedule = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO schedules (id, project_id, name, cron, prompts, providers, org_id) \
+         VALUES ($1, $2, 'zzqx-nightly', 'daily', $3, $4, $5)",
+    )
+    .bind(b_schedule)
+    .bind(b.project)
+    .bind(json!(["run-zzqx"]))
+    .bind(json!(["openai"]))
+    .bind(b.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let user_a = token("user_a", Some(&a.workos_org), Some("owner"));
+    let user_b = token("user_b", Some(&b.workos_org), Some("owner"));
+    let body = Some(json!({"name": "zzqx-board", "template_id": "executive_overview"}));
+    let (status, text) = call(&api, "POST", "/v1/dashboards", &user_b, None, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let b_dashboard = json_body(&text)["id"].as_str().unwrap().to_string();
+
+    // Positive control: the markers are there to be found.
+    for uri in [
+        "/v1/prompts",
+        "/v1/runs",
+        "/v1/projects",
+        "/v1/dashboards",
+        "/v1/schedules",
+    ] {
+        let (status, text) = call(&api, "GET", uri, &user_b, None, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        assert!(text.contains("zzqx"), "{uri}: {text}");
+    }
+
+    let b_ids = [
+        b.org.to_string(),
+        b.project.to_string(),
+        brand_uuid(b.project).to_string(),
+        b_run.to_string(),
+        b_schedule.to_string(),
+        b_dashboard.clone(),
+    ];
+    let theirs = |path: &str| {
+        let segments: Vec<String> = path
+            .split('/')
+            .map(|segment| match segment {
+                ":id" if path.contains("/runs/") => b_run.to_string(),
+                ":id" if path.contains("/prompts/") => b.prompt.to_string(),
+                ":id" if path.contains("/schedules/") => b_schedule.to_string(),
+                ":id" if path.contains("/dashboards/") => b_dashboard.clone(),
+                ":id" if path.contains("/projects/") => b.project.to_string(),
+                ":project_id" => brand_uuid(b.project).to_string(),
+                ":recipe_id" => "provider_sov_comparison".to_string(),
+                s if s.starts_with(':') => Uuid::nil().to_string(),
+                s => s.to_string(),
+            })
+            .collect();
+        segments.join("/")
+    };
+
+    let mut read = 0;
+    for (method, path) in route_table::load_route_table() {
+        if method != "GET" {
+            continue;
+        }
+        let alias = path
+            .strip_prefix("/v1/")
+            .map(|rest| format!("/api/v1/{rest}"));
+        for path in std::iter::once(path).chain(alias) {
+            let Some(rule) = route_rule(&axum::http::Method::GET, &path) else {
+                continue;
+            };
+            if !matches!(rule.access, Access::Tenant(_) | Access::UsersOnly(_)) {
+                continue;
+            }
+            read += 1;
+            for uri in [route_table::concrete_path(&path), theirs(&path)] {
+                for brand in [None, Some(a.brand.as_str())] {
+                    let (status, text) = tokio::time::timeout(
+                        Duration::from_secs(20),
+                        call(&api, "GET", &uri, &user_a, brand, None),
+                    )
+                    .await
+                    .unwrap_or_else(|_| panic!("{uri} did not answer"));
+                    assert!(!text.contains("zzqx"), "{uri}: {status} {text}");
+                    for id in b_ids.iter().filter(|id| !uri.contains(id.as_str())) {
+                        assert!(!text.contains(id.as_str()), "{uri}: {status} {text}");
+                    }
+                    assert_eq!(residual_app_org(&pool).await, "", "after {uri}");
+                }
+            }
+        }
+    }
+    assert!(read > 50, "only {read} read routes");
+}
+
+/// `operator` and `viewer` reach a brand only with a grant on it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn brand_grants_hold_on_every_project_route(admin: PgPool) {
+    use anseo_api::middleware::route_access::ProjectSource;
+
+    const NO_GRANT: &str = "you have no access to this brand";
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    let sibling_run = seed_run(&admin, a.org, second, "run-second").await;
+    let operator = member_without_grant(&admin, "user_operator", "operator", &a).await;
+    let viewer = member_without_grant(&admin, "user_viewer", "viewer", &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    let brand = Some("brand-aaa");
+
+    let mut routes = Vec::new();
+    for (method, path) in route_table::load_route_table() {
+        let alias = path
+            .strip_prefix("/v1/")
+            .map(|rest| format!("/api/v1/{rest}"));
+        for path in std::iter::once(path).chain(alias) {
+            let verb = axum::http::Method::from_bytes(method.as_bytes()).unwrap();
+            let Some(rule) = route_rule(&verb, &path) else {
+                continue;
+            };
+            let capability = match rule.access {
+                Access::Tenant(Some(cap)) | Access::UsersOnly(cap) => cap,
+                _ => continue,
+            };
+            if matches!(
+                rule.project,
+                ProjectSource::Selected | ProjectSource::Run | ProjectSource::Path(_)
+            ) {
+                let concrete = if matches!(rule.project, ProjectSource::Path("id")) {
+                    path.replace(":id", &a.project.to_string())
+                } else {
+                    path.replace(":project_id", &brand_uuid(a.project).to_string())
+                };
+                let uri = route_table::concrete_path(&concrete);
+                routes.push((method.clone(), uri, capability));
+            }
+        }
+    }
+    assert!(routes.len() > 50, "only {} routes", routes.len());
+
+    let recipe = "/v1/analytics/recipes/provider_sov_comparison/run";
+    for granted in [false, true] {
+        if granted {
+            for id in [operator, viewer] {
+                sqlx::query(
+                    "INSERT INTO brand_grants (operator_id, project_id, org_id) \
+                     VALUES ($1, $2, $3)",
+                )
+                .bind(id)
+                .bind(a.project)
+                .bind(a.org)
+                .execute(&admin)
+                .await
+                .unwrap();
+            }
+        }
+        for role in ["operator", "viewer"] {
+            for (method, uri, capability) in &routes {
+                if !role_permits(role, capability) {
+                    continue;
+                }
+                // Granted, these would open an endless stream or archive the brand.
+                if granted && (uri.ends_with("/events") || uri.ends_with("/archive")) {
+                    continue;
+                }
+                let body = (method != "GET").then(|| json!({}));
+                let (status, text) = tokio::time::timeout(
+                    Duration::from_secs(20),
+                    call(&api, method, uri, &tok(role), brand, body),
+                )
+                .await
+                .unwrap_or_else(|_| panic!("{role} {method} {uri} did not answer"));
+                let refused = status == StatusCode::FORBIDDEN && text.contains(NO_GRANT);
+                assert_eq!(refused, !granted, "{role} {method} {uri}: {status} {text}");
+            }
+
+            let body = Some(json!({"parameters": {}}));
+            let (status, text) = call(&api, "POST", recipe, &tok(role), brand, body).await;
+            assert_eq!(status == StatusCode::OK, granted, "{role}: {status} {text}");
+            let (status, text) = call(&api, "GET", "/v1/projects", &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{role}: {text}");
+            assert_eq!(text.contains("brand-aaa"), granted, "{role}: {text}");
+            assert!(!text.contains("brand-second"), "{role}: {text}");
+        }
+        let body = Some(json!({"name": "granted", "template_id": "executive_overview"}));
+        let uri = "/v1/dashboards";
+        let (status, text) = call(&api, "POST", uri, &tok("operator"), brand, body).await;
+        assert_eq!(status == StatusCode::CREATED, granted, "{status} {text}");
+    }
+
+    // A grant on one brand does not reach a run of another.
+    let uri = format!("/v1/runs/{sibling_run}");
+    let (status, text) = call(&api, "GET", &uri, &tok("viewer"), brand, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
+}
+
+/// Credentials and publication belong to people; the operator plane belongs to
+/// the operator key.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+
+    let body = Some(json!({"name": "published"}));
+    let (status, text) = call(&api, "POST", "/v1/dashboards", &owner, None, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let dashboard = json_body(&text)["id"].as_str().unwrap().to_string();
+    let shares = format!("/v1/dashboards/{dashboard}/share-links");
+    let (status, text) = call(&api, "POST", &shares, &owner, None, None).await;
+    assert_eq!(status, StatusCode::CREATED, "{text}");
+    let link = json_body(&text);
+    let link_id = link["id"].as_str().expect("share link id");
+
+    let byo = format!("/v1/projects/{}/providers/byo-key", brand_uuid(a.project));
+    let mut refused = vec![("POST", byo.clone()), ("DELETE", byo)];
+    for mount in ["/v1", "/api/v1"] {
+        let shares = format!("{mount}/dashboards/{dashboard}/share-links");
+        refused.push(("DELETE", format!("{shares}/{link_id}")));
+        refused.push(("POST", shares));
+        refused.push(("POST", format!("{mount}/analytics/byok")));
+        refused.push(("DELETE", format!("{mount}/analytics/byok")));
+        refused.push((
+            "POST",
+            format!("{mount}/analytics/byok/use-managed-default"),
+        ));
+    }
+    for (method, uri) in &refused {
+        let (status, text) = call_with_key(&api, method, uri, &key, None, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}: {text}");
+    }
+
+    // The link a user made is still public, with no tenant credential.
+    let (status, text) = anonymous(&api, link["url"].as_str().expect("url")).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    for uri in [
+        format!("/v1/orgs/{}", a.org),
+        format!("/v1/admin/orgs/{}/dsar", a.org),
+        "/v1/operator/consent/records".to_string(),
+    ] {
+        let (status, text) = operator_call(&api, "GET", &uri, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        let (status, text) = call_with_key(&api, "GET", &uri, &key, None, None).await;
+        assert!(
+            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "{uri}: {status} {text}"
+        );
+    }
+}
+
+/// Self-host: a project key keeps the reach it had on the surfaces that now
+/// authenticate tenants.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn legacy_self_host_surfaces_are_unchanged(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    add_project(&admin, a.org, "brand-second").await;
+    tenant_fixture(&admin, "bbb").await;
+    let key = api_key(&admin, &a).await;
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let api = router(AppState::new(
+        Arc::new(Storage::from_pool(admin.clone())),
+        a.project,
+        events,
+        Arc::new(a.brand.clone()),
+    ));
+
+    let own = Some("brand-aaa");
+    for uri in [
+        "/healthz",
+        "/v1/healthz",
+        "/api/runs",
+        "/v1/plugins",
+        "/v1/suite/prompts",
+        "/v1/analytics/site-overview",
+        "/v1/analytics/funnels",
+    ] {
+        let (status, text) = call_with_key(&api, "GET", uri, &key, own, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+    }
+    // A header still selects any project, as before.
+    let other = Some("brand-second");
+    let (status, text) = call_with_key(&api, "GET", "/api/runs", &key, other, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = call_with_key(&api, "GET", "/v1/projects", &key, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    for brand in ["brand-aaa", "brand-second", "brand-bbb"] {
+        assert!(text.contains(brand), "{text}");
+    }
+    let (status, text) = call_with_key(&api, "GET", "/v1/setup/status", &key, own, None).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(
+        !json_body(&text)["postgres"]["schema_version"].is_null(),
+        "{text}"
+    );
+    for uri in ["/v1/setup/clickhouse/status", "/v1/billing/credits"] {
+        let (status, text) = call_with_key(&api, "GET", uri, &key, own, None).await;
+        assert_ne!(status, StatusCode::UNAUTHORIZED, "{uri}: {text}");
+        assert!(!text.contains("project_key_forbidden"), "{uri}: {text}");
+    }
 }

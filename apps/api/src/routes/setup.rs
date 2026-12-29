@@ -271,6 +271,9 @@ fn persist_clickhouse_endpoint(endpoint: &str, req: &ConnectRequest) -> Result<(
 // ---------------------------------------------------------------------
 
 async fn get_setup_status(State(state): State<AppState>) -> Json<SetupStatus> {
+    if state.auth_provider.is_workos() {
+        return Json(crate::setup_probe::probe_hosted().await);
+    }
     Json(probe_all(&state).await)
 }
 

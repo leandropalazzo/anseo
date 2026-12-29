@@ -75,6 +75,7 @@ use uuid::Uuid;
 use crate::dashboards::binding::{self, Compare, GlobalFilters};
 use crate::dashboards::templates::{self, Template, TemplateWidget, TEMPLATES};
 use crate::extractors::ProjectScope;
+use crate::key_limit::{key_forbidden, names_domain, KeyLimit};
 use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
 use crate::recipe_access::{enforce_recipe, forbidden, granted_capabilities};
@@ -426,6 +427,58 @@ fn check_options(options: &Value) -> Result<(), Response> {
 }
 
 // ---------------------------------------------------------------------------
+// Hosted API keys (Story 70.3)
+// ---------------------------------------------------------------------------
+
+/// Whether nothing on a dashboard reaches outside the hosted API key's
+/// project. Dashboards are organization-wide, so a key sees only those whose
+/// every widget reads its project. Always true for other callers.
+fn within_key_project<'a>(
+    limit: KeyLimit,
+    catalog: &Catalog,
+    global_filters: &Value,
+    widgets: impl IntoIterator<Item = (&'a str, &'a Value)>,
+) -> bool {
+    let project = match limit {
+        KeyLimit::Unlimited => return true,
+        KeyLimit::Project(project) => project,
+        KeyLimit::Unbound => return false,
+    };
+    !names_domain(global_filters)
+        && widgets.into_iter().all(|(recipe_id, params)| {
+            !names_domain(params)
+                && params
+                    .get("brand_id")
+                    .and_then(Value::as_str)
+                    .and_then(semantic::params::parse_id)
+                    == Some(project)
+                && catalog.recipe(recipe_id).is_none_or(|r| r.brand_scoped)
+        })
+}
+
+/// The dashboard named in the path. A hosted API key that may not see it gets
+/// the `404` of a dashboard that does not exist.
+async fn dashboard_id(state: &AppState, actor: &Actor, raw: &str) -> Result<Uuid, Response> {
+    let id = parse_id(raw, not_found)?;
+    let limit = KeyLimit::of(state, actor.caller);
+    if !limit.is_limited() {
+        return Ok(id);
+    }
+    let (dashboard, widgets) = state
+        .storage
+        .dashboards()
+        .get(actor.org_id, id)
+        .await
+        .map_err(storage_error)?;
+    let bound = widgets.iter().map(|w| (w.recipe_id.as_str(), &w.params));
+    if within_key_project(limit, catalog()?, &dashboard.global_filters, bound) {
+        Ok(id)
+    } else {
+        Err(not_found())
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Governed checks that need the database
 // ---------------------------------------------------------------------------
 
@@ -470,6 +523,7 @@ async fn brand_decision(state: &AppState, caller: Option<CallerContext>, brand: 
 async fn check_filters(
     state: &AppState,
     org_id: Uuid,
+    limit: KeyLimit,
     value: Option<Value>,
 ) -> Result<Value, Response> {
     let filters: GlobalFilters = match value {
@@ -479,6 +533,10 @@ async fn check_filters(
     };
     let filters = filters.validated(catalog()?).map_err(parameter_error)?;
     if let Some(domain) = &filters.domain {
+        // A domain belongs to the organization, not to one project.
+        if limit.is_limited() {
+            return Err(key_forbidden());
+        }
         if !owned(
             state,
             org_id,
@@ -537,6 +595,9 @@ async fn bind_params(
     default_brand: Uuid,
 ) -> Result<Value, Response> {
     enforce_recipe(state, actor.caller, recipe).await?;
+    if names_domain(&parameters) && KeyLimit::of(state, actor.caller).is_limited() {
+        return Err(key_forbidden());
+    }
     let validated =
         binding::check_params(catalog()?, recipe, &parameters).map_err(parameter_error)?;
     let mut object = match parameters {
@@ -708,7 +769,8 @@ async fn dashboard_permissions(
         unavailable |= allowed.is_none();
     }
     let can_duplicate = grants.permissions.can_write && holds_widgets;
-    let can_share = can_duplicate && holds_brands;
+    // Sharing is refused to hosted API keys.
+    let can_share = can_duplicate && holds_brands && !KeyLimit::of(state, caller).is_limited();
     Ok(json!({
         "can_write": grants.permissions.can_write,
         "can_view_billing": grants.permissions.can_view_billing,
@@ -781,7 +843,16 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
     let grants = caller_grants(&state, actor.caller).await;
     let mut brand_cache = std::collections::HashMap::new();
     let mut dashboards = Vec::with_capacity(rows.len());
+    let catalog = catalog()?;
     for r in &rows {
+        let bound = recipes
+            .iter()
+            .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
+            .map(|(_, recipe_id, params)| (recipe_id.as_str(), params));
+        let limit = KeyLimit::of(&state, actor.caller);
+        if !within_key_project(limit, catalog, &r.dashboard.global_filters, bound) {
+            continue;
+        }
         let mut out = dashboard_summary(&r.dashboard);
         out["widget_count"] = r.widget_count.into();
         let recipe_ids: Vec<String> = recipes
@@ -848,7 +919,8 @@ async fn create(
             .description
             .or_else(|| template.map(|t| t.description.to_string())),
     )?;
-    let global_filters = check_filters(&state, actor.org_id, request.global_filters).await?;
+    let limit = KeyLimit::of(&state, actor.caller);
+    let global_filters = check_filters(&state, actor.org_id, limit, request.global_filters).await?;
 
     let granted = granted_capabilities(&state, actor.caller).await?;
     let mut widgets = Vec::new();
@@ -856,7 +928,11 @@ async fn create(
         catalog()?,
         template.map_or(&[][..], |t| t.widgets),
         &granted,
-    ) {
+    )
+    .filter(|w| {
+        !limit.is_limited()
+            || catalog().is_ok_and(|c| c.recipe(w.recipe_id).is_none_or(|r| r.brand_scoped))
+    }) {
         let params = json!({"window_days": w.window_days});
         // An unregistered recipe is stored as specified and renders
         // `source_unavailable`; there is nothing to validate it against.
@@ -992,7 +1068,7 @@ async fn read_one(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, READ).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let dashboard = state
         .storage
         .dashboards()
@@ -1021,7 +1097,7 @@ async fn update(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let body = read_body(body)?;
     let request: UpdateRequest = parse(&body)?;
     let patch = DashboardPatch {
@@ -1029,7 +1105,10 @@ async fn update(
         description: request.description.map(check_description).transpose()?,
         global_filters: match request.global_filters {
             None => None,
-            Some(value) => Some(check_filters(&state, actor.org_id, Some(value)).await?),
+            Some(value) => {
+                let limit = KeyLimit::of(&state, actor.caller);
+                Some(check_filters(&state, actor.org_id, limit, Some(value)).await?)
+            }
         },
     };
     let dashboard = state
@@ -1050,7 +1129,7 @@ async fn remove(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     state
         .storage
         .dashboards()
@@ -1069,7 +1148,7 @@ async fn duplicate(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let granted = granted_capabilities(&state, actor.caller).await?;
     let catalog = catalog()?;
     let dashboard = state
@@ -1089,7 +1168,7 @@ async fn duplicate(
 
 async fn set_pinned(state: AppState, caller: Caller, key: Key, id: String, pinned: bool) -> Reply {
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let dashboard = state
         .storage
         .dashboards()
@@ -1151,7 +1230,7 @@ async fn add_widget(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let body = read_body(body)?;
     let request: WidgetRequest = parse(&body)?;
     let recipe = catalog()?
@@ -1245,7 +1324,7 @@ async fn update_widget(
     let Path((id, widget_id)) =
         ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
     let body = read_body(body)?;
     let request: WidgetPatchRequest = parse(&body)?;
@@ -1355,7 +1434,7 @@ async fn remove_widget(
     let Path((id, widget_id)) =
         ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let widget_id = parse_id(&widget_id, widget_not_found)?;
     state
         .storage
@@ -1386,7 +1465,7 @@ async fn layout(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let body = read_body(body)?;
     let request: Vec<PositionRequest> = parse(&body)?;
     let mut seen = std::collections::BTreeSet::new();
@@ -1614,6 +1693,7 @@ fn percent_decode(input: &str) -> Result<String, Response> {
 async fn override_filters(
     state: &AppState,
     org_id: Uuid,
+    limit: KeyLimit,
     query: Option<String>,
 ) -> Result<Option<GlobalFilters>, Response> {
     let Some(query) = query.filter(|q| !q.is_empty()) else {
@@ -1674,7 +1754,7 @@ async fn override_filters(
     if value.is_empty() && !explicit {
         return Ok(None);
     }
-    let checked = check_filters(state, org_id, Some(Value::Object(value))).await?;
+    let checked = check_filters(state, org_id, limit, Some(Value::Object(value))).await?;
     let filters = serde_json::from_value(checked).map_err(|e| internal("filters", e))?;
     Ok(Some(filters))
 }
@@ -1689,14 +1769,15 @@ async fn data(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, READ).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let (dashboard, widgets) = state
         .storage
         .dashboards()
         .get(actor.org_id, id)
         .await
         .map_err(storage_error)?;
-    let filters = match override_filters(&state, actor.org_id, query).await? {
+    let limit = KeyLimit::of(&state, actor.caller);
+    let filters = match override_filters(&state, actor.org_id, limit, query).await? {
         Some(filters) => filters,
         None => saved_filters(&dashboard)?,
     };
@@ -1889,7 +1970,7 @@ async fn create_share_link(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let body = read_body(body)?;
     let request: ShareRequest = if body.is_empty() {
         ShareRequest::default()
@@ -2001,7 +2082,7 @@ async fn list_share_links(
     let Path(id) =
         id.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, READ).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let links = state
         .storage
         .dashboards()
@@ -2022,7 +2103,7 @@ async fn revoke_share_link(
     let Path((id, link_id)) =
         ids.map_err(|_| invalid("invalid_request", "path parameter is not valid UTF-8"))?;
     let actor = authorize(&state, caller, key, WRITE).await?;
-    let id = parse_id(&id, not_found)?;
+    let id = dashboard_id(&state, &actor, &id).await?;
     let missing = || {
         error(
             StatusCode::NOT_FOUND,

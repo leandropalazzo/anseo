@@ -65,6 +65,9 @@ pub struct Agent<'a> {
     pub client: LlmClient,
     pub context: RunContext,
     pub brand_visible: &'a BrandCheck<'a>,
+    /// The caller is a hosted API key, held to brand-scoped recipes and to no
+    /// domain (Story 70.3). Fixed when the request is accepted.
+    pub key_bound: bool,
     /// Recipe capabilities the caller holds.
     pub granted: Vec<String>,
     /// Removed from the answer should an endpoint ever echo them.
@@ -241,11 +244,18 @@ impl Agent<'_> {
         budgets: &mut Budgets,
     ) -> Result<(String, bool), AgentError> {
         // Ends the question: nothing runs and the model sees no result.
+        // A hosted API key is also held to brand-scoped recipes (Story 70.3).
         if catalog
             .recipe(recipe_id)
-            .is_some_and(|r| !r.permitted_by(&self.granted))
+            .is_some_and(|r| !r.permitted_by(&self.granted) || (self.key_bound && !r.brand_scoped))
         {
             return Err(AgentError::RecipeForbidden);
+        }
+        if self.key_bound && crate::key_limit::names_domain(&parameters) {
+            return Ok((
+                bounded_output(budgets, error_text("domain not found")),
+                false,
+            ));
         }
         if budgets.executions >= MAX_RECIPE_EXECUTIONS {
             return Ok((

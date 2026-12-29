@@ -279,6 +279,7 @@ pub struct SuggestResult {
 async fn suggest_competitors(
     project: crate::extractors::ProjectScope,
     State(state): State<AppState>,
+    caller: Option<axum::Extension<anseo_core::access::CallerContext>>,
     Json(body): Json<SuggestRequest>,
 ) -> Result<Json<SuggestResult>, (StatusCode, Json<serde_json::Value>)> {
     let Some(provider_name) = ProviderName::parse(&body.provider) else {
@@ -316,13 +317,15 @@ async fn suggest_competitors(
     );
 
     let request = ProviderRequest::new(prompt, model.clone()).with_timeout(Duration::from_secs(30));
-    let response = provider.run(request).await.map_err(|e| {
-        err(
-            StatusCode::BAD_GATEWAY,
-            "provider_error",
-            format!("provider call failed: {e}"),
-        )
-    })?;
+    let response = crate::billing_gate::charged_completion(
+        &state,
+        caller.map(|c| c.0),
+        project.id(),
+        provider.as_ref(),
+        &body.provider,
+        request,
+    )
+    .await?;
 
     let names = parse_competitor_names(&response.message_text)
         .map_err(|m| err(StatusCode::BAD_GATEWAY, "unparseable_suggestion", m))?;

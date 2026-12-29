@@ -16,14 +16,18 @@
 
 use std::str::FromStr;
 
+use anseo_core::access::CallerContext;
 use anseo_core::{BrandConfig, ProjectId};
 use anseo_storage::models::ProjectRow;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::key_limit::KeyLimit;
+use crate::middleware::authz::CallerRoleSlug;
+use crate::middleware::workos_auth::needs_brand_grant;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -92,21 +96,68 @@ fn parse_id(raw: &str) -> Result<ProjectId, (StatusCode, Json<serde_json::Value>
     })
 }
 
+/// The rows a hosted caller may list (Story 70.3): an API key sees its own
+/// project; a user sees the organization's, and `operator` and `viewer` only
+/// the brands granted to them. Self-host has no caller and lists everything.
+async fn visible_rows(
+    state: &AppState,
+    caller: Option<(CallerContext, String)>,
+    mut rows: Vec<ProjectRow>,
+) -> Result<Vec<ProjectRow>, anseo_storage::Error> {
+    match KeyLimit::of(state, caller.as_ref().map(|(ctx, _)| *ctx)) {
+        KeyLimit::Unlimited => {}
+        KeyLimit::Project(key_project) => {
+            rows.retain(|row| uuid::Uuid::from_bytes(row.id.0.to_bytes()) == key_project);
+            return Ok(rows);
+        }
+        KeyLimit::Unbound => return Ok(Vec::new()),
+    }
+    let Some((ctx, role)) = caller else {
+        return Ok(rows);
+    };
+    let identity = state.storage.identity();
+    let mut visible = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !identity.project_in_org(ctx.org_id, row.id).await? {
+            continue;
+        }
+        if let Some(operator_id) = ctx.operator_id.filter(|_| needs_brand_grant(&role)) {
+            if !identity
+                .has_brand_grant(ctx.org_id, operator_id, row.id)
+                .await?
+            {
+                continue;
+            }
+        }
+        visible.push(row);
+    }
+    Ok(visible)
+}
+
 async fn list_projects(
     State(state): State<AppState>,
+    caller: Option<Extension<CallerContext>>,
+    role: Option<Extension<CallerRoleSlug>>,
 ) -> Result<Json<ProjectListResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let storage_error = |e: anseo_storage::Error| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "storage_error",
+            e.to_string(),
+        )
+    };
     let rows = state
         .storage
         .projects()
         .list_projects()
         .await
-        .map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                e.to_string(),
-            )
-        })?;
+        .map_err(storage_error)?;
+    let caller = caller
+        .zip(role)
+        .map(|(Extension(ctx), Extension(role))| (ctx, role.0));
+    let rows = visible_rows(&state, caller, rows)
+        .await
+        .map_err(storage_error)?;
     Ok(Json(ProjectListResponse {
         projects: rows.into_iter().map(ProjectView::from).collect(),
     }))

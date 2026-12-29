@@ -88,16 +88,33 @@ impl Tool for RunPrompt {
                     .unwrap_or("")
                     .to_string();
 
+                // A run paused for lack of credits is recorded with 202 but
+                // did not run.
+                let paused = parsed.get("status").and_then(|v| v.as_str())
+                    == Some("paused_insufficient_credits");
+                let (status, error) = if paused {
+                    (
+                        anseo_wire_schema::mcp::tools::RunPromptStatus::Failed,
+                        Some(anseo_wire_schema::mcp::tools::ResultError {
+                            kind: "paused_insufficient_credits".to_string(),
+                            message: "the organization has no Run Credits left for this run"
+                                .to_string(),
+                        }),
+                    )
+                } else {
+                    (anseo_wire_schema::mcp::tools::RunPromptStatus::Ok, None)
+                };
+
                 results.push(anseo_wire_schema::mcp::tools::RunPromptResult {
                     prompt_run_id: run_id,
                     provider: provider.clone(),
                     model: provider.clone(),
-                    status: anseo_wire_schema::mcp::tools::RunPromptStatus::Ok,
+                    status,
                     ranking: None,
                     mentions: vec![],
                     citations: vec![],
                     duration_ms: 0,
-                    error: None,
+                    error,
                 });
             } else {
                 // Non-202 → Failed result

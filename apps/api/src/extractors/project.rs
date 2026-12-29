@@ -210,14 +210,22 @@ fn forbidden_body() -> Response {
         .into_response()
 }
 
+/// Set by tenant authentication on a signed-in user's request to a route that
+/// reads nothing by project, so no project has to be selected or visible.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OrganizationRoute;
+
 /// Route-layer middleware enforcing per-request resolution for every `/v1/*`
-/// route. Mounted in `apps/api/src/lib.rs` alongside `require_api_key`.
+/// route. Mounted in `apps/api/src/lib.rs` alongside tenant authentication.
 pub async fn project_header_guard(
     State(state): State<AppState>,
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    let scope = request_scope(&state, request.headers()).await?;
+    if request.extensions().get::<OrganizationRoute>().is_some() {
+        return Ok(next.run(request).await);
+    }
+    let scope = authenticated_scope(&state, &request).await?;
     let caller_ctx = request.extensions().get::<CallerContext>().copied();
     ensure_brand_visible(&state, caller_ctx, &scope).await?;
     request.extensions_mut().insert(scope);
@@ -236,9 +244,24 @@ pub async fn project_scope_guard(
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    let scope = request_scope(&state, request.headers()).await?;
+    if request.extensions().get::<OrganizationRoute>().is_some() {
+        return Ok(next.run(request).await);
+    }
+    let scope = authenticated_scope(&state, &request).await?;
     request.extensions_mut().insert(scope);
     Ok(next.run(request).await)
+}
+
+/// The project authentication already settled on (a hosted credential, Story
+/// 70.3), else the one named by the request headers.
+async fn authenticated_scope(
+    state: &AppState,
+    request: &Request<Body>,
+) -> Result<ProjectScope, Response> {
+    match request.extensions().get::<ProjectScope>() {
+        Some(scope) => Ok(scope.clone()),
+        None => request_scope(state, request.headers()).await,
+    }
 }
 
 /// Resolve the project named by the request headers.

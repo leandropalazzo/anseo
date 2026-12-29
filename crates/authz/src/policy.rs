@@ -32,11 +32,62 @@ use crate::matrix::{is_allowed, Capability, Role};
 /// [`anseo_core::access::AllowAll`] by default.
 pub struct StoragePolicy {
     storage: Arc<Storage>,
+    /// Refuse brand data to an API key that carries no project binding.
+    hosted: bool,
 }
 
 impl StoragePolicy {
     pub fn new(storage: Arc<Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            hosted: false,
+        }
+    }
+
+    /// The policy of a hosted deployment: a caller without an `operator_id`
+    /// is a project API key and may see only the project it is bound to
+    /// ([`anseo_storage::key_scope`]). An unbound one is refused.
+    pub fn hosted(storage: Arc<Storage>) -> Self {
+        Self {
+            storage,
+            hosted: true,
+        }
+    }
+
+    /// Brand access for a caller without an `operator_id` (Story 70.3).
+    async fn key_brand_access(&self, ctx: &CallerContext, brand_id: Uuid) -> Decision {
+        let Some(key_project) = anseo_storage::key_scope::current() else {
+            return if self.hosted {
+                Decision::Deny {
+                    detail: "this API key is not bound to a project".to_string(),
+                }
+            } else {
+                Decision::Allow { role: None }
+            };
+        };
+        if brand_id != key_project {
+            return Decision::Deny {
+                detail: "this API key is scoped to a different project".to_string(),
+            };
+        }
+        let project_id = ProjectId(Ulid::from_bytes(*brand_id.as_bytes()));
+        match self
+            .storage
+            .identity()
+            .project_in_org(ctx.org_id, project_id)
+            .await
+        {
+            Ok(true) => Decision::Allow {
+                role: Some("operator".to_string()),
+            },
+            Ok(false) => Decision::Deny {
+                detail: "brand not in caller's org".to_string(),
+            },
+            Err(e) => {
+                tracing::error!(error = %e, "project org lookup failed");
+                Decision::Unavailable
+            }
+        }
     }
 }
 
@@ -90,7 +141,7 @@ impl AccessPolicy for StoragePolicy {
 
     async fn can_access_brand(&self, ctx: &CallerContext, brand_id: Uuid) -> Decision {
         let Some(operator_id) = ctx.operator_id else {
-            return Decision::Allow { role: None };
+            return self.key_brand_access(ctx, brand_id).await;
         };
 
         // Verify the brand belongs to the caller's org.

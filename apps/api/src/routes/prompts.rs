@@ -636,6 +636,7 @@ pub struct SuggestPromptsResult {
 async fn suggest_prompts(
     Extension(project): Extension<ProjectScope>,
     State(state): State<AppState>,
+    caller: Option<Extension<anseo_core::access::CallerContext>>,
     Json(body): Json<SuggestPromptsRequest>,
 ) -> Result<Json<SuggestPromptsResult>, ApiError> {
     let project_id = project.id();
@@ -720,13 +721,15 @@ async fn suggest_prompts(
 
     let request = ProviderRequest::new(prompt, model.clone())
         .with_timeout(std::time::Duration::from_secs(30));
-    let response = provider.run(request).await.map_err(|e| {
-        err(
-            StatusCode::BAD_GATEWAY,
-            "provider_error",
-            format!("provider call failed: {e}"),
-        )
-    })?;
+    let response = crate::billing_gate::charged_completion(
+        &state,
+        caller.map(|c| c.0),
+        project_id,
+        provider.as_ref(),
+        &body.provider,
+        request,
+    )
+    .await?;
 
     let parsed = parse_suggested_prompts(&response.message_text)
         .map_err(|m| err(StatusCode::BAD_GATEWAY, "unparseable_suggestion", m))?;

@@ -102,6 +102,7 @@ async fn ask(
             default_brand: Uuid::new_v4(),
         },
         brand_visible: &visible,
+        key_bound: false,
         granted: vec![],
         secrets: vec![Secret::new(KEY)],
     };

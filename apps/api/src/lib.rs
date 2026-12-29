@@ -10,6 +10,7 @@ pub mod color_validator;
 pub mod dashboards;
 pub mod extension;
 pub mod extractors;
+pub mod key_limit;
 pub mod middleware;
 pub mod recipe_access;
 pub mod routes;
@@ -19,6 +20,7 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use anseo_authz::policy::StoragePolicy;
 use anseo_billing::{plan_inclusions, Plan};
 use anseo_core::access::{AccessPolicy, AllowAll, CallerContext, CallerResolver, NoCaller};
 use anseo_core::entitlements::{EntitlementDecision, Entitlements};
@@ -157,6 +159,8 @@ pub struct AppState {
     /// every call allows without a role). Composed deployments replace it via
     /// [`AppState::with_policy`].
     pub policy: Arc<dyn AccessPolicy>,
+    /// Whether `policy` is still the default, which hosted mode replaces.
+    default_policy: bool,
     /// Story 57.2 — caller resolver seam. Defaults to [`NoCaller`] (always
     /// returns `Ok(None)` so no [`anseo_core::access::CallerContext`] is ever
     /// inserted). Composed deployments replace it via
@@ -222,6 +226,7 @@ impl AppState {
             rate_limit: RateLimitStore::new(),
             hallucination: Arc::new(NoopEvaluator),
             policy: Arc::new(AllowAll),
+            default_policy: true,
             caller_resolver: Arc::new(NoCaller),
             entitlements: plan_entitlements,
             secret_store: None,
@@ -236,8 +241,15 @@ impl AppState {
     }
 
     /// Select the authentication provider (default [`AuthProvider::Legacy`]).
+    ///
+    /// The WorkOS provider replaces the default [`AllowAll`] policy with
+    /// [`StoragePolicy::hosted`], so that brand access is checked. A policy set
+    /// with [`AppState::with_policy`] is kept.
     pub fn with_auth_provider(mut self, provider: AuthProvider) -> Self {
         self.auth_provider = provider;
+        if provider.is_workos() && self.default_policy {
+            self.policy = Arc::new(StoragePolicy::hosted(self.storage.clone()));
+        }
         self
     }
 
@@ -246,9 +258,8 @@ impl AppState {
     /// `viewer`, brand grants are checked per request.
     /// [`AppState::with_policy`] can narrow them further.
     pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
-        self.auth_provider = AuthProvider::Workos;
         self.workos = Some(verifier);
-        self
+        self.with_auth_provider(AuthProvider::Workos)
     }
 
     /// Set the project `Config` loaded from `anseo.yaml`.
@@ -302,6 +313,7 @@ impl AppState {
     /// Replace the access policy (default [`AllowAll`]).
     pub fn with_policy(mut self, policy: Arc<dyn AccessPolicy>) -> Self {
         self.policy = policy;
+        self.default_policy = false;
         self
     }
 
@@ -490,17 +502,29 @@ pub fn router_with(
     // operator surface alongside the project registry: `require_api_key` but
     // NOT the `X-Anseo-Project` guard.
     let v1_operator_surface = routes::projects::v1_router()
-        .merge(routes::plugins::v1_router())
         .merge(routes::suite::v1_router())
-        // Story 47.4 — operator site-analytics dashboard reads. Global operator
-        // state (public-site traffic aggregates), not per-project data, so it
-        // rides the operator surface: `require_api_key`, no `X-Anseo-Project`
-        // guard — same scoping as `/v1/plugins`.
-        .merge(routes::site_analytics::v1_router())
+        // Story 70.3 — tenant authentication, so signed-in users reach the
+        // project registry; it identifies hosted callers itself.
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            require_api_key,
+            require_tenant_auth,
         ));
+
+    // Story 47.4 — site-analytics dashboard reads. Global operator state
+    // (public-site traffic aggregates), not per-project data: a project key
+    // reads it in self-host, and only the operator key when hosted, where
+    // project keys belong to tenants (Story 70.3).
+    // The plugin inventory and marketplace are deployment state as well.
+    let v1_platform_surface =
+        routes::site_analytics::v1_router().merge(routes::plugins::v1_router());
+    let v1_platform_surface = if state.auth_provider.is_workos() {
+        v1_platform_surface.route_layer(axum::middleware::from_fn(require_operator_key))
+    } else {
+        v1_platform_surface.route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            require_api_key,
+        ))
+    };
 
     // Story 48.4 — operator entity-admin surface (brands & verification admin).
     // Gated by `require_operator_key` (constant-time compare against
@@ -606,7 +630,7 @@ pub fn router_with(
         .route_layer(axum::middleware::from_fn(require_operator_key));
 
     let phase_1_at_root_gated = phase_1_reads_at_root.route_layer(
-        axum::middleware::from_fn_with_state(state.clone(), require_api_key),
+        axum::middleware::from_fn_with_state(state.clone(), require_tenant_auth),
     );
 
     // PUBLIC, unauthenticated `/v1` surface — no `require_api_key`, no project
@@ -658,7 +682,7 @@ pub fn router_with(
         routes.merge(ext.public_routes())
     });
 
-    // Story 60.2 — customer-facing billing surface. Auth: require_api_key →
+    // Story 60.2 — customer-facing billing surface. Auth: require_tenant_auth →
     // populate_caller → check_authz. No project_header_guard (billing is
     // org-scoped, not project-scoped). Webhook on public_router.
     let v1_billing_self_serve = routes::billing::self_serve_router()
@@ -672,13 +696,14 @@ pub fn router_with(
         ))
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
-            require_api_key,
+            require_tenant_auth,
         ));
 
     let mut base = Router::new()
         .merge(phase_1_at_root_gated)
         .nest("/v1", v1_public_surface)
         .nest("/v1", v1_operator_surface)
+        .nest("/v1", v1_platform_surface)
         .nest("/v1", v1_operator_admin_surface)
         .nest("/v1", v1_org_admin_surface)
         .nest("/v1", v1_billing_self_serve)
