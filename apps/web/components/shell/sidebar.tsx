@@ -86,10 +86,15 @@ const DEV_GROUP: NavGroup = {
   items: [{ href: "/dev", label: "Plugin Dev", icon: "Code", shortcut: "G X" }],
 };
 
+/** The navigation groups both the sidebar and the mobile menu show. */
+export function visibleNavGroups(): ReadonlyArray<NavGroup> {
+  return isDevModeEnabled() ? [...NAV_GROUPS, DEV_GROUP] : NAV_GROUPS;
+}
+
 export function Sidebar() {
   const pathname = usePathname() ?? "/";
   const deployment = useDeployment();
-  const groups = isDevModeEnabled() ? [...NAV_GROUPS, DEV_GROUP] : NAV_GROUPS;
+  const groups = visibleNavGroups();
   return (
     <aside
       className="sticky top-0 hidden h-screen w-[224px] flex-shrink-0 md:flex flex-col overflow-hidden border-r border-[color:var(--border)] bg-[color:var(--bg-elev)]"

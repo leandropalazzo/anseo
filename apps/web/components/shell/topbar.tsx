@@ -8,7 +8,7 @@ import { ThemeToggle } from "@/app/theme-toggle";
 import { KBD } from "@/components/ui/kbd";
 import { useDeployment } from "@/components/shell/deployment-switch";
 import { ProjectSwitcher } from "@/components/shell/project-switcher";
-import { NAV_GROUPS } from "@/components/shell/sidebar";
+import { NAV_GROUPS, visibleNavGroups } from "@/components/shell/sidebar";
 import { Icon, ICON_DEFAULTS, type LucideIcon } from "@/lib/icons";
 
 /** Derive route → label map from the canonical NAV_GROUPS source of truth. */
@@ -95,7 +95,7 @@ export function Topbar({ onOpenPalette }: TopbarProps) {
     >
       <div className="flex items-center justify-between gap-[12px] px-[18px] py-[8px] max-md:gap-[6px] max-md:px-[10px]">
         <div className="flex min-w-0 items-center gap-[8px]">
-          <MobileNav key={pathname} />
+          <MobileNav key={pathname} onOpenPalette={onOpenPalette} />
           <Breadcrumbs project={project} title={title} />
         </div>
         <div className="flex items-center gap-[8px] max-md:gap-[4px]">
@@ -140,7 +140,7 @@ function Breadcrumbs({ project, title }: { project: string; title: string }) {
 }
 
 /** Stands in for the sidebar below 768px. */
-function MobileNav() {
+function MobileNav({ onOpenPalette }: { onOpenPalette: () => void }) {
   // Links mount only while open, so they never duplicate the sidebar's text.
   const [open, setOpen] = useState(false);
   return (
@@ -156,8 +156,25 @@ function MobileNav() {
         // The panel must not clip: the project dropdown extends past the switcher.
         <div className="absolute left-0 top-full z-20 mt-[4px] flex w-[220px] flex-col border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[6px]">
           <MobileProjectSwitcher />
+          <button
+            type="button"
+            className="mt-[6px] flex cursor-pointer items-center gap-[6px] border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[8px] py-[6px] text-left text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+            onClick={(event) => {
+              const menu = event.currentTarget.closest("details");
+              setOpen(false);
+              if (menu) {
+                menu.open = false;
+                // The palette returns focus to whatever held it when it opened.
+                menu.querySelector("summary")?.focus();
+              }
+              onOpenPalette();
+            }}
+          >
+            <Icon.Search size={12} strokeWidth={ICON_DEFAULTS.strokeWidth} aria-hidden />
+            Search or run a command
+          </button>
           <nav aria-label="Mobile" className="mt-[6px] flex max-h-[60vh] flex-col overflow-y-auto">
-            {NAV_GROUPS.flatMap((g) => g.items).map((item) => (
+            {visibleNavGroups().flatMap((g) => g.items).map((item) => (
               <Link key={item.href} href={item.href} className="px-[8px] py-[6px] text-[color:var(--text)]">
                 {item.label}
               </Link>

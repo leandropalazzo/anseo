@@ -85,9 +85,18 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
       <ul className="m-0 mb-[6px] flex list-none flex-wrap gap-[12px] p-0 text-[length:var(--font-size-sm)]">
         {series.map((s, i) => (
           <li key={s.id} className="flex items-center gap-[6px]">
-            <svg width="22" height="6" aria-hidden>
-              <line x1="0" y1="3" x2="22" y2="3" stroke={color(i)} strokeWidth="2" strokeDasharray={DASHES[i % DASHES.length]} />
-            </svg>
+            <span aria-hidden className="relative flex h-[10px] w-[22px] shrink-0 items-center justify-center">
+              <svg width="22" height="6" className="absolute">
+                <line x1="0" y1="3" x2="22" y2="3" stroke={color(i)} strokeWidth="2" strokeDasharray={DASHES[i % DASHES.length]} />
+              </svg>
+              {drawn[i].runs.some((run) => run.length === 1) && (
+                <span
+                  data-testid="legend-marker"
+                  className={`relative block h-[7px] w-[7px] ${MARKERS[i % MARKERS.length]}`}
+                  style={{ background: color(i) }}
+                />
+              )}
+            </span>
             {s.label}
           </li>
         ))}

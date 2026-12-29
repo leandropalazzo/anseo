@@ -28,6 +28,30 @@ describe("TimeSeriesWidget", () => {
     expect(container.querySelectorAll("polyline, polygon")).toHaveLength(0);
   });
 
+  it("keys each series' marker shape in the legend", () => {
+    render(
+      <TimeSeriesWidget
+        spec={makeSpec({
+          chart_type: "line",
+          series: [
+            { id: "current", label: "Current", points: days([4, null, 6]) },
+            { id: "previous", label: "Previous", points: days([null, 5, null]) },
+            { id: "other", label: "Other", points: days([1, 2, 3]) },
+          ],
+        })}
+        compare={false}
+      />,
+    );
+    const legend = within(screen.getAllByRole("list")[0]).getAllByRole("listitem");
+    const key = (i: number) => within(legend[i]).queryByTestId("legend-marker");
+    const [current, , previous] = screen.getAllByTestId("point-marker");
+    expect(key(0)).toHaveClass("rounded-full");
+    expect(current).toHaveClass("rounded-full");
+    expect(key(1)).toHaveClass("rounded-none");
+    expect(previous).toHaveClass("rounded-none");
+    expect(key(2)).toBeNull();
+  });
+
   it("breaks the line at a missing day instead of drawing zero", () => {
     const { container } = show([2, 3, null, 4, 5]);
     expect(container.querySelectorAll("polyline")).toHaveLength(2);
