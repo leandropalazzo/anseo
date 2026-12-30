@@ -50,9 +50,20 @@ mapped user, organization and role for each person who should see data.
   token. If the API answers `401 auth_invalid`, the session is refreshed once and
   the call retried once; if the refresh fails the session is cleared. No other
   response is retried.
+- **Concurrent refresh.** Refresh tokens are single use, so each server process
+  gives every request holding the same one a single result, kept in memory for 30
+  seconds (at most 500). **Separate instances do not share it:** run one instance
+  or use sticky sessions, otherwise parallel requests split across instances can
+  still sign the user out.
+- **Request bodies.** Hosted requests are limited to 10 MB and must declare a
+  length: larger ones get 413, chunked ones 411. Each body is buffered in memory
+  before sign-in is checked. Self-host accepts up to 1 GB. A runtime image must
+  include `next.config.ts` and `lib/auth/body-limit.ts`, or Next.js cuts bodies
+  off at 10 MB without an error.
 - **Projects.** The `anseo_project` cookie is kept only while it names a project
   the API returns for the signed-in user. Signing in, signing out and switching
-  organization drop it.
+  organization drop it. A change sent while the cookie names a project the user
+  can no longer see is refused with 409 `project_unavailable`.
 - **Organizations.** A user in several organizations chooses one at
   `/select-organization`, which re-authenticates through AuthKit.
 - **No workspace.** A signed-in identity that the API does not know sees
