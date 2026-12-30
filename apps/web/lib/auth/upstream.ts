@@ -20,6 +20,7 @@ import {
   unmappedIdentity,
 } from "./api-probe";
 import { isHostedMode } from "./mode";
+import { coalesceRefreshes } from "./refresh-coalescer";
 
 export interface ApiRequest {
   method?: string;
@@ -62,9 +63,35 @@ async function hostedHeaders(path: string, token: string, json: boolean) {
   return headers;
 }
 
+/**
+ * A change aimed at a project the user can no longer see is refused rather than
+ * applied to another one. Calls under `/v1/projects` name their own target.
+ */
+async function staleProject(path: string, token: string, method: string): Promise<boolean> {
+  if (method === "GET" || method === "HEAD" || path.startsWith("/v1/projects")) return false;
+  const cookie = await getSelectedProject();
+  if (!cookie) return false;
+  const list = await listProjects(token);
+  return list.kind === "ok" && !list.names.includes(cookie);
+}
+
+async function projectUnavailable(): Promise<Response> {
+  const { cookies } = await import("next/headers");
+  (await cookies()).delete(PROJECT_COOKIE);
+  return Response.json(
+    {
+      error: "project_unavailable",
+      message: "The selected project is no longer available. Reload the page and try again.",
+    },
+    { status: 409, headers: noStore },
+  );
+}
+
 async function sendWithToken(path: string, token: string, request: ApiRequest): Promise<Response> {
+  const method = request.method ?? "GET";
+  if (await staleProject(path, token, method)) return projectUnavailable();
   return fetch(`${API_BASE_URL}${path}`, {
-    method: request.method ?? "GET",
+    method,
     headers: await hostedHeaders(path, token, Boolean(request.json)),
     body: request.body,
     cache: "no-store",
@@ -87,7 +114,8 @@ export async function clearSession(): Promise<void> {
  * repeated after any other status, a timeout or a network error.
  */
 async function hostedFetch(path: string, request: ApiRequest): Promise<Response> {
-  const { refreshSession, withAuth } = await import("@workos-inc/authkit-nextjs");
+  const { getWorkOS, refreshSession, withAuth } = await import("@workos-inc/authkit-nextjs");
+  coalesceRefreshes(getWorkOS().userManagement);
   const session = await withAuth();
   if (!session.user || !session.accessToken) return unauthenticated();
 
@@ -143,4 +171,12 @@ export async function hostedGetJson<T>(path: string): Promise<T> {
     throw new Error(`GET ${path} -> ${response.status} ${response.statusText}`);
   }
   return (await response.json()) as T;
+}
+
+/** An upstream refusal rebuilt for the browser: status and body, not its headers. */
+export async function relayRefusal(upstream: Response): Promise<Response> {
+  return new Response(await upstream.text(), {
+    status: upstream.status,
+    headers: { "Content-Type": "application/json", ...noStore },
+  });
 }

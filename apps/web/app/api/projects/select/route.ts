@@ -8,7 +8,7 @@ import type { NextRequest } from "next/server";
 import { isHostedMode, sharedApiKey } from "@/lib/auth/mode";
 import { projectCookieOptions } from "@/lib/auth/project-cookie";
 import { refuseCrossOrigin } from "@/lib/auth/same-origin";
-import { apiFetch } from "@/lib/auth/upstream";
+import { apiFetch, relayRefusal } from "@/lib/auth/upstream";
 import { PROJECT_COOKIE } from "@/lib/projects";
 
 interface SelectBody {
@@ -28,7 +28,7 @@ async function visibleProjects(): Promise<string[] | Response> {
     return NextResponse.json({ error: "upstream_unavailable" }, { status: 502 });
   }
   // 401 and 409 carry codes the browser acts on.
-  if (upstream.status === 401 || upstream.status === 409) return upstream;
+  if (upstream.status === 401 || upstream.status === 409) return relayRefusal(upstream);
   if (upstream.status === 403) return [];
   if (!upstream.ok) return NextResponse.json({ error: "upstream_unavailable" }, { status: 502 });
   const data = (await upstream.json()) as ProjectsPayload;

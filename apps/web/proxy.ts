@@ -15,8 +15,10 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { chooseProject, probeProjects, type ProjectProbe } from "@/lib/auth/api-probe";
+import { refuseIncompleteBody } from "@/lib/auth/body-limit";
 import { appOrigin, getAuthMode } from "@/lib/auth/mode";
 import { AUTH_ROUTES, HEALTH_PATH, isSharePath, isStaticPath } from "@/lib/auth/paths";
+import { coalesceRefreshes } from "@/lib/auth/refresh-coalescer";
 import { PROJECT_COOKIE, PROJECT_COOKIE_MAX_AGE } from "@/lib/projects";
 
 interface ProjectsPayload {
@@ -133,8 +135,9 @@ async function hosted(request: NextRequest): Promise<NextResponse> {
     return NextResponse.next();
   }
 
-  const { authkit, handleAuthkitProxy, partitionAuthkitHeaders, applyResponseHeaders } =
+  const { authkit, handleAuthkitProxy, partitionAuthkitHeaders, applyResponseHeaders, getWorkOS } =
     await import("@workos-inc/authkit-nextjs");
+  coalesceRefreshes(getWorkOS().userManagement);
 
   let refreshFailed = false;
   const onSessionRefreshError = () => {
@@ -285,6 +288,8 @@ export async function proxy(req: NextRequest): Promise<NextResponse> {
     // Instrumentation stops a misconfigured server; this is the second lock.
     return NextResponse.json({ error: "misconfigured" }, { status: 500 });
   }
+  const refused = refuseIncompleteBody(req, mode === "workos");
+  if (refused) return new NextResponse(refused.body, refused);
   return mode === "workos" ? hosted(req) : selfHost(req);
 }
 
