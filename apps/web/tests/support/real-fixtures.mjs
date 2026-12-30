@@ -24,6 +24,8 @@ export const REAL_USERS = {
   operator: user("operator", [inA("operator", ["alpha-brand"])]),
   viewer: user("viewer", [inB("viewer", ["beta-brand"])]),
   biller: user("biller", [inA("billing")]),
+  owner: user("owner", [inA("owner")]),
+  "viewer-a": user("viewer-a", [inA("viewer", ["alpha-brand"])]),
   multi: user("multi", [inA("admin"), inB("viewer", ["beta-brand"])]),
   // Known to the API as a person, but signed in to an organization it is not.
   orphan: user("orphan", [{ organizationId: "org_real_orphaned", name: "Orphaned", role: "admin" }], {

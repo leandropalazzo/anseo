@@ -5,6 +5,9 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { StepBrand } from "@/app/(onboarding)/_components/step-brand";
+import { StepConnectProviders } from "@/app/(onboarding)/_components/step-connect-providers";
+import { StepFirstRun } from "@/app/(onboarding)/_components/step-first-run";
+import { StepScheduleAlerts } from "@/app/(onboarding)/_components/step-schedule-alerts";
 import OnboardingPage from "@/app/(onboarding)/onboarding/page";
 import PromptsPage from "@/app/prompts/page";
 import { BrandSection } from "@/app/settings/_components/brand";
@@ -126,5 +129,44 @@ describe("settings and onboarding", () => {
   it("starts with it in self-host", () => {
     show(false, <OnboardingPage />);
     expect(screen.getByText("Choose your deployment")).toBeInTheDocument();
+  });
+});
+
+describe("hosted onboarding steps", () => {
+  it("numbers the four hosted steps from 1", async () => {
+    show(true, <StepConnectProviders onNext={() => {}} />);
+    expect(await screen.findByText("step 1 · access")).toBeInTheDocument();
+    show(true, <StepBrand onNext={() => {}} />);
+    expect(await screen.findByText("step 2 · brand & competitors")).toBeInTheDocument();
+    show(true, <StepFirstRun onNext={() => {}} />);
+    expect(await screen.findByText("step 3 · first prompt run")).toBeInTheDocument();
+    show(true, <StepScheduleAlerts onComplete={() => {}} />);
+    expect(await screen.findByText("step 4 · schedule & alerts")).toBeInTheDocument();
+  });
+
+  it("keeps the self-host step numbers", async () => {
+    show(false, <StepConnectProviders onNext={() => {}} />);
+    expect(await screen.findByText("step 2 · access")).toBeInTheDocument();
+    show(false, <StepScheduleAlerts onComplete={() => {}} />);
+    expect(await screen.findByText("step 5 · schedule & alerts")).toBeInTheDocument();
+  });
+
+  it("does not play the sample run log when hosted", async () => {
+    const next = vi.fn();
+    show(true, <StepFirstRun onNext={next} />);
+    expect(await screen.findByTestId("first-run-hosted-note")).toBeInTheDocument();
+    expect(screen.queryByTestId("first-run-log")).toBeNull();
+    expect(screen.queryByText(/persisted 4 runs/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Run" })).toBeNull();
+    const cont = screen.getByRole("button", { name: "Continue" });
+    expect(cont).toBeEnabled();
+    fireEvent.click(cont);
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the self-host first-run log", () => {
+    show(false, <StepFirstRun onNext={() => {}} />);
+    expect(screen.getByTestId("first-run-log")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument();
   });
 });

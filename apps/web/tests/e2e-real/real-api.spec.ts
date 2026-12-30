@@ -166,3 +166,14 @@ test("an identity the API does not know sees the no-workspace page", async ({ br
   await stranger.getByTestId("sign-out").click();
   await expect(stranger.getByRole("heading", { name: "Mock AuthKit sign-in" })).toBeVisible();
 });
+
+test("an Owner and a Viewer see different dashboard controls", async ({ browser }) => {
+  const owner = await signedIn(browser, "owner", "/app/dashboards");
+  await expect(owner.getByRole("button", { name: "New dashboard" })).toBeVisible();
+  await expect(owner.getByText("You have read-only access to these dashboards.")).toHaveCount(0);
+
+  const viewer = await signedIn(browser, "viewer-a", "/app/dashboards");
+  await expect(viewer.getByText("You have read-only access to these dashboards.")).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "New dashboard" })).toHaveCount(0);
+  await expect(viewer.getByRole("button", { name: /^Delete / })).toHaveCount(0);
+});
