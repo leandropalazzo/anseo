@@ -5532,6 +5532,42 @@ async fn no_write_route_changes_another_organization_or_sibling_project(admin: P
         exercised.insert((method.to_string(), route.clone()));
     }
 
+    // ---- atomic consent ownership at the repo layer & self-host unchanged -----
+    {
+        let storage = anseo_storage::Storage::from_pool(admin.clone());
+        let repo = storage.contributions();
+        for bad_consent in [b1.consent, Uuid::new_v4()] {
+            let row = anseo_storage::repositories::contributions::IdentifiedContribution {
+                project_id: a1.project,
+                project_hmac: "hmac-atomic-check".into(),
+                consent_record_id: bad_consent,
+                verification_token: "tok-atomic-check".into(),
+                terms_version: anseo_benchmark::TERMS_VERSION.to_string(),
+                entity_domain: a1.domain.clone(),
+            };
+            assert!(
+                repo.insert_for_project_consent(&row)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "atomic insert must refuse foreign/missing consent {bad_consent}"
+            );
+        }
+        // Self-host keeps 70.2 behavior: missing consent hits FK 23503 -> 400 invalid_reference.
+        let legacy = router(legacy_state(&admin));
+        let (status, text) = call_with_key(
+            &legacy,
+            "POST",
+            "/v1/benchmark/contributions",
+            &key_a1,
+            Some(a1.brand.as_str()),
+            Some(json!({"sealed": fixed.sealed, "consent_record_id": Uuid::new_v4()})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "self-host: {text}");
+        assert!(text.contains("invalid_reference"), "self-host: {text}");
+    }
+
     // ---- the archive positive control, last -----------------------------------
     let uri = format!("/v1/projects/{}/archive", a1.project);
     let (status, text) = call(&api, "POST", &uri, &bearer_a, None, None).await;

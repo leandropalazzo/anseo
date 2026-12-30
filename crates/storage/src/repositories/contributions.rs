@@ -204,6 +204,42 @@ impl<'a> ContributionRepo<'a> {
         Ok(row.is_some())
     }
 
+    /// Persist a resolved identified contribution only if `consent_record_id`
+    /// belongs to `project_id`, enforced atomically in the `INSERT`.
+    ///
+    /// Returns `Ok(None)` without inserting a row when the consent record is
+    /// missing or belongs to another project or organization. Used in hosted
+    /// mode so the cross-organization FK on `contributions.consent_record_id`
+    /// cannot be crossed even under concurrent state changes.
+    pub async fn insert_for_project_consent(
+        &self,
+        c: &IdentifiedContribution,
+    ) -> Result<Option<Uuid>, Error> {
+        let id = Uuid::new_v4();
+        let inserted: Option<Uuid> = sqlx::query_scalar(
+            r#"
+            INSERT INTO contributions
+                (id, project_id, project_hmac, consent_record_id,
+                 verification_token, terms_version, entity_domain, org_id)
+            SELECT $1, $2, $3, bc.id, $5, $6, $7,
+                   COALESCE((SELECT org_id FROM projects WHERE id = $2), default_org_id())
+            FROM benchmark_consent bc
+            WHERE bc.id = $4 AND bc.project_id = $2
+            RETURNING id
+            "#,
+        )
+        .bind(id)
+        .bind(c.project_id)
+        .bind(&c.project_hmac)
+        .bind(c.consent_record_id)
+        .bind(&c.verification_token)
+        .bind(&c.terms_version)
+        .bind(&c.entity_domain)
+        .fetch_optional(self.pool)
+        .await?;
+        Ok(inserted)
+    }
+
     /// Persist a resolved identified contribution. Returns the new row id. The
     /// caller must have already resolved the token to a verified domain
     /// ([`resolve_verified_domain`]) and verified the sealed payload — this is

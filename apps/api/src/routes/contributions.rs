@@ -9,8 +9,11 @@
 //!      by the gated `v1_routes` auth layer — a bad signature never reaches this
 //!      handler (it is rejected with 401). This handler therefore starts from an
 //!      authenticated [`ProjectScope`].
-//!      The `consent_record_id` must belong to that project, else 404
-//!      (`consent_not_found`).
+//!      In hosted mode, `consent_record_id` must belong to that project
+//!      (checked before KEK load and enforced atomically with the insert),
+//!      else 404 (`consent_not_found`). Self-host behavior is unchanged
+//!      (a missing consent record fails the FK constraint with 400
+//!      `invalid_reference`).
 //!   2. **Load the per-project KEK (HARD GATE, 39.1).** No KEK ⇒ the identity
 //!      write is refused (403, `kek_missing`) — identified data is never written
 //!      without the key that can later crypto-shred it (G-SHRED).
@@ -97,26 +100,31 @@ async fn ingest_contribution(
     };
 
     let contributions = state.storage.contributions();
+    let hosted = state.auth_provider.is_workos();
 
-    // The consent event must be this project's. A foreign one and a missing one
-    // get the same answer, so the route does not reveal which ids exist.
-    let consented = contributions
-        .consent_belongs_to(req.consent_record_id, project_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "contributions: consent lookup failed");
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "internal_error",
-                "failed to check the consent record".to_string(),
-            )
-        })?;
-    if !consented {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "consent_not_found",
-            "no such consent record for this project".to_string(),
-        ));
+    // In hosted mode, the consent event must be this project's (also enforced
+    // atomically in the insert below). A foreign one and a missing one get the
+    // same 404 so the route does not reveal which ids exist. Self-host stays
+    // unchanged.
+    if hosted {
+        let consented = contributions
+            .consent_belongs_to(req.consent_record_id, project_id)
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "contributions: consent lookup failed");
+                err(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal_error",
+                    "failed to check the consent record".to_string(),
+                )
+            })?;
+        if !consented {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                "consent_not_found",
+                "no such consent record for this project".to_string(),
+            ));
+        }
     }
 
     // 1. HARD GATE (39.1): load the per-project KEK. No KEK ⇒ no identity write.
@@ -258,7 +266,7 @@ async fn ingest_contribution(
         terms_version: anseo_benchmark::TERMS_VERSION.to_string(),
         entity_domain: entity_domain.clone(),
     };
-    let contribution_id = contributions.insert(&to_store).await.map_err(|e| {
+    let map_insert_err = |e: anseo_storage::Error| {
         if let anseo_storage::Error::Sqlx(sqlx::Error::Database(db_err)) = &e {
             if db_err.code().as_deref() == Some("23503") {
                 return err(
@@ -274,7 +282,28 @@ async fn ingest_contribution(
             "persist_failed",
             "failed to persist identified contribution".to_string(),
         )
-    })?;
+    };
+    let contribution_id = if hosted {
+        match contributions
+            .insert_for_project_consent(&to_store)
+            .await
+            .map_err(map_insert_err)?
+        {
+            Some(id) => id,
+            None => {
+                return Err(err(
+                    StatusCode::NOT_FOUND,
+                    "consent_not_found",
+                    "no such consent record for this project".to_string(),
+                ));
+            }
+        }
+    } else {
+        contributions
+            .insert(&to_store)
+            .await
+            .map_err(map_insert_err)?
+    };
 
     // 5. Audit the accepted resolution (CC-NFR2). Best-effort: the contribution
     //    is already durably stored.
