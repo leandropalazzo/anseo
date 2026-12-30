@@ -325,7 +325,7 @@ export function WidgetCard({
       )}
       <div
         data-testid="widget-content"
-        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : "pt-[10px]") : "pt-[20px]"}`}
+        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : widgetType === "kpi" ? "pt-[14px]" : "pt-[10px]") : "pt-[20px]"}`}
         tabIndex={0}
         role="group"
         aria-label={`${title} content`}

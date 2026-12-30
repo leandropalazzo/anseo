@@ -75,7 +75,7 @@ export function Heading({
         {title}
       </h1>
       {children && (
-        <p className="m-0 max-w-[64ch]text-[color:var(--text-muted)]">{children}</p>
+        <p className="m-0 max-w-[68ch] text-[15px] leading-[1.55] text-[color:var(--text-muted)]">{children}</p>
       )}
     </div>
   );

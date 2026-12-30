@@ -35,20 +35,39 @@ export const providerLabel = (provider: string) => resolveProviderIdentity(provi
 export const providerColor = (provider: string) => resolveProviderIdentity(provider).cssVar;
 
 /**
- * `line` is the KPI card's change line under the value. It stays in the muted
- * colour: a KPI carries no sign of whether a rise is good or bad.
+ * Metrics where a rise is unfavourable. Every other KPI metric improves as it
+ * rises. The delta itself is always current minus previous.
+ */
+const LOWER_IS_BETTER: ReadonlySet<string> = new Set([
+  "claim_gap_count",
+  "claim_gap_rate",
+  "competitor_only_domain_count",
+]);
+
+/**
+ * `line` is the KPI card's change line under the value. Like the design board,
+ * it is green when the change is favourable and red when it is not. The arrow
+ * and sign still show the direction of the change itself.
  */
 export function DeltaBadge({ kpi, variant = "badge" }: { kpi: Kpi; variant?: "badge" | "line" }) {
   if (kpi.delta === null) return null;
   const direction = kpi.delta > 0 ? "up" : kpi.delta < 0 ? "down" : "unchanged";
   const sign = kpi.delta > 0 ? "+" : "";
   const suffix = kpi.unit === "percent" ? " pts" : "";
+  const favourable = LOWER_IS_BETTER.has(kpi.metric_id) ? kpi.delta < 0 : kpi.delta > 0;
+  const lineTone =
+    kpi.delta === 0
+      ? "text-[color:var(--text-muted)]"
+      : favourable
+        ? "text-[color:var(--ok)]"
+        : "text-[color:var(--danger)]";
   return (
     <span
       data-testid="delta-badge"
+      data-tone={variant === "line" ? (kpi.delta === 0 ? "neutral" : favourable ? "favourable" : "unfavourable") : undefined}
       className={`tabular-nums items-center gap-[4px] font-[family-name:var(--font-mono)] ${
         variant === "line"
-          ? "mt-[2px] flex text-[12px] leading-none text-[color:var(--text-muted)]"
+          ? `mt-[14px] flex text-[12px] leading-none ${lineTone}`
           : "inline-flex rounded-[var(--radius-sm)] border border-[color:var(--border)] px-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
       }`}
     >

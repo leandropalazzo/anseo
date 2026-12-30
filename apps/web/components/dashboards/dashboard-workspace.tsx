@@ -264,7 +264,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
             ? "Drag a panel to move it. Use the Move or resize button if you prefer not to drag."
             : dashboard.description}
         </Heading>
-        <div className="flex min-w-0 flex-col items-start gap-[4px] sm:items-end">
+        <div className="flex min-w-0 flex-col items-start gap-[4px] sm:ml-auto sm:items-end">
           <div className="flex flex-wrap gap-[8px] sm:justify-end">
             {canWrite && (
               <>

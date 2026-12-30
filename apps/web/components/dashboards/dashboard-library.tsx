@@ -37,7 +37,7 @@ import {
   INPUT,
   PILL,
   PILL_ACCENT,
-}from "@/components/dashboards/ui";
+} from "@/components/dashboards/ui";
 import {
   createDashboard,
   deleteDashboard,
@@ -57,6 +57,15 @@ export function sortDashboards(items: ReadonlyArray<DashboardSummary>): Dashboar
       (b.pinned_at ?? "").localeCompare(a.pinned_at ?? "") ||
       b.updated_at.localeCompare(a.updated_at),
   );
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
+
+/** "27 Dec", as on the design board. Dates are read in UTC so the day does not shift by time zone. */
+export function formatEdited(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]}`;
 }
 
 export function DashboardLibrary() {
@@ -172,7 +181,7 @@ export function DashboardLibrary() {
                 setCreating(true);
               }}
             >
-              New dashboard
+              <span aria-hidden="true">+ </span>New dashboard
             </button>
           )}
         </div>
@@ -229,7 +238,7 @@ export function DashboardLibrary() {
               </div>
               <p className="m-0 text-[12px] text-[color:var(--text-muted)]">
                 {d.is_pinned ? "Pinned · " : ""}
-                {d.widget_count} {d.widget_count === 1 ? "widget" : "widgets"} · updated {d.updated_at.slice(0, 10)}
+                {d.widget_count} {d.widget_count === 1 ? "panel" : "panels"} · edited {formatEdited(d.updated_at)}
               </p>
               {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
               {canWrite && (shareLocked(d) || duplicateLocked(d)) && (
