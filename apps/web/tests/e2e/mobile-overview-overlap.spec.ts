@@ -266,6 +266,14 @@ async function openOverview(page: Page) {
   await expect(page.getByText("OpenAI", { exact: true }).first()).toBeAttached();
   await expect(page.getByText("example.com", { exact: true }).first()).toBeAttached();
   await expect(page.getByText("Competitor share of voice").first()).toBeVisible();
+  // The card title renders even for the "No tracked brands" empty state, so
+  // also require a seeded competitor row inside that card.
+  const competitorCard = page
+    .locator("section, div")
+    .filter({ has: page.getByText("Competitor share of voice", { exact: true }) })
+    .filter({ hasText: "Acme" })
+    .last();
+  await expect(competitorCard.getByText("Acme", { exact: true }).first()).toBeAttached();
 }
 
 test.describe("AC1/AC2 Overview on narrow screens", () => {
@@ -383,6 +391,8 @@ interface ExtraView {
   name: string;
   path: string;
   open: (page: Page) => Promise<void>;
+  /** Waits until this view has rendered its data, so a loading state cannot pass. */
+  ready: (page: Page) => Promise<void>;
 }
 
 const clickTab = (role: "tab" | "radio", name: RegExp) => async (page: Page) => {
@@ -392,6 +402,11 @@ const clickTab = (role: "tab" | "radio", name: RegExp) => async (page: Page) => 
   else await expect(tab).toBeChecked();
 };
 
+const visibleText = (text: string | RegExp) => async (page: Page) => {
+  await expect(page.getByText(text).first()).toBeVisible();
+};
+const noop = async () => {};
+
 const clickSettings = (id: string) => async (page: Page) => {
   await page.getByTestId(`settings-section-${id}`).click();
   // The active section is marked only by its accent left border. Waiting for it
@@ -400,21 +415,52 @@ const clickSettings = (id: string) => async (page: Page) => {
 };
 
 const RUN = "/runs/01JRUN000000000000000FAIL1";
+const runDetailReady = visible("run-detail-page");
 const EXTRA_VIEWS: ReadonlyArray<ExtraView> = [
-  { name: "run-detail-mentions", path: RUN, open: clickTab("tab", /^mentions/i) },
-  { name: "run-detail-citations", path: RUN, open: clickTab("tab", /^citations/i) },
-  { name: "run-detail-raw", path: RUN, open: clickTab("tab", /^raw json/i) },
-  { name: "run-detail-provenance", path: RUN, open: clickTab("tab", /^provenance/i) },
-  { name: "alerts-rules", path: "/alerts", open: clickTab("tab", /^rules/i) },
-  { name: "citations-network", path: "/citations", open: clickTab("radio", /^network/i) },
-  { name: "citations-by-domain", path: "/citations", open: clickTab("radio", /^by domain/i) },
-  { name: "visibility-overall", path: "/visibility", open: clickTab("radio", /^overall/i) },
-  { name: "settings-providers", path: "/settings", open: clickSettings("providers") },
-  { name: "settings-brand", path: "/settings", open: clickSettings("brand") },
-  { name: "settings-privacy", path: "/settings", open: clickSettings("privacy") },
-  { name: "settings-deploy", path: "/settings", open: clickSettings("deploy") },
-  { name: "settings-extractors", path: "/settings", open: clickSettings("extract") },
-  { name: "setup", path: "/setup", open: async () => {} },
+  { name: "run-detail-mentions", path: RUN, open: clickTab("tab", /^mentions/i), ready: runDetailReady },
+  { name: "run-detail-citations", path: RUN, open: clickTab("tab", /^citations/i), ready: runDetailReady },
+  { name: "run-detail-raw", path: RUN, open: clickTab("tab", /^raw json/i), ready: runDetailReady },
+  { name: "run-detail-provenance", path: RUN, open: clickTab("tab", /^provenance/i), ready: runDetailReady },
+  { name: "alerts-rules", path: "/alerts", open: clickTab("tab", /^rules/i), ready: visible("alerts-page") },
+  { name: "citations-network", path: "/citations", open: clickTab("radio", /^network/i), ready: visible("citations-page") },
+  { name: "citations-by-domain", path: "/citations", open: clickTab("radio", /^by domain/i), ready: visible("citations-page") },
+  { name: "visibility-overall", path: "/visibility", open: clickTab("radio", /^overall/i), ready: visible("visibility-page") },
+  {
+    name: "settings-providers",
+    path: "/settings",
+    open: clickSettings("providers"),
+    // ProvidersSection renders nothing until /api/setup/status returns.
+    ready: async (page) => {
+      await expect(page.getByTestId("api-keys-table")).toBeVisible();
+      await expect(page.getByTestId("provider-row-openai")).toBeVisible();
+    },
+  },
+  {
+    name: "settings-brand",
+    path: "/settings",
+    open: clickSettings("brand"),
+    // BrandSection shows "Loading…" until /api/setup/brand returns.
+    ready: async (page) => {
+      await expect(page.getByTestId("brand-name-input")).toBeVisible();
+      await expect(page.getByTestId("competitor-name-0")).toBeVisible();
+    },
+  },
+  { name: "settings-privacy", path: "/settings", open: clickSettings("privacy"), ready: visible("brand-visibility-toggle") },
+  {
+    name: "settings-deploy",
+    path: "/settings",
+    open: clickSettings("deploy"),
+    // Service rows show "…" until /api/serve/status returns.
+    ready: async (page) => {
+      const health = page.getByTestId("cluster-health");
+      await expect(health).toBeVisible();
+      await expect(health.getByText("…")).toHaveCount(0);
+    },
+  },
+  { name: "settings-extractors", path: "/settings", open: clickSettings("extract"), ready: visibleText("how we parse provider responses") },
+  { name: "settings-team", path: "/settings", open: clickSettings("team"), ready: visibleText("Team & roles") },
+  { name: "settings-billing", path: "/settings", open: clickSettings("billing"), ready: visibleText("self-hosted · MIT") },
+  { name: "setup", path: "/setup", open: noop, ready: visible("api-keys-table") },
 ];
 
 test.describe("AC3 other tabs, settings sections and Setup at 375px", () => {
@@ -428,6 +474,7 @@ test.describe("AC3 other tabs, settings sections and Setup at 375px", () => {
         expect(response?.status(), `${view.path} responds`).toBeLessThan(400);
         await expect(page.locator("main")).toBeVisible();
         await view.open(page);
+        await view.ready(page);
         await expectCleanLayout(page, view.name, theme, 375);
       });
     }
