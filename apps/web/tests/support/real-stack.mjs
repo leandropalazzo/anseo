@@ -84,6 +84,12 @@ process.chdir(workdir);
 run(apiBin, [], {
   ANSEO_API_BIND: `127.0.0.1:${API_PORT}`,
   ANSEO_AUTH_PROVIDER: "workos",
+  // Hosted API startup requires mail configuration. Use dummy values and a
+  // closed loopback endpoint so this test cannot send external email.
+  RESEND_API_KEY: "re_local_e2e_dummy",
+  RESEND_API_BASE_URL: "http://127.0.0.1:1",
+  ANSEO_MAIL_FROM: "from@example.test",
+  ANSEO_MAIL_REPLY_TO: "reply@example.test",
   ANSEO_DISABLE_KEYRING: "1",
   WORKOS_CLIENT_ID: workos.clientId,
   WORKOS_JWKS_URL: workos.jwksUrl,

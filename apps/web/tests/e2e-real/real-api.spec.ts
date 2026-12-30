@@ -95,7 +95,7 @@ test("roles apply to dashboards, billing widgets and share links", async ({ brow
   const widget = await call(admin, "POST", `/api/dashboards/${id}/widgets`, {
     recipe_id: "credit_burn_and_margin_forecast",
     recipe_version: 1,
-    widget_type: "area",
+    widget_type: "kpi",
     title: "Credit burn",
     params: {},
     x: 0,
