@@ -28,7 +28,7 @@ use crate::AppState;
 
 const OPENROUTER_MODELS_URL: &str = "https://openrouter.ai/api/v1/models";
 
-/// OpenRouter vendor prefixes that map to OpenGEO's first-class providers.
+/// OpenRouter vendor prefixes that map to Anseo's first-class providers.
 const FIRST_CLASS_VENDORS: &[&str] = &[
     "openai/",
     "anthropic/",

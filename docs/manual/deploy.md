@@ -33,7 +33,7 @@ Migrations apply automatically on first connect in every tier, so there is no se
 
 ## Tier 0 — solo CLI
 
-No long-running services. You point `anseo` at a Postgres and invoke it when you need it. (`ogeo` remains a deprecated alias for the `anseo` CLI.)
+No long-running services. You point `anseo` at a Postgres and invoke it when you need it.
 
 ```bash
 export DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo
@@ -90,7 +90,7 @@ DATABASE_URL=postgres://anseo:anseo@db.internal:5432/anseo anseo serve
 > 2. **Rotate `POSTGRES_PASSWORD` and `ANSEO_KEYRING_PASSPHRASE`.** Keep the password URL-safe, or set a percent-encoded `DATABASE_URL` directly (see `.env.example`).
 > 3. **Datastores stay localhost.** Postgres/Redis publish on `127.0.0.1` regardless of `ANSEO_BIND_HOST`; `0.0.0.0` only opens the api/web ports. Keep it that way — Redis has no auth.
 >
-> This is **enforced**, not just advised: a `preflight` guard runs before api/worker/web and **refuses to start the stack** if `ANSEO_BIND_HOST` is non-loopback while `ANSEO_BOOTSTRAP_API_KEY`, `ANSEO_KEYRING_PASSPHRASE`, or `POSTGRES_PASSWORD` is still the shipped dev default or unset. A localhost trial is unaffected. (Rotating the env still requires step 1's in-DB revoke if you already booted with the default key.)
+> This is **enforced**, not just advised: a `preflight` guard runs before api/worker/web and **refuses to start the stack** if `ANSEO_BIND_HOST` is non-loopback while `ANSEO_BOOTSTRAP_API_KEY`, `ANSEO_KEYRING_PASSPHRASE`, or `POSTGRES_PASSWORD` is still a shipped dev default (current or previous) or unset. A localhost trial is unaffected. (Rotating the env still requires step 1's in-DB revoke if you already booted with the default key.)
 
 ---
 

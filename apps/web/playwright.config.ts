@@ -33,7 +33,7 @@ export default defineConfig({
     ? undefined
     : [
         // (1) Lightweight mock API backend. The dashboard pages SSR-fetch the
-        // OpenGEO API; Playwright page.route() can't intercept server-side
+        // Anseo API; Playwright page.route() can't intercept server-side
         // fetches, so we run a canned-JSON backend and point the dev server's
         // ANSEO_API_BASE_URL at it (below) so SSR returns spec-satisfying data.
         {

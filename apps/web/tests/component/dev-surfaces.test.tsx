@@ -50,7 +50,7 @@ describe("DevBanner (UX-DR119/OQ-P3-28)", () => {
     expect(screen.getByTestId("dev-mode-banner")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("dev-banner-dismiss"));
     expect(screen.queryByTestId("dev-mode-banner")).not.toBeInTheDocument();
-    expect(sessionStorage.getItem("ogeo-dev-banner-dismissed")).toBe("1");
+    expect(sessionStorage.getItem("anseo-dev-banner-dismissed")).toBe("1");
   });
 });
 

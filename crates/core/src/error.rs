@@ -4,9 +4,9 @@
 //!
 //! - [`ExitCode`] — PRD §11.4 (Phase 1+, stable).
 //! - [`ProviderErrorKind`] — PRD §11.5 (closed enum, Phase 1).
-//! - [`OpenGeoError`] — top-level error type. Library functions return
+//! - [`AnseoError`] — top-level error type. Library functions return
 //!   specific errors; binaries widen at the `main` boundary and call
-//!   [`OpenGeoError::exit_code`] to produce the process exit code.
+//!   [`AnseoError::exit_code`] to produce the process exit code.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -85,11 +85,11 @@ impl std::fmt::Display for ProviderErrorKind {
     }
 }
 
-/// Top-level OpenGEO error. Every binary's `main` widens specific library
-/// errors into this enum and calls [`OpenGeoError::exit_code`] to produce
+/// Top-level Anseo error. Every binary's `main` widens specific library
+/// errors into this enum and calls [`AnseoError::exit_code`] to produce
 /// the process exit code.
 #[derive(Debug, Error)]
-pub enum OpenGeoError {
+pub enum AnseoError {
     #[error("provider error: {kind} ({message})")]
     Provider {
         kind: ProviderErrorKind,
@@ -115,7 +115,7 @@ pub enum OpenGeoError {
     Internal(#[from] anyhow::Error),
 }
 
-impl OpenGeoError {
+impl AnseoError {
     pub fn exit_code(&self) -> ExitCode {
         match self {
             Self::VisibilityCheckFailed(_) => ExitCode::VisibilityCheckFailed,
@@ -146,30 +146,27 @@ mod tests {
 
     #[test]
     fn error_variants_map_to_exit_codes() {
-        let cases: [(OpenGeoError, ExitCode); 7] = [
+        let cases: [(AnseoError, ExitCode); 7] = [
             (
-                OpenGeoError::VisibilityCheckFailed("under threshold".into()),
+                AnseoError::VisibilityCheckFailed("under threshold".into()),
                 ExitCode::VisibilityCheckFailed,
             ),
             (
-                OpenGeoError::SuiteCheckFailed("unknown slug".into()),
+                AnseoError::SuiteCheckFailed("unknown slug".into()),
                 ExitCode::VisibilityCheckFailed,
             ),
             (
-                OpenGeoError::Provider {
+                AnseoError::Provider {
                     kind: ProviderErrorKind::ProviderRateLimited,
                     message: "429".into(),
                 },
                 ExitCode::ProviderError,
             ),
+            (AnseoError::Config("bad yaml".into()), ExitCode::ConfigError),
+            (AnseoError::Data("corrupt".into()), ExitCode::DataError),
+            (AnseoError::Auth("denied".into()), ExitCode::AuthError),
             (
-                OpenGeoError::Config("bad yaml".into()),
-                ExitCode::ConfigError,
-            ),
-            (OpenGeoError::Data("corrupt".into()), ExitCode::DataError),
-            (OpenGeoError::Auth("denied".into()), ExitCode::AuthError),
-            (
-                OpenGeoError::Internal(anyhow::anyhow!("oops")),
+                AnseoError::Internal(anyhow::anyhow!("oops")),
                 ExitCode::InternalError,
             ),
         ];

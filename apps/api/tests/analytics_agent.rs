@@ -137,7 +137,7 @@ async fn seed(pool: &PgPool) -> Uuid {
             anseo_core::ProjectId::from_ulid(ulid::Ulid::from_bytes(*project.as_bytes())),
             BRAND,
             &anseo_core::api_key::sha256_hex(key),
-            &key[5..13],
+            &key[6..14],
         )
         .await
         .expect("api key");

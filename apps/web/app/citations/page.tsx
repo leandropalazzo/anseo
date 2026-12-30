@@ -15,7 +15,7 @@ import { CitationsView } from "./_components/citations-view";
 const EMPTY_GRAPH: CitationGraphData = { nodes: [], edges: [] };
 
 /** Demo-only citation rows + network graph. Imported lazily so the mock
- *  modules never reach the bundle/render path unless `OGEO_DEMO=1`. */
+ *  modules never reach the bundle/render path unless `ANSEO_DEMO=1`. */
 async function demoCitations(): Promise<{
   rows: CitationSummaryRow[];
   graph: CitationGraphData;

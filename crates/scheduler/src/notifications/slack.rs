@@ -124,7 +124,7 @@ pub fn build_payload(
                 "type": "header",
                 "text": {
                     "type": "plain_text",
-                    "text": format!("OpenGEO: {header_text}"),
+                    "text": format!("Anseo: {header_text}"),
                     "emoji": true
                 }
             },
@@ -164,7 +164,7 @@ pub fn build_payload(
                 "type": "header",
                 "text": {
                     "type": "plain_text",
-                    "text": format!("OpenGEO: {header_text}"),
+                    "text": format!("Anseo: {header_text}"),
                     "emoji": true
                 }
             },
@@ -172,7 +172,7 @@ pub fn build_payload(
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": "Event details exceed Slack's 40 KB limit. View the full event in the OpenGEO Dashboard."
+                    "text": "Event details exceed Slack's 40 KB limit. View the full event in the Anseo Dashboard."
                 }
             },
             {

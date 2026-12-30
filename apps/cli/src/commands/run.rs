@@ -1,4 +1,4 @@
-//! `ogeo prompt run` — FR-2, FR-6, FR-13.
+//! `anseo prompt run` — FR-2, FR-6, FR-13.
 //!
 //! Loads `anseo.yaml`, resolves provider secrets via the chained secret
 //! store, builds a [`ProviderRegistry`], and dispatches to
@@ -11,13 +11,13 @@
 //! - 0 if at least one provider succeeded
 //! - 2 if every cell failed with a provider error
 //! - 70 if the orchestrator itself errored before issuing any call
-//!   (mapped via `OpenGeoError::Internal`).
+//!   (mapped via `AnseoError::Internal`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anseo_core::{Config, OpenGeoError, ProviderName};
+use anseo_core::{AnseoError, Config, ProviderName};
 use anseo_providers::{
     persistence::persist_records, registry::build_real_registry as build_real_registry_inner,
     MockProvider, Orchestrator, OrchestratorFilter, PromptRunRecord, PromptRunStatus,
@@ -46,9 +46,12 @@ pub struct RunArgs {
     pub use_mock_provider: bool,
 }
 
-pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
+pub async fn run(args: RunArgs) -> Result<(), AnseoError> {
     let config_path = args.config.unwrap_or_else(|| PathBuf::from("anseo.yaml"));
-    let config_path = Config::auto_migrate_config_filename(&config_path, "opengeo.yaml");
+    let config_path = Config::auto_migrate_config_filename(
+        &config_path,
+        anseo_core::legacy_compat::LEGACY_CONFIG_FILENAME,
+    );
     let config = Config::from_path(&config_path)?;
     let filter = build_filter(&args.prompt, &args.provider)?;
 
@@ -70,21 +73,21 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
     // shell pipelines.
     if let Ok(database_url) = std::env::var("DATABASE_URL") {
         let storage = Storage::connect(&database_url).await.map_err(|e| {
-            OpenGeoError::Internal(anyhow::anyhow!("connecting to {database_url}: {e}"))
+            AnseoError::Internal(anyhow::anyhow!("connecting to {database_url}: {e}"))
         })?;
         storage
             .migrate()
             .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("migrate: {e}")))?;
+            .map_err(|e| AnseoError::Internal(anyhow::anyhow!("migrate: {e}")))?;
         persist_records(&storage, &config, &records)
             .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("persist: {e}")))?;
+            .map_err(|e| AnseoError::Internal(anyhow::anyhow!("persist: {e}")))?;
         eprintln!("Persisted {} runs to the database.", records.len());
     }
 
     // Exit code mapping (FR-2):
     if summary.total == 0 {
-        return Err(OpenGeoError::Config(
+        return Err(AnseoError::Config(
             "no (prompt, provider) cells to run — check filters and anseo.yaml".into(),
         ));
     }
@@ -94,7 +97,7 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
             .iter()
             .find(|r| r.status == PromptRunStatus::Failed)
             .expect("non-zero total and zero succeeded implies at least one failure");
-        return Err(OpenGeoError::Provider {
+        return Err(AnseoError::Provider {
             kind: first
                 .error_kind
                 .unwrap_or(anseo_core::ProviderErrorKind::NetworkError),
@@ -110,7 +113,7 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
 fn build_filter(
     prompts: &[String],
     providers: &[String],
-) -> Result<OrchestratorFilter, OpenGeoError> {
+) -> Result<OrchestratorFilter, AnseoError> {
     let prompt_names = if prompts.is_empty() {
         None
     } else {
@@ -124,7 +127,7 @@ fn build_filter(
             match ProviderName::parse(p) {
                 Some(provider) => out.push(provider),
                 None => {
-                    return Err(OpenGeoError::Config(format!(
+                    return Err(AnseoError::Config(format!(
                         "unsupported --provider `{p}`; expected one of {}",
                         ProviderName::all_wire_names().join(", ")
                     )))
@@ -139,11 +142,11 @@ fn build_filter(
     })
 }
 
-fn build_real_registry(config: &Config) -> Result<ProviderRegistry, OpenGeoError> {
+fn build_real_registry(config: &Config) -> Result<ProviderRegistry, AnseoError> {
     // Shared with the API path; see `crates/providers/src/registry.rs`.
     // Missing-secret providers are omitted from the registry; the
     // orchestrator synthesises a `failed` record for them on dispatch.
-    build_real_registry_inner(config).map_err(|e| OpenGeoError::Auth(e.to_string()))
+    build_real_registry_inner(config).map_err(|e| AnseoError::Auth(e.to_string()))
 }
 
 fn build_mock_registry(config: &Config) -> ProviderRegistry {

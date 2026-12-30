@@ -22,7 +22,7 @@ and free-form references or property bags.
   ending `_name`, `_token`, `_api_key`, `_secret`, `_ip`, `_ip_address` or
   `_address`. Exceptions are only `SAFE_COLUMNS` in `check_pii.py` (technical
   names such as `plan_name`, and `email_verified_at`).
-- **Keys:** Anseo (`ogeo_`), Stripe, OpenAI, Perplexity (pplx-), Anthropic, Google, xAI, Groq,
+- **Keys:** Anseo (`anseo_`), Stripe, OpenAI, Perplexity (pplx-), Anthropic, Google, xAI, Groq,
   GitHub, Slack and AWS key shapes, webhook secrets and JWTs.
 
 ## Enforcement

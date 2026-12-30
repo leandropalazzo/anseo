@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Bell, Box, Database, Play, Sparkles } from "lucide-react";
 
-import { ONBOARDED_FLAG } from "@/lib/mock-ops";
+import { ONBOARDED_FLAG, readOnboardedFlag } from "@/lib/legacy-compat";
 
 import { StepBrand } from "../_components/step-brand";
 import { StepConnectProviders } from "../_components/step-connect-providers";
@@ -32,7 +32,7 @@ function subscribe(callback: () => void): () => void {
 
 function getClientSnapshot(): boolean {
   try {
-    return window.localStorage.getItem(ONBOARDED_FLAG) === "true";
+    return readOnboardedFlag(window.localStorage) === "true";
   } catch {
     return false;
   }
@@ -85,7 +85,7 @@ export default function OnboardingPage() {
           <p className="mt-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
             Five steps. Mirrors the CLI:{" "}
             <code className="font-[family-name:var(--font-mono)]">
-              ogeo init
+              anseo init
             </code>
             .
           </p>

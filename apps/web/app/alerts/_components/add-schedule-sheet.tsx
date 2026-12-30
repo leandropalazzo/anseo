@@ -397,7 +397,7 @@ export function AddScheduleSheet({
               {declaredPrompts.length === 0 ? (
                 <p className="mt-1 text-xs text-[color:var(--text-muted)]">
                   No prompts declared in this project. Add one with{" "}
-                  <code className="font-mono">ogeo prompt add</code>.
+                  <code className="font-mono">anseo prompt add</code>.
                 </p>
               ) : (
                 <div className="mt-1 flex flex-wrap gap-1.5">

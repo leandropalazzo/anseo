@@ -1,4 +1,4 @@
-//! Smoke tests for Phase 2 `ogeo schedule` CLI declarations.
+//! Smoke tests for Phase 2 `anseo schedule` CLI declarations.
 
 use assert_cmd::Command;
 use predicates::str::contains;

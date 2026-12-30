@@ -6,6 +6,8 @@
 #      docs-internal/ or docs/manual/_full-overlay/ (private-only).
 #      Implemented in scripts/check-no-docs-internal.sh; CI re-runs it as the
 #      authoritative gate (hooks can be bypassed with --no-verify, CI cannot).
+#   2. pre-rename names — blocks the old CLI name and brand outside
+#      scripts/legacy-name-allowlist.txt (scripts/check-no-legacy-names.sh).
 #
 # Install: bash scripts/install-githooks.sh
 
@@ -14,4 +16,7 @@ set -uo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT" || exit 1
 
-bash scripts/check-no-docs-internal.sh --staged
+status=0
+bash scripts/check-no-docs-internal.sh --staged || status=1
+bash scripts/check-no-legacy-names.sh || status=1
+exit "$status"

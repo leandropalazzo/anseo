@@ -33,7 +33,7 @@ fn privacy_floor_request_carries_no_local_identifiers() {
         headers.get(reqwest::header::AUTHORIZATION).is_none(),
         "benchmark request must NOT carry an Authorization header"
     );
-    for forbidden in ["x-opengeo-project", "project-id", "x-project"] {
+    for forbidden in ["x-anseo-project", "project-id", "x-project"] {
         assert!(
             headers.get(forbidden).is_none(),
             "benchmark request must NOT carry the `{forbidden}` header"
