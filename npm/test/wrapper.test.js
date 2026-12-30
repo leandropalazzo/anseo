@@ -609,3 +609,19 @@ test("a cache path below a regular file fails closed with a clear message", asyn
   assert.match(result.stderr, /refusing to use cache|cannot write to the cache directory/);
   assert.doesNotMatch(result.stderr, /^\s+at /m);
 });
+
+test("an unreadable cached binary fails closed with a clear message", async (t) => {
+  if (process.platform === "win32" || process.getuid() === 0) return;
+  const box = await sandbox(t, release());
+  const first = await run(box, ["ok"]);
+  assert.strictEqual(first.code, 0, first.stderr);
+  const binary = allFiles(box.cache).find((f) => path.basename(f) === "anseo" && f.includes(VERSION));
+  const binFull = path.join(box.cache, binary);
+  fs.chmodSync(binFull, 0o100);
+  t.after(() => { try { fs.chmodSync(binFull, 0o700); } catch {} });
+  const result = await run(box, ["ok"]);
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /refusing to use cache: cannot read/);
+  assert.doesNotMatch(result.stderr, /^\s+at /m);
+});

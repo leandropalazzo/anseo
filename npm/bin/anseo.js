@@ -281,6 +281,17 @@ function readBinaryFromArchive(archive, name) {
   return binary;
 }
 
+function readCacheFile(filePath) {
+  try {
+    return fs.readFileSync(filePath);
+  } catch (e) {
+    throw new WrapperError(
+      `refusing to use cache: cannot read ${filePath} (${(e && e.code) || (e && e.message) || e}). ` +
+        "Remove that file or set ANSEO_CACHE_DIR to a private directory owned by the current user."
+    );
+  }
+}
+
 function lstatOrNull(filePath) {
   try {
     return fs.lstatSync(filePath);
@@ -487,7 +498,7 @@ function makeInstaller(version, target) {
         let expectedBinary;
         if (archiveStat) {
           assertSafeFileStat(archivePath, archiveStat);
-          const cachedArchive = fs.readFileSync(archivePath);
+          const cachedArchive = readCacheFile(archivePath);
           const actualArchiveSha = sha256(cachedArchive);
           if (actualArchiveSha !== expectedArchiveSha) {
             throw new WrapperError(
@@ -524,7 +535,7 @@ function makeInstaller(version, target) {
           }
         }
 
-        const cachedBinary = fs.readFileSync(binPath);
+        const cachedBinary = readCacheFile(binPath);
         if (sha256(cachedBinary) !== sha256(expectedBinary)) {
           throw new WrapperError(
             `cached binary ${name} failed SHA-256 verification against release SHA256SUMS. Refusing to run it.`
