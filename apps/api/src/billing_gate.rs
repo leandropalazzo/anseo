@@ -240,7 +240,7 @@ fn call_error(status: StatusCode, error: &str, message: impl Into<String>) -> Ca
 ///
 /// A hosted caller is debited before the provider is called and refunded if the
 /// call fails: `402 insufficient_credits` without a balance, `503` without a
-/// credit gate. Without a caller context (self-host) nothing is charged.
+/// credit gate. Self-host, or a request without a caller context, is not charged.
 pub(crate) async fn charged_completion(
     state: &AppState,
     caller: Option<CallerContext>,
@@ -256,7 +256,7 @@ pub(crate) async fn charged_completion(
             format!("provider call failed: {e}"),
         )
     };
-    let Some(ctx) = caller else {
+    let Some(ctx) = caller.filter(|_| state.auth_provider.is_workos()) else {
         return provider.run(request).await.map_err(provider_failed);
     };
     let unavailable = || {

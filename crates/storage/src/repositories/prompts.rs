@@ -126,6 +126,29 @@ impl<'a> PromptRepo<'a> {
     ) -> Result<(), Error> {
         let new_pid = uuid::Uuid::from_bytes(new_id.into_ulid().to_bytes());
         let old_pid = uuid::Uuid::from_bytes(old_id.into_ulid().to_bytes());
+        sqlx::query(r#"UPDATE prompts SET id = $1, name = $2, text = $3, tags = $4 WHERE id = $5"#)
+            .bind(new_pid)
+            .bind(new_name)
+            .bind(text)
+            .bind(tags)
+            .bind(old_pid)
+            .execute(self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// The hosted form of [`Self::rename_on_empty`] (Story 70.3), which also
+    /// updates the prompt id held by recommendations in the same transaction.
+    pub async fn rename_on_empty_hosted(
+        &self,
+        old_id: PromptId,
+        new_id: PromptId,
+        new_name: &str,
+        text: &str,
+        tags: &[String],
+    ) -> Result<(), Error> {
+        let new_pid = uuid::Uuid::from_bytes(new_id.into_ulid().to_bytes());
+        let old_pid = uuid::Uuid::from_bytes(old_id.into_ulid().to_bytes());
         let mut tx = self.pool.begin().await?;
         let project: Option<uuid::Uuid> = sqlx::query_scalar(
             r#"UPDATE prompts SET id = $1, name = $2, text = $3, tags = $4 WHERE id = $5

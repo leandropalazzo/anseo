@@ -187,7 +187,10 @@ routes. The new columns are nullable and can stay.
 
 Unchanged. Tenant routes take a project API key in `X-Anseo-API-Key` (the
 deprecated header alias still works). Access tokens are not accepted. The
-operator surfaces take `ANSEO_OPERATOR_API_KEY`.
+operator surfaces take `ANSEO_OPERATOR_API_KEY`. Brand and prompt renames
+behave as before. The new rename cases `409 project_exists`,
+`409 rename_blocked_has_verdicts`, `409 rename_blocked_has_secrets`,
+`503 vault_unavailable` and `503 secret_store_unavailable` are hosted-only.
 
 ### Hosted (`workos`)
 
@@ -243,7 +246,9 @@ key, whether a project key or the operator key, answers
   `503 vault_unavailable` and changes nothing. A project with accuracy verdicts
   cannot be renamed and answers `409 rename_blocked_has_verdicts`. If the
   secret store holds a provider secret or benchmark key tied to the project
-  id, the rename answers `409 rename_blocked_has_secrets`.
+  id, the rename answers `409 rename_blocked_has_secrets`; if the store cannot
+  be read, it answers `503 secret_store_unavailable`. These rename cases are
+  hosted-only.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.

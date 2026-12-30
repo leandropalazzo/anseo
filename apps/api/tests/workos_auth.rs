@@ -2211,6 +2211,244 @@ async fn brand_rename_is_refused_while_the_secret_store_holds_project_secrets(ad
     assert_eq!(json_body(&text)["project_id"], new.to_string());
 }
 
+/// Self-host renames exactly as before Story 70.3.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn self_host_rename_is_unchanged(admin: PgPool) {
+    use anseo_core::{prompt_id_for, provider_secret_key, InMemoryStore, Secret, SecretStore};
+    let a = tenant_fixture(&admin, "legacy").await;
+    tenant_fixture(&admin, "taken").await;
+    let key = api_key(&admin, &a).await;
+    let old = a.project;
+    let old_uuid = brand_uuid(old);
+    let store = Arc::new(InMemoryStore::new());
+    store
+        .set(
+            &provider_secret_key(&old.to_string(), "openai"),
+            Secret::new("sk-held-secret"),
+        )
+        .unwrap();
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let api = router(
+        AppState::new(
+            Arc::new(Storage::from_pool(admin.clone())),
+            old,
+            events,
+            Arc::new(a.brand.clone()),
+        )
+        .with_secret_store(store),
+    );
+    let own = Some(a.brand.as_str());
+
+    for sql in [
+        "INSERT INTO audit_runs (id, org_id, project_id, target, overall_score, pages_crawled, report) \
+         VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
+        "INSERT INTO accuracy_verdicts (claim_id, entity, status, rationale, org_id, project_id) \
+         VALUES (gen_random_uuid(), 'e', 'accurate', 'r', $1, $2)",
+    ] {
+        sqlx::query(sql)
+            .bind(a.org)
+            .bind(old_uuid)
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO recommendations (id, project_id, kind, severity, confidence_band, state, \
+         summary, payload, traceability, reproducibility_class, input_fingerprint, \
+         engine_version, org_id) \
+         VALUES (gen_random_uuid(), $1, 'k', 's', 'c', 'generated', 's', \
+         jsonb_build_object('affected_prompt_id', $2::text), '{}', 'r', 'f', '1', $3)",
+    )
+    .bind(old_uuid)
+    .bind(a.prompt.to_string())
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let affected = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT payload->>'affected_prompt_id' FROM recommendations",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+
+    // A prompt rename leaves the recommendation's prompt id alone.
+    let (status, text) = call_with_key(
+        &api,
+        "PUT",
+        &format!("/v1/prompts/{}", a.prompt),
+        &key,
+        own,
+        Some(json!({"name": "second-prompt", "text": "q"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(affected().await, a.prompt.to_string());
+    let second = prompt_id_for(&a.brand, "second-prompt");
+    sqlx::query(
+        "UPDATE recommendations SET payload = jsonb_build_object('affected_prompt_id', $1::text)",
+    )
+    .bind(second.to_string())
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let ingest = || {
+        Some(
+            json!({"prompt_slug": "undeclared", "provider": "openai", "model": "m", "response_text": "x"}),
+        )
+    };
+    for _ in 0..60 {
+        let (status, text) =
+            call_with_key(&api, "POST", "/v1/ingest/run", &key, own, ingest()).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    }
+    let (status, text) = call_with_key(&api, "POST", "/v1/ingest/run", &key, own, ingest()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+
+    let uri = "/v1/setup/brand";
+    let body = Some(json!({"name": "brand-taken"}));
+    let (status, text) = call_with_key(&api, "PUT", uri, &key, own, body).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+    assert!(text.contains("rename_failed"), "{text}");
+    assert!(text.contains("duplicate key"), "{text}");
+
+    // Neither the stored secret nor the verdicts stop the rename.
+    let body = Some(json!({"name": "legacy-renamed"}));
+    let (status, text) = call_with_key(&api, "PUT", uri, &key, own, body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let new = project_id_for_name("legacy-renamed");
+    assert_eq!(json_body(&text)["project_id"], new.to_string());
+    assert_eq!(json_body(&text)["restart_required"], true);
+
+    let audits: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_runs")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(audits, 0);
+    let verdict: Uuid = sqlx::query_scalar("SELECT project_id FROM accuracy_verdicts")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(verdict, old_uuid);
+    assert_eq!(affected().await, second.to_string());
+    let prompts = Storage::from_pool(admin.clone())
+        .prompts()
+        .list_by_project(new)
+        .await
+        .unwrap();
+    assert_eq!(
+        prompts[0].id,
+        prompt_id_for("legacy-renamed", "second-prompt")
+    );
+
+    // The ingest rate-limit window stays with the old id.
+    let (status, text) = call_with_key(
+        &api,
+        "POST",
+        "/v1/ingest/run",
+        &key,
+        Some("legacy-renamed"),
+        ingest(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+}
+
+/// A hosted rename carries the ingest rate-limit window to the new id.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_rename_moves_the_ingest_rate_limit(admin: PgPool) {
+    let a = tenant_fixture(&admin, "limited").await;
+    let key = api_key(&admin, &a).await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state.with_secret_store(Arc::new(anseo_core::InMemoryStore::new())));
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let ingest = || {
+        Some(
+            json!({"prompt_slug": "undeclared", "provider": "openai", "model": "m", "response_text": "x"}),
+        )
+    };
+    for _ in 0..60 {
+        let (status, text) = call_with_key(
+            &api,
+            "POST",
+            "/v1/ingest/run",
+            &key,
+            Some(&a.brand),
+            ingest(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    }
+    let body = Some(json!({"name": "limited-renamed"}));
+    let (status, text) = call(&api, "PUT", "/v1/setup/brand", &owner, Some(&a.brand), body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = call_with_key(
+        &api,
+        "POST",
+        "/v1/ingest/run",
+        &key,
+        Some("limited-renamed"),
+        ingest(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+}
+
+struct FixedCaller(anseo_core::access::CallerContext);
+
+#[async_trait::async_trait]
+impl anseo_core::access::CallerResolver for FixedCaller {
+    async fn resolve(
+        &self,
+        _scope: &anseo_core::access::AuthScope,
+        _parts: &axum::http::request::Parts,
+    ) -> Result<Option<anseo_core::access::CallerContext>, anseo_core::access::ResolveError> {
+        Ok(Some(self.0))
+    }
+}
+
+/// Outside hosted mode a caller context does not make suggestions billable.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn self_host_suggestions_stay_uncharged_with_a_caller(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let key = api_key(&admin, &a).await;
+    let answer = r#"[{"name":"best-crm","text":"Best CRM?","category":"c"}]"#;
+    let mock = MockProvider::new(ProviderName::Openai).queue_response(answer);
+    let mut registry = ProviderRegistry::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let caller = anseo_core::access::CallerContext {
+        org_id: a.org,
+        operator_id: None,
+    };
+    let api = router(
+        AppState::new(
+            Arc::new(Storage::from_pool(admin.clone())),
+            a.project,
+            events,
+            Arc::new(a.brand.clone()),
+        )
+        .with_provider_registry(Some(Arc::new(registry)))
+        .with_caller_resolver(Arc::new(FixedCaller(caller))),
+    );
+    let body = Some(json!({"provider": "openai"}));
+    let (status, text) = call_with_key(
+        &api,
+        "POST",
+        "/v1/prompts/suggest",
+        &key,
+        Some(&a.brand),
+        body,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("best-crm"), "{text}");
+}
+
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_policy_binds_callers_without_an_operator(admin: PgPool) {
     use anseo_authz::policy::StoragePolicy;

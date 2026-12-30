@@ -82,6 +82,10 @@ def sync_detailed(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
+
     Args:
         x_anseo_project (str | Unset):
         body (BrandUpdate):
@@ -115,6 +119,10 @@ def sync(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
+
     Args:
         x_anseo_project (str | Unset):
         body (BrandUpdate):
@@ -142,6 +150,10 @@ async def asyncio_detailed(
 ) -> Response[BrandUpdateResult | Error]:
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
+
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
 
     Args:
         x_anseo_project (str | Unset):
@@ -173,6 +185,10 @@ async def asyncio(
 ) -> BrandUpdateResult | Error | None:
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
+
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
 
     Args:
         x_anseo_project (str | Unset):

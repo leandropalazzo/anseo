@@ -846,15 +846,16 @@ async fn list(State(state): State<AppState>, caller: Caller, key: Key) -> Reply 
     let grants = caller_grants(&state, actor.caller).await;
     let mut brand_cache = std::collections::HashMap::new();
     let mut dashboards = Vec::with_capacity(rows.len());
-    let catalog = catalog()?;
+    let limit = KeyLimit::of(&state, actor.caller);
     for r in &rows {
-        let bound = recipes
-            .iter()
-            .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
-            .map(|(_, recipe_id, params)| (recipe_id.as_str(), params));
-        let limit = KeyLimit::of(&state, actor.caller);
-        if !within_key_project(limit, catalog, &r.dashboard.global_filters, bound) {
-            continue;
+        if limit.is_limited() {
+            let bound = recipes
+                .iter()
+                .filter(|(dashboard_id, _, _)| *dashboard_id == r.dashboard.id)
+                .map(|(_, recipe_id, params)| (recipe_id.as_str(), params));
+            if !within_key_project(limit, catalog()?, &r.dashboard.global_filters, bound) {
+                continue;
+            }
         }
         let mut out = dashboard_summary(&r.dashboard);
         out["widget_count"] = r.widget_count.into();
