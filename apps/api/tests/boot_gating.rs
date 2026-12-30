@@ -133,3 +133,40 @@ fn incomplete_workos_configuration_stops_the_boot() {
     };
     assert!(text.contains(expected), "{text}");
 }
+
+/// Story 66.6 — an unknown self-serve switch value stops the boot in every
+/// deployment, before the database is touched.
+#[test]
+fn an_unknown_self_serve_switch_value_refuses_to_boot() {
+    for provider in ["legacy", ""] {
+        let text = boot_failure(&[
+            ("ANSEO_AUTH_PROVIDER", provider),
+            ("ANSEO_SELF_SERVE_PROVISIONING", "enabled"),
+        ]);
+        assert!(text.contains("ANSEO_SELF_SERVE_PROVISIONING"), "{text}");
+        assert!(!text.contains("__boot__"), "{text}");
+    }
+}
+
+/// Story 66.6 — turning provisioning on needs the WorkOS and Turnstile secrets.
+#[cfg(feature = "workos")]
+#[test]
+fn self_serve_on_without_its_secrets_refuses_to_boot() {
+    let base = [
+        ("ANSEO_AUTH_PROVIDER", "workos"),
+        ("ANSEO_SELF_SERVE_PROVISIONING", "on"),
+        ("WORKOS_CLIENT_ID", "client_test"),
+        ("WORKOS_ISSUER", "https://auth.example.test"),
+        ("WORKOS_JWKS_URL", "https://auth.example.test/jwks"),
+        ("RESEND_API_KEY", "re_test"),
+        ("ANSEO_MAIL_FROM", "from@example.test"),
+        ("ANSEO_MAIL_REPLY_TO", "reply@example.test"),
+    ];
+    let text = boot_failure(&base);
+    assert!(text.contains("WORKOS_API_KEY"), "{text}");
+
+    let mut with_key = base.to_vec();
+    with_key.push(("WORKOS_API_KEY", "sk_test"));
+    let text = boot_failure(&with_key);
+    assert!(text.contains("TURNSTILE_SECRET_KEY"), "{text}");
+}

@@ -57,6 +57,11 @@ GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer(TEXT) TO anseo_app;
 
 Do not grant it to read-only or analytics roles.
 
+Self-serve provisioning (Story 66.6) records each self-created workspace in
+`workspace_provisioning_events`. The migration grants it to runtime roles that
+exist already; the `GRANT … ON ALL TABLES` and `ALTER DEFAULT PRIVILEGES`
+statements above cover a role created later.
+
 On each release, apply the migrations before starting the new API:
 
 ```bash
@@ -117,6 +122,29 @@ Build the API with `--features workos` (`cargo build --release -p anseo-api
 
 In WorkOS, create the role slugs `owner`, `admin`, `billing`, `operator` and
 `viewer`. The default `member` role is refused with 403.
+
+#### Self-serve workspace creation (`POST /v1/workspaces`)
+
+Off unless switched on. Opening sign-ups is the owner's decision.
+
+| Variable | Notes |
+|---|---|
+| `ANSEO_SELF_SERVE_PROVISIONING` | `on`/`true`/`1` or `off`/`false`/`0`; unset is off; anything else stops the boot |
+| `WORKOS_API_KEY` | required when on |
+| `TURNSTILE_SECRET_KEY` | required when on |
+| `TURNSTILE_SITEVERIFY_URL` | only to override Cloudflare's Siteverify URL (tests) |
+| `ANSEO_CLIENT_IP_HEADER` | header carrying the client address, set by the BFF or proxy |
+| `ANSEO_TRUSTED_PROXIES` | addresses or CIDR ranges allowed to set that header; required with it |
+
+Set the last two whenever `apps/web` or a proxy sits in front of the API. The
+header is ignored from any other peer. Without them the per-address limit
+applies only to a publicly routable peer, so a BFF that reaches the API over a
+public address would be limited as one client.
+
+Limits, per API process: 5 attempts per WorkOS user and 20 per client address,
+each refilling at one a minute. A user who already has a workspace: 60 per user
+(one a second) and 300 per address (five a second). Over a limit is 429 with
+`Retry-After`.
 
 ## 2. Plan (dry run)
 

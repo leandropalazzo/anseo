@@ -215,11 +215,11 @@ impl IntoResponse for Rejection {
     }
 }
 
-fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
+pub(crate) fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
     (status, Json(json!({ "error": error, "detail": detail }))).into_response()
 }
 
-fn mixed_credentials() -> Response {
+pub(crate) fn mixed_credentials() -> Response {
     refused(
         StatusCode::BAD_REQUEST,
         "mixed_credentials",
@@ -326,7 +326,7 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
     })
 }
 
-fn bearer_token(request: &Request<Body>) -> Option<&str> {
+pub(crate) fn bearer_token(request: &Request<Body>) -> Option<&str> {
     let value = request.headers().get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value
         .trim_start()
@@ -336,7 +336,7 @@ fn bearer_token(request: &Request<Body>) -> Option<&str> {
 
 /// Whether any `Authorization` value uses the Bearer scheme, however it is
 /// separated from the token and whether or not a token follows.
-fn has_bearer(request: &Request<Body>) -> bool {
+pub(crate) fn has_bearer(request: &Request<Body>) -> bool {
     request
         .headers()
         .get_all(AUTHORIZATION)
@@ -351,7 +351,7 @@ fn has_bearer(request: &Request<Body>) -> bool {
         })
 }
 
-fn has_api_key(request: &Request<Body>) -> bool {
+pub(crate) fn has_api_key(request: &Request<Body>) -> bool {
     ["x-anseo-api-key", "x-opengeo-api-key"]
         .iter()
         .any(|h| request.headers().contains_key(*h))

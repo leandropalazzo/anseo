@@ -1,0 +1,607 @@
+//! Story 66.6 — `POST /v1/workspaces` (and `/api/v1/workspaces`): the only code
+//! path that gives a WorkOS identity a workspace.
+//!
+//! Mounted only in a WorkOS deployment. It runs outside the tenant route flow
+//! because the caller has no Anseo identity yet: it verifies the access token
+//! itself (the same verifier as every other route) and applies its own rules.
+//! Nothing is written unless every check passes.
+//!
+//! Order: credentials, switch, rate limit, request body, Turnstile, verified
+//! email, existing operator, WorkOS memberships and invitations, then join or
+//! create.
+
+use std::net::{IpAddr, SocketAddr};
+
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::header::{AUTHORIZATION, RETRY_AFTER};
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use anseo_storage::repositories::identity::LinkedOperator;
+use anseo_storage::repositories::workspace_provisioning::{
+    NewWorkspace, ProvisionOutcome, WorkosPerson, WorkspaceMembership,
+};
+
+use crate::middleware::workos_auth::{
+    bearer_token, has_api_key, has_bearer, is_known_role, mixed_credentials, refused, AccessClaims,
+    TokenRejected,
+};
+use crate::provisioning::turnstile::Challenge;
+use crate::provisioning::workos_api::{Membership, Unavailable, User, WorkosApi};
+use crate::AppState;
+
+const MAX_BODY_BYTES: usize = 8 * 1024;
+const MAX_NAME_CHARS: usize = 80;
+const OWNER: &str = "owner";
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route("/v1/workspaces", post(provision_workspace))
+        .route("/api/v1/workspaces", post(provision_workspace))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ProvisionRequest {
+    workspace_name: Option<String>,
+    turnstile_token: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct WorkspaceResponse {
+    org_id: Uuid,
+    organization_slug: String,
+    role: String,
+    /// The WorkOS organization of the workspace, when it has one.
+    workos_organization_id: Option<String>,
+    /// The token does not name that organization; refresh the session into it.
+    session_refresh_required: bool,
+}
+
+/// A refusal, already rendered.
+type Refusal = Response;
+
+fn forbidden(code: &str, detail: &str) -> Refusal {
+    refused(StatusCode::FORBIDDEN, code, detail)
+}
+
+fn unauthenticated() -> Refusal {
+    refused(
+        StatusCode::UNAUTHORIZED,
+        "auth_invalid",
+        "authentication failed",
+    )
+}
+
+fn unavailable() -> Refusal {
+    refused(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "service_unavailable",
+        "workspace provisioning is temporarily unavailable",
+    )
+}
+
+fn storage_failed(e: anseo_storage::Error) -> Refusal {
+    tracing::error!(event = "provisioning.storage_failed", error = %e);
+    unavailable()
+}
+
+impl From<Unavailable> for Response {
+    fn from(_: Unavailable) -> Self {
+        unavailable()
+    }
+}
+
+fn account_deactivated() -> Refusal {
+    forbidden("account_deactivated", "this account is deactivated")
+}
+
+fn membership_removed() -> Refusal {
+    forbidden(
+        "membership_removed",
+        "your access to the workspace was removed",
+    )
+}
+
+fn invitation_pending() -> Refusal {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": "invitation_pending",
+            "detail": "accept your invitation to join the organization",
+            "redirect_to": "/invite",
+        })),
+    )
+        .into_response()
+}
+
+fn rate_limited(retry_after: u64) -> Refusal {
+    let mut response = refused(
+        StatusCode::TOO_MANY_REQUESTS,
+        "rate_limited",
+        "too many workspace provisioning attempts",
+    );
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from(retry_after));
+    response
+}
+
+async fn provision_workspace(State(state): State<AppState>, request: Request<Body>) -> Response {
+    provision(state, request).await.unwrap_or_else(|r| r)
+}
+
+/// The single Bearer token of a request that carries no API key. Synchronous:
+/// a borrowed request body must not be held across an await.
+fn access_token(request: &Request<Body>) -> Result<String, Refusal> {
+    if has_api_key(request) {
+        return Err(if has_bearer(request) {
+            mixed_credentials()
+        } else {
+            unauthenticated()
+        });
+    }
+    if request.headers().get_all(AUTHORIZATION).iter().count() != 1 {
+        return Err(unauthenticated());
+    }
+    bearer_token(request)
+        .map(str::to_owned)
+        .ok_or_else(unauthenticated)
+}
+
+async fn authenticate(state: &AppState, token: &str) -> Result<AccessClaims, Refusal> {
+    let verifier = state.workos.as_ref().ok_or_else(unauthenticated)?;
+    verifier
+        .verify(token)
+        .await
+        .map_err(|TokenRejected(reason)| {
+            tracing::info!(event = "auth.token_rejected", error = %reason);
+            unauthenticated()
+        })
+}
+
+async fn provision(state: AppState, request: Request<Body>) -> Result<Response, Refusal> {
+    let token = access_token(&request)?;
+    let claims = authenticate(&state, &token).await?;
+    let Some(enabled) = state.provisioning.get() else {
+        return Err(forbidden(
+            "provisioning_disabled",
+            "self-serve workspace creation is not open",
+        ));
+    };
+
+    let peer: Option<IpAddr> = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
+    let client_ip = enabled.client_ip.client_ip(peer, request.headers());
+
+    // Read before limiting: a user who already has a workspace is replaying,
+    // not creating, and gets the generous ceiling.
+    let operator = state
+        .storage
+        .identity()
+        .operator_by_workos_user_id(&claims.sub)
+        .await
+        .map_err(storage_failed)?;
+    let existing = match operator {
+        Some(operator) if !operator.deactivated => membership(&state, operator, &claims).await?,
+        _ => None,
+    };
+    enabled
+        .rate_limit(existing.is_some(), &claims.sub, client_ip)
+        .map_err(rate_limited)?;
+
+    let body = axum::body::to_bytes(request.into_body(), MAX_BODY_BYTES)
+        .await
+        .map_err(|_| invalid_request())?;
+    let body: ProvisionRequest = if body.is_empty() {
+        ProvisionRequest::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|_| invalid_request())?
+    };
+    let requested_name = body
+        .workspace_name
+        .as_deref()
+        .map(validate_name)
+        .transpose()?;
+
+    let token = body.turnstile_token.unwrap_or_default();
+    match enabled.turnstile.verify(&token, client_ip).await {
+        Challenge::Passed => {}
+        Challenge::Failed => {
+            return Err(forbidden(
+                "challenge_failed",
+                "the verification challenge failed; try again",
+            ))
+        }
+        Challenge::Unavailable => return Err(unavailable()),
+    }
+
+    let user = enabled
+        .workos
+        .user(&claims.sub)
+        .await?
+        .ok_or_else(unauthenticated)?;
+    if !user.email_verified || user.email.trim().is_empty() {
+        return Err(forbidden(
+            "email_not_verified",
+            "verify your email address first",
+        ));
+    }
+
+    if let Some(operator) = operator {
+        if operator.deactivated {
+            return Err(account_deactivated());
+        }
+        let existing = existing.ok_or_else(membership_removed)?;
+        return respond(&state, StatusCode::OK, operator, existing, &claims).await;
+    }
+
+    let display_name = display_name(&user);
+    let person = WorkosPerson {
+        workos_user_id: &claims.sub,
+        email: user.email.trim(),
+        display_name: display_name.as_deref(),
+    };
+
+    let memberships = enabled.workos.memberships(&claims.sub).await?;
+    let invited = invitations(&state, &enabled.workos, &claims, &user, &memberships).await?;
+
+    if !invited.joins.is_empty() {
+        if invited.joins.iter().any(|(_, role)| !is_known_role(role)) {
+            return Err(forbidden("unknown_role", "role is not recognised"));
+        }
+        let outcome = state
+            .storage
+            .workspace_provisioning()
+            .join_organizations(person, &invited.joins)
+            .await
+            .map_err(storage_failed)?;
+        return finish(&state, outcome, StatusCode::OK, &claims).await;
+    }
+    if invited.pending {
+        return Err(invitation_pending());
+    }
+    if invited.removed {
+        return Err(membership_removed());
+    }
+
+    let name = requested_name.unwrap_or_else(|| default_name(&user));
+    let workos_org =
+        own_organization(&state, &enabled.workos, &claims, &name, &memberships).await?;
+    let outcome = state
+        .storage
+        .workspace_provisioning()
+        .create_workspace(
+            person,
+            NewWorkspace {
+                slug: &slugify(&name),
+                name: &name,
+                workos_org_id: &workos_org,
+                trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
+            },
+        )
+        .await
+        .map_err(storage_failed)?;
+    finish(&state, outcome, StatusCode::CREATED, &claims).await
+}
+
+fn invalid_request() -> Refusal {
+    refused(
+        StatusCode::BAD_REQUEST,
+        "invalid_request",
+        "the request body is not valid",
+    )
+}
+
+/// What WorkOS says about organizations that already exist in Anseo.
+#[derive(Default)]
+struct Invited {
+    /// Active memberships: Anseo organization and WorkOS role slug. The
+    /// organization the token names comes first.
+    joins: Vec<(Uuid, String)>,
+    pending: bool,
+    /// A membership or accepted invitation that no longer gives access.
+    removed: bool,
+}
+
+async fn mapped_org(state: &AppState, workos_org_id: &str) -> Result<Option<Uuid>, Refusal> {
+    state
+        .storage
+        .identity()
+        .org_by_workos_org_id(workos_org_id)
+        .await
+        .map_err(storage_failed)
+}
+
+async fn invitations(
+    state: &AppState,
+    workos: &WorkosApi,
+    claims: &AccessClaims,
+    user: &User,
+    memberships: &[Membership],
+) -> Result<Invited, Refusal> {
+    let mut invited = Invited::default();
+    for m in memberships {
+        let Some(org) = mapped_org(state, &m.organization_id).await? else {
+            continue;
+        };
+        match m.status.as_str() {
+            "active" => {
+                // A missing role is refused with the unknown ones.
+                let role = m.role.as_ref().map(|r| r.slug.clone()).unwrap_or_default();
+                if claims.org_id.as_deref() == Some(m.organization_id.as_str()) {
+                    invited.joins.insert(0, (org, role));
+                } else {
+                    invited.joins.push((org, role));
+                }
+            }
+            "pending" => invited.pending = true,
+            _ => invited.removed = true,
+        }
+    }
+    // The email is verified, so invitations addressed to it are this user's.
+    for i in workos.invitations(user.email.trim()).await? {
+        let Some(workos_org) = i.organization_id.as_deref() else {
+            continue;
+        };
+        if mapped_org(state, workos_org).await?.is_none() {
+            continue;
+        }
+        match i.state.as_str() {
+            "pending" if i.expires_at.is_none_or(|at| at > chrono::Utc::now()) => {
+                invited.pending = true
+            }
+            "accepted"
+                if i.accepted_user_id
+                    .as_deref()
+                    .is_none_or(|id| id == claims.sub) =>
+            {
+                invited.removed = true
+            }
+            _ => {}
+        }
+    }
+    Ok(invited)
+}
+
+/// The WorkOS organization of this user's self-created workspace, with the user
+/// as its owner. Its external id is derived from the user, so a retry after a
+/// failed attempt finds it again.
+async fn own_organization(
+    state: &AppState,
+    workos: &WorkosApi,
+    claims: &AccessClaims,
+    name: &str,
+    memberships: &[Membership],
+) -> Result<String, Refusal> {
+    let external_id = format!("anseo-selfserve:{}", claims.sub);
+    let organization = match workos.organization_by_external_id(&external_id).await? {
+        Some(organization) => organization,
+        None => workos.create_organization(name, &external_id).await?,
+    };
+    if mapped_org(state, &organization.id).await?.is_some() {
+        // A concurrent request may have committed since this one looked for the
+        // operator. Both rows commit together, so look again: the writing
+        // transaction then answers with that workspace and writes nothing.
+        let committed = state
+            .storage
+            .identity()
+            .operator_by_workos_user_id(&claims.sub)
+            .await
+            .map_err(storage_failed)?
+            .is_some();
+        if committed {
+            return Ok(organization.id);
+        }
+        // Bound, with no operator: the workspace is no longer theirs. Do not
+        // restore their WorkOS membership.
+        return Err(membership_removed());
+    }
+    let held = |list: &[Membership]| {
+        list.iter()
+            .find(|m| m.organization_id == organization.id)
+            .map(|m| {
+                (
+                    m.id.clone(),
+                    m.status.clone(),
+                    m.role.as_ref().is_some_and(|r| r.slug == OWNER),
+                )
+            })
+    };
+    match held(memberships) {
+        None => {
+            if workos
+                .create_membership(&claims.sub, &organization.id, OWNER)
+                .await
+                .is_err()
+            {
+                // A concurrent request may have added it first.
+                let current = workos.memberships(&claims.sub).await?;
+                if !held(&current).is_some_and(|(_, status, owner)| status == "active" && owner) {
+                    return Err(unavailable());
+                }
+            }
+        }
+        Some((id, status, owner)) if status == "active" => {
+            if !owner {
+                workos.set_membership_role(&id, OWNER).await?;
+            }
+        }
+        Some((_, status, _)) if status == "pending" => return Err(invitation_pending()),
+        Some(_) => return Err(membership_removed()),
+    }
+    Ok(organization.id)
+}
+
+async fn membership(
+    state: &AppState,
+    operator: LinkedOperator,
+    claims: &AccessClaims,
+) -> Result<Option<WorkspaceMembership>, Refusal> {
+    state
+        .storage
+        .workspace_provisioning()
+        .membership(operator.id, claims.org_id.as_deref())
+        .await
+        .map_err(storage_failed)
+}
+
+/// Answer for the outcome of the writing transaction. `written` is the status
+/// when this request wrote the rows.
+async fn finish(
+    state: &AppState,
+    outcome: ProvisionOutcome,
+    written: StatusCode,
+    claims: &AccessClaims,
+) -> Result<Response, Refusal> {
+    let status = match outcome {
+        ProvisionOutcome::Written => written,
+        ProvisionOutcome::AlreadyMember => StatusCode::OK,
+        ProvisionOutcome::Deactivated => return Err(account_deactivated()),
+        ProvisionOutcome::Removed => return Err(membership_removed()),
+    };
+    let operator = state
+        .storage
+        .identity()
+        .operator_by_workos_user_id(&claims.sub)
+        .await
+        .map_err(storage_failed)?
+        .ok_or_else(unavailable)?;
+    let current = membership(state, operator, claims)
+        .await?
+        .ok_or_else(membership_removed)?;
+    if outcome == ProvisionOutcome::Written {
+        tracing::info!(
+            event = "provisioning.completed",
+            operator_id = %operator.id,
+            org_id = %current.org_id,
+            created = written == StatusCode::CREATED,
+        );
+    }
+    respond(state, status, operator, current, claims).await
+}
+
+/// The workspace with the role the database holds for the caller there.
+async fn respond(
+    state: &AppState,
+    status: StatusCode,
+    operator: LinkedOperator,
+    current: WorkspaceMembership,
+    claims: &AccessClaims,
+) -> Result<Response, Refusal> {
+    let role = state
+        .storage
+        .orgs()
+        .member_role(current.org_id, operator.id)
+        .await
+        .map_err(storage_failed)?
+        .ok_or_else(membership_removed)?;
+    let session_refresh_required = current
+        .workos_org_id
+        .as_deref()
+        .is_some_and(|org| claims.org_id.as_deref() != Some(org));
+    Ok((
+        status,
+        Json(WorkspaceResponse {
+            org_id: current.org_id,
+            organization_slug: current.slug,
+            role,
+            workos_organization_id: current.workos_org_id,
+            session_refresh_required,
+        }),
+    )
+        .into_response())
+}
+
+fn validate_name(raw: &str) -> Result<String, Refusal> {
+    let name = raw.trim();
+    if name.is_empty()
+        || name.chars().count() > MAX_NAME_CHARS
+        || name.chars().any(char::is_control)
+    {
+        return Err(refused(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid_workspace_name",
+            "workspace_name must be 1 to 80 characters",
+        ));
+    }
+    Ok(name.to_string())
+}
+
+/// Printable and at most [`MAX_NAME_CHARS`] long.
+fn clean(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn display_name(user: &User) -> Option<String> {
+    let full = [&user.first_name, &user.last_name]
+        .into_iter()
+        .flatten()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some(clean(&full)).filter(|name| !name.is_empty())
+}
+
+/// From the user's first name, else the verified email domain.
+fn default_name(user: &User) -> String {
+    let first = user.first_name.as_deref().map(clean).unwrap_or_default();
+    let name = if first.is_empty() {
+        clean(user.email.rsplit_once('@').map_or("", |(_, domain)| domain))
+    } else {
+        clean(&format!("{first}'s workspace"))
+    };
+    if name.is_empty() {
+        "My workspace".to_string()
+    } else {
+        name
+    }
+}
+
+/// An `organizations.slug`: ASCII letters, digits and hyphens, with a random
+/// suffix against collisions.
+fn slugify(name: &str) -> String {
+    let base = name
+        .to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let base: String = base.chars().take(48).collect();
+    let base = base.trim_end_matches('-');
+    let base = if base.is_empty() { "workspace" } else { base };
+    let suffix = Uuid::new_v4().simple().to_string();
+    format!("{base}-{}", &suffix[..8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_satisfy_the_organization_constraint() {
+        for name in ["Acme, Inc.", "Żółć 東京", "-- --", &"x".repeat(80), "a"] {
+            let slug = slugify(name);
+            assert!((2..=63).contains(&slug.len()), "{slug}");
+            assert!(!slug.starts_with('-') && !slug.ends_with('-'), "{slug}");
+            assert!(
+                slug.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'),
+                "{slug}"
+            );
+        }
+    }
+}

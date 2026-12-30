@@ -17,6 +17,7 @@ use axum::Router;
 
 use crate::extension::{ApiExtension, LegacyProSurface};
 use crate::middleware::workos_auth::AccessTokenVerifier;
+use crate::provisioning::SelfServeSwitch;
 use crate::routes::serve_status::ServeInfo;
 use crate::AuthProvider;
 use crate::{
@@ -104,6 +105,8 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
 
     // Story 66.1 — fail before touching the database on a bad auth setup.
     let auth_provider = AuthProvider::from_env().map_err(|msg| anyhow::anyhow!(msg))?;
+    // Story 66.6 — an unknown switch value is an error in every deployment.
+    let self_serve = SelfServeSwitch::from_env().map_err(|msg| anyhow::anyhow!(msg))?;
     let workos = if auth_provider.is_workos() {
         // First, so a build without WorkOS support says so before anything else.
         let verifier = workos_verifier().await?;
@@ -114,6 +117,19 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     } else {
         None
     };
+    #[cfg(feature = "workos")]
+    let provisioning = if auth_provider.is_workos() {
+        crate::provisioning::Provisioning::from_env(self_serve)
+            .map_err(|msg| anyhow::anyhow!(msg))?
+    } else {
+        Default::default()
+    };
+    if self_serve == SelfServeSwitch::On && !auth_provider.is_workos() {
+        tracing::warn!(
+            event = "provisioning.ignored",
+            "ANSEO_SELF_SERVE_PROVISIONING has no effect without ANSEO_AUTH_PROVIDER=workos"
+        );
+    }
 
     let loaded_config: Option<anseo_core::Config> = std::fs::read_to_string(&config_path)
         .ok()
@@ -263,6 +279,8 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
         None => state,
     };
     state.readiness_failure = readiness_failure;
+    #[cfg(feature = "workos")]
+    let state = state.with_provisioning(provisioning);
 
     Ok(BootedParts {
         socket,

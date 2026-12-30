@@ -280,6 +280,13 @@ impl Storage {
         repositories::provisioning_saga::ProvisioningSagaRepo::new(&self.pool)
     }
 
+    /// Story 66.6 — self-serve workspace provisioning.
+    pub fn workspace_provisioning(
+        &self,
+    ) -> repositories::workspace_provisioning::WorkspaceProvisioningRepo<'_> {
+        repositories::workspace_provisioning::WorkspaceProvisioningRepo::new(&self.pool)
+    }
+
     pub fn notifications(&self) -> repositories::notifications::NotificationsRepo<'_> {
         repositories::notifications::NotificationsRepo::new(&self.pool)
     }

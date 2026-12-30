@@ -1,0 +1,1344 @@
+//! Story 66.6 — self-serve workspace provisioning for new WorkOS sign-ups.
+//!
+//! WorkOS and Turnstile are local stateful fakes. The API's pool acts as a
+//! NOSUPERUSER NOBYPASSRLS role.
+#![cfg(feature = "workos")]
+
+use std::collections::HashSet;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anseo_api::provisioning::{ClientIpPolicy, Provisioning, ProvisioningConfig};
+use anseo_api::{router, AppState, AuthProvider};
+use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
+use anseo_core::ProjectId;
+use anseo_storage::Storage;
+use axum::body::Body;
+use axum::extract::ConnectInfo;
+use axum::http::{HeaderMap, Request, StatusCode};
+use axum::Router;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use rsa::pkcs1::EncodeRsaPrivateKey;
+use rsa::traits::PublicKeyParts;
+use rsa::RsaPrivateKey;
+use serde_json::{json, Value};
+use sqlx::postgres::PgPoolOptions;
+use sqlx::{Executor, PgPool};
+use tower::ServiceExt;
+use tracing_subscriber::filter::filter_fn;
+use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
+use tracing_subscriber::util::SubscriberInitExt as _;
+use uuid::Uuid;
+use wiremock::matchers::any;
+use wiremock::{Mock, MockServer, Respond, ResponseTemplate};
+
+const APP_ROLE: &str = "rls_provisioning_app";
+const ISSUER: &str = "https://auth.example.test";
+const CLIENT_ID: &str = "client_test";
+const API_KEY: &str = "sk_test_workos_api_key_value";
+const TURNSTILE_SECRET: &str = "turnstile_test_secret_value";
+
+// ── Fake WorkOS and Siteverify ───────────────────────────────────────────────
+
+#[derive(Clone)]
+struct FakeUser {
+    id: String,
+    email: String,
+    verified: bool,
+    first_name: Option<String>,
+}
+
+#[derive(Clone)]
+struct FakeOrg {
+    id: String,
+    external_id: Option<String>,
+}
+
+#[derive(Clone)]
+struct FakeMembership {
+    id: String,
+    user: String,
+    org: String,
+    status: String,
+    role: String,
+}
+
+#[derive(Clone)]
+struct FakeInvitation {
+    email: String,
+    state: String,
+    org: String,
+    accepted_user_id: Option<String>,
+}
+
+#[derive(Default)]
+struct World {
+    users: Vec<FakeUser>,
+    orgs: Vec<FakeOrg>,
+    memberships: Vec<FakeMembership>,
+    invitations: Vec<FakeInvitation>,
+    used_tokens: HashSet<String>,
+    workos_down: bool,
+    turnstile_down: bool,
+    turnstile_bad_secret: bool,
+    fail_membership_creates: u32,
+    garble_invitations: bool,
+    /// Hold back the answer to the next invitation listing.
+    stall_invitations: bool,
+    /// Every request to the fake, as `METHOD /path`.
+    calls: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Arc<Mutex<World>>);
+
+impl Fake {
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.0.lock().unwrap()
+    }
+
+    fn user(&self, id: &str, email: &str) {
+        self.world().users.push(FakeUser {
+            id: id.into(),
+            email: email.into(),
+            verified: true,
+            first_name: Some("Ada".into()),
+        });
+    }
+
+    fn membership(&self, user: &str, org: &str, status: &str, role: &str) {
+        let mut world = self.world();
+        let id = format!("om_{}", world.memberships.len());
+        world.memberships.push(FakeMembership {
+            id,
+            user: user.into(),
+            org: org.into(),
+            status: status.into(),
+            role: role.into(),
+        });
+    }
+
+    fn invitation(&self, email: &str, state: &str, org: &str, accepted_user_id: Option<&str>) {
+        self.world().invitations.push(FakeInvitation {
+            email: email.into(),
+            state: state.into(),
+            org: org.into(),
+            accepted_user_id: accepted_user_id.map(str::to_string),
+        });
+    }
+}
+
+fn membership_json(m: &FakeMembership) -> Value {
+    json!({
+        "id": m.id, "user_id": m.user, "organization_id": m.org,
+        "status": m.status, "role": { "slug": m.role },
+    })
+}
+
+fn page(data: Vec<Value>) -> ResponseTemplate {
+    ResponseTemplate::new(200)
+        .set_body_json(json!({ "data": data, "list_metadata": { "after": null } }))
+}
+
+impl Respond for Fake {
+    fn respond(&self, request: &wiremock::Request) -> ResponseTemplate {
+        let mut world = self.world();
+        let path = request.url.path().to_string();
+        let method = request.method.to_string();
+        world.calls.push(format!("{method} {path}"));
+        let query = |name: &str| {
+            request
+                .url
+                .query_pairs()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.into_owned())
+        };
+        let body = || serde_json::from_slice::<Value>(&request.body).unwrap_or(Value::Null);
+        let text = |v: &Value, key: &str| v[key].as_str().unwrap_or_default().to_string();
+
+        if path == "/siteverify" {
+            if world.turnstile_down {
+                return ResponseTemplate::new(500);
+            }
+            let form: std::collections::HashMap<String, String> = reqwest::Url::parse(&format!(
+                "http://x/?{}",
+                String::from_utf8_lossy(&request.body)
+            ))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect();
+            let token = form.get("response").cloned().unwrap_or_default();
+            let code = if world.turnstile_bad_secret || form["secret"] != TURNSTILE_SECRET {
+                Some("invalid-input-secret")
+            } else if token.starts_with("expired") || world.used_tokens.contains(&token) {
+                Some("timeout-or-duplicate")
+            } else if !token.starts_with("ok") {
+                Some("invalid-input-response")
+            } else {
+                None
+            };
+            world.used_tokens.insert(token);
+            return ResponseTemplate::new(200).set_body_json(json!({
+                "success": code.is_none(),
+                "error-codes": code.into_iter().collect::<Vec<_>>(),
+            }));
+        }
+
+        if world.workos_down {
+            return ResponseTemplate::new(503);
+        }
+        let authorized = request
+            .headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            == Some(format!("Bearer {API_KEY}").as_str());
+        if !authorized {
+            return ResponseTemplate::new(401);
+        }
+        let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        match (method.as_str(), segments.as_slice()) {
+            ("GET", ["user_management", "users", id]) => {
+                match world.users.iter().find(|u| u.id == *id) {
+                    Some(u) => ResponseTemplate::new(200).set_body_json(json!({
+                        "id": u.id, "email": u.email, "email_verified": u.verified,
+                        "first_name": u.first_name, "last_name": null,
+                    })),
+                    None => ResponseTemplate::new(404),
+                }
+            }
+            ("GET", ["user_management", "organization_memberships"]) => {
+                let user = query("user_id").unwrap_or_default();
+                page(
+                    world
+                        .memberships
+                        .iter()
+                        .filter(|m| m.user == user)
+                        .map(membership_json)
+                        .collect(),
+                )
+            }
+            ("POST", ["user_management", "organization_memberships"]) => {
+                if world.fail_membership_creates > 0 {
+                    world.fail_membership_creates -= 1;
+                    return ResponseTemplate::new(500);
+                }
+                let b = body();
+                let (user, org) = (text(&b, "user_id"), text(&b, "organization_id"));
+                if world
+                    .memberships
+                    .iter()
+                    .any(|m| m.user == user && m.org == org)
+                {
+                    return ResponseTemplate::new(400);
+                }
+                let m = FakeMembership {
+                    id: format!("om_{}", world.memberships.len()),
+                    user,
+                    org,
+                    status: "active".into(),
+                    role: text(&b, "role_slug"),
+                };
+                world.memberships.push(m.clone());
+                ResponseTemplate::new(201).set_body_json(membership_json(&m))
+            }
+            ("GET", ["user_management", "invitations"]) => {
+                if world.garble_invitations {
+                    return ResponseTemplate::new(200).set_body_string("not json");
+                }
+                let email = query("email").unwrap_or_default();
+                let stall = std::mem::take(&mut world.stall_invitations);
+                let answer = page(
+                    world
+                        .invitations
+                        .iter()
+                        .filter(|i| i.email == email)
+                        .map(|i| {
+                            json!({
+                                "email": i.email, "state": i.state, "organization_id": i.org,
+                                "accepted_user_id": i.accepted_user_id,
+                                "expires_at": "2999-01-01T00:00:00Z",
+                            })
+                        })
+                        .collect(),
+                );
+                if stall {
+                    answer.set_delay(Duration::from_secs(2))
+                } else {
+                    answer
+                }
+            }
+            ("GET", ["organizations", "external_id", external]) => {
+                match world
+                    .orgs
+                    .iter()
+                    .find(|o| o.external_id.as_deref() == Some(*external))
+                {
+                    Some(o) => ResponseTemplate::new(200).set_body_json(json!({ "id": o.id })),
+                    None => ResponseTemplate::new(404),
+                }
+            }
+            ("POST", ["organizations"]) => {
+                let external = text(&body(), "external_id");
+                if world
+                    .orgs
+                    .iter()
+                    .any(|o| o.external_id.as_deref() == Some(external.as_str()))
+                {
+                    return ResponseTemplate::new(409);
+                }
+                let id = format!("org_wos_{}", world.orgs.len());
+                world.orgs.push(FakeOrg {
+                    id: id.clone(),
+                    external_id: Some(external),
+                });
+                ResponseTemplate::new(201).set_body_json(json!({ "id": id }))
+            }
+            _ => ResponseTemplate::new(404),
+        }
+    }
+}
+
+// ── Harness ──────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Default)]
+struct Captured(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Everything this process logs, at every level, except by the fakes. One
+/// process-wide subscriber: per-test ones race over tracing's callsite cache.
+fn logs() -> &'static Captured {
+    static LOGS: OnceLock<Captured> = OnceLock::new();
+    LOGS.get_or_init(|| {
+        let captured = Captured::default();
+        let writer = captured.clone();
+        tracing_subscriber::registry()
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_writer(move || writer.clone())
+                    .with_filter(filter_fn(|meta| !meta.target().starts_with("wiremock"))),
+            )
+            .init();
+        captured
+    })
+}
+
+fn rsa_key() -> &'static RsaPrivateKey {
+    static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa key"))
+}
+
+fn token(sub: &str, org: Option<&str>, role: Option<&str>) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let mut claims = json!({
+        "sub": sub, "sid": "session_1", "iss": ISSUER, "client_id": CLIENT_ID,
+        "iat": now, "exp": now + 600,
+    });
+    if let Some(org) = org {
+        claims["org_id"] = json!(org);
+    }
+    if let Some(role) = role {
+        claims["role"] = json!(role);
+    }
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some("k1".into());
+    let der = rsa_key().to_pkcs1_der().unwrap();
+    encode(&header, &claims, &EncodingKey::from_rsa_der(der.as_bytes())).unwrap()
+}
+
+async fn restricted_pool(admin: &PgPool) -> PgPool {
+    admin
+        .execute(
+            format!(
+                "DO $$ BEGIN \
+                    CREATE ROLE {APP_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; \
+                 END $$"
+            )
+            .as_str(),
+        )
+        .await
+        .expect("create role");
+    admin
+        .execute(
+            format!(
+                "GRANT USAGE ON SCHEMA public TO {APP_ROLE}; \
+                 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {APP_ROLE}; \
+                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {APP_ROLE}"
+            )
+            .as_str(),
+        )
+        .await
+        .expect("grant");
+    PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {APP_ROLE}").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*admin.connect_options()).clone())
+        .await
+        .expect("restricted pool")
+}
+
+struct Harness {
+    /// Held so the fake stays up.
+    _server: MockServer,
+    fake: Fake,
+    pool: PgPool,
+    app: Router,
+}
+
+struct Options {
+    enabled: bool,
+    client_ip: ClientIpPolicy,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            client_ip: ClientIpPolicy::default(),
+        }
+    }
+}
+
+async fn harness(admin: &PgPool) -> Harness {
+    harness_with(admin, Options::default()).await
+}
+
+async fn harness_with(admin: &PgPool, options: Options) -> Harness {
+    logs();
+    let fake = Fake::default();
+    let server = MockServer::start().await;
+    let jwks = MockServer::start().await;
+    let public = rsa_key().to_public_key();
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "keys": [{
+            "kty": "RSA", "kid": "k1",
+            "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
+            "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        }]})))
+        .mount(&jwks)
+        .await;
+    Mock::given(any())
+        .respond_with(fake.clone())
+        .mount(&server)
+        .await;
+    let verifier = WorkOsTokenVerifier::from_config(WorkOsConfig {
+        client_id: CLIENT_ID.into(),
+        issuer: Some(ISSUER.into()),
+        jwks_url: Some(format!("{}/jwks", jwks.uri())),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    // Load the keys while the key server is certainly alive.
+    verifier.verify(&token("warmup", None, None)).await.unwrap();
+
+    let pool = restricted_pool(admin).await;
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let role = storage.identity().current_db_role().await.unwrap();
+    assert!(!role.bypasses_row_security(), "{role:?}");
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let mut state = AppState::new(
+        storage,
+        ProjectId::new(),
+        events,
+        Arc::new("unused".to_string()),
+    )
+    .with_workos(Arc::new(verifier));
+    if options.enabled {
+        state = state.with_provisioning(
+            Provisioning::enabled(ProvisioningConfig {
+                workos_api_base_url: server.uri(),
+                workos_api_key: API_KEY.into(),
+                turnstile_siteverify_url: format!("{}/siteverify", server.uri()),
+                turnstile_secret_key: TURNSTILE_SECRET.into(),
+                client_ip: options.client_ip,
+            })
+            .unwrap(),
+        );
+    }
+    Harness {
+        _server: server,
+        fake,
+        pool,
+        app: router(state),
+    }
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Value,
+}
+
+impl Reply {
+    fn error(&self) -> &str {
+        self.body["error"].as_str().unwrap_or_default()
+    }
+
+    #[track_caller]
+    fn expect(&self, status: StatusCode, error: &str) {
+        assert_eq!(
+            (self.status, self.error()),
+            (status, error),
+            "{}",
+            self.body
+        );
+    }
+}
+
+async fn send(app: &Router, request: Request<Body>) -> Reply {
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        headers,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+/// A fresh, valid challenge token.
+fn challenge() -> String {
+    format!("ok-{}", Uuid::new_v4().simple())
+}
+
+fn post(path: &str, bearer: &str, body: Value) -> Request<Body> {
+    Request::builder()
+        .method("POST")
+        .uri(path)
+        .header("authorization", format!("Bearer {bearer}"))
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_string()))
+        .unwrap()
+}
+
+async fn provision(h: &Harness, sub: &str) -> Reply {
+    send(
+        &h.app,
+        post(
+            "/v1/workspaces",
+            &token(sub, None, None),
+            json!({ "turnstile_token": challenge() }),
+        ),
+    )
+    .await
+}
+
+async fn count(admin: &PgPool, table: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        .fetch_one(admin)
+        .await
+        .unwrap()
+}
+
+/// Rows provisioning could write, excluding the migrations' default
+/// organization.
+async fn written(admin: &PgPool) -> [i64; 6] {
+    let orgs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM organizations WHERE slug <> 'default'")
+            .fetch_one(admin)
+            .await
+            .unwrap();
+    [
+        orgs,
+        count(admin, "operators").await,
+        count(admin, "operator_org_roles").await,
+        count(admin, "org_entitlements").await,
+        count(admin, "org_trial_grants").await,
+        count(admin, "workspace_provisioning_events").await,
+    ]
+}
+
+/// An existing Anseo organization bound to a WorkOS organization.
+async fn inviting_org(admin: &PgPool, workos_org: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) VALUES ($1, $1, $2) RETURNING id",
+    )
+    .bind(workos_org.replace('_', "-"))
+    .bind(workos_org)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+async fn operator(admin: &PgPool, login: &str, email: &str, sub: Option<&str>) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(login)
+    .bind(email)
+    .bind(sub)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+// ── AC1: one dedicated endpoint ──────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn normal_routes_stay_401_and_only_this_endpoint_provisions(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_new", "new@acme.test");
+    let tok = token("user_new", None, None);
+
+    for path in ["/v1/prompts", "/v1/projects", "/v1/healthz", "/api/runs"] {
+        let reply = send(
+            &h.app,
+            Request::builder()
+                .uri(path)
+                .header("authorization", format!("Bearer {tok}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        reply.expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    }
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert!(h.fake.world().calls.is_empty(), "no provisioning traffic");
+
+    let created = provision(&h, "user_new").await;
+    created.expect(StatusCode::CREATED, "");
+    assert_eq!(created.body["role"], "owner");
+    assert_eq!(created.body["session_refresh_required"], true);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn api_keys_and_bad_credentials_are_refused(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    let tok = token("user_a", None, None);
+    let body = || json!({ "turnstile_token": challenge() });
+    let request = |headers: &[(&str, String)]| {
+        let mut builder = Request::builder().method("POST").uri("/v1/workspaces");
+        for (name, value) in headers {
+            builder = builder.header(*name, value);
+        }
+        builder.body(Body::from(body().to_string())).unwrap()
+    };
+    let bearer = format!("Bearer {tok}");
+    let key = "a-project-api-key".to_string();
+
+    send(&h.app, request(&[("x-anseo-api-key", key.clone())]))
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    send(
+        &h.app,
+        request(&[("authorization", bearer.clone()), ("x-anseo-api-key", key)]),
+    )
+    .await
+    .expect(StatusCode::BAD_REQUEST, "mixed_credentials");
+    for headers in [
+        vec![],
+        vec![("authorization", "Bearer not-a-token".to_string())],
+        vec![("authorization", format!("Basic {tok}"))],
+        vec![
+            ("authorization", bearer.clone()),
+            ("authorization", bearer.clone()),
+        ],
+    ] {
+        send(&h.app, request(&headers))
+            .await
+            .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    }
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert!(h.fake.world().calls.is_empty());
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_route_exists_only_in_a_workos_deployment(admin: PgPool) {
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let state = AppState::new(
+        Arc::new(Storage::from_pool(admin)),
+        ProjectId::new(),
+        events,
+        Arc::new("unused".to_string()),
+    )
+    .with_auth_provider(AuthProvider::Legacy);
+    let app = router(state);
+    for path in ["/v1/workspaces", "/api/v1/workspaces"] {
+        let reply = send(&app, post(path, "x", json!({}))).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+// ── AC6: the switch ──────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn switched_off_writes_and_calls_nothing(admin: PgPool) {
+    let h = harness_with(
+        &admin,
+        Options {
+            enabled: false,
+            ..Default::default()
+        },
+    )
+    .await;
+    h.fake.user("user_a", "a@acme.test");
+    for path in ["/v1/workspaces", "/api/v1/workspaces"] {
+        let reply = send(
+            &h.app,
+            post(
+                path,
+                &token("user_a", None, None),
+                json!({ "turnstile_token": challenge() }),
+            ),
+        )
+        .await;
+        reply.expect(StatusCode::FORBIDDEN, "provisioning_disabled");
+    }
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert!(h.fake.world().calls.is_empty());
+}
+
+// ── AC3, AC4, AC8: creation ──────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn creates_one_free_workspace_with_the_trial_grant_and_one_event(admin: PgPool) {
+    let other = inviting_org(&admin, "org_other").await;
+    sqlx::query("INSERT INTO projects (id, name, org_id) VALUES ($1, 'other-brand', $2)")
+        .bind(Uuid::new_v4())
+        .bind(other)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+
+    let reply = send(
+        &h.app,
+        post(
+            "/v1/workspaces",
+            &token("user_a", None, None),
+            json!({ "workspace_name": "  Acme Research  ", "turnstile_token": challenge() }),
+        ),
+    )
+    .await;
+    reply.expect(StatusCode::CREATED, "");
+    let org: Uuid = reply.body["org_id"].as_str().unwrap().parse().unwrap();
+    let slug = reply.body["organization_slug"].as_str().unwrap();
+    assert!(slug.starts_with("acme-research-"), "{slug}");
+    let workos_org = reply.body["workos_organization_id"].as_str().unwrap();
+
+    let (name, bound, state): (String, String, String) =
+        sqlx::query_as("SELECT name, workos_org_id, state::text FROM organizations WHERE id = $1")
+            .bind(org)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        (name.as_str(), bound.as_str(), state.as_str()),
+        ("Acme Research", workos_org, "trial")
+    );
+    {
+        let world = h.fake.world();
+        assert_eq!(world.orgs.len(), 1);
+        assert_eq!(
+            world.orgs[0].external_id.as_deref(),
+            Some("anseo-selfserve:user_a")
+        );
+        assert_eq!(world.memberships.len(), 1);
+        assert_eq!(
+            (
+                world.memberships[0].org.as_str(),
+                world.memberships[0].role.as_str()
+            ),
+            (workos_org, "owner")
+        );
+    }
+
+    let (plan, seats, customer, subscription): (String, i32, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT plan, seat_count, stripe_customer_id, stripe_subscription_id \
+             FROM org_entitlements WHERE org_id = $1",
+        )
+        .bind(org)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        (plan.as_str(), seats, customer, subscription),
+        ("free", 0, None, None)
+    );
+    let trial = anseo_billing::FREE_TRIAL_CREDITS_QCR;
+    assert_eq!(trial, 200);
+    let granted: i32 =
+        sqlx::query_scalar("SELECT credits_qcr FROM org_trial_grants WHERE org_id = $1")
+            .bind(org)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    let balance: (i32, i32) = sqlx::query_as(
+        "SELECT monthly_remaining_qcr, topup_remaining_qcr FROM org_credit_balances \
+         WHERE org_id = $1",
+    )
+    .bind(org)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let ledger: Vec<(i32, String, String)> =
+        sqlx::query_as("SELECT delta_qcr, bucket, reason FROM credit_ledger WHERE org_id = $1")
+            .bind(org)
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!((granted, balance), (trial, (trial, 0)));
+    assert_eq!(ledger, [(trial, "monthly".into(), "trial_grant".into())]);
+
+    let events: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT org_id, workos_user_id, event_type FROM workspace_provisioning_events",
+    )
+    .fetch_all(&admin)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [(org, "user_a".into(), "workspace.provisioned".into())]
+    );
+    assert_eq!(written(&admin).await, [2, 1, 1, 1, 1, 1]);
+
+    // The new owner reaches the product and nothing of the other organization.
+    let owner = token("user_a", Some(workos_org), Some("owner"));
+    let projects = send(
+        &h.app,
+        Request::builder()
+            .uri("/v1/projects")
+            .header("authorization", format!("Bearer {owner}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(projects.status, StatusCode::OK, "{}", projects.body);
+    assert!(!projects.body.to_string().contains("other-brand"));
+    // Row security hides the event of the new workspace without its tenant.
+    assert_eq!(count(&h.pool, "workspace_provisioning_events").await, 0);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn replays_return_the_actual_role_and_write_nothing(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    let first = provision(&h, "user_a").await;
+    first.expect(StatusCode::CREATED, "");
+    let after_first = written(&admin).await;
+
+    for role in ["owner", "admin", "viewer", "billing", "operator"] {
+        sqlx::query("UPDATE operator_org_roles SET role = $1::org_role")
+            .bind(role)
+            .execute(&admin)
+            .await
+            .unwrap();
+        let replay = send(
+            &h.app,
+            post(
+                "/api/v1/workspaces",
+                &token("user_a", None, None),
+                json!({ "turnstile_token": challenge() }),
+            ),
+        )
+        .await;
+        replay.expect(StatusCode::OK, "");
+        assert_eq!(replay.body["role"], role);
+        assert_eq!(replay.body["org_id"], first.body["org_id"]);
+    }
+    assert_eq!(written(&admin).await, after_first);
+    assert_eq!(h.fake.world().orgs.len(), 1);
+    assert_eq!(h.fake.world().memberships.len(), 1);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn concurrent_calls_create_one_workspace(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    let replies = futures::future::join_all((0..5).map(|_| provision(&h, "user_a"))).await;
+    let mut statuses: Vec<u16> = replies.iter().map(|r| r.status.as_u16()).collect();
+    statuses.sort_unstable();
+    assert_eq!(
+        statuses,
+        [200, 200, 200, 200, 201],
+        "{:?}",
+        replies.iter().map(|r| r.body.clone()).collect::<Vec<_>>()
+    );
+    for reply in &replies {
+        assert_eq!(reply.body["org_id"], replies[0].body["org_id"]);
+        assert_eq!(reply.body["role"], "owner");
+    }
+    assert_eq!(written(&admin).await, [1; 6]);
+    assert_eq!(h.fake.world().orgs.len(), 1);
+    assert_eq!(h.fake.world().memberships.len(), 1);
+}
+
+/// A request that read WorkOS before another one committed finishes after it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_request_overtaken_by_another_replays_its_workspace(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    h.fake.world().stall_invitations = true;
+    let (slow, fast) = tokio::join!(provision(&h, "user_a"), async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        provision(&h, "user_a").await
+    });
+    fast.expect(StatusCode::CREATED, "");
+    slow.expect(StatusCode::OK, "");
+    assert_eq!(slow.body["org_id"], fast.body["org_id"]);
+    assert_eq!(written(&admin).await, [1; 6]);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_retry_reuses_the_workos_organization_of_a_failed_attempt(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+
+    // The WorkOS organization is created; its membership is not.
+    h.fake.world().fail_membership_creates = 1;
+    provision(&h, "user_a")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(h.fake.world().orgs.len(), 1);
+
+    // Both WorkOS writes succeed; the database transaction fails at its last
+    // statement and leaves nothing behind.
+    admin
+        .execute(
+            "CREATE FUNCTION fail_event() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'injected failure'; END $$; \
+             CREATE TRIGGER fail_event BEFORE INSERT ON workspace_provisioning_events \
+             FOR EACH ROW EXECUTE FUNCTION fail_event()",
+        )
+        .await
+        .unwrap();
+    provision(&h, "user_a")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(h.fake.world().memberships.len(), 1);
+
+    admin
+        .execute("DROP TRIGGER fail_event ON workspace_provisioning_events")
+        .await
+        .unwrap();
+    let reply = provision(&h, "user_a").await;
+    reply.expect(StatusCode::CREATED, "");
+    assert_eq!(written(&admin).await, [1; 6]);
+    let world = h.fake.world();
+    assert_eq!(world.orgs.len(), 1, "no second WorkOS organization");
+    assert_eq!(world.memberships.len(), 1);
+    assert_eq!(
+        reply.body["workos_organization_id"],
+        world.orgs[0].id.as_str()
+    );
+}
+
+// ── AC2: verified email, never linked by email ───────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unverified_email_or_unreachable_workos_writes_nothing(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    h.fake.world().users[0].verified = false;
+    provision(&h, "user_a")
+        .await
+        .expect(StatusCode::FORBIDDEN, "email_not_verified");
+
+    h.fake.world().users[0].verified = true;
+    h.fake.world().workos_down = true;
+    provision(&h, "user_a")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert!(h.fake.world().orgs.is_empty());
+
+    // A token for a user WorkOS does not know.
+    h.fake.world().workos_down = false;
+    provision(&h, "user_gone")
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn operators_with_the_same_email_are_never_linked(admin: PgPool) {
+    let org = inviting_org(&admin, "org_legacy").await;
+    let unlinked = operator(&admin, "a@acme.test", "a@acme.test", None).await;
+    let other = operator(&admin, "other", "a@acme.test", Some("user_other")).await;
+    sqlx::query(
+        "INSERT INTO operator_org_roles (operator_id, org_id, role) VALUES ($1, $2, 'owner')",
+    )
+    .bind(unlinked)
+    .bind(org)
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    let reply = provision(&h, "user_a").await;
+    reply.expect(StatusCode::CREATED, "");
+    assert_ne!(reply.body["org_id"], org.to_string());
+
+    let rows: Vec<(Uuid, Option<String>)> =
+        sqlx::query_as("SELECT id, workos_user_id FROM operators WHERE email = 'a@acme.test'")
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.contains(&(unlinked, None)));
+    assert!(rows.contains(&(other, Some("user_other".into()))));
+}
+
+// ── AC5: invitations, deactivated and removed ────────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_active_membership_joins_with_the_invited_role(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    h.fake.membership("user_a", "org_invite", "active", "admin");
+    h.fake
+        .invitation("a@acme.test", "accepted", "org_invite", Some("user_a"));
+
+    let reply = provision(&h, "user_a").await;
+    reply.expect(StatusCode::OK, "");
+    assert_eq!(reply.body["org_id"], org.to_string());
+    assert_eq!(reply.body["role"], "admin");
+    // One organization, no entitlement, grant or welcome event.
+    assert_eq!(written(&admin).await, [1, 1, 1, 0, 0, 0]);
+    assert!(h.fake.world().orgs.is_empty());
+
+    let replay = provision(&h, "user_a").await;
+    replay.expect(StatusCode::OK, "");
+    assert_eq!(replay.body["role"], "admin");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn invitations_without_an_active_membership_create_nothing(admin: PgPool) {
+    inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    for (sub, email) in [
+        ("user_pending", "pending@acme.test"),
+        ("user_invited", "invited@acme.test"),
+        ("user_accepted", "accepted@acme.test"),
+        ("user_inactive", "inactive@acme.test"),
+        ("user_odd", "odd@acme.test"),
+    ] {
+        h.fake.user(sub, email);
+    }
+
+    h.fake
+        .invitation("pending@acme.test", "pending", "org_invite", None);
+    h.fake
+        .membership("user_invited", "org_invite", "pending", "viewer");
+    for sub in ["user_pending", "user_invited"] {
+        let reply = provision(&h, sub).await;
+        reply.expect(StatusCode::CONFLICT, "invitation_pending");
+        assert_eq!(reply.body["redirect_to"], "/invite");
+    }
+
+    h.fake.invitation(
+        "accepted@acme.test",
+        "accepted",
+        "org_invite",
+        Some("user_accepted"),
+    );
+    h.fake
+        .membership("user_inactive", "org_invite", "inactive", "viewer");
+    for sub in ["user_accepted", "user_inactive"] {
+        provision(&h, sub)
+            .await
+            .expect(StatusCode::FORBIDDEN, "membership_removed");
+    }
+
+    h.fake
+        .membership("user_odd", "org_invite", "active", "member");
+    provision(&h, "user_odd")
+        .await
+        .expect(StatusCode::FORBIDDEN, "unknown_role");
+
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+    assert!(h.fake.world().orgs.is_empty());
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn deactivated_and_removed_operators_get_nothing(admin: PgPool) {
+    inviting_org(&admin, "org_invite").await;
+    let off = operator(&admin, "off", "off@acme.test", Some("user_off")).await;
+    sqlx::query("UPDATE operators SET deactivated_at = now() WHERE id = $1")
+        .bind(off)
+        .execute(&admin)
+        .await
+        .unwrap();
+    operator(&admin, "gone", "gone@acme.test", Some("user_gone")).await;
+
+    let h = harness(&admin).await;
+    h.fake.user("user_off", "off@acme.test");
+    h.fake.user("user_gone", "gone@acme.test");
+    // Still a member on the WorkOS side; that restores nothing.
+    h.fake
+        .membership("user_gone", "org_invite", "active", "admin");
+
+    provision(&h, "user_off")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    provision(&h, "user_gone")
+        .await
+        .expect(StatusCode::FORBIDDEN, "membership_removed");
+    assert_eq!(written(&admin).await, [1, 2, 0, 0, 0, 0]);
+    assert!(h.fake.world().orgs.is_empty());
+}
+
+// ── AC6: Turnstile and rate limits ───────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_api_verifies_the_challenge_itself(admin: PgPool) {
+    let h = harness(&admin).await;
+    for sub in ["u1", "u2", "u3"] {
+        h.fake.user(sub, &format!("{sub}@acme.test"));
+    }
+    let reused = challenge();
+    h.fake.world().used_tokens.insert(reused.clone());
+    let attempt = |sub: &str, body: Value| {
+        let request = post("/v1/workspaces", &token(sub, None, None), body);
+        send(&h.app, request)
+    };
+    for (sub, body) in [
+        ("u1", json!({})),
+        ("u1", json!({ "turnstile_token": "" })),
+        ("u1", json!({ "turnstile_token": "forged" })),
+        ("u1", json!({ "turnstile_token": "expired-token" })),
+        ("u1", json!({ "turnstile_token": reused })),
+        (
+            "u2",
+            json!({ "verified": true, "turnstile_verified": true }),
+        ),
+    ] {
+        attempt(sub, body)
+            .await
+            .expect(StatusCode::FORBIDDEN, "challenge_failed");
+    }
+
+    h.fake.world().turnstile_bad_secret = true;
+    attempt("u2", json!({ "turnstile_token": challenge() }))
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    h.fake.world().turnstile_bad_secret = false;
+    h.fake.world().turnstile_down = true;
+    attempt("u2", json!({ "turnstile_token": challenge() }))
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert!(
+        h.fake.world().calls.iter().all(|c| c == "POST /siteverify"),
+        "WorkOS is not reached without a passed challenge"
+    );
+
+    h.fake.world().turnstile_down = false;
+    let good = challenge();
+    attempt("u3", json!({ "turnstile_token": good }))
+        .await
+        .expect(StatusCode::CREATED, "");
+    attempt("u3", json!({ "turnstile_token": good }))
+        .await
+        .expect(StatusCode::FORBIDDEN, "challenge_failed");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn attempts_are_limited_per_user_and_replays_are_not(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    h.fake.user("user_b", "b@acme.test");
+    let bad = |sub: &str| {
+        let request = post("/v1/workspaces", &token(sub, None, None), json!({}));
+        send(&h.app, request)
+    };
+    for _ in 0..5 {
+        bad("user_a")
+            .await
+            .expect(StatusCode::FORBIDDEN, "challenge_failed");
+    }
+    let limited = bad("user_a").await;
+    limited.expect(StatusCode::TOO_MANY_REQUESTS, "rate_limited");
+    let retry: u64 = limited.headers["retry-after"]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=60).contains(&retry), "{retry}");
+
+    provision(&h, "user_b")
+        .await
+        .expect(StatusCode::CREATED, "");
+    for _ in 0..20 {
+        provision(&h, "user_b").await.expect(StatusCode::OK, "");
+    }
+}
+
+/// Send attempts from distinct users and return the status of the `n`th.
+async fn attempts_from(h: &Harness, peer: &str, forwarded: Option<&str>, n: usize) -> StatusCode {
+    let peer: SocketAddr = peer.parse().unwrap();
+    let mut last = StatusCode::OK;
+    for _ in 0..n {
+        let sub = Uuid::new_v4().to_string();
+        let mut request = post("/v1/workspaces", &token(&sub, None, None), json!({}));
+        request.extensions_mut().insert(ConnectInfo(peer));
+        if let Some(forwarded) = forwarded {
+            request
+                .headers_mut()
+                .insert("x-client-ip", forwarded.parse().unwrap());
+        }
+        last = send(&h.app, request).await.status;
+    }
+    last
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_address_limit_never_keys_on_the_bff(admin: PgPool) {
+    // No trusted proxy: a public peer is the client, a private one is not.
+    let h = harness(&admin).await;
+    assert_eq!(
+        attempts_from(&h, "203.0.113.9:1000", None, 20).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        attempts_from(&h, "203.0.113.9:1001", None, 1).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // A spoofed header does not move an untrusted caller to another bucket.
+    assert_eq!(
+        attempts_from(&h, "203.0.113.9:1002", Some("198.51.100.1"), 1).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        attempts_from(&h, "10.0.0.5:1000", None, 30).await,
+        StatusCode::FORBIDDEN
+    );
+
+    // A trusted BFF on a public address: the key is the address it forwards.
+    let h = harness_with(
+        &admin,
+        Options {
+            client_ip: ClientIpPolicy::new(Some("x-client-ip"), Some("203.0.113.50")).unwrap(),
+            ..Default::default()
+        },
+    )
+    .await;
+    let bff = "203.0.113.50:443";
+    assert_eq!(
+        attempts_from(&h, bff, Some("198.51.100.1"), 21).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        attempts_from(&h, bff, Some("198.51.100.2"), 1).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        attempts_from(&h, bff, None, 30).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
+// ── Input and secrets ────────────────────────────────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn workspace_names_are_bounded_and_defaulted(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "a@acme.test");
+    let tok = token("user_a", None, None);
+    for name in ["   ".to_string(), "x".repeat(81), "a\nb".to_string()] {
+        send(
+            &h.app,
+            post(
+                "/v1/workspaces",
+                &tok,
+                json!({ "workspace_name": name, "turnstile_token": challenge() }),
+            ),
+        )
+        .await
+        .expect(StatusCode::UNPROCESSABLE_ENTITY, "invalid_workspace_name");
+    }
+    send(&h.app, post("/v1/workspaces", &tok, json!("nonsense")))
+        .await
+        .expect(StatusCode::BAD_REQUEST, "invalid_request");
+    assert_eq!(written(&admin).await, [0; 6]);
+
+    provision(&h, "user_a")
+        .await
+        .expect(StatusCode::CREATED, "");
+    let name: String = sqlx::query_scalar("SELECT name FROM organizations WHERE slug <> 'default'")
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+    assert_eq!(name, "Ada's workspace");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn no_secret_or_token_reaches_logs_or_responses(admin: PgPool) {
+    let h = harness(&admin).await;
+    h.fake.user("user_a", "private-address@acme.test");
+    let access = token("user_a", None, None);
+    let challenge_token = challenge();
+    let mut replies = Vec::new();
+    let attempt = |body: Value| send(&h.app, post("/v1/workspaces", &access, body));
+    h.fake.world().turnstile_down = true;
+    replies.push(attempt(json!({ "turnstile_token": challenge_token })).await);
+    h.fake.world().turnstile_down = false;
+    h.fake.world().workos_down = true;
+    replies.push(attempt(json!({ "turnstile_token": challenge_token })).await);
+    h.fake.world().workos_down = false;
+    replies.push(attempt(json!({ "turnstile_token": challenge() })).await);
+    assert_eq!(replies[2].status, StatusCode::CREATED);
+    // A failure of the listing whose URL carries the email address.
+    h.fake.user("user_b", "private-address-b@acme.test");
+    h.fake.world().garble_invitations = true;
+    let other = token("user_b", None, None);
+    let request = post(
+        "/v1/workspaces",
+        &other,
+        json!({ "turnstile_token": challenge() }),
+    );
+    replies.push(send(&h.app, request).await);
+    assert_eq!(replies[3].status, StatusCode::SERVICE_UNAVAILABLE);
+
+    let logs = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    assert!(
+        logs.contains("provisioning.completed"),
+        "logs were captured"
+    );
+    assert!(logs.contains("list_invitations"), "the failure was logged");
+    let responses: String = replies.iter().map(|r| r.body.to_string()).collect();
+    for secret in [
+        API_KEY,
+        TURNSTILE_SECRET,
+        access.as_str(),
+        other.as_str(),
+        challenge_token.as_str(),
+        "private-address",
+    ] {
+        assert!(!logs.contains(secret), "logged: {secret}");
+        assert!(!responses.contains(secret), "returned: {secret}");
+    }
+}

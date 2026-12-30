@@ -13,6 +13,7 @@ pub mod extractors;
 pub mod key_limit;
 pub mod middleware;
 pub mod project_config;
+pub mod provisioning;
 pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
@@ -196,6 +197,9 @@ pub struct AppState {
     pub workos: Option<Arc<dyn AccessTokenVerifier>>,
     /// Story 66.1 — why `/healthz` must report not-ready, if it must.
     pub readiness_failure: Option<&'static str>,
+    /// Story 66.6 — self-serve workspace provisioning. Disabled by default.
+    #[cfg(feature = "workos")]
+    pub provisioning: provisioning::Provisioning,
 }
 
 impl AppState {
@@ -239,6 +243,8 @@ impl AppState {
             auth_provider: AuthProvider::Legacy,
             workos: None,
             readiness_failure: None,
+            #[cfg(feature = "workos")]
+            provisioning: Default::default(),
         }
     }
 
@@ -282,6 +288,14 @@ impl AppState {
     pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
         self.workos = Some(verifier);
         self.with_auth_provider(AuthProvider::Workos)
+    }
+
+    /// Enable self-serve workspace provisioning (Story 66.6). It only takes
+    /// effect under the WorkOS provider.
+    #[cfg(feature = "workos")]
+    pub fn with_provisioning(mut self, provisioning: provisioning::Provisioning) -> Self {
+        self.provisioning = provisioning;
+        self
     }
 
     /// Set the project `Config` loaded from `anseo.yaml`.
@@ -744,6 +758,14 @@ pub fn router_with(
             "ANSEO_TEST_MODE=1 detected — mounting POST /test/seed. This MUST NOT be set in production."
         );
         base = base.merge(routes::test_seed::router());
+    }
+
+    // Story 66.6 — workspace creation for a WorkOS identity with no Anseo
+    // account yet. No tenant layers apply: the handler authenticates itself.
+    // Self-host and builds without WorkOS support have no such route.
+    #[cfg(feature = "workos")]
+    if state.auth_provider.is_workos() {
+        base = base.merge(routes::workspaces::router());
     }
 
     base.with_state(state).layer(
