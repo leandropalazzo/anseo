@@ -1,5 +1,63 @@
 # Anseo
 
+**Can AI agents and AI search read, understand and cite your site?** The audit answers in one command, with no signup, API keys or database.
+
+```bash
+npx anseo audit https://example.com
+```
+
+> **Not published yet.** The `anseo` npm package and the v0.6.0 release it downloads are not available, so the `npx` commands below do not work yet. Until then, [build from source](#build-the-audit-from-source).
+
+## Quickstart
+
+```bash
+# Score a site for AI citation-readiness (0–100) and list what to fix
+npx anseo audit https://example.com
+
+# Machine-readable output for coding agents and CI
+npx anseo audit https://example.com --format json
+
+# Fail CI when a high-severity readiness rule is violated
+npx anseo audit https://example.com --fail-on high
+```
+
+The launcher downloads the binary for macOS or Linux (arm64 or x64), verifies its SHA-256 and caches it. See [`npm/README.md`](npm/README.md).
+
+### Build the audit from source
+
+```bash
+git clone https://github.com/leandropalazzo/anseo.git
+cd anseo
+cargo run --release -p anseo-cli --bin anseo -- audit https://example.com
+```
+
+`anseo audit` checks 10 open rules in three groups:
+
+- **Identity**: `identity.schema_org_json_ld`, `identity.canonical_url`, `identity.site_name`, `identity.llms_txt`
+- **Extractability**: `extractability.answer_blocks`, `extractability.question_headings`, `extractability.semantic_sections`
+- **Corroboration**: `corroboration.outbound_links`, `corroboration.named_sources`, `corroboration.source_context`
+
+### Use the audit from your coding agent (MCP)
+
+Once published, an MCP client can start the server through the same package:
+
+```json
+{
+  "mcpServers": {
+    "anseo": {
+      "command": "npx",
+      "args": ["-y", "anseo", "mcp", "serve"]
+    }
+  }
+}
+```
+
+The `audit` tool needs no API, database or key. See [MCP server](#mcp-server) for the other tools.
+
+See also the [AI-Readiness Benchmark](https://anseo.ai/benchmark).
+
+## What Anseo is
+
 Anseo is the self-hostable observability stack for AI search visibility — track how your brand ranks in LLM responses, against your competitors, over time. Fully open source (MIT); runs entirely in your own deployment.
 
 ```bash

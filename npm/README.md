@@ -1,0 +1,86 @@
+# anseo
+
+**Audit a website for AI readiness, `llms.txt` and AI-crawler meta directives from your terminal. The audit needs no signup, API keys or database.**
+
+```bash
+npx anseo audit https://example.com
+```
+
+Anseo crawls the site (same-origin, 25 pages by default) and scores how easily AI answer engines and coding agents can identify, extract and corroborate its content. It prints a 0–100 score and the rules that failed on each page.
+
+## Commands
+
+```bash
+npx anseo audit https://example.com                      # human-readable report
+npx anseo audit https://example.com --format json        # JSON for agents and CI
+npx anseo audit https://example.com --max-pages 50       # crawl more pages
+npx anseo audit https://example.com --fail-on high       # exit 1 if a high-severity rule is violated
+npx anseo audit https://example.com --fail-on identity.llms_txt
+npx anseo audit --help
+```
+
+`anseo audit` accepts a URL, a sitemap URL, a `file://` URL or a local HTML file.
+
+The audit checks 10 open rules in three groups:
+
+| Group | Rule ids |
+| --- | --- |
+| Identity | `identity.schema_org_json_ld`, `identity.canonical_url`, `identity.site_name`, `identity.llms_txt` |
+| Extractability | `extractability.answer_blocks`, `extractability.question_headings`, `extractability.semantic_sections` |
+| Corroboration | `corroboration.outbound_links`, `corroboration.named_sources`, `corroboration.source_context` |
+
+`identity.llms_txt` passes when `/llms.txt` returns a 2xx response or the page declares an AI-crawler directive in `<meta name="robots">`. The audit does not read `robots.txt`.
+
+The same binary also tracks how a brand ranks in LLM answers over time (`anseo init`, `anseo prompt run`, `anseo report generate`, `anseo check visibility`). Those commands need PostgreSQL and provider keys. See the [CLI manual](https://anseo.ai/docs/cli).
+
+## How this package works
+
+This package is a small Node.js launcher with no dependencies. On first run it downloads the prebuilt `anseo` binary for your platform from the matching [GitHub Release](https://github.com/leandropalazzo/anseo/releases) and verifies the archive's SHA-256 against that release's `SHA256SUMS`. It refuses to run anything if the checksum file or entry is missing or does not match. Later runs use the cached binary.
+
+The checksum comes from the same place as the archive, so it detects corrupted or altered downloads, not a compromised release or mirror.
+
+| Platform | Release target |
+| --- | --- |
+| macOS Apple Silicon | `aarch64-apple-darwin` |
+| macOS Intel | `x86_64-apple-darwin` |
+| Linux x64 | `x86_64-unknown-linux-musl` |
+| Linux arm64 | `aarch64-unknown-linux-musl` |
+
+On other platforms the launcher exits with instructions for building from source.
+
+| Variable | Purpose |
+| --- | --- |
+| `ANSEO_VERSION` | Download a specific release version instead of the one matching this package |
+| `ANSEO_CACHE_DIR` | Cache root (default `$XDG_CACHE_HOME/anseo` or `~/.cache/anseo`) |
+| `ANSEO_BINARY_PATH` | Run a local `anseo` binary instead of downloading |
+| `ANSEO_MCP_BIN` | Use a local `anseo-mcp` binary for `mcp serve` |
+| `ANSEO_DOWNLOAD_BASE` | Mirror URL that holds the release assets and `SHA256SUMS` (HTTPS; HTTP only on localhost) |
+
+Requires Node.js 18 or newer. The launcher does not read `HTTP_PROXY` or `HTTPS_PROXY` itself; behind a proxy, download the binary another way and set `ANSEO_BINARY_PATH`.
+
+## MCP server
+
+`npx anseo mcp serve` also fetches and verifies `anseo-mcp`, the Model Context Protocol server, and runs it over stdio. An MCP client entry:
+
+```json
+{
+  "mcpServers": {
+    "anseo": {
+      "command": "npx",
+      "args": ["-y", "anseo", "mcp", "serve"]
+    }
+  }
+}
+```
+
+The `audit` tool runs inside the server, with no API, database or key. `search_benchmarks` calls the public benchmark service. The other tools need a local Anseo API (`anseo serve`) and the `ANSEO_API_URL`, `ANSEO_API_KEY` and `ANSEO_PROJECT_ID` environment variables. Setup: [MCP guide](https://anseo.ai/docs/mcp).
+
+## Links
+
+- Website: https://anseo.ai
+- AI-Readiness Benchmark: https://anseo.ai/benchmark
+- Source (MIT): https://github.com/leandropalazzo/anseo
+
+## License
+
+MIT
