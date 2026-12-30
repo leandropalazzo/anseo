@@ -121,7 +121,9 @@ Build the API with `--features workos` (`cargo build --release -p anseo-api
 
 The worker sends the credit, dunning and welcome emails, so it needs
 `ANSEO_AUTH_PROVIDER=workos`, the `RESEND_API_KEY` and `ANSEO_MAIL_*` settings
-and the last two rows too.
+and the last two rows too. With `ANSEO_AUTH_PROVIDER=workos`, the worker also
+applies WorkOS memberships that arrived before their organization or user was
+mapped. That sweep does not depend on the email settings.
 
 Point a WorkOS webhook at `https://<api host>/v1/webhooks/workos` for
 `email_verification.created`, `password_reset.created`, `invitation.created`,

@@ -124,6 +124,9 @@ pub async fn run_poll_loop(
         }
     };
     let mut last_email_sweep: Option<Instant> = None;
+    // Story 66.3 — memberships stored before mapping, hosted deployments only.
+    // Independent of the mail settings: syncing access must not need email.
+    let mut last_membership_sweep: Option<Instant> = None;
 
     tokio::pin!(shutdown);
 
@@ -147,6 +150,7 @@ pub async fn run_poll_loop(
                 maybe_run_monthly_renewal(storage, &mut last_monthly_renewal).await;
                 maybe_run_scheduled_cancellation_downgrade(storage, &mut last_cancellation_downgrade).await;
                 maybe_run_pending_refund_reconciliation(storage, &mut last_pending_refund_recon).await;
+                maybe_reconcile_memberships(storage, hosted, &mut last_membership_sweep).await;
                 if let Some(mailer) = &mailer {
                     maybe_deliver_email(storage, mailer, &mut last_email_sweep).await;
                 }
@@ -164,14 +168,28 @@ async fn maybe_deliver_email(storage: &Storage, mailer: &Mailer, last_run: &mut 
     }
     *last_run = Some(Instant::now());
 
-    if let Err(err) = reconcile_memberships(storage).await {
-        tracing::warn!(event = "email.membership_reconcile_failed", error = %err);
-    }
     if let Err(err) = deliver_outbox(storage, mailer).await {
         tracing::warn!(event = "email.outbox_sweep_failed", error = %err);
     }
     if let Err(err) = deliver_credit_thresholds(storage, mailer).await {
         tracing::warn!(event = "email.credit_sweep_failed", error = %err);
+    }
+}
+
+/// Story 66.3 AC5 — apply WorkOS memberships that arrived before their
+/// organization or operator was mapped. Runs on hosted deployments whether or
+/// not email is configured, on the same cadence as the email sweep.
+async fn maybe_reconcile_memberships(
+    storage: &Storage,
+    hosted: bool,
+    last_run: &mut Option<Instant>,
+) {
+    if !hosted || last_run.is_some_and(|last| last.elapsed() < EMAIL_SWEEP_INTERVAL) {
+        return;
+    }
+    *last_run = Some(Instant::now());
+    if let Err(err) = reconcile_memberships(storage).await {
+        tracing::warn!(event = "workos.membership_reconcile_failed", error = %err);
     }
 }
 
