@@ -24,6 +24,9 @@ import type {
   BrandUpdate,
   BrandUpdateResult,
   BrandView,
+  BulkPromptImportRequest,
+  BulkPromptImportResponse,
+  BulkValidationError,
   CitationSummaryParams,
   CitationSummaryResponse,
   ClickHouseInstallAccepted,
@@ -4142,6 +4145,11 @@ export type createProjectResponse401 = {
   status: 401
 }
 
+export type createProjectResponse403 = {
+  data: Error
+  status: 403
+}
+
 export type createProjectResponse409 = {
   data: Error
   status: 409
@@ -4150,7 +4158,7 @@ export type createProjectResponse409 = {
 export type createProjectResponseSuccess = (createProjectResponse201) & {
   headers: Headers;
 };
-export type createProjectResponseError = (createProjectResponse400 | createProjectResponse401 | createProjectResponse409) & {
+export type createProjectResponseError = (createProjectResponse400 | createProjectResponse401 | createProjectResponse403 | createProjectResponse409) & {
   headers: Headers;
 };
 
@@ -4312,6 +4320,71 @@ export const subscribeEvents = async (projectId: string, options?: RequestInit):
     method: 'GET'
 
 
+  }
+);}
+
+
+
+export type bulkImportPromptsResponse200 = {
+  data: BulkPromptImportResponse
+  status: 200
+}
+
+export type bulkImportPromptsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type bulkImportPromptsResponse403 = {
+  data: Error
+  status: 403
+}
+
+export type bulkImportPromptsResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type bulkImportPromptsResponse409 = {
+  data: Error
+  status: 409
+}
+
+export type bulkImportPromptsResponse422 = {
+  data: BulkValidationError
+  status: 422
+}
+
+export type bulkImportPromptsResponseSuccess = (bulkImportPromptsResponse200) & {
+  headers: Headers;
+};
+export type bulkImportPromptsResponseError = (bulkImportPromptsResponse401 | bulkImportPromptsResponse403 | bulkImportPromptsResponse404 | bulkImportPromptsResponse409 | bulkImportPromptsResponse422) & {
+  headers: Headers;
+};
+
+export type bulkImportPromptsResponse = (bulkImportPromptsResponseSuccess | bulkImportPromptsResponseError)
+
+export const getBulkImportPromptsUrl = (projectId: string,) => {
+
+
+
+
+  return `/v1/projects/${encodeURIComponent(String(projectId))}/prompts/bulk`
+}
+
+/**
+ * All or nothing: every item is validated before anything is written. Importing runs no prompt; runs happen at the UTC slots of the bulk-<cadence> schedules (daily 00:00, 2x_week Monday and Thursday 00:00, weekly Monday 00:00), each through the run credit gate.
+ * @summary Story 61.1: import up to 100 tracked prompts on cadence schedules, or estimate their monthly run credits.
+ */
+export const bulkImportPrompts = async (projectId: string,
+    bulkPromptImportRequest: BulkPromptImportRequest, options?: RequestInit): Promise<bulkImportPromptsResponse> => {
+
+  return fetchClient<bulkImportPromptsResponse>(getBulkImportPromptsUrl(projectId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(bulkPromptImportRequest)
   }
 );}
 

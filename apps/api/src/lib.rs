@@ -451,6 +451,7 @@ pub fn router_with(
         .merge(routes::ingest::v1_router())
         .merge(routes::contributions::v1_router())
         .merge(routes::prompts::v1_router())
+        .merge(routes::prompt_bulk::v1_router())
         .merge(routes::brands::v1_router())
         .merge(routes::claims::v1_router())
         .merge(routes::brand::v1_router())

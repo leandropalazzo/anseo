@@ -122,6 +122,9 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
             rule(Tenant(Some(RUN_CREATE)), Selected)
         }
         ("POST", "/v1/prompts/suggest") => rule(Tenant(Some(PROMPT_CREATE)), Selected),
+        ("POST", "/v1/projects/:project_id/prompts/bulk") => {
+            rule(Tenant(Some(PROMPT_CREATE)), Path("project_id"))
+        }
 
         // ---- analysis that calls no provider ---------------------------------
         ("POST", "/v1/recommendations/generate" | "/v1/audit") => {

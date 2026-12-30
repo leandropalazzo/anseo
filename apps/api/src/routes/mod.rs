@@ -36,6 +36,7 @@ pub mod orgs;
 pub mod plugins;
 pub mod portal_grants;
 pub mod projects;
+pub mod prompt_bulk;
 pub mod prompt_runs;
 pub mod prompts;
 pub mod prompts_similarity;

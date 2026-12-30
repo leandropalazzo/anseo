@@ -581,7 +581,13 @@ async fn bind_key_project(
             let (returned, raw) = path_param(state, request, name).await?;
             request = returned;
             if raw.as_deref().and_then(parse_project) != Some(project_id) {
-                return Err(key_forbidden());
+                // Story 61.1 — bulk import never confirms that another
+                // project exists.
+                return Err(if request.uri().path().ends_with("/prompts/bulk") {
+                    not_found_body()
+                } else {
+                    key_forbidden()
+                });
             }
         }
         ProjectSource::Run => {

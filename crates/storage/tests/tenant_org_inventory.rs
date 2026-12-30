@@ -46,6 +46,8 @@ const API: &str =
     "apps/api/tests/tenant_org_scope.rs::hosted_writes_and_requests_stay_in_their_organization";
 const BACKGROUND: &str = "apps/worker/tests/tenant_background.rs::\
      scheduled_runs_webhooks_and_reaping_stay_in_their_organization";
+const BULK_IMPORT: &str =
+    "apps/api/tests/prompt_bulk.rs::imported_rows_are_isolated_under_the_restricted_role";
 
 /// The test that asserts the owning organization of the rows each production
 /// insert path writes: by source file, else the repository test.
@@ -54,6 +56,7 @@ fn covering_test(file: &str) -> &'static str {
         "apps/api/src/routes/bundle_import.rs"
         | "apps/api/src/routes/schedules.rs"
         | "crates/providers/src/persistence.rs" => API,
+        "apps/api/src/routes/prompt_bulk.rs" => BULK_IMPORT,
         "crates/scheduler/src/dispatch.rs" | "crates/scheduler/src/worker.rs" => BACKGROUND,
         f if f.starts_with("crates/storage/src/repositories/") => REPOSITORIES,
         other => panic!("{other}: no test covers this insert path"),
@@ -61,10 +64,12 @@ fn covering_test(file: &str) -> &'static str {
 }
 
 /// Production insert paths: source file and the table it writes.
-const INSERT_PATHS: [(&str, &str); 25] = [
+const INSERT_PATHS: [(&str, &str); 27] = [
     ("apps/api/src/routes/bundle_import.rs", "projects"),
     ("apps/api/src/routes/bundle_import.rs", "prompt_runs"),
     ("apps/api/src/routes/bundle_import.rs", "prompts"),
+    ("apps/api/src/routes/prompt_bulk.rs", "prompts"),
+    ("apps/api/src/routes/prompt_bulk.rs", "schedules"),
     ("apps/api/src/routes/schedules.rs", "schedules"),
     ("crates/providers/src/persistence.rs", "projects"),
     ("crates/providers/src/persistence.rs", "prompts"),

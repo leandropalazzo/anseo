@@ -3955,6 +3955,369 @@
           }
         },
         "type": "object"
+      },
+      "BulkPromptEngine": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string",
+            "enum": [
+              "openai",
+              "anthropic",
+              "gemini",
+              "perplexity",
+              "grok",
+              "mistral",
+              "openrouter"
+            ]
+          },
+          "model": {
+            "type": "string",
+            "description": "Required for managed runs. BYO-key runs may omit it, except on openrouter, to use the provider's default."
+          },
+          "search": {
+            "type": "boolean",
+            "default": false,
+            "description": "Ask for web search or grounding."
+          }
+        },
+        "required": [
+          "provider"
+        ]
+      },
+      "BulkPrompt": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique within the project. Derived from the text when omitted."
+          },
+          "text": {
+            "type": "string",
+            "description": "Unique within the batch and the project.",
+            "minLength": 1
+          },
+          "topic_tag": {
+            "type": "string"
+          },
+          "persona": {
+            "type": "string"
+          },
+          "country_code": {
+            "type": "string",
+            "description": "Uppercase ISO 3166-1 alpha-2 code.",
+            "pattern": "^[A-Z]{2}$"
+          },
+          "cadence": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "2x_week",
+              "weekly"
+            ]
+          },
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkPromptEngine"
+            },
+            "minItems": 1
+          }
+        },
+        "required": [
+          "text",
+          "cadence",
+          "engines"
+        ]
+      },
+      "BulkPromptImportRequest": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Validate and estimate only; nothing is written."
+          },
+          "idempotency_key": {
+            "type": "string",
+            "description": "Replaying a key with the same body returns the original result.",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "credential_mode": {
+            "type": "string",
+            "enum": [
+              "managed",
+              "byo_key"
+            ],
+            "default": "managed"
+          },
+          "prompts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkPrompt"
+            },
+            "minItems": 1,
+            "maxItems": 100
+          }
+        },
+        "required": [
+          "prompts"
+        ]
+      },
+      "BulkSchedule": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "`bulk-<cadence>`."
+          },
+          "cadence": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "2x_week",
+              "weekly"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "cadence"
+        ]
+      },
+      "EngineCreditEstimate": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "search": {
+            "type": "boolean"
+          },
+          "tier": {
+            "type": "string",
+            "description": "Run credit tier."
+          },
+          "qcr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0,
+            "description": "Cost of one run (4 qcr = 1 credit)."
+          },
+          "runs_per_month": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "monthly_qcr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "search",
+          "tier",
+          "qcr",
+          "runs_per_month",
+          "monthly_qcr"
+        ]
+      },
+      "CadenceCreditSubtotal": {
+        "type": "object",
+        "properties": {
+          "cadence": {
+            "type": "string",
+            "enum": [
+              "daily",
+              "2x_week",
+              "weekly"
+            ]
+          },
+          "prompts": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "runs_per_month": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "monthly_qcr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "cadence",
+          "prompts",
+          "runs_per_month",
+          "monthly_qcr"
+        ]
+      },
+      "CadenceFactors": {
+        "type": "object",
+        "properties": {
+          "daily": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "2x_week": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "weekly": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "daily",
+          "2x_week",
+          "weekly"
+        ],
+        "description": "Runs per month for each cadence: daily 30, 2x_week 8, weekly 4."
+      },
+      "CreditEstimate": {
+        "type": "object",
+        "properties": {
+          "engines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EngineCreditEstimate"
+            }
+          },
+          "cadence_subtotals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CadenceCreditSubtotal"
+            }
+          },
+          "monthly_qcr": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "monthly_credits": {
+            "type": "string",
+            "description": "monthly_qcr / 4 as an exact decimal."
+          },
+          "cadence_factors": {
+            "$ref": "#/components/schemas/CadenceFactors"
+          },
+          "remaining_qcr": {
+            "type": "integer",
+            "format": "int64",
+            "nullable": true
+          },
+          "remaining_credits": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "engines",
+          "cadence_subtotals",
+          "monthly_qcr",
+          "monthly_credits",
+          "cadence_factors"
+        ]
+      },
+      "BulkPromptImportResponse": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "prompts_saved": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "schedules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkSchedule"
+            }
+          },
+          "estimate": {
+            "nullable": true,
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CreditEstimate"
+              }
+            ],
+            "description": "Null only on an idempotent replay the current plan can no longer price."
+          }
+        },
+        "required": [
+          "dry_run",
+          "prompts_saved",
+          "schedules",
+          "estimate"
+        ]
+      },
+      "BulkFieldError": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "nullable": true,
+            "description": "Position in prompts; null for the batch itself."
+          },
+          "field": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "description": "required, invalid_characters, invalid_item, duplicate_in_batch, duplicate_existing, invalid_country_code, invalid_cadence, duplicate_engine, unknown_provider, unsupported_model, frontier_model_requires_byok, search_not_supported, batch_size, invalid_credential_mode or invalid_idempotency_key."
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "field",
+          "code"
+        ]
+      },
+      "BulkValidationError": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BulkFieldError"
+            }
+          }
+        },
+        "required": [
+          "error",
+          "message"
+        ]
       }
     },
     "securitySchemes": {
@@ -8626,6 +8989,16 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "site_limit_reached (hosted plans), or insufficient role."
+          },
           "409": {
             "description": "A project with this derived id already exists.",
             "content": {
@@ -8755,6 +9128,92 @@
           }
         },
         "summary": "Server-Sent Events stream of ARCH-17 lifecycle events for one project."
+      }
+    },
+    "/v1/projects/{project_id}/prompts/bulk": {
+      "post": {
+        "operationId": "bulkImportPrompts",
+        "summary": "Story 61.1: import up to 100 tracked prompts on cadence schedules, or estimate their monthly run credits.",
+        "description": "All or nothing: every item is validated before anything is written. Importing runs no prompt; runs happen at the UTC slots of the bulk-<cadence> schedules (daily 00:00, 2x_week Monday and Thursday 00:00, weekly Monday 00:00), each through the run credit gate.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          },
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkPromptImportRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkPromptImportResponse"
+                }
+              }
+            },
+            "description": "Imported, replayed, or estimated (dry_run)."
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "byok_not_allowed, site_limit_reached, or insufficient role."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "project_not_found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "idempotency_conflict, schedule_conflict or prompt_conflict."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkValidationError"
+                }
+              }
+            },
+            "description": "validation_failed, invalid_request or estimate_overflow."
+          }
+        }
       }
     },
     "/v1/projects/{project_id}/providers/byo-key": {

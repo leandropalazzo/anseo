@@ -185,3 +185,16 @@ fn project_archive_is_for_signed_in_users_only() {
     );
     assert_eq!(rule.project, ProjectSource::Path("id"));
 }
+
+/// Story 61.1 — bulk import is a prompt write on the project in the path,
+/// open to project API keys, closed to viewers.
+#[test]
+fn bulk_prompt_import_needs_prompt_create_on_the_path_project() {
+    let rule =
+        route_rule(&Method::POST, "/v1/projects/:project_id/prompts/bulk").expect("classified");
+    let create = anseo_core::access::caps::PROMPT_CREATE;
+    assert_eq!(rule.access, Access::Tenant(Some(create)));
+    assert_eq!(rule.project, ProjectSource::Path("project_id"));
+    assert!(role_permits("operator", create));
+    assert!(!role_permits("viewer", create));
+}
