@@ -1,5 +1,11 @@
 "use client";
 
+declare global {
+  interface Window {
+    turnstile?: { reset: (widget?: string | HTMLElement) => void };
+  }
+}
+
 import { type FormEvent, useState } from "react";
 
 import { PRIMARY_ACTION } from "@/components/auth/auth-card";
@@ -10,15 +16,15 @@ const ERROR_MESSAGES: Record<string, string> = {
   provisioning_disabled: "Self-serve workspace creation is currently disabled.",
   account_deactivated: "This account has been deactivated. Contact your administrator.",
   membership_removed: "Your access to this workspace was removed. Contact your administrator.",
+  invitation_pending:
+    "You have a pending invitation. Open the link in your invitation email to join your organization.",
+  unknown_role: "Your invitation uses a role that is not recognised. Contact your organization administrator.",
+  invalid_workspace_name: "Use a workspace name of 1 to 80 characters.",
+  unauthenticated: "Your session has ended. Sign in again to continue.",
   rate_limited: "Too many attempts. Please wait a moment and try again.",
   service_unavailable: "Workspace creation is temporarily unavailable. Please try again shortly.",
 };
 
-function safeRedirectPath(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  if (!value.startsWith("/") || value.startsWith("//")) return null;
-  return value;
-}
 
 export function CreateWorkspaceForm({ siteKey }: { siteKey: string }) {
   const [workspaceName, setWorkspaceName] = useState("");
@@ -57,14 +63,6 @@ export function CreateWorkspaceForm({ siteKey }: { siteKey: string }) {
         return;
       }
 
-      if (res.status === 409) {
-        const redirectTo = safeRedirectPath(payload.redirect_to);
-        if (redirectTo) {
-          window.location.assign(redirectTo);
-          return;
-        }
-      }
-
       const code = typeof payload.error === "string" ? payload.error : "";
       setError(
         ERROR_MESSAGES[code] ??
@@ -73,6 +71,8 @@ export function CreateWorkspaceForm({ siteKey }: { siteKey: string }) {
     } catch {
       setError("We could not reach the server. Please try again.");
     } finally {
+      // Turnstile tokens are single-use: get a fresh one for the next attempt.
+      window.turnstile?.reset();
       setSubmitting(false);
     }
   }

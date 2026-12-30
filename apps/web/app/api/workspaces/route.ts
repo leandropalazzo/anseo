@@ -12,6 +12,27 @@ import { refuseCrossOrigin } from "@/lib/auth/same-origin";
 const NO_STORE = { "Cache-Control": "no-store" };
 const MAX_BODY_BYTES = 8 * 1024;
 
+/**
+ * The upstream headers. When ANSEO_WEB_CLIENT_IP_SOURCE_HEADER names the
+ * header the hosting platform sets to the real client address (for example
+ * Fly-Client-IP), and ANSEO_CLIENT_IP_HEADER names the header the API reads
+ * from its trusted BFF, that one address is forwarded. Browser-chosen headers
+ * such as X-Forwarded-For are never forwarded. Without both settings nothing
+ * is sent and the API applies only its per-user limit.
+ */
+function upstreamHeaders(request: Request, accessToken: string): Record<string, string> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    "Content-Type": "application/json",
+  };
+  const source = process.env.ANSEO_WEB_CLIENT_IP_SOURCE_HEADER?.trim().toLowerCase();
+  const target = process.env.ANSEO_CLIENT_IP_HEADER?.trim().toLowerCase();
+  if (!source || !target) return headers;
+  const value = request.headers.get(source)?.split(",")[0]?.trim() ?? "";
+  if (/^[0-9a-fA-F:.]{3,45}$/.test(value)) headers[target] = value;
+  return headers;
+}
+
 function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
   return Response.json(body, { status, headers: { ...NO_STORE, ...extraHeaders } });
 }
@@ -81,10 +102,7 @@ export async function POST(request: Request): Promise<Response> {
   try {
     upstream = await fetch(`${API_BASE_URL}/v1/workspaces`, {
       method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
+      headers: upstreamHeaders(request, accessToken),
       body: JSON.stringify(upstreamBody),
       cache: "no-store",
     });

@@ -24,6 +24,8 @@ the mode is unset, stops the server at startup.
 | `NEXT_PUBLIC_TURNSTILE_SITE_KEY` | yes | Public. |
 | `WORKOS_COOKIE_DOMAIN`, `WORKOS_COOKIE_NAME`, `WORKOS_COOKIE_MAX_AGE` | no | |
 | `WORKOS_COOKIE_SAMESITE` | no | Only `lax` is accepted. |
+| `ANSEO_SELF_SERVE_PROVISIONING` | no | Story 66.6. `on`/`true`/`1` shows the create-workspace action; unset or `off`/`false`/`0` hides it; anything else stops the boot. Use the same value as the API. |
+| `ANSEO_WEB_CLIENT_IP_SOURCE_HEADER`, `ANSEO_CLIENT_IP_HEADER` | no | Story 66.6. The platform header holding the real client address, and the header the API reads from its trusted BFF. When both are set, `POST /api/workspaces` forwards that address for the API per-address limit. |
 
 `ANSEO_API_KEY` is never read in hosted mode, and no request carries it. Do not
 set it on a hosted deployment.

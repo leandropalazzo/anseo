@@ -181,10 +181,15 @@ impl Respond for Fake {
             } else {
                 None
             };
+            let action = token
+                .strip_prefix("ok-action:")
+                .unwrap_or("create_workspace")
+                .to_string();
             world.used_tokens.insert(token);
             return ResponseTemplate::new(200).set_body_json(json!({
                 "success": code.is_none(),
                 "error-codes": code.into_iter().collect::<Vec<_>>(),
+                "action": action,
             }));
         }
 
@@ -617,7 +622,8 @@ async fn normal_routes_stay_401_and_only_this_endpoint_provisions(admin: PgPool)
                 .unwrap(),
         )
         .await;
-        reply.expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+        // Story 66.2 answers an unmapped identity with identity_unmapped.
+        reply.expect(StatusCode::UNAUTHORIZED, "identity_unmapped");
     }
     assert_eq!(written(&admin).await, [0; 6]);
     assert!(h.fake.world().calls.is_empty(), "no provisioning traffic");
@@ -1116,7 +1122,7 @@ async fn deactivated_and_removed_operators_get_nothing(admin: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn the_api_verifies_the_challenge_itself(admin: PgPool) {
     let h = harness(&admin).await;
-    for sub in ["u1", "u2", "u3"] {
+    for sub in ["u1", "u2", "u3", "u4"] {
         h.fake.user(sub, &format!("{sub}@acme.test"));
     }
     let reused = challenge();
@@ -1131,6 +1137,11 @@ async fn the_api_verifies_the_challenge_itself(admin: PgPool) {
         ("u1", json!({ "turnstile_token": "forged" })),
         ("u1", json!({ "turnstile_token": "expired-token" })),
         ("u1", json!({ "turnstile_token": reused })),
+        // Solved on another widget, for example sign-up.
+        (
+            "u4",
+            json!({ "turnstile_token": format!("ok-action:signup-{}", Uuid::new_v4().simple()) }),
+        ),
         (
             "u2",
             json!({ "verified": true, "turnstile_verified": true }),
@@ -1217,20 +1228,16 @@ async fn attempts_from(h: &Harness, peer: &str, forwarded: Option<&str>, n: usiz
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn the_address_limit_never_keys_on_the_bff(admin: PgPool) {
-    // No trusted proxy: a public peer is the client, a private one is not.
+    // No trusted proxy: the peer may be a BFF, public or private, so no
+    // per-address bucket applies and one shared address cannot lock users out.
     let h = harness(&admin).await;
     assert_eq!(
-        attempts_from(&h, "203.0.113.9:1000", None, 20).await,
+        attempts_from(&h, "203.0.113.9:1000", None, 30).await,
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        attempts_from(&h, "203.0.113.9:1001", None, 1).await,
-        StatusCode::TOO_MANY_REQUESTS
-    );
-    // A spoofed header does not move an untrusted caller to another bucket.
-    assert_eq!(
-        attempts_from(&h, "203.0.113.9:1002", Some("198.51.100.1"), 1).await,
-        StatusCode::TOO_MANY_REQUESTS
+        attempts_from(&h, "203.0.113.9:1002", Some("198.51.100.1"), 5).await,
+        StatusCode::FORBIDDEN
     );
     assert_eq!(
         attempts_from(&h, "10.0.0.5:1000", None, 30).await,

@@ -31,11 +31,17 @@ describe("ANSEO_SELF_SERVE_PROVISIONING switch", () => {
   });
 
   it("parses explicit on/off values", () => {
-    for (const v of ["on", "ON", "true", "1"]) {
+    for (const v of ["on", "true", "1"]) {
       expect(isSelfServeProvisioningEnabled({ ANSEO_SELF_SERVE_PROVISIONING: v })).toBe(true);
     }
-    for (const v of ["off", "OFF", "false", "0", ""]) {
+    for (const v of ["off", "false", "0", ""]) {
       expect(isSelfServeProvisioningEnabled({ ANSEO_SELF_SERVE_PROVISIONING: v })).toBe(false);
+    }
+  });
+
+  it("rejects upper-case values, as the API does", () => {
+    for (const v of ["ON", "OFF", "True"]) {
+      expect(() => isSelfServeProvisioningEnabled({ ANSEO_SELF_SERVE_PROVISIONING: v })).toThrow(AuthConfigError);
     }
   });
 
@@ -162,6 +168,38 @@ describe("POST /api/workspaces BFF route", () => {
       turnstile_token: "ts_tok_123",
     });
     expect(mockRefreshSession).toHaveBeenCalledWith({ organizationId: "org_workos_123" });
+  });
+
+  it("forwards the platform client address only when both header settings are present", async () => {
+    setHostedEnv("on");
+    mockWithAuth.mockResolvedValue({ user: { id: "user_1", email: "new@example.com" }, accessToken: "jwt_access_123" });
+    const ok = () => new Response(JSON.stringify({ org_id: "o", organization_slug: "s", role: "owner" }), { status: 201 });
+    const call = () =>
+      POST(
+        new Request("http://localhost:3100/api/workspaces", {
+          method: "POST",
+          headers: {
+            Origin: "http://localhost:3100",
+            "Fly-Client-IP": "198.51.100.7",
+            "X-Forwarded-For": "203.0.113.99",
+          },
+          body: JSON.stringify({ turnstile_token: "ts_tok" }),
+        }),
+      );
+
+    fetchMock.mockImplementation(async () => ok());
+    await call();
+    let headers = (fetchMock.mock.calls[0]![1] as { headers: Record<string, string> }).headers as Record<string, string>;
+    expect(headers["x-client-ip"]).toBeUndefined();
+
+    process.env.ANSEO_WEB_CLIENT_IP_SOURCE_HEADER = "Fly-Client-IP";
+    process.env.ANSEO_CLIENT_IP_HEADER = "X-Client-IP";
+    fetchMock.mockClear();
+    await call();
+    headers = (fetchMock.mock.calls[0]![1] as { headers: Record<string, string> }).headers as Record<string, string>;
+    expect(headers["x-client-ip"]).toBe("198.51.100.7");
+    delete process.env.ANSEO_WEB_CLIENT_IP_SOURCE_HEADER;
+    delete process.env.ANSEO_CLIENT_IP_HEADER;
   });
 
   it("forwards 429 with Retry-After and 409 invitation_pending", async () => {

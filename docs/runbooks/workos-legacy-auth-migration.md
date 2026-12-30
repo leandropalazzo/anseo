@@ -129,17 +129,20 @@ Off unless switched on. Opening sign-ups is the owner's decision.
 
 | Variable | Notes |
 |---|---|
-| `ANSEO_SELF_SERVE_PROVISIONING` | `on`/`true`/`1` or `off`/`false`/`0`; unset is off; anything else stops the boot |
+| `ANSEO_SELF_SERVE_PROVISIONING` | `on`/`true`/`1` or `off`/`false`/`0`; unset is off; anything else stops the boot. Set the same value on the API and on `apps/web`: the web app reads it to show or hide the create action |
 | `WORKOS_API_KEY` | required when on |
 | `TURNSTILE_SECRET_KEY` | required when on |
 | `TURNSTILE_SITEVERIFY_URL` | only to override Cloudflare's Siteverify URL (tests) |
 | `ANSEO_CLIENT_IP_HEADER` | header carrying the client address, set by the BFF or proxy |
 | `ANSEO_TRUSTED_PROXIES` | addresses or CIDR ranges allowed to set that header; required with it |
 
-Set the last two whenever `apps/web` or a proxy sits in front of the API. The
-header is ignored from any other peer. Without them the per-address limit
-applies only to a publicly routable peer, so a BFF that reaches the API over a
-public address would be limited as one client.
+Set the last two whenever `apps/web` or a proxy sits in front of the API, and
+list the BFF or proxy address in `ANSEO_TRUSTED_PROXIES`. The header is ignored
+from any other peer. Without them no per-address limit applies at all, because
+the peer may be the BFF itself; the per-user limit still applies. On `apps/web`,
+set `ANSEO_WEB_CLIENT_IP_SOURCE_HEADER` to the header the hosting platform sets
+to the real client address (for example `Fly-Client-IP`) and `ANSEO_CLIENT_IP_HEADER`
+to the same header name the API reads; the BFF then forwards that one address.
 
 Limits, per API process: 5 attempts per WorkOS user and 20 per client address,
 each refilling at one a minute. A user who already has a workspace: 60 per user

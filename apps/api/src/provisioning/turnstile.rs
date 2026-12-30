@@ -4,6 +4,8 @@ use serde::Deserialize;
 
 /// Cloudflare's documented upper bound on a response token.
 const MAX_TOKEN_LEN: usize = 2048;
+/// The data-action of the workspace-creation widget.
+const EXPECTED_ACTION: &str = "create_workspace";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Challenge {
@@ -23,6 +25,8 @@ pub(crate) struct Turnstile {
 #[derive(Deserialize)]
 struct SiteverifyResponse {
     success: bool,
+    #[serde(default)]
+    action: Option<String>,
     #[serde(default, rename = "error-codes")]
     error_codes: Vec<String>,
 }
@@ -57,6 +61,10 @@ impl Turnstile {
         }
         .await;
         match answer {
+            // A token solved for another widget (for example sign-up) is not accepted.
+            Ok(answer) if answer.success && answer.action.as_deref() != Some(EXPECTED_ACTION) => {
+                Challenge::Failed
+            }
             Ok(answer) if answer.success => Challenge::Passed,
             // These say our request or their service failed, not the token.
             Ok(answer)

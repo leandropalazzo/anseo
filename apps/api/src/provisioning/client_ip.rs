@@ -5,13 +5,13 @@
 //!
 //! * a forwarded-address header is read only from a configured trusted proxy,
 //!   and a trusted proxy's own address is never the key;
-//! * without that configuration, only a publicly routable peer is used. A
-//!   loopback or private peer is a proxy or a co-located BFF, not a client.
+//! * without that configuration no peer is used: the peer may be the BFF,
+//!   including one on a public address, and only the per-user limit applies.
 //!
 //! `None` means there is no trustworthy client address, and only the per-user
 //! limit applies.
 
-use std::net::{IpAddr, Ipv6Addr};
+use std::net::IpAddr;
 
 use axum::http::{HeaderMap, HeaderName};
 
@@ -122,27 +122,10 @@ impl ClientIpPolicy {
             }
             return None;
         }
-        is_public(peer).then_some(peer)
-    }
-}
-
-fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, ..] = v4.octets();
-            !(v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_unspecified()
-                || (a == 100 && (64..128).contains(&b)))
-        }
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            !(v6.is_loopback()
-                || v6 == Ipv6Addr::UNSPECIFIED
-                || first & 0xfe00 == 0xfc00
-                || first & 0xffc0 == 0xfe80)
-        }
+        // Without a trusted proxy the peer may be a BFF on a public address,
+        // shared by every user, so no per-address limit applies.
+        let _ = peer;
+        None
     }
 }
 
@@ -161,13 +144,11 @@ mod tests {
     }
 
     #[test]
-    fn unconfigured_uses_only_a_public_peer_and_ignores_headers() {
+    fn unconfigured_never_keys_on_the_peer_and_ignores_headers() {
         let policy = ClientIpPolicy::default();
         let spoofed = headers("198.51.100.9");
-        assert_eq!(
-            policy.client_ip(Some(ip("203.0.113.5")), &spoofed),
-            Some(ip("203.0.113.5"))
-        );
+        // A public peer may be the BFF itself: never the key.
+        assert_eq!(policy.client_ip(Some(ip("203.0.113.5")), &spoofed), None);
         for internal in [
             "127.0.0.1",
             "10.1.2.3",
@@ -202,10 +183,10 @@ mod tests {
             None
         );
         assert_eq!(policy.client_ip(proxy, &headers("not-an-address")), None);
-        // An untrusted caller cannot name its own address.
+        // An untrusted caller is never keyed, whatever it sends.
         assert_eq!(
             policy.client_ip(Some(ip("198.51.100.200")), &headers("192.0.2.1")),
-            Some(ip("198.51.100.200"))
+            None
         );
     }
 

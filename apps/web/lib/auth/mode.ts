@@ -101,13 +101,13 @@ function checkOverrides(env: Env, production: boolean): void {
   }
 }
 
-/** Throws unless the configuration is safe to serve. Never quotes a secret. */
 /**
  * Self-serve workspace provisioning switch (Story 66.6).
  * Off whenever unset, in every environment. Unknown values fail at boot.
+ * Values match the API exactly (case-sensitive).
  */
 export function isSelfServeProvisioningEnabled(env: Env = process.env): boolean {
-  const raw = env.ANSEO_SELF_SERVE_PROVISIONING?.trim().toLowerCase() ?? "";
+  const raw = env.ANSEO_SELF_SERVE_PROVISIONING?.trim() ?? "";
   if (raw === "" || raw === "off" || raw === "false" || raw === "0") return false;
   if (raw === "on" || raw === "true" || raw === "1") return true;
   throw new AuthConfigError(
@@ -115,6 +115,7 @@ export function isSelfServeProvisioningEnabled(env: Env = process.env): boolean 
   );
 }
 
+/** Throws unless the configuration is safe to serve. Never quotes a secret. */
 export function validateAuthConfig(env: Env = process.env): AuthMode {
   const mode = getAuthMode(env);
   isSelfServeProvisioningEnabled(env);
