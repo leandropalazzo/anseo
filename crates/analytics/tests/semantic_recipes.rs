@@ -1771,6 +1771,92 @@ async fn parity_evidence_and_statuses_follow_stored_data(pool: PgPool) {
     assert_eq!(w["table"]["rows"], json!([]));
 }
 
+/// Targets are stored as the caller wrote them. A query, fragment, userinfo or
+/// internationalized host must not make an unredirected page look redirected,
+/// and citations of the host must still count.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_reads_target_hosts_like_final_page_hosts(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    for (target, page) in [
+        (
+            "https://query.example?ref=1",
+            "https://query.example/?ref=1",
+        ),
+        ("https://fragment.example#top", "https://fragment.example/"),
+        (
+            "https://user:pw@userinfo.example/",
+            "https://userinfo.example/",
+        ),
+        ("https://münchen.example", "https://xn--mnchen-3ya.example/"),
+        (
+            "https://xn--mnchen-3ya.example/about",
+            "https://xn--mnchen-3ya.example/",
+        ),
+    ] {
+        audit_report(&pool, &a, target, "2026-06-20", report(&[(page, "pass")])).await;
+    }
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    for (domain, url, frequency) in [
+        ("query.example", Some("https://query.example/pricing"), 2),
+        ("fragment.example", None, 3),
+        (
+            "www.userinfo.example",
+            Some("https://www.userinfo.example/"),
+            4,
+        ),
+        (
+            "xn--mnchen-3ya.example",
+            Some("https://münchen.example/"),
+            5,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(cited)
+        .bind(domain)
+        .bind(url)
+        .bind(frequency)
+        .bind(a.id)
+        .execute(&pool)
+        .await
+        .expect("citation");
+    }
+
+    let w = parity(&pool, a.ctx(), json!({"end_date": "2026-06-30"})).await;
+    assert_eq!(w["status"], "ok", "{w}");
+    let rows = w["table"]["rows"].as_array().expect("rows");
+    let summary: Vec<Value> = rows
+        .iter()
+        .map(|r| json!([r[0], r[1], r[2], r[7], r[9]]))
+        .collect();
+    assert_eq!(
+        Value::Array(summary),
+        json!([
+            ["fragment.example", "consistent", "fragment.example", 3, 0],
+            ["query.example", "consistent", "query.example", 2, 0],
+            [
+                "userinfo.example",
+                "split_variants",
+                "userinfo.example",
+                0,
+                4
+            ],
+            [
+                "xn--mnchen-3ya.example",
+                "consistent",
+                "xn--mnchen-3ya.example",
+                5,
+                0
+            ],
+        ]),
+        "{w}"
+    );
+    assert!(!w.to_string().contains("user:pw"), "{w}");
+}
+
 #[sqlx::test(migrations = "../storage/migrations")]
 async fn trend_and_parity_report_a_missing_source(pool: PgPool) {
     let (a, _b) = seed(&pool).await;
