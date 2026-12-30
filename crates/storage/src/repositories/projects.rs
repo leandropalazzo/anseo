@@ -246,10 +246,10 @@ impl<'a> ProjectRepo<'a> {
     /// delete the old project row.
     ///
     /// No row in a table with a foreign key to projects is deleted or left on
-    /// the old id. A project with accuracy
-    /// verdicts is refused ([`RENAME_BLOCKED_BY_VERDICTS`]), as is one with
-    /// rows this connection cannot move
-    /// ([`RENAME_BLOCKED_BY_UNMOVABLE_ROWS`]).
+    /// the old id: if this connection cannot move one, the rename is refused
+    /// ([`RENAME_BLOCKED_BY_UNMOVABLE_ROWS`]). A project with accuracy
+    /// verdicts this connection can see is refused
+    /// ([`RENAME_BLOCKED_BY_VERDICTS`]).
     ///
     /// `prompt_id_remap` is `(old_prompt_id, new_prompt_id)` pairs computed by
     /// the caller from the new brand name.

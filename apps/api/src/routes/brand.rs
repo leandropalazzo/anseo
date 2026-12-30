@@ -96,8 +96,8 @@ fn brand_storage_error(e: anseo_storage::Error) -> (StatusCode, Json<serde_json:
 }
 
 /// Whether the secret store holds a provider secret or a benchmark KEK keyed
-/// by this project id. `strict` also fails when a backend could not be read,
-/// even if another one answered.
+/// by this project id. `strict` also fails when a backend could not be read
+/// and no other backend holds the secret.
 fn holds_project_secret(
     store: &dyn anseo_core::SecretStore,
     project: anseo_core::ProjectId,
