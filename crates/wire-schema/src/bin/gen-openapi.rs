@@ -254,8 +254,13 @@ fn build_spec() -> serde_json::Value {
                 "SetupStatus": {
                     "type": "object",
                     "description": "Story 15.1 — best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: \"unknown\"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).",
-                    "required": ["postgres", "clickhouse", "worker", "webhook_target", "api_keys", "docker"],
+                    "required": ["postgres", "clickhouse", "worker", "webhook_target", "api_keys", "docker", "activation_state"],
                     "properties": {
+                        "activation_state": {
+                            "type": "string",
+                            "description": "Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: no successful prompt run yet. activated: at least one successful prompt run.",
+                            "enum": ["needs_setup", "needs_onboarding", "onboarding_complete", "activated"]
+                        },
                         "postgres": {
                             "type": "object",
                             "required": ["state"],

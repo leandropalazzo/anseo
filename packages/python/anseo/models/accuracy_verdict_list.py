@@ -42,7 +42,7 @@ class AccuracyVerdictList:
         return field_dict
 
     @classmethod
-    def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+    def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.accuracy_verdict import AccuracyVerdict
 
         d = dict(src_dict)

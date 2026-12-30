@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Self, TypeVar
 
 from attrs import define as _attrs_define
 from attrs import field as _attrs_field
+
+from ..models.setup_status_activation_state import SetupStatusActivationState
 
 if TYPE_CHECKING:
     from ..models.setup_status_api_keys_item import SetupStatusApiKeysItem
@@ -24,6 +26,10 @@ class SetupStatus:
     `state: "unknown"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).
 
         Attributes:
+            activation_state (SetupStatusActivationState): Story 37.12 — derived lifecycle state of the instance, computed
+                on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried.
+                needs_onboarding: no provider API key configured. onboarding_complete: no successful prompt run yet. activated:
+                at least one successful prompt run.
             api_keys (list[SetupStatusApiKeysItem]):
             clickhouse (SetupStatusClickhouse):
             docker (SetupStatusDocker):
@@ -32,6 +38,7 @@ class SetupStatus:
             worker (SetupStatusWorker):
     """
 
+    activation_state: SetupStatusActivationState
     api_keys: list[SetupStatusApiKeysItem]
     clickhouse: SetupStatusClickhouse
     docker: SetupStatusDocker
@@ -41,6 +48,8 @@ class SetupStatus:
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        activation_state = self.activation_state.value
+
         api_keys = []
         for api_keys_item_data in self.api_keys:
             api_keys_item = api_keys_item_data.to_dict()
@@ -60,6 +69,7 @@ class SetupStatus:
         field_dict.update(self.additional_properties)
         field_dict.update(
             {
+                "activation_state": activation_state,
                 "api_keys": api_keys,
                 "clickhouse": clickhouse,
                 "docker": docker,
@@ -72,7 +82,7 @@ class SetupStatus:
         return field_dict
 
     @classmethod
-    def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+    def from_dict(cls, src_dict: Mapping[str, Any]) -> Self:
         from ..models.setup_status_api_keys_item import SetupStatusApiKeysItem
         from ..models.setup_status_clickhouse import SetupStatusClickhouse
         from ..models.setup_status_docker import SetupStatusDocker
@@ -81,6 +91,8 @@ class SetupStatus:
         from ..models.setup_status_worker import SetupStatusWorker
 
         d = dict(src_dict)
+        activation_state = SetupStatusActivationState(d.pop("activation_state"))
+
         api_keys = []
         _api_keys = d.pop("api_keys")
         for api_keys_item_data in _api_keys:
@@ -99,6 +111,7 @@ class SetupStatus:
         worker = SetupStatusWorker.from_dict(d.pop("worker"))
 
         setup_status = cls(
+            activation_state=activation_state,
             api_keys=api_keys,
             clickhouse=clickhouse,
             docker=docker,
