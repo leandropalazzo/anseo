@@ -203,6 +203,8 @@ async function measure(page: Page): Promise<LayoutReport> {
 
 /** Measure, record the result under REPORT_DIR, then assert it is clean. */
 async function expectCleanLayout(page: Page, name: string, theme: Theme, width: number) {
+  // Wait for the shell: a dev-server recompile can briefly serve a page without <main>.
+  await expect(page.locator("main")).toBeVisible();
   await settle(page);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const report = await measure(page);
@@ -223,6 +225,29 @@ async function expectCleanLayout(page: Page, name: string, theme: Theme, width: 
 }
 
 /**
+ * SVG boxes are excluded from the generic clipping check, so check the KPI
+ * sparklines directly: each svg must lie inside its StatTile's content box.
+ */
+async function expectSparklinesInsideTiles(page: Page) {
+  const tiles = page.getByTestId("stat-tile-sparkline");
+  await expect(tiles).toHaveCount(4);
+  for (let i = 0; i < 4; i++) {
+    const svg = tiles.nth(i).locator("svg").first();
+    await expect(svg).toBeVisible();
+    const fits = await svg.evaluate((el) => {
+      const tile = el.closest("[data-testid=stat-tile-sparkline]")!.parentElement!.closest("div.relative") ?? el.parentElement!;
+      const s = el.getBoundingClientRect();
+      const t = tile.getBoundingClientRect();
+      const cs = getComputedStyle(tile);
+      const right = t.right - Number.parseFloat(cs.borderRightWidth) - Number.parseFloat(cs.paddingRight);
+      const left = t.left + Number.parseFloat(cs.borderLeftWidth) + Number.parseFloat(cs.paddingLeft);
+      return { ok: s.right <= right + 1 && s.left >= left - 1, svg: [s.left, s.right], tile: [left, right] };
+    });
+    expect(fits.ok, `sparkline ${i} inside its tile: ${JSON.stringify(fits)}`).toBe(true);
+  }
+}
+
+/**
  * Load Overview and wait until every card has rendered its data. Uses only
  * hooks that predate this story, so that running the narrow-screen tests
  * against the base fails on the layout measurements and not on a missing id.
@@ -236,6 +261,11 @@ async function openOverview(page: Page) {
   await expect(page.getByTestId("tag-row-crm")).toBeVisible();
   await expect(page.getByText("CLI ⇄ Web ⇄ MCP")).toBeVisible();
   await expect(page.getByText("provider_rate_limited").first()).toBeVisible();
+  // Every Overview card must have rendered its data, so an empty state cannot pass.
+  // Attached rather than visible: on the base the provider name is clipped to zero width.
+  await expect(page.getByText("OpenAI", { exact: true }).first()).toBeAttached();
+  await expect(page.getByText("example.com", { exact: true }).first()).toBeAttached();
+  await expect(page.getByText("Competitor share of voice").first()).toBeVisible();
 }
 
 test.describe("AC1/AC2 Overview on narrow screens", () => {
@@ -247,6 +277,7 @@ test.describe("AC1/AC2 Overview on narrow screens", () => {
         await useTheme(page, theme);
         await openOverview(page);
         await expectCleanLayout(page, "overview", theme, width);
+        await expectSparklinesInsideTiles(page);
       });
     }
   }
@@ -345,5 +376,60 @@ test.describe("AC3 other main pages at 375px", () => {
       await expect(page.getByText("Loading widget…")).toHaveCount(0);
       await expectCleanLayout(page, "dashboard-view", theme, 375);
     });
+  }
+});
+
+interface ExtraView {
+  name: string;
+  path: string;
+  open: (page: Page) => Promise<void>;
+}
+
+const clickTab = (role: "tab" | "radio", name: RegExp) => async (page: Page) => {
+  const tab = page.getByRole(role, { name }).first();
+  await tab.click();
+  if (role === "tab") await expect(tab).toHaveAttribute("aria-selected", "true");
+  else await expect(tab).toBeChecked();
+};
+
+const clickSettings = (id: string) => async (page: Page) => {
+  await page.getByTestId(`settings-section-${id}`).click();
+  // The active section is marked only by its accent left border. Waiting for it
+  // proves the click switched sections instead of measuring the default one.
+  await expect(page.getByTestId(`settings-section-${id}`)).toHaveCSS("border-left-color", /^(?!rgba\(0, 0, 0, 0\))/);
+};
+
+const RUN = "/runs/01JRUN000000000000000FAIL1";
+const EXTRA_VIEWS: ReadonlyArray<ExtraView> = [
+  { name: "run-detail-mentions", path: RUN, open: clickTab("tab", /^mentions/i) },
+  { name: "run-detail-citations", path: RUN, open: clickTab("tab", /^citations/i) },
+  { name: "run-detail-raw", path: RUN, open: clickTab("tab", /^raw json/i) },
+  { name: "run-detail-provenance", path: RUN, open: clickTab("tab", /^provenance/i) },
+  { name: "alerts-rules", path: "/alerts", open: clickTab("tab", /^rules/i) },
+  { name: "citations-network", path: "/citations", open: clickTab("radio", /^network/i) },
+  { name: "citations-by-domain", path: "/citations", open: clickTab("radio", /^by domain/i) },
+  { name: "visibility-overall", path: "/visibility", open: clickTab("radio", /^overall/i) },
+  { name: "settings-providers", path: "/settings", open: clickSettings("providers") },
+  { name: "settings-brand", path: "/settings", open: clickSettings("brand") },
+  { name: "settings-privacy", path: "/settings", open: clickSettings("privacy") },
+  { name: "settings-deploy", path: "/settings", open: clickSettings("deploy") },
+  { name: "settings-extractors", path: "/settings", open: clickSettings("extract") },
+  { name: "setup", path: "/setup", open: async () => {} },
+];
+
+test.describe("AC3 other tabs, settings sections and Setup at 375px", () => {
+  for (const theme of THEMES) {
+    for (const view of EXTRA_VIEWS) {
+      test(`${view.name} ${theme} 375px`, async ({ page }) => {
+        test.setTimeout(90_000);
+        await page.setViewportSize({ width: 375, height: 900 });
+        await useTheme(page, theme);
+        const response = await page.goto(view.path);
+        expect(response?.status(), `${view.path} responds`).toBeLessThan(400);
+        await expect(page.locator("main")).toBeVisible();
+        await view.open(page);
+        await expectCleanLayout(page, view.name, theme, 375);
+      });
+    }
   }
 });

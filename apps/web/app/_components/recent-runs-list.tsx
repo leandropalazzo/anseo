@@ -42,7 +42,7 @@ export function RecentRunsList({ runs }: RecentRunsListProps) {
             className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--font-size-sm)]">
             {r.prompt_name}
           </span>
-          <span className="col-start-3 min-w-0 justify-self-start @min-[400px]:col-start-auto">
+          <span className="col-start-3 flex min-w-0 justify-self-start @min-[400px]:col-start-auto">
             {r.status === "ok" ? (
               <Pill tone="ok">ok</Pill>
             ) : (

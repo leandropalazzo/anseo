@@ -691,6 +691,26 @@ const AUDIT_RUNS = {
   ],
 };
 
+// Story 69.6 — supervisor health for the Settings > Deployment section.
+const SERVE_STATUS = {
+  tier: "local",
+  mode: "standalone",
+  components: { api: { status: "running" }, worker: { status: "running" } },
+};
+
+// Story 69.6 — brand config for Settings > Brand. Without it the mock answered
+// `{}`, and BrandSection crashed on `name.trim()` once the response arrived.
+const SETUP_BRAND = {
+  project_id: "01JPROJECT000000000000ACME",
+  name: "Acme",
+  variants: ["Acme Inc", "acme.com"],
+  competitors: [
+    { name: "Globex", variants: ["Globex Corp"] },
+    { name: "Initech", variants: [] },
+  ],
+  site_url: "https://example.com",
+};
+
 // ─── Routing ─────────────────────────────────────────────────────────────────
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -712,6 +732,10 @@ function routeGet(pathname, searchParams, projectHeader) {
       return SITE_FUNNELS;
     case "/v1/audit/runs":
       return AUDIT_RUNS;
+    case "/v1/serve/status":
+      return SERVE_STATUS;
+    case "/v1/setup/brand":
+      return SETUP_BRAND;
     case "/healthz":
       return { ok: true };
     case "/v1/mcp/tools":

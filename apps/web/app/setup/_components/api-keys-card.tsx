@@ -83,7 +83,7 @@ export function ApiKeysCard({ api_keys: initialKeys }: Props) {
           <>
             {/* Table header */}
             <div
-              className="grid items-center gap-[8px] pb-[6px]"
+              className="grid items-center gap-[8px] pb-[6px] max-lg:min-w-[420px]"
               style={{
                 gridTemplateColumns: "1fr auto auto auto",
                 borderBottom: "1px solid var(--hairline)",
