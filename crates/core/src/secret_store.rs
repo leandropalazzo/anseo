@@ -935,21 +935,14 @@ impl SecretStore for AgeFileStore {
     /// absent file. Only a confirmed missing file or a dangling symlink target
     /// counts as absent.
     fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
-        match std::fs::symlink_metadata(&self.path) {
+        // \`metadata\` follows symlinks, so a link whose target cannot be
+        // inspected is an error too. Only a confirmed missing file or dangling
+        // link counts as absent.
+        match std::fs::metadata(&self.path) {
             Ok(_) => self.get(provider),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                match std::fs::metadata(&self.path) {
-                    Err(e2) if e2.kind() != std::io::ErrorKind::NotFound => {
-                        Err(SecretStoreError::Io {
-                            backend: "age-file",
-                            source: e2,
-                        })
-                    }
-                    _ => Err(SecretStoreError::NotFound {
-                        provider: provider.to_string(),
-                    }),
-                }
-            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SecretStoreError::NotFound {
+                provider: provider.to_string(),
+            }),
             Err(e) => Err(SecretStoreError::Io {
                 backend: "age-file",
                 source: e,
@@ -980,7 +973,8 @@ fn default_secrets_path() -> Option<PathBuf> {
 ///
 /// Existing deployments wrote their age-encrypted provider keys here before the
 /// OpenGEO → Anseo rebrand. [`default_chain`] adds an [`AgeFileStore`] rooted at
-/// this path as a READ fallback (only when the file exists) so those keys keep
+/// this path as a READ fallback (when the file exists or cannot be inspected)
+/// so those keys keep
 /// resolving; new writes always target [`default_secrets_path`] (`anseo/`).
 fn legacy_secrets_path() -> Option<PathBuf> {
     secrets_path_under("opengeo")
@@ -1238,7 +1232,8 @@ pub fn default_chain() -> ChainedStore {
         legs.push(Box::new(file));
     }
     // Back-compat: pre-rebrand installs stored secrets under `<config>/opengeo/`.
-    // Add that path as a READ fallback (only when the file actually exists) so
+    // Add that path as a READ fallback (when the file exists or cannot be
+    // inspected) so
     // existing provider keys keep resolving after the rename. It sits AFTER the
     // `anseo/` leg, so `set`/`set_durable` (first accepting/durable leg wins)
     // always write to the new path, while `remove` (fans out to every leg)
@@ -1249,9 +1244,6 @@ pub fn default_chain() -> ChainedStore {
         // reports it instead of treating it as absent. A missing file reads
         // as empty.
         let absent = matches!(
-            std::fs::symlink_metadata(&legacy),
-            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
-        ) && matches!(
             std::fs::metadata(&legacy),
             Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
         );
@@ -1418,6 +1410,38 @@ mod tests {
         let missing = AgeFileStore::at(dir.path().join("missing.age"));
         assert!(matches!(
             missing.get_strict("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_read_reports_a_symlinked_secrets_file_it_cannot_inspect() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("mounted");
+        std::fs::create_dir(&target_dir).unwrap();
+        let target = target_dir.join("secrets.age");
+        std::fs::write(&target, b"ciphertext").unwrap();
+        let link = dir.path().join("secrets.age");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let store = AgeFileStore::at(link.clone());
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&target_dir).is_ok() {
+            std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let plain = store.get("openai");
+        let strict = store.get_strict("openai");
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(plain, Err(SecretStoreError::NotFound { .. })));
+        assert!(matches!(strict, Err(SecretStoreError::Io { .. })));
+
+        // A dangling symlink is still absent.
+        let dangling = dir.path().join("dangling.age");
+        std::os::unix::fs::symlink(dir.path().join("nowhere.age"), &dangling).unwrap();
+        assert!(matches!(
+            AgeFileStore::at(dangling).get_strict("openai"),
             Err(SecretStoreError::NotFound { .. })
         ));
     }
