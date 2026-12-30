@@ -6,7 +6,17 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { isSameOrigin } from "@/lib/auth/same-origin";
 
-import { cookieWrites, ORIGIN, request, serve, startHosted, type Hosted } from "../support/hosted";
+import {
+  cookieWrites,
+  forwardedHeaders,
+  ORIGIN,
+  request,
+  sameOrigin,
+  serve,
+  sessionCookie,
+  startHosted,
+  type Hosted,
+} from "../support/hosted";
 
 vi.mock("next/headers", async () => (await import("../support/hosted")).nextHeaders);
 
@@ -56,10 +66,31 @@ describe.each(CROSS_ORIGIN)("a mutation with %s", (_, headers) => {
       request("/api/x", { method, headers: { "content-type": "application/json", ...headers }, body: "{}" }),
       context,
     );
-    // Routes that hosted mode does not offer at all may answer 404 first.
-    expect([403, 404]).toContain(response.status);
+    // The origin check comes first, even on routes hosted mode does not offer.
+    expect(response.status).toBe(403);
     expect(hosted.api.state.requests).toHaveLength(0);
     expect(cookieWrites()).toHaveLength(0);
+  });
+});
+
+describe("a mutation from this origin", () => {
+  it.each(HANDLERS)("$name is not refused", async ({ method, handler }) => {
+    const { sealed } = await sessionCookie(hosted, "alice");
+    const incoming = request("/api/x", { cookies: new Map([["wos-session", sealed]]) });
+    const { proxy } = await import("@/proxy");
+    serve(forwardedHeaders(incoming, await proxy(incoming)));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    // A handler may reject the empty body; it must not reject the origin.
+    const response = await handler(
+      request("/api/x", {
+        method,
+        headers: { "content-type": "application/json", ...sameOrigin },
+        body: "{}",
+      }),
+      context,
+    ).catch(() => null);
+    log.mockRestore();
+    expect(response?.status).not.toBe(403);
   });
 });
 
@@ -67,7 +98,6 @@ describe("coverage", () => {
   it("found the mutating handlers", () => {
     expect(HANDLERS.length).toBeGreaterThan(25);
   });
-
 });
 
 describe("the configured public origin", () => {

@@ -34,7 +34,13 @@ export const DEFAULT_USERS = {
   },
 };
 
-export async function startMockWorkOs({ port = 0, clientId = "client_test", users = DEFAULT_USERS } = {}) {
+export async function startMockWorkOs({
+  port = 0,
+  clientId = "client_test",
+  users = DEFAULT_USERS,
+  /** The host Siteverify says the widget was solved on. */
+  appHostname = "127.0.0.1",
+} = {}) {
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "test-key", alg: "RS256", use: "sig" };
 
@@ -229,7 +235,12 @@ export async function startMockWorkOs({ port = 0, clientId = "client_test", user
         }
         if (spentTurnstile.has(response)) return refuse("timeout-or-duplicate");
         spentTurnstile.add(response);
-        return send(res, 200, { success: true, action: "signup" });
+        // `valid-elsewhere-*` and `valid-noaction-*` solve on the wrong site or widget.
+        return send(res, 200, {
+          success: true,
+          hostname: response.startsWith("valid-elsewhere-") ? "evil.example" : appHostname,
+          ...(response.startsWith("valid-noaction-") ? {} : { action: "signup" }),
+        });
       }
 
       return send(res, 404, { error: "not_found" });

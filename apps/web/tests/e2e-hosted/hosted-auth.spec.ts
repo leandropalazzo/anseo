@@ -64,11 +64,12 @@ test("GET /logout does not end the session", async ({ page }) => {
 });
 
 test("a user with two organizations chooses one and sees only its projects", async ({ page }) => {
-  await signIn(page, "multi", "/");
+  await signIn(page, "multi", "/runs?tab=failed");
   await expect(page.getByTestId("select-organization-page")).toBeVisible();
   await page.getByRole("button", { name: "Org B" }).click();
   await page.getByRole("link", { name: "Continue as multi", exact: true }).click();
   await expect(page.getByTestId("account-menu")).toBeVisible();
+  await expect(page).toHaveURL(/\/runs\?tab=failed$/);
   const listed = await page.evaluate(async () => (await fetch("/api/projects")).text());
   expect(listed).toContain("beta-brand");
   expect(listed).not.toContain("alpha");
@@ -139,7 +140,8 @@ test("a share link reads the same signed in or out and uses no session", async (
 // ─── Visual deliverable ─────────────────────────────────────────────────────
 
 const EVIDENCE = process.env.ANSEO_EVIDENCE_DIR ?? "test-results/hosted-visual";
-const SCREENSHOT_STYLE = "tests/e2e-hosted/screenshot.css";
+// The dev server's badge is not part of the product.
+const SCREENSHOT_STYLE = "nextjs-portal{display:none !important}";
 
 for (const theme of ["light", "dark"] as const) {
   for (const width of [375, 1440]) {
@@ -158,7 +160,7 @@ for (const theme of ["light", "dark"] as const) {
         await page.screenshot({
           path: `${EVIDENCE}/${name}-${theme}-${width}.png`,
           fullPage: true,
-          stylePath: SCREENSHOT_STYLE,
+          style: SCREENSHOT_STYLE,
         });
       };
 
@@ -191,13 +193,13 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByText("Loading…").filter({ visible: true })).toHaveCount(0);
       await page.screenshot({
         path: `${EVIDENCE}/07-logout-menu-${theme}-${width}.png`,
-        stylePath: SCREENSHOT_STYLE,
+        style: SCREENSHOT_STYLE,
       });
       await signOut.click();
       await expect(page.getByRole("heading", { name: "Mock AuthKit sign-in" })).toBeVisible();
-      await page.goto("/no-workspace");
-      await expect(page.getByTestId("no-workspace-page")).toContainText("signed out");
-      await capture("08-after-logout");
+      // Where signing out actually lands: the protected page it returns to asks
+      // for sign-in again, on the stand-in for WorkOS's page.
+      await capture("08-after-logout", false);
 
       await signIn(page, "stranger");
       await expect(page.getByTestId("no-workspace-page")).toContainText("stranger@example.test");

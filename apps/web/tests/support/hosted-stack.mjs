@@ -18,7 +18,7 @@ const DATA_PORT = APP_PORT + 3;
 
 stopOnExit();
 
-const workos = await startMockWorkOs({ port: WORKOS_PORT });
+const workos = await startMockWorkOs({ appHostname: "localhost", port: WORKOS_PORT });
 run("node", ["tests/e2e/mock-api-server.mjs"], { MOCK_API_PORT: String(DATA_PORT) });
 const api = await startFakeApi({ port: API_PORT, upstream: `http://127.0.0.1:${DATA_PORT}` });
 // The fake records every request; nothing reads that here.

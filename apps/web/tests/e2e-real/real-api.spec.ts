@@ -5,6 +5,8 @@ import type { Browser, Page } from "@playwright/test";
 
 import { expect, test } from "@playwright/test";
 
+import { PROJECTS, promptName } from "../support/real-fixtures.mjs";
+
 async function signedIn(browser: Browser, user: string, path = "/") {
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -53,6 +55,33 @@ test("each user sees only what their organization, role and grants allow", async
   expect((await select(admin, "alpha-second")).status).toBe(200);
   expect((await select(operator, "alpha-second")).status).toBe(404);
   expect((await select(viewer, "alpha-brand")).status).toBe(404);
+});
+
+const ALL_PROJECTS = Object.values(PROJECTS).flat();
+
+/** A server render and a BFF call both carry this project's prompt and no other. */
+async function showsOnly(page: Page, project: string) {
+  const rendered = await (await page.request.get("/visibility")).text();
+  const listed = await call(page, "GET", "/api/prompts");
+  expect(listed.status, listed.text).toBe(200);
+  for (const body of [rendered, listed.text]) {
+    expect(body).toContain(promptName(project));
+    for (const other of ALL_PROJECTS.filter((name) => name !== project)) {
+      expect(body).not.toContain(promptName(other));
+    }
+  }
+}
+
+test("server renders follow the user and the selected project", async ({ browser }) => {
+  const admin = await signedIn(browser, "admin");
+  const viewer = await signedIn(browser, "viewer");
+
+  expect((await select(admin, "alpha-brand")).status).toBe(200);
+  await showsOnly(admin, "alpha-brand");
+  await showsOnly(viewer, "beta-brand");
+  expect((await select(admin, "alpha-second")).status).toBe(200);
+  await showsOnly(admin, "alpha-second");
+  await showsOnly(viewer, "beta-brand");
 });
 
 test("roles apply to dashboards, billing widgets and share links", async ({ browser }) => {
@@ -118,6 +147,12 @@ test("choosing an organization switches the data with it", async ({ browser }) =
   await multi.getByRole("link", { name: "Continue as multi", exact: true }).click();
   await expect(multi.getByTestId("account-menu")).toBeVisible();
   expect(await projects(multi)).toEqual(["beta-brand"]);
+});
+
+test("a known user in an unknown organization sees the no-workspace page", async ({ browser }) => {
+  const orphan = await signedIn(browser, "orphan");
+  await expect(orphan).toHaveURL(/\/no-workspace$/);
+  await expect(orphan.getByTestId("no-workspace-page")).toContainText("orphan@example.test");
 });
 
 test("an identity the API does not know sees the no-workspace page", async ({ browser }) => {

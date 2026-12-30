@@ -2,6 +2,7 @@
 // Story 66.2: sign-in, callback, sign-out, invitation, sign-up (Turnstile) and
 // organization selection, through the real AuthKit SDK.
 
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -181,7 +182,15 @@ describe("sign-up and Turnstile", () => {
     );
   };
 
-  it.each([null, "", "forged", "expired-token", "x".repeat(3000)])(
+  it.each([
+    null,
+    "",
+    "forged",
+    "expired-token",
+    "x".repeat(3000),
+    "valid-elsewhere-1",
+    "valid-noaction-1",
+  ])(
     "refuses token %s without starting sign-up",
     async (token) => {
       const response = await submit(token);
@@ -230,6 +239,38 @@ describe("organization selection", () => {
     const response = await choose("org_test_b");
     expect(location(response).searchParams.get("organization_id")).toBe("org_test_b");
     expect(setCookie(response, "anseo_project")).toContain("Max-Age=0");
+  });
+
+  it("lands on the page asked for after choosing", async () => {
+    await signedIn("multi", { withoutOrganization: true });
+    const started = await choose("org_test_b", "/runs?tab=failed");
+    const pkce = written();
+    for (const line of started.headers.getSetCookie()) {
+      const [pair] = line.split(";");
+      pkce.set(pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1));
+    }
+    const authorize = location(started);
+    authorize.searchParams.set("test_user", "multi");
+    const approved = await fetch(authorize, { redirect: "manual" });
+    const callback = new URL(approved.headers.get("location") as string);
+    const incoming = request(`${callback.pathname}${callback.search}`, { cookies: pkce });
+    serve(incoming.headers);
+    const { GET } = await import("@/app/callback/route");
+    const landed = await GET(incoming);
+    expect(landed.headers.get("location")).toBe(`${ORIGIN}/runs?tab=failed`);
+  });
+
+  it.each([
+    ["alice", false],
+    ["multi", true],
+  ])("describes %s's memberships truthfully", async (user, several) => {
+    await signedIn(user);
+    const { default: Chooser } = await import("@/app/select-organization/page");
+    const chooser = renderToStaticMarkup(await Chooser({ searchParams: Promise.resolve({}) }));
+    expect(chooser.includes("more than one organization")).toBe(several);
+    const { default: NoWorkspace } = await import("@/app/no-workspace/page");
+    const stuck = renderToStaticMarkup(await NoWorkspace());
+    expect(stuck.includes("Choose another organization")).toBe(several);
   });
 
   it("refuses an organization the user does not belong to", async () => {

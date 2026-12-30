@@ -150,6 +150,91 @@ describe("refresh and retry", () => {
   });
 });
 
+describe("a session the proxy has just refreshed", () => {
+  it("survives the API refusing that token once", async () => {
+    const { sealed } = await sessionCookie(hosted, "alice", { ttl: -60 });
+    const incoming = request("/api/projects", { cookies: new Map([["wos-session", sealed]]) });
+    const { proxy } = await import("@/proxy");
+    const forwarded = forwardedHeaders(incoming, await proxy(incoming));
+    expect(forwarded.get("cookie")).not.toContain(sealed);
+    serve(forwarded);
+    hosted.api.state.override = () => (apiCalls().length === 1 ? rejectAll() : null);
+    const { apiFetch } = await import("@/lib/auth/upstream");
+    const response = await apiFetch("/v1/projects");
+    expect(response.status).toBe(200);
+    expect(apiCalls()).toHaveLength(2);
+    expect(cookieWrites().filter((w) => w.name === "wos-session" && !w.value)).toHaveLength(0);
+  });
+});
+
+describe("renaming the selected project", () => {
+  const rename = async (name: string, status = 200) => {
+    const { headers } = await headersFor("alice", { anseo_project: "alpha-second" });
+    const cookie = headers.get("cookie") as string;
+    serve(headers);
+    hosted.api.state.override = (call) =>
+      call.path === "/v1/setup/brand" ? { status, body: { name } } : null;
+    const { PUT } = await import("@/app/api/setup/brand/route");
+    return PUT(
+      request("/api/setup/brand", {
+        method: "PUT",
+        headers: { "content-type": "application/json", cookie, ...sameOrigin },
+        body: JSON.stringify({ name }),
+      }),
+    );
+  };
+
+  it("keeps it selected under its new name", async () => {
+    const response = await rename("renamed");
+    expect(response.headers.getSetCookie().join()).toContain("anseo_project=renamed");
+    expect(response.headers.getSetCookie().join()).not.toMatch(/; Secure/i);
+  });
+
+  it.each([
+    ["an unchanged name", "alpha-second", 200],
+    ["a refused rename", "renamed", 409],
+  ])("leaves the cookie alone after %s", async (_, name, status) => {
+    expect((await rename(name, status)).headers.getSetCookie()).toEqual([]);
+  });
+});
+
+describe("organization selection required", () => {
+  it.each([
+    ["the project selector", async () => (await import("@/app/api/projects/select/route")).GET()],
+    [
+      "the notification count",
+      async () =>
+        (await import("@/app/api/analytics/anomalies/route")).GET(
+          request("/api/analytics/anomalies"),
+        ),
+    ],
+  ])("reaches the browser from %s", async (_, call) => {
+    const { sealed } = await sessionCookie(hosted, "multi", { withoutOrganization: true });
+    const jar: Jar = new Map([
+      ["wos-session", sealed],
+      ["anseo_project", "alpha-brand"],
+    ]);
+    const incoming = request("/api/projects", { cookies: jar });
+    const { proxy } = await import("@/proxy");
+    serve(forwardedHeaders(incoming, await proxy(incoming)));
+    const response = await call();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: "organization_selection_required" });
+  });
+});
+
+describe("a server render without a session", () => {
+  it("redirects even from a page that catches its read errors", async () => {
+    const incoming = request("/login");
+    const { proxy } = await import("@/proxy");
+    serve(forwardedHeaders(incoming, await proxy(incoming)));
+    const { default: RunsPage } = await import("@/app/runs/page");
+    await expect(RunsPage()).rejects.toMatchObject({
+      digest: expect.stringContaining("NEXT_REDIRECT"),
+    });
+  });
+});
+
 describe("isolation between users and projects", () => {
   const listed = async (user: string, cookie?: string) => {
     const { headers } = await headersFor(user, cookie ? { anseo_project: cookie } : {});

@@ -13,7 +13,7 @@ import path from "node:path";
 
 import { startMockWorkOs } from "./mock-workos.mjs";
 import { run, stopOnExit } from "./process-group.mjs";
-import { PROJECTS, REAL_USERS } from "./real-fixtures.mjs";
+import { PROJECTS, promptName, REAL_USERS } from "./real-fixtures.mjs";
 
 const APP_PORT = Number(process.env.REAL_APP_PORT ?? 3200);
 const WORKOS_PORT = APP_PORT + 1;
@@ -45,12 +45,15 @@ function seed() {
     for (const project of projects) {
       sql.push(
         `INSERT INTO projects (id, name, org_id) VALUES ('${projectId(project)}', '${project}', ${orgId(org)});`,
+        `INSERT INTO prompts (id, project_id, name, text, org_id) VALUES ` +
+          `(gen_random_uuid(), '${projectId(project)}', '${promptName(project)}', 'seeded', ${orgId(org)});`,
       );
     }
   }
   for (const user of Object.values(REAL_USERS)) {
     if (user.unmapped) continue;
     sql.push(`INSERT INTO operators (login, workos_user_id) VALUES ('${user.id}', '${user.id}');`);
+    if (user.unknownOrganization) continue;
     const operator = `(SELECT id FROM operators WHERE workos_user_id = '${user.id}')`;
     for (const membership of user.memberships) {
       sql.push(
@@ -73,7 +76,7 @@ function seed() {
 stopOnExit();
 seed();
 
-const workos = await startMockWorkOs({ port: WORKOS_PORT, users: REAL_USERS });
+const workos = await startMockWorkOs({ appHostname: "localhost", port: WORKOS_PORT, users: REAL_USERS });
 const apiUrl = `http://127.0.0.1:${API_PORT}`;
 // An empty working directory, so no `anseo.yaml` or `.env` is picked up.
 const workdir = mkdtempSync(path.join(tmpdir(), "anseo-real-api-"));
