@@ -222,6 +222,12 @@ pub trait SecretStore: Send + Sync {
     /// a subsequent `get` for the same provider returns
     /// [`SecretStoreError::NotFound`].
     fn remove(&self, provider: &str) -> Result<(), SecretStoreError>;
+    /// Like [`Self::get`], for callers that must not mistake an unreadable
+    /// backend for an absent secret. A single backend has nothing to mask, so
+    /// by default this is `get`.
+    fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        self.get(provider)
+    }
     /// Short human-readable backend name for logs (NEVER the secret).
     fn backend_name(&self) -> &'static str;
 
@@ -1049,6 +1055,26 @@ impl std::fmt::Debug for ChainedStore {
 }
 
 impl SecretStore for ChainedStore {
+    /// A secret found by any leg is returned. Otherwise a leg that failed (for
+    /// example a secrets file without its passphrase) is an error. An
+    /// unavailable OS keyring is still skipped: headless hosts have none.
+    fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        let mut unreadable = None;
+        for leg in &self.legs {
+            match leg.get_strict(provider) {
+                Ok(secret) => return Ok(secret),
+                Err(SecretStoreError::NotFound { .. }) => {}
+                Err(SecretStoreError::Backend {
+                    backend: "keyring", ..
+                }) => {}
+                Err(e) => unreadable = Some(e),
+            }
+        }
+        Err(unreadable.unwrap_or(SecretStoreError::NotFound {
+            provider: provider.to_string(),
+        }))
+    }
+
     fn get(&self, provider: &str) -> Result<Secret, SecretStoreError> {
         let mut last_err: Option<SecretStoreError> = None;
         let mut saw_not_found = false;
@@ -1287,6 +1313,31 @@ mod tests {
             .unwrap();
         let chain = ChainedStore::new(vec![Box::new(inner_first), Box::new(inner_second)]);
         assert_eq!(chain.get("anthropic").unwrap().expose(), "sk-anthropic");
+    }
+
+    #[test]
+    fn strict_read_reports_an_unreadable_secrets_file_but_skips_the_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let damaged = dir.path().join("secrets.age");
+        std::fs::write(&damaged, b"not an age file").unwrap();
+        let headless =
+            ChainedStore::new(vec![Box::new(FailingLeg), Box::new(InMemoryStore::new())]);
+        assert!(matches!(
+            headless.get_strict("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
+
+        let chain = ChainedStore::new(vec![
+            Box::new(AgeFileStore::at(damaged)),
+            Box::new(InMemoryStore::new()),
+        ]);
+        assert!(matches!(
+            chain.get("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
+        let strict = chain.get_strict("openai");
+        assert!(strict.is_err());
+        assert!(!matches!(strict, Err(SecretStoreError::NotFound { .. })));
     }
 
     /// Leg that always errors with a Backend failure — models an unavailable

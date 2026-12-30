@@ -4971,7 +4971,7 @@ export const getUpdateBrandUrl = () => {
 }
 
 /**
- * In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs. Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists, and 503 vault_unavailable and secret_store_unavailable.
+ * In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs, 409 rename_blocked_has_verdicts, rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, and 503 vault_unavailable or secret_store_unavailable. A refused rename changes nothing.
  * @summary Update brand config. Changing the name re-derives project_id (allowed only before the first run) and sets restart_required.
  */
 export const updateBrand = async (brandUpdate: BrandUpdate, options?: RequestInit): Promise<updateBrandResponse> => {

@@ -85,11 +85,23 @@ fn secret_store_unavailable() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
+/// A storage failure during a brand save. The cause is logged, not returned.
+fn brand_storage_error(e: anseo_storage::Error) -> (StatusCode, Json<serde_json::Value>) {
+    tracing::error!(error = %e, "brand save failed");
+    err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage_error",
+        "failed to save the brand".to_string(),
+    )
+}
+
 /// Whether the secret store holds a provider secret or a benchmark KEK keyed
-/// by this project id.
+/// by this project id. `strict` also fails when a backend could not be read,
+/// even if another one answered.
 fn holds_project_secret(
     store: &dyn anseo_core::SecretStore,
     project: anseo_core::ProjectId,
+    strict: bool,
 ) -> Result<bool, anseo_core::SecretStoreError> {
     let id = project.to_string();
     let uuid = uuid::Uuid::from_bytes(project.into_ulid().to_bytes()).to_string();
@@ -101,7 +113,12 @@ fn holds_project_secret(
             anseo_benchmark::kek_secret_key(&uuid),
         ]);
     for key in keys {
-        match store.get(&key) {
+        let found = if strict {
+            store.get_strict(&key)
+        } else {
+            store.get(&key)
+        };
+        match found {
             Ok(_) => return Ok(true),
             Err(anseo_core::SecretStoreError::NotFound { .. }) => {}
             Err(e) => return Err(e),
@@ -110,12 +127,23 @@ fn holds_project_secret(
     Ok(false)
 }
 
-fn hosted_rename_error(
-    e: anseo_storage::Error,
-    name: &str,
-) -> (StatusCode, Json<serde_json::Value>) {
+fn rename_error(e: anseo_storage::Error, name: &str) -> (StatusCode, Json<serde_json::Value>) {
     use crate::routes::projects::is_unique_violation;
-    use anseo_storage::repositories::projects::RENAME_BLOCKED_BY_VERDICTS;
+    use anseo_storage::repositories::projects::{
+        RENAME_BLOCKED_BY_UNMOVABLE_ROWS, RENAME_BLOCKED_BY_VERDICTS,
+    };
+    if matches!(
+        e,
+        anseo_storage::Error::Conflict(RENAME_BLOCKED_BY_UNMOVABLE_ROWS)
+    ) {
+        tracing::warn!("brand rename refused: some project rows cannot be moved");
+        return err(
+            StatusCode::CONFLICT,
+            "rename_blocked_unmovable_rows",
+            "some of this project's records cannot be moved, so the brand was not renamed"
+                .to_string(),
+        );
+    }
     if matches!(
         e,
         anseo_storage::Error::Conflict(RENAME_BLOCKED_BY_VERDICTS)
@@ -223,13 +251,10 @@ async fn put_brand(
 
     // Ensure a project row exists so an edit always has something to write
     // (fresh dev binds may not have seeded one yet).
-    let existing = projects.get_brand(current_id).await.map_err(|e| {
-        err(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "storage_error",
-            e.to_string(),
-        )
-    })?;
+    let existing = projects
+        .get_brand(current_id)
+        .await
+        .map_err(brand_storage_error)?;
     if existing.is_none() {
         projects
             .insert(&anseo_storage::models::ProjectRow {
@@ -240,13 +265,7 @@ async fn put_brand(
                 created_at: chrono::Utc::now(),
             })
             .await
-            .map_err(|e| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "storage_error",
-                    e.to_string(),
-                )
-            })?;
+            .map_err(brand_storage_error)?;
     }
 
     let renamed = new_id != current_id;
@@ -254,13 +273,10 @@ async fn put_brand(
         // Rename re-derives project_id + every prompt_id. Only safe with no
         // prompt_runs — otherwise the run/mention/citation chain would need
         // the deferred full cascade re-key.
-        let runs = projects.prompt_run_count(current_id).await.map_err(|e| {
-            err(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "storage_error",
-                e.to_string(),
-            )
-        })?;
+        let runs = projects
+            .prompt_run_count(current_id)
+            .await
+            .map_err(brand_storage_error)?;
         if runs > 0 {
             return Err(err(
                 StatusCode::CONFLICT,
@@ -272,35 +288,36 @@ async fn put_brand(
                 ),
             ));
         }
-        let hosted = state.auth_provider.is_workos();
-        if hosted {
-            // The secret store keys some secrets by project id, outside the
-            // database transaction, so a rename cannot carry them along.
-            let store = state.secret_store.clone();
-            let held = tokio::task::spawn_blocking(move || match store {
-                Some(store) => holds_project_secret(store.as_ref(), current_id),
-                None => holds_project_secret(&anseo_core::default_chain(), current_id),
-            })
-            .await;
-            match held {
-                Ok(Ok(false)) => {}
-                Ok(Ok(true)) => {
-                    return Err(err(
-                        StatusCode::CONFLICT,
-                        "rename_blocked_has_secrets",
-                        "the secret store holds secrets tied to this project's id, \
-                         so the brand cannot be renamed"
-                            .to_string(),
-                    ));
-                }
-                Ok(Err(e)) => {
-                    tracing::error!(error = %e, "brand rename could not read the secret store");
-                    return Err(secret_store_unavailable());
-                }
-                Err(e) => {
-                    tracing::error!(error = %e, "brand rename secret store check failed");
-                    return Err(secret_store_unavailable());
-                }
+        // The secret store keys some secrets by project id, outside the
+        // database transaction, so a rename cannot carry them along.
+        let store = state.secret_store.clone();
+        // Self-host secrets commonly live in the secrets file, so one that
+        // cannot be read must not pass as empty. Hosted reads as in 70.3.
+        let strict = !state.auth_provider.is_workos();
+        let held = tokio::task::spawn_blocking(move || match store {
+            Some(store) => holds_project_secret(store.as_ref(), current_id, strict),
+            None => holds_project_secret(&anseo_core::default_chain(), current_id, strict),
+        })
+        .await;
+        match held {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => {
+                return Err(err(
+                    StatusCode::CONFLICT,
+                    "rename_blocked_has_secrets",
+                    "the secret store holds secrets tied to this project's id, so the brand \
+                     cannot be renamed. Back those secrets up and remove them, rename, then \
+                     save them again under the new project id"
+                        .to_string(),
+                ));
+            }
+            Ok(Err(e)) => {
+                tracing::error!(error = %e, "brand rename could not read the secret store");
+                return Err(secret_store_unavailable());
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "brand rename secret store check failed");
+                return Err(secret_store_unavailable());
             }
         }
         // Remap every existing prompt id to its new-brand-name derivation.
@@ -309,51 +326,24 @@ async fn put_brand(
             .prompts()
             .list_by_project(current_id)
             .await
-            .map_err(|e| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "storage_error",
-                    e.to_string(),
-                )
-            })?;
+            .map_err(brand_storage_error)?;
         let remap: Vec<(anseo_core::PromptId, anseo_core::PromptId)> = prompts
             .iter()
             .map(|p| (p.id, prompt_id_for(&name, &p.name)))
             .collect();
-        if hosted {
-            projects
-                .rename_on_empty_hosted(
-                    current_id,
-                    new_id,
-                    &name,
-                    &body.variants,
-                    &competitors_json,
-                    body.site_url.as_deref(),
-                    &remap,
-                )
-                .await
-                .map_err(|e| hosted_rename_error(e, &name))?;
-            crate::routes::ingest::move_rate_limit(&current_id.to_string(), &new_id.to_string());
-        } else {
-            projects
-                .rename_on_empty(
-                    current_id,
-                    new_id,
-                    &name,
-                    &body.variants,
-                    &competitors_json,
-                    body.site_url.as_deref(),
-                    &remap,
-                )
-                .await
-                .map_err(|e| {
-                    err(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        "rename_failed",
-                        e.to_string(),
-                    )
-                })?;
-        }
+        projects
+            .rename_on_empty(
+                current_id,
+                new_id,
+                &name,
+                &body.variants,
+                &competitors_json,
+                body.site_url.as_deref(),
+                &remap,
+            )
+            .await
+            .map_err(|e| rename_error(e, &name))?;
+        crate::routes::ingest::move_rate_limit(&current_id.to_string(), &new_id.to_string());
     } else {
         projects
             .update_brand(
@@ -364,13 +354,7 @@ async fn put_brand(
                 body.site_url.as_deref(),
             )
             .await
-            .map_err(|e| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "storage_error",
-                    e.to_string(),
-                )
-            })?;
+            .map_err(brand_storage_error)?;
     }
 
     Ok(Json(BrandUpdateResult {

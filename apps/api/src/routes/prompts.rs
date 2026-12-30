@@ -282,16 +282,10 @@ async fn update_prompt(
                 format!("a prompt named `{name}` already exists"),
             ));
         }
-        let moved = if state.auth_provider.is_workos() {
-            prompts
-                .rename_on_empty_hosted(current_id, new_id, &name, &body.text, &tags)
-                .await
-        } else {
-            prompts
-                .rename_on_empty(current_id, new_id, &name, &body.text, &tags)
-                .await
-        };
-        moved.map_err(storage_err)?;
+        prompts
+            .rename_on_empty(current_id, new_id, &name, &body.text, &tags)
+            .await
+            .map_err(storage_err)?;
     } else {
         prompts
             .update_content(current_id, &body.text, &tags)

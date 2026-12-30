@@ -187,10 +187,26 @@ routes. The new columns are nullable and can stay.
 
 Unchanged. An API key keeps single-tenant behavior: no caller context is created, so role checks are skipped and the key is allowed every capability (allow-all RBAC). Tenant routes take a project API key in `X-Anseo-API-Key` (the
 deprecated header alias still works). Access tokens are not accepted. The
-operator surfaces take `ANSEO_OPERATOR_API_KEY`. Brand and prompt renames
-behave as before. The new rename cases `409 project_exists`,
-`409 rename_blocked_has_verdicts`, `409 rename_blocked_has_secrets`,
-`503 vault_unavailable` and `503 secret_store_unavailable` are hosted-only.
+operator surfaces take `ANSEO_OPERATOR_API_KEY`.
+
+Brand and prompt renames work the same way as when hosted. A brand rename keeps
+the project's grants, BYO keys, history, ground-truth facts, dashboard
+references and recommendations, and either applies completely or not at all.
+It is refused, changing nothing, with:
+
+- `409 rename_blocked_has_runs` once the project has prompt runs;
+- `409 rename_blocked_has_verdicts` if it has accuracy verdicts;
+- `409 rename_blocked_has_secrets` while the secret store holds a provider
+  secret or benchmark key tied to the project id. Back those secrets up and
+  remove them, rename, then save them again under the new project id;
+- `409 rename_blocked_unmovable_rows` if some of the project's records cannot be
+  moved. This happens when the database role is subject to row security and
+  cannot see them, for example default-organization ground-truth facts that
+  carry no organization;
+- `409 project_exists` if the name is taken;
+- `503 vault_unavailable` if project-scoped BYO keys cannot be encrypted again;
+- `503 secret_store_unavailable` if the secret store cannot be read, including
+  a secrets file whose passphrase is missing or wrong.
 
 ### Hosted (`workos`)
 
@@ -251,8 +267,9 @@ key, whether a project key or the operator key, answers
   cannot be renamed and answers `409 rename_blocked_has_verdicts`. If the
   secret store holds a provider secret or benchmark key tied to the project
   id, the rename answers `409 rename_blocked_has_secrets`; if the store cannot
-  be read, it answers `503 secret_store_unavailable`. These rename cases are
-  hosted-only.
+  be read, it answers `503 secret_store_unavailable`. If some records cannot
+  be moved, it answers `409 rename_blocked_unmovable_rows`. These rename cases
+  apply to self-host too.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.
