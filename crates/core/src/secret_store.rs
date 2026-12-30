@@ -930,6 +930,33 @@ impl SecretStore for AgeFileStore {
         self.encrypt_map(&map)
     }
 
+    /// Strict read: a secrets file that cannot even be inspected (for example
+    /// a config directory the process may not search) is an error, not an
+    /// absent file. Only a confirmed missing file or a dangling symlink target
+    /// counts as absent.
+    fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        match std::fs::symlink_metadata(&self.path) {
+            Ok(_) => self.get(provider),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::metadata(&self.path) {
+                    Err(e2) if e2.kind() != std::io::ErrorKind::NotFound => {
+                        Err(SecretStoreError::Io {
+                            backend: "age-file",
+                            source: e2,
+                        })
+                    }
+                    _ => Err(SecretStoreError::NotFound {
+                        provider: provider.to_string(),
+                    }),
+                }
+            }
+            Err(e) => Err(SecretStoreError::Io {
+                backend: "age-file",
+                source: e,
+            }),
+        }
+    }
+
     fn remove(&self, provider: &str) -> Result<(), SecretStoreError> {
         let mut map = self.decrypt_map()?;
         // Absent key → nothing to rewrite; idempotent success.
@@ -1218,7 +1245,17 @@ pub fn default_chain() -> ChainedStore {
     // still clears the old file too. Mirrors the legacy env-var and
     // legacy-provider-key fallbacks elsewhere in this module.
     if let Some(legacy) = legacy_secrets_path() {
-        if legacy.exists() {
+        // Keep the leg when the path cannot be inspected, so a strict read
+        // reports it instead of treating it as absent. A missing file reads
+        // as empty.
+        let absent = matches!(
+            std::fs::symlink_metadata(&legacy),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        ) && matches!(
+            std::fs::metadata(&legacy),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        if !absent {
             legs.push(Box::new(AgeFileStore::at(legacy)));
         }
     }
@@ -1315,7 +1352,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_read_reports_an_unreadable_secrets_file_but_skips_the_keyring() {
+    fn strict_read_reports_an_unreadable_secrets_file_or_keyring() {
         let dir = tempfile::tempdir().unwrap();
         let damaged = dir.path().join("secrets.age");
         std::fs::write(&damaged, b"not an age file").unwrap();
@@ -1353,6 +1390,36 @@ mod tests {
         let strict = chain.get_strict("openai");
         assert!(strict.is_err());
         assert!(!matches!(strict, Err(SecretStoreError::NotFound { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_read_reports_a_secrets_file_it_cannot_inspect() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("config");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("secrets.age");
+        std::fs::write(&file, b"ciphertext").unwrap();
+        let store = AgeFileStore::at(file);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root bypasses directory permissions; nothing to assert then.
+        if std::fs::read_dir(&parent).is_ok() {
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let plain = store.get("openai");
+        let strict = store.get_strict("openai");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(plain, Err(SecretStoreError::NotFound { .. })));
+        assert!(matches!(strict, Err(SecretStoreError::Io { .. })));
+
+        // A missing file is still absent for the strict read.
+        let missing = AgeFileStore::at(dir.path().join("missing.age"));
+        assert!(matches!(
+            missing.get_strict("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
     }
 
     /// Leg that always errors with a Backend failure — models an unavailable
