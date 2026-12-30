@@ -13,6 +13,8 @@ const PRIMARY_METRIC: Readonly<Record<string, string>> = {
   credit_burn_and_margin_forecast: "run_credits_consumed",
   claim_fact_check_gaps: "claim_gap_count",
   citation_source_domain_gaps: "competitor_only_domain_count",
+  provider_sov_trend: "share_of_voice",
+  apex_www_parity_evidence: "apex_www_split_domain_count",
 };
 
 /** The recipe's primary metric wins. The title is only a fallback for recipes without a mapping. */

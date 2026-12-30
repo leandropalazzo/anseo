@@ -55,6 +55,8 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "coalesce",
     "count",
     "greatest",
+    "jsonb_array_elements",
+    "jsonb_typeof",
     "lower",
     "max",
     "min",

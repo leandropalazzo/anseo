@@ -1,9 +1,5 @@
 //! The four starter templates. Code-defined and versioned: instantiating one
 //! copies it into org-owned rows, so edits never reach the definition.
-//!
-//! No Story 69.1 recipe provides a share-of-voice time series or apex/www
-//! parity evidence. Those two widgets keep their specified bindings and render
-//! `source_unavailable` until the recipes are registered.
 
 pub struct TemplateWidget {
     pub recipe_id: &'static str,
@@ -27,11 +23,12 @@ const CITATIONS: &str = "citation_drop_diagnostics";
 const READINESS: &str = "readiness_vs_citation_correlation";
 const DOMAIN_GAPS: &str = "citation_source_domain_gaps";
 const CLAIMS: &str = "claim_fact_check_gaps";
-// Specified by Story 69.2 but not registered in the Story 69.1 catalog.
 const SOV_TREND: &str = "provider_sov_trend";
 const PARITY: &str = "apex_www_parity_evidence";
 
 /// The version stored for a template widget whose recipe is not registered.
+/// Dashboards instantiated before `provider_sov_trend` and
+/// `apex_www_parity_evidence` existed hold it, and it is their version 1.
 pub const UNREGISTERED_RECIPE_VERSION: u32 = 1;
 
 const fn widget(
@@ -162,16 +159,13 @@ mod tests {
     fn four_templates_with_governed_non_overlapping_widgets() {
         let c = catalog().unwrap();
         assert_eq!(TEMPLATES.len(), 4);
-        let mut unregistered = Vec::new();
         for t in TEMPLATES {
             let mut cells = std::collections::BTreeSet::new();
             for w in t.widgets {
-                if let Some(recipe) = c.recipe(w.recipe_id) {
-                    let params = serde_json::json!({"window_days": w.window_days});
-                    check_params(c, recipe, &params).expect("valid defaults");
-                } else {
-                    unregistered.push((t.template_id, w.recipe_id));
-                }
+                let recipe = c.recipe(w.recipe_id).expect("registered binding");
+                assert_eq!(recipe.version, UNREGISTERED_RECIPE_VERSION);
+                let params = serde_json::json!({"window_days": w.window_days});
+                check_params(c, recipe, &params).expect("valid defaults");
                 assert!(WIDGET_TYPES.contains(&w.widget_type));
                 let (x, y, width, height) = w.position;
                 assert!(valid_position(x, y, width, height));
@@ -180,13 +174,5 @@ mod tests {
                 }
             }
         }
-        // Any other unregistered binding is a mistake.
-        assert_eq!(
-            unregistered,
-            [
-                ("multi_llm_sov", SOV_TREND),
-                ("technical_readiness_apex_parity", PARITY),
-            ]
-        );
     }
 }

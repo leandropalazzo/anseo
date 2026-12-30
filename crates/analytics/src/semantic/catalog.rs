@@ -22,6 +22,8 @@ macro_rules! templates {
 
 /// Every server-side SQL template, keyed `<recipe_id|shared>.<template_id>`.
 const TEMPLATES: &[(&str, &str)] = templates![
+    "apex_www_parity_evidence.audits",
+    "apex_www_parity_evidence.citations",
     "citation_drop_diagnostics.breakdown",
     "citation_drop_diagnostics.daily",
     "citation_drop_diagnostics.presence",
@@ -31,6 +33,8 @@ const TEMPLATES: &[(&str, &str)] = templates![
     "credit_burn_and_margin_forecast.balance",
     "credit_burn_and_margin_forecast.ledger",
     "provider_sov_comparison.sov",
+    "provider_sov_trend.daily",
+    "provider_sov_trend.runs",
     "readiness_vs_citation_correlation.readiness",
     "shared.audit_freshness",
     "shared.brand_ownership",
@@ -550,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn embedded_catalog_loads_with_six_recipes() {
+    fn embedded_catalog_loads_with_eight_recipes() {
         let c = catalog().unwrap();
         let ids: Vec<&str> = c.recipes.iter().map(|r| r.recipe_id.as_str()).collect();
         assert_eq!(
@@ -562,6 +566,8 @@ mod tests {
                 "credit_burn_and_margin_forecast",
                 "claim_fact_check_gaps",
                 "citation_source_domain_gaps",
+                "provider_sov_trend",
+                "apex_www_parity_evidence",
             ]
         );
     }

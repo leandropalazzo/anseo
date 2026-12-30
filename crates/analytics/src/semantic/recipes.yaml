@@ -224,3 +224,90 @@ recipes:
       - {id: coverage, binds: [org_id, project_id, from, to, providers]}
       - {id: gaps, binds: [org_id, project_id, from, to, providers]}
     freshness: {template: runs_freshness, binds: [org_id, project_id], rule: last completed run}
+
+  - recipe_id: provider_sov_trend
+    version: 1
+    title: Share of voice trend by provider
+    description: >-
+      The brand's share of voice for each AI provider on each UTC day. Share of
+      voice is defined as in provider_sov_comparison: runs mentioning the brand
+      divided by the sum of runs mentioning each tracked entity (brand and
+      competitors), for that provider and day. A day without successful runs, or
+      whose runs mention no tracked entity, is a gap rather than zero.
+    topics: [share of voice, trends, providers]
+    synonyms: [sov trend, share of voice over time, daily share of voice, visibility trend]
+    output_shape: Line chart of daily share of voice with one series per provider and a table of per-provider totals.
+    chart_type: line
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: false, default: 30, min: 1, max: 366, description: Length of the period in days.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+      - {name: providers, type: provider_list, required: false, description: Restrict to these providers.}
+    metrics: [share_of_voice, successful_run_count]
+    sources:
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompt_runs.prompt_id
+      - prompt_runs.provider
+      - prompt_runs.provider_identity
+      - prompt_runs.status
+      - prompt_runs.started_at
+      - prompt_runs.finished_at
+      - prompts.project_id
+      - mentions.prompt_run_id
+      - mentions.entity
+      - projects.name
+    templates:
+      - {id: daily, binds: [org_id, project_id, previous_from, from, to, providers]}
+      - {id: runs, binds: [org_id, project_id, from, to, providers]}
+    freshness: {template: runs_freshness, binds: [org_id, project_id], rule: last completed run}
+
+  - recipe_id: apex_www_parity_evidence
+    version: 1
+    title: Apex / www parity evidence
+    description: >-
+      Stored evidence on whether each audited domain (a leading www. is ignored)
+      behaves as one host. Uses the latest audit of each target host in the
+      window: the hosts its pages ended on after redirects, whether each page
+      declared a canonical URL, and the citations of the apex and www hosts in
+      successful runs. Redirect chains and canonical targets are not stored and
+      are not shown. The parity status is the first that applies. redirected:
+      an audited page ended on a host other than its audit's target host.
+      split_variants: the final page hosts and cited hosts together include both
+      the apex and the www host. insufficient_evidence: no final page host is
+      stored, or neither host was cited. consistent: final page hosts and
+      citations all use the same one of the two hosts.
+    topics: [apex, www, readiness, canonical]
+    synonyms: [apex www parity, www versus apex, host variants, canonical url evidence, split citations]
+    output_shape: Table with one row per audited domain and apex and www citation counts.
+    chart_type: table
+    brand_scoped: true
+    parameters:
+      - {name: brand_id, type: id, required: false, description: Brand to analyse. Defaults to the request's project.}
+      - {name: window_days, type: integer, required: false, default: 90, min: 1, max: 366, description: Length of the period in days.}
+      - {name: end_date, type: date, required: false, description: Last UTC day (inclusive). Defaults to today.}
+      - {name: domain, type: domain, required: false, description: Restrict to one of the organization's audited domains.}
+    metrics: [apex_citation_count, www_citation_count, apex_www_split_domain_count]
+    sources:
+      - audit_runs.id
+      - audit_runs.org_id
+      - audit_runs.project_id
+      - audit_runs.target
+      - audit_runs.report
+      - audit_runs.created_at
+      - citations.prompt_run_id
+      - citations.domain
+      - citations.url
+      - citations.frequency
+      - prompt_runs.id
+      - prompt_runs.org_id
+      - prompt_runs.prompt_id
+      - prompt_runs.provider_identity
+      - prompt_runs.status
+      - prompt_runs.started_at
+      - prompts.project_id
+    templates:
+      - {id: audits, binds: [org_id, project_id, from, to, domain]}
+      - {id: citations, binds: [org_id, project_id, from, to, domain]}
+    freshness: {template: audit_freshness, binds: [org_id, project_id], rule: last audit and last completed run}

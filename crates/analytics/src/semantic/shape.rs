@@ -62,6 +62,14 @@ fn axes(recipe: &Recipe) -> Axes {
             axis("provider", "Provider", "category"),
             axis("sov", "Share of voice", "percent"),
         ),
+        "provider_sov_trend" => (
+            axis("day", "Day (UTC)", "date"),
+            axis("sov", "Share of voice", "percent"),
+        ),
+        "apex_www_parity_evidence" => (
+            axis("domain", "Audited domain", "category"),
+            axis("citations", "Citations", "number"),
+        ),
         "readiness_vs_citation_correlation" => (
             axis("readiness_score", "Readiness score", "number"),
             axis("citation_rate", "Citation rate", "percent"),
@@ -130,6 +138,8 @@ pub(crate) fn shape(recipe: &Recipe, params: &Validated, brand: &str, rows: &Row
         ),
         "provider_sov_comparison" => share_of_voice(&mut out, brand, get("sov")),
         "readiness_vs_citation_correlation" => readiness(&mut out, get("readiness")),
+        "provider_sov_trend" => sov_trend(&mut out, params, get("daily"), get("runs")),
+        "apex_www_parity_evidence" => parity(&mut out, get("audits"), get("citations")),
         "credit_burn_and_margin_forecast" => {
             credits(&mut out, params, get("ledger"), get("balance"))
         }
@@ -326,6 +336,237 @@ fn share_of_voice(out: &mut Shaped, brand: &str, rows: &[Value]) {
         )
     });
     out.breakdown.truncate(BREAKDOWN_LIMIT);
+}
+
+/// Daily share of voice per provider, with the arithmetic of [`share_of_voice`].
+fn sov_trend(out: &mut Shaped, params: &Validated, daily: &[Value], runs: &[Value]) {
+    // provider -> day -> (brand mention runs, all mention runs)
+    let mut current: BTreeMap<&str, BTreeMap<&str, (i64, i64)>> = BTreeMap::new();
+    let mut previous = (0, 0);
+    for row in daily {
+        let counts = (int(row, "brand_runs"), int(row, "total_runs"));
+        if text(row, "period") == "current" {
+            current
+                .entry(text(row, "provider"))
+                .or_default()
+                .insert(text(row, "day"), counts);
+        } else {
+            previous = (previous.0 + counts.0, previous.1 + counts.1);
+        }
+    }
+    out.empty = current.is_empty();
+
+    let add = |a: (i64, i64), b: (i64, i64)| (a.0 + b.0, a.1 + b.1);
+    let start = params.from().date_naive();
+    for (provider, days) in &current {
+        // Series share one day axis; a day without a measurement is a gap.
+        let points = (0..params.window_days)
+            .map(|offset| {
+                let day = (start + Duration::days(offset)).to_string();
+                let sov = days.get(day.as_str()).and_then(|c| percent(c.0, c.1));
+                json!({"x": day, "date": day, "y": sov})
+            })
+            .collect();
+        out.series.push(Series {
+            id: (*provider).to_string(),
+            label: (*provider).to_string(),
+            points,
+        });
+    }
+
+    out.table.columns = columns(&[
+        "provider",
+        "successful_runs",
+        "brand_mention_runs",
+        "total_mention_runs",
+        "share_of_voice",
+    ]);
+    for row in runs {
+        let provider = text(row, "provider");
+        let (brand, total) = current
+            .get(provider)
+            .map(|days| days.values().copied().fold((0, 0), add))
+            .unwrap_or_default();
+        let sov = percent(brand, total);
+        out.table.rows.push(vec![
+            json!(provider),
+            json!(int(row, "runs")),
+            json!(brand),
+            json!(total),
+            json!(sov),
+        ]);
+        if out.breakdown.len() < BREAKDOWN_LIMIT {
+            out.breakdown
+                .push(json!({"provider": provider, "share_of_voice": sov}));
+        }
+    }
+
+    let (brand, total) = current
+        .values()
+        .flat_map(|days| days.values().copied())
+        .fold((0, 0), add);
+    let overall = percent(brand, total);
+    out.kpis = vec![kpi(
+        "share_of_voice",
+        "Share of voice",
+        overall,
+        "percent",
+        delta(overall, percent(previous.0, previous.1)),
+    )];
+}
+
+/// Stored apex / www evidence of one audited domain.
+#[derive(Default)]
+struct HostEvidence<'a> {
+    targets: BTreeSet<&'a str>,
+    finals: BTreeSet<&'a str>,
+    redirected: bool,
+    declared: i64,
+    missing: i64,
+    apex: (i64, BTreeSet<&'a str>),
+    www: (i64, BTreeSet<&'a str>),
+}
+
+impl HostEvidence<'_> {
+    /// The first status that applies, as the recipe description defines them.
+    fn status(&self, domain: &str) -> &'static str {
+        if self.redirected {
+            return "redirected";
+        }
+        // Without a redirect every final host is the apex or the www host.
+        let apex = self.apex.0 > 0 || self.finals.contains(domain);
+        let www = self.www.0 > 0 || self.finals.iter().any(|h| *h != domain);
+        if apex && www {
+            "split_variants"
+        } else if self.finals.is_empty() || self.apex.0 + self.www.0 == 0 {
+            "insufficient_evidence"
+        } else {
+            "consistent"
+        }
+    }
+
+    /// Canonical declaration across audited pages; `None` without a finding.
+    fn canonical(&self) -> Option<&'static str> {
+        match (self.declared > 0, self.missing > 0) {
+            (true, false) => Some("declared"),
+            (false, true) => Some("missing"),
+            (true, true) => Some("partial"),
+            (false, false) => None,
+        }
+    }
+}
+
+/// A comma-separated cell; null when there is no evidence.
+fn list(items: &BTreeSet<&str>) -> Value {
+    if items.is_empty() {
+        Value::Null
+    } else {
+        json!(items.iter().copied().collect::<Vec<_>>().join(", "))
+    }
+}
+
+fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value]) {
+    let mut domains: BTreeMap<&str, HostEvidence<'_>> = BTreeMap::new();
+    for row in audits {
+        let evidence = domains.entry(text(row, "domain")).or_default();
+        let target = text(row, "target_host");
+        evidence.targets.insert(target);
+        let host = text(row, "final_host");
+        if !host.is_empty() {
+            evidence.finals.insert(host);
+            evidence.redirected |= host != target;
+        }
+        match text(row, "canonical") {
+            "declared" => evidence.declared += int(row, "pages"),
+            "missing" => evidence.missing += int(row, "pages"),
+            _ => {}
+        }
+    }
+    for row in citations {
+        let Some(evidence) = domains.get_mut(text(row, "domain")) else {
+            continue;
+        };
+        let variant = if text(row, "variant") == "www" {
+            &mut evidence.www
+        } else {
+            &mut evidence.apex
+        };
+        variant.0 += int(row, "citations");
+        variant.1.insert(text(row, "provider"));
+    }
+    out.empty = domains.is_empty();
+
+    out.table.columns = columns(&[
+        "domain",
+        "parity_status",
+        "target_hosts",
+        "final_page_hosts",
+        "canonical_status",
+        "canonical_declared_pages",
+        "canonical_missing_pages",
+        "apex_citations",
+        "apex_providers",
+        "www_citations",
+        "www_providers",
+    ]);
+    let (mut apex, mut www) = (Vec::new(), Vec::new());
+    let (mut apex_total, mut www_total, mut split) = (0, 0, 0);
+    for (domain, e) in &domains {
+        let status = e.status(domain);
+        split += i64::from(status == "split_variants");
+        apex_total += e.apex.0;
+        www_total += e.www.0;
+        apex.push(json!({"x": domain, "y": e.apex.0}));
+        www.push(json!({"x": domain, "y": e.www.0}));
+        out.table.rows.push(vec![
+            json!(domain),
+            json!(status),
+            list(&e.targets),
+            list(&e.finals),
+            json!(e.canonical()),
+            json!(e.declared),
+            json!(e.missing),
+            json!(e.apex.0),
+            list(&e.apex.1),
+            json!(e.www.0),
+            list(&e.www.1),
+        ]);
+        if out.breakdown.len() < BREAKDOWN_LIMIT {
+            out.breakdown
+                .push(json!({"domain": domain, "parity_status": status,
+                "apex_citations": e.apex.0, "www_citations": e.www.0}));
+        }
+    }
+    for (id, label, points) in [("apex", "Apex host", apex), ("www", "www host", www)] {
+        out.series.push(Series {
+            id: id.into(),
+            label: label.into(),
+            points,
+        });
+    }
+    out.kpis = [
+        (
+            "apex_citation_count",
+            "Apex citations",
+            apex_total,
+            "citations",
+        ),
+        (
+            "www_citation_count",
+            "www citations",
+            www_total,
+            "citations",
+        ),
+        (
+            "apex_www_split_domain_count",
+            "Split domains",
+            split,
+            "domains",
+        ),
+    ]
+    .into_iter()
+    .map(|(id, label, value, unit)| kpi(id, label, Some(value as f64), unit, None))
+    .collect();
 }
 
 fn pearson(points: &[(f64, f64)]) -> Option<f64> {

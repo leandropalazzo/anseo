@@ -1,12 +1,13 @@
-//! Story 69.1 — the six governed recipes against seeded two-organization data.
+//! Stories 69.1 and 69.5 — the governed recipes against seeded
+//! two-organization data.
 //! Requires Postgres (`DATABASE_URL`).
 //!
 //! The fixed clock is 2026-06-30T12:00Z, so a 7-day window is
 //! current = 06-24..06-30 and previous = 06-17..06-23.
 
 use anseo_analytics::semantic::{
-    catalog, guarded_transaction, run_recipe_at, EngineConfig, RecipeError, RunContext, RunOutcome,
-    WIDGET_SPEC_SCHEMA,
+    catalog, guarded_transaction, run_recipe_at, EngineConfig, Gate, RecipeError, RunContext,
+    RunOutcome, WIDGET_SPEC_SCHEMA,
 };
 use anseo_core::project_id_for_name;
 use anseo_core::{
@@ -24,7 +25,9 @@ use uuid::Uuid;
 
 const TODAY: &str = "2026-06-30";
 
-const RECIPES: [&str; 6] = [
+const RECIPES: [&str; 8] = [
+    "provider_sov_trend",
+    "apex_www_parity_evidence",
     "citation_drop_diagnostics",
     "provider_sov_comparison",
     "readiness_vs_citation_correlation",
@@ -346,7 +349,7 @@ fn parameters(recipe: &str) -> Value {
         "citation_drop_diagnostics" | "credit_burn_and_margin_forecast" => {
             json!({"window_days": 7})
         }
-        "provider_sov_comparison" => json!({"window_days": 7}),
+        "provider_sov_comparison" | "provider_sov_trend" => json!({"window_days": 7}),
         _ => json!({}),
     }
 }
@@ -404,6 +407,64 @@ async fn assert_hand_computed(pool: &PgPool, ctx: RunContext, now: DateTime<Utc>
     assert_eq!(
         w["series"][0]["points"],
         json!([{"x": "anthropic", "y": 100.0}, {"x": "openai", "y": 33.3333}])
+    );
+
+    // The trend totals use the comparison's definition, so they agree.
+    let w = widget_at(pool, ctx, "provider_sov_trend", now).await;
+    assert_eq!(w["status"], "ok");
+    assert_eq!(kpi(&w, "share_of_voice"), (Some(50.0), Some(-16.6667)));
+    assert_eq!(
+        w["table"]["rows"],
+        json!([["anthropic", 1, 1, 1, 100.0], ["openai", 2, 1, 3, 33.3333]])
+    );
+
+    // The seeded audit reports are empty, so there is no page evidence.
+    let w = widget_at(pool, ctx, "apex_www_parity_evidence", now).await;
+    assert_eq!(w["status"], "ok");
+    let unknown = "insufficient_evidence";
+    assert_eq!(
+        w["table"]["rows"],
+        json!([
+            [
+                "acme.com",
+                unknown,
+                "acme.com",
+                null,
+                null,
+                0,
+                0,
+                5,
+                "anthropic, openai",
+                0,
+                null
+            ],
+            [
+                "review.example",
+                unknown,
+                "www.review.example",
+                null,
+                null,
+                0,
+                0,
+                4,
+                "openai",
+                0,
+                null
+            ],
+            [
+                "unused.example",
+                unknown,
+                "unused.example",
+                null,
+                null,
+                0,
+                0,
+                0,
+                null,
+                0,
+                null
+            ],
+        ])
     );
 
     let w = widget_at(pool, ctx, "readiness_vs_citation_correlation", now).await;
@@ -1270,6 +1331,464 @@ async fn real_write_paths_work_and_stay_isolated_under_row_level_security(pool: 
         }
     }
     restricted.close().await;
+}
+
+// ---------------------------------------------------------------------------
+// Story 69.5 — share-of-voice trend and apex / www parity
+// ---------------------------------------------------------------------------
+
+const TREND: &str = "provider_sov_trend";
+const PARITY: &str = "apex_www_parity_evidence";
+
+#[test]
+fn trend_and_parity_are_brand_scoped_without_a_capability() {
+    let catalog = catalog().expect("catalog");
+    for id in [TREND, PARITY] {
+        let recipe = catalog.recipe(id).expect("registered");
+        assert_eq!(recipe.version, 1);
+        assert!(recipe.brand_scoped);
+        assert_eq!(recipe.required_capability, None);
+        assert_eq!(recipe.gate(), Gate::Open);
+        assert!(recipe.permitted_by(&[]));
+    }
+}
+
+/// `(day, share)` of every measured point of one provider.
+fn measured(widget: &Value, provider: &str) -> Vec<(String, f64)> {
+    widget["series"]
+        .as_array()
+        .expect("series")
+        .iter()
+        .find(|s| s["id"] == provider)
+        .unwrap_or_else(|| panic!("missing series {provider}: {widget}"))["points"]
+        .as_array()
+        .expect("points")
+        .iter()
+        .filter_map(|p| Some((p["x"].as_str()?.to_string(), p["y"].as_f64()?)))
+        .collect()
+}
+
+fn days(points: &[(&str, f64)]) -> Vec<(String, f64)> {
+    points.iter().map(|(d, y)| (d.to_string(), *y)).collect()
+}
+
+async fn trend(pool: &PgPool, ctx: RunContext, parameters: Value) -> Value {
+    let outcome = execute(pool, ctx, TREND, parameters)
+        .await
+        .expect("trend runs");
+    serde_json::to_value(&outcome.widget).expect("serialize")
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn the_trend_is_daily_per_provider_with_gaps_and_filters(pool: PgPool) {
+    let (a, b) = seed(&pool).await;
+
+    let w = trend(&pool, a.ctx(), json!({"window_days": 7})).await;
+    assert_eq!(w["status"], "ok");
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-26", 100.0)]),
+        "the failed run and days without runs are gaps"
+    );
+    assert_eq!(
+        measured(&w, "openai"),
+        days(&[("2026-06-25", 0.0), ("2026-06-27", 50.0)]),
+        "a day where only a competitor is mentioned is a measured zero"
+    );
+    // Every day of the window is on the axis, unmeasured ones as null.
+    let points = w["series"][0]["points"].as_array().expect("points");
+    assert_eq!(points.len(), 7);
+    assert_eq!(
+        points[0],
+        json!({"x": "2026-06-24", "date": "2026-06-24", "y": null})
+    );
+    assert_eq!(w, trend(&pool, a.ctx(), json!({"window_days": 7})).await);
+
+    let w = trend(
+        &pool,
+        a.ctx(),
+        json!({"window_days": 7, "providers": ["openai"]}),
+    )
+    .await;
+    assert_eq!(w["series"].as_array().map(Vec::len), Some(1));
+    assert_eq!(w["table"]["rows"], json!([["openai", 2, 1, 3, 33.3333]]));
+    assert_eq!(kpi(&w, "share_of_voice").0, Some(33.3333));
+
+    let w = trend(
+        &pool,
+        a.ctx(),
+        json!({"window_days": 2, "end_date": "2026-06-19"}),
+    )
+    .await;
+    assert_eq!(measured(&w, "openai"), days(&[("2026-06-18", 50.0)]));
+    assert_eq!(measured(&w, "anthropic"), days(&[("2026-06-19", 100.0)]));
+    assert_eq!(w["series"][0]["points"].as_array().map(Vec::len), Some(2));
+
+    // Another brand of the same organization has its own trend.
+    let (brand, prompt) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query(
+        "INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, 'Hooli', $2, $2)",
+    )
+    .bind(brand)
+    .bind(a.id)
+    .execute(&pool)
+    .await
+    .expect("project");
+    sqlx::query(
+        "INSERT INTO prompts (id, project_id, name, text, org_id) \
+         VALUES ($1, $2, 'other', 'other?', $3)",
+    )
+    .bind(prompt)
+    .bind(brand)
+    .bind(a.id)
+    .execute(&pool)
+    .await
+    .expect("prompt");
+    let other = Org {
+        id: a.id,
+        brand,
+        prompt,
+    };
+    run(&pool, &other, "2026-06-28", "gemini", "ok", &["Hooli"], &[]).await;
+    let w = trend(
+        &pool,
+        a.ctx(),
+        json!({"window_days": 7, "brand_id": brand.to_string()}),
+    )
+    .await;
+    assert_eq!(w["table"]["rows"], json!([["gemini", 1, 1, 1, 100.0]]));
+    assert!(matches!(
+        execute(
+            &pool,
+            b.ctx(),
+            TREND,
+            json!({"brand_id": brand.to_string()})
+        )
+        .await,
+        Err(RecipeError::NotFound("brand"))
+    ));
+}
+
+/// One audit of `target` at `day` with the given `report`.
+async fn audit_report(pool: &PgPool, org: &Org, target: &str, day: &str, report: Value) {
+    sqlx::query(
+        "INSERT INTO audit_runs (id, project_id, target, overall_score, pages_crawled, \
+         report, created_at, org_id) VALUES ($1, $2, $3, 50, 1, $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(org.brand)
+    .bind(target)
+    .bind(report)
+    .bind(at(day))
+    .bind(org.id)
+    .execute(pool)
+    .await
+    .expect("audit");
+}
+
+/// The report shape the audit crawler stores: final URLs and findings.
+fn report(pages: &[(&str, &str)]) -> Value {
+    let pages: Vec<Value> = pages
+        .iter()
+        .map(|(url, canonical)| {
+            json!({"url": url, "score": 50, "findings": [
+                {"rule_id": "identity.site_name", "status": "pass"},
+                {"rule_id": "identity.canonical_url", "status": canonical},
+            ]})
+        })
+        .collect();
+    json!({ "pages": pages })
+}
+
+async fn parity(pool: &PgPool, ctx: RunContext, parameters: Value) -> Value {
+    let outcome = execute(pool, ctx, PARITY, parameters)
+        .await
+        .expect("parity runs");
+    serde_json::to_value(&outcome.widget).expect("serialize")
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_evidence_and_statuses_follow_stored_data(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    let b = org(&pool, "Initech").await;
+    for (target, pages) in [
+        (
+            "https://apex.example",
+            report(&[("https://apex.example/", "pass")]),
+        ),
+        (
+            "https://www.web.example/",
+            report(&[("https://www.web.example/a", "fail")]),
+        ),
+        (
+            "https://split.example",
+            report(&[("https://split.example/", "pass")]),
+        ),
+        (
+            "https://moved.example",
+            report(&[
+                ("https://www.moved.example/", "pass"),
+                ("https://moved.example/b", "warn"),
+            ]),
+        ),
+        (
+            "https://quiet.example",
+            report(&[("https://quiet.example/", "pass")]),
+        ),
+        ("https://old.example", json!({})),
+        ("https://odd.example", json!({"pages": "none"})),
+        ("https://bare.example", json!({"pages": [{}, {"url": 7}]})),
+        (
+            "https://both.example",
+            report(&[("https://both.example/", "pass")]),
+        ),
+        (
+            "https://www.both.example",
+            report(&[("https://www.both.example/", "pass")]),
+        ),
+    ] {
+        audit_report(&pool, &a, target, "2026-06-20", pages).await;
+    }
+    // Only the latest audit of a target host counts.
+    audit_report(
+        &pool,
+        &a,
+        "https://apex.example",
+        "2026-06-01",
+        report(&[("https://elsewhere.example/", "fail")]),
+    )
+    .await;
+    run(
+        &pool,
+        &a,
+        "2026-06-25",
+        "openai",
+        "ok",
+        &[],
+        &[
+            ("apex.example", 2),
+            ("www.web.example", 3),
+            ("split.example", 4),
+            ("moved.example", 1),
+            ("old.example", 1),
+            ("both.example", 1),
+            ("sub.apex.example", 9),
+        ],
+    )
+    .await;
+    let second = run(&pool, &a, "2026-06-26", "anthropic", "ok", &[], &[]).await;
+    // The cited URL's host wins over the stored domain.
+    sqlx::query(
+        "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+         VALUES ($1, $2, 'split.example', 'https://WWW.split.example:443/x?y#z', 5, $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(second)
+    .bind(a.id)
+    .execute(&pool)
+    .await
+    .expect("citation");
+    run(
+        &pool,
+        &a,
+        "2026-06-26",
+        "openai",
+        "failed",
+        &[],
+        &[("www.apex.example", 99)],
+    )
+    .await;
+    // Another organization audits and cites the same hosts.
+    run(
+        &pool,
+        &b,
+        "2026-06-25",
+        "gemini",
+        "ok",
+        &[],
+        &[("www.apex.example", 50), ("tenant-b-only.example", 1)],
+    )
+    .await;
+    for target in ["https://www.apex.example", "https://tenant-b-only.example"] {
+        audit_report(
+            &pool,
+            &b,
+            target,
+            "2026-06-21",
+            report(&[("https://tenant-b-only.example/", "pass")]),
+        )
+        .await;
+    }
+
+    let expected = json!([
+        [
+            "apex.example",
+            "consistent",
+            "apex.example",
+            "apex.example",
+            "declared",
+            1,
+            0,
+            2,
+            "openai",
+            0,
+            null
+        ],
+        [
+            "bare.example",
+            "insufficient_evidence",
+            "bare.example",
+            null,
+            null,
+            0,
+            0,
+            0,
+            null,
+            0,
+            null
+        ],
+        [
+            "both.example",
+            "split_variants",
+            "both.example, www.both.example",
+            "both.example, www.both.example",
+            "declared",
+            2,
+            0,
+            1,
+            "openai",
+            0,
+            null
+        ],
+        [
+            "moved.example",
+            "redirected",
+            "moved.example",
+            "moved.example, www.moved.example",
+            "partial",
+            1,
+            1,
+            1,
+            "openai",
+            0,
+            null
+        ],
+        [
+            "odd.example",
+            "insufficient_evidence",
+            "odd.example",
+            null,
+            null,
+            0,
+            0,
+            0,
+            null,
+            0,
+            null
+        ],
+        [
+            "old.example",
+            "insufficient_evidence",
+            "old.example",
+            null,
+            null,
+            0,
+            0,
+            1,
+            "openai",
+            0,
+            null
+        ],
+        [
+            "quiet.example",
+            "insufficient_evidence",
+            "quiet.example",
+            "quiet.example",
+            "declared",
+            1,
+            0,
+            0,
+            null,
+            0,
+            null
+        ],
+        [
+            "split.example",
+            "split_variants",
+            "split.example",
+            "split.example",
+            "declared",
+            1,
+            0,
+            4,
+            "openai",
+            5,
+            "anthropic"
+        ],
+        [
+            "web.example",
+            "consistent",
+            "www.web.example",
+            "www.web.example",
+            "missing",
+            0,
+            1,
+            0,
+            null,
+            3,
+            "openai"
+        ],
+    ]);
+    let restricted = rls_pool(&pool).await;
+    for database in [&restricted, &pool] {
+        let w = parity(database, a.ctx(), json!({})).await;
+        assert_eq!(w["status"], "ok");
+        assert_eq!(w["table"]["rows"], expected);
+        assert_eq!(kpi(&w, "apex_citation_count").0, Some(9.0));
+        assert_eq!(kpi(&w, "www_citation_count").0, Some(8.0));
+        assert_eq!(kpi(&w, "apex_www_split_domain_count").0, Some(2.0));
+        assert!(!w.to_string().contains("tenant-b-only"));
+        assert_eq!(w, parity(database, a.ctx(), json!({})).await);
+    }
+    restricted.close().await;
+
+    let w = parity(&pool, a.ctx(), json!({"domain": "www.split.example"})).await;
+    assert_eq!(w["table"]["rows"], json!([expected[7]]));
+    assert!(matches!(
+        execute(
+            &pool,
+            a.ctx(),
+            PARITY,
+            json!({"domain": "tenant-b-only.example"})
+        )
+        .await,
+        Err(RecipeError::NotFound("domain"))
+    ));
+
+    // Before the audits there is nothing to report.
+    let w = parity(&pool, a.ctx(), json!({"end_date": "2026-05-01"})).await;
+    assert_eq!(w["status"], "empty");
+    assert_eq!(w["table"]["rows"], json!([]));
+}
+
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn trend_and_parity_report_a_missing_source(pool: PgPool) {
+    let (a, _b) = seed(&pool).await;
+    sqlx::query("ALTER TABLE mentions DROP COLUMN entity CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop");
+    sqlx::query("ALTER TABLE audit_runs DROP COLUMN report CASCADE")
+        .execute(&pool)
+        .await
+        .expect("drop");
+    for (recipe, source) in [(TREND, "mentions.entity"), (PARITY, "audit_runs.report")] {
+        let w = widget(&pool, a.ctx(), recipe).await;
+        assert_eq!(w["status"], "source_unavailable", "{recipe}");
+        assert!(w["message"].as_str().is_some_and(|m| m.contains(source)));
+        assert_eq!(w["series"], json!([]), "{recipe}");
+        assert_eq!(w["table"]["rows"], json!([]), "{recipe}");
+    }
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]

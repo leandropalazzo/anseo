@@ -278,3 +278,39 @@ metrics:
     lineage: [citations.frequency, citations.domain, mentions.entity]
     freshness: As of the last completed successful run.
     owner: citation-intelligence
+  - metric_id: apex_citation_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Apex host citations
+    definition: Sum of citation frequency of the apex host (no leading www.) of audited domains in successful runs in the window.
+    unit: citations
+    aggregation: sum
+    grain: org x brand x audit_domain x provider
+    dimensions: [brand, audit_domain, provider]
+    lineage: [citations.domain, citations.url, citations.frequency, prompt_runs.status]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: www_citation_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: www host citations
+    definition: Sum of citation frequency of the www. host of audited domains in successful runs in the window.
+    unit: citations
+    aggregation: sum
+    grain: org x brand x audit_domain x provider
+    dimensions: [brand, audit_domain, provider]
+    lineage: [citations.domain, citations.url, citations.frequency, prompt_runs.status]
+    freshness: As of the last completed successful run.
+    owner: citation-intelligence
+  - metric_id: apex_www_split_domain_count
+    version: 1
+    changelog: [{version: 1, note: Initial definition.}]
+    display_name: Split-variant domains
+    definition: Audited domains whose apex / www parity status is split_variants.
+    unit: domains
+    aggregation: count
+    grain: org x brand
+    dimensions: [brand]
+    lineage: [audit_runs.target, audit_runs.report, citations.domain, citations.url]
+    freshness: As of the last audit in the window.
+    owner: citation-intelligence
