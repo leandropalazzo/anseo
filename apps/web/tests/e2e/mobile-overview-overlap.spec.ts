@@ -329,7 +329,16 @@ const visible = (testId: string) => async (page: Page) => {
 };
 
 const OTHER_PAGES: ReadonlyArray<PageCase> = [
-  { name: "prompts", path: "/prompts", ready: visible("prompt-row-best-vector-db") },
+  {
+    name: "prompts",
+    path: "/prompts",
+    ready: async (page) => {
+      await expect(page.getByTestId("prompt-row-best-vector-db")).toBeVisible();
+      // The generator controls come from a separate /api/setup/status fetch.
+      await expect(page.getByTestId("suggest-provider")).toBeVisible();
+      await expect(page.getByTestId("suggest-prompts")).toBeVisible();
+    },
+  },
   { name: "runs", path: "/runs", ready: visible("runs-table") },
   { name: "run-detail", path: "/runs/01JRUN000000000000000FAIL1", ready: visible("run-detail-page") },
   { name: "visibility", path: "/visibility", ready: visible("visibility-page") },
