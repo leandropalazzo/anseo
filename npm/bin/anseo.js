@@ -76,18 +76,22 @@ function isLoopback(url) {
   return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
 }
 
+// URLs can carry credentials or signed tokens, so none of these errors echo one.
 function parseUrl(value) {
   try {
     return new URL(value);
   } catch {
-    throw new WrapperError(`invalid download URL: ${value}`);
+    throw new WrapperError("invalid download URL: check ANSEO_DOWNLOAD_BASE.");
   }
 }
 
 function assertSafeUrl(url, allowLoopbackHttp) {
+  if (url.username || url.password) {
+    throw new WrapperError("refusing a download URL that contains a username or password.");
+  }
   if (url.protocol === "https:") return;
   if (url.protocol === "http:" && allowLoopbackHttp && isLoopback(url)) return;
-  throw new WrapperError(`refusing to download over an insecure URL: ${url.href} (https is required).`);
+  throw new WrapperError("refusing to download over an insecure URL (https is required).");
 }
 
 // Where the assets come from, and the cache subtree for that source. Mirrors are
@@ -99,15 +103,21 @@ function releaseSource(version) {
       base: `https://github.com/${REPO}/releases/download/v${version}`,
       cache: cacheRoot(),
       loopback: false,
+      help: platformHelp(version),
     };
   }
   const url = parseUrl(custom);
   assertSafeUrl(url, true);
+  // Asset names are appended to the base, and errors print it.
+  if (url.search || url.hash) {
+    throw new WrapperError("ANSEO_DOWNLOAD_BASE must not contain a query string or fragment.");
+  }
   const id = sha256(Buffer.from(custom)).slice(0, 16);
   return {
     base: custom,
     cache: path.join(cacheRoot(), "mirrors", id),
     loopback: url.protocol === "http:",
+    help: platformHelp(version),
   };
 }
 
@@ -159,9 +169,10 @@ async function download(source, name, maxBytes) {
     }
     throw new WrapperError(`too many redirects while downloading ${name}.`);
   } catch (e) {
-    if (e instanceof WrapperError) throw e;
     const cause = e.cause && e.cause.message ? `: ${e.cause.message}` : "";
-    throw new WrapperError(`download of ${source.base}/${name} failed (${e.message}${cause}).`);
+    const reason =
+      e instanceof WrapperError ? e.message : `download of ${source.base}/${name} failed (${e.message}${cause}).`;
+    throw new WrapperError(`${reason}\n${source.help}`);
   }
 }
 
@@ -315,7 +326,7 @@ function makeInstaller(version, target) {
     if (!archive) {
       throw new WrapperError(
         `release v${version} does not publish ${asset}\n(looked at ${source.base}/${asset}).\n` +
-          platformHelp(version)
+          source.help
       );
     }
     sums = sums || (await download(source, "SHA256SUMS", MAX_SUMS_BYTES));
@@ -329,10 +340,17 @@ function makeInstaller(version, target) {
     }
 
     const binary = readBinaryFromArchive(archive, name);
-    fs.mkdirSync(dir, { recursive: true });
-    removeStaleTemps(dir);
-    writeAtomic(binPath, binary, 0o755);
-    writeAtomic(markerPath, `${sha256(binary)}\n`, 0o644);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      removeStaleTemps(dir);
+      writeAtomic(binPath, binary, 0o755);
+      writeAtomic(markerPath, `${sha256(binary)}\n`, 0o644);
+    } catch (e) {
+      throw new WrapperError(
+        `cannot write to the cache directory ${dir} (${e.code || e.message}). ` +
+          "Set ANSEO_CACHE_DIR to a writable directory."
+      );
+    }
     return binPath;
   };
 }

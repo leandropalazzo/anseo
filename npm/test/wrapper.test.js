@@ -101,6 +101,8 @@ async function sandbox(t, files) {
     requests.push(name);
     if (name.startsWith("redirect/")) {
       res.writeHead(302, { location: `/${name.slice(9)}` }).end();
+    } else if (name.startsWith("leaky-redirect/")) {
+      res.writeHead(302, { location: "https://user:s3cr3t-token@downloads.invalid/x" }).end();
     } else if (name.startsWith("insecure/")) {
       res.writeHead(302, { location: "http://downloads.invalid/x" }).end();
     } else if (files[name] === undefined) {
@@ -392,6 +394,55 @@ test("the default source is the matching GitHub release (blocked by the guard)",
     result.stderr
   );
   assert.match(fs.readFileSync(box.blocked, "utf8"), /^github\.com$/m);
+});
+
+test("never prints credentials from a download URL, even a malformed one", async (t) => {
+  const box = await sandbox(t, {});
+  const host = box.base.slice("http://".length);
+  for (const base of [
+    `http://user:s3cr3t-token@${host}`,
+    `http://s3cr3t-token@${host}`,
+    "https://user:s3cr3t-token@mirror.invalid/releases",
+    "https://user:s3cr3t-token@mirror.invalid:notaport/releases",
+    "https://user:s3cr3t-token@[broken/releases",
+    "//user:s3cr3t-token@mirror.invalid",
+    "user:s3cr3t-token@mirror.invalid",
+    "s3cr3t-token:x@mirror.invalid",
+    "http://user:s3cr3t-token@mirror.invalid",
+    `${box.base}/releases?token=s3cr3t-token`,
+    `${box.base}/releases#s3cr3t-token`,
+    `${box.base}/leaky-redirect`,
+  ]) {
+    const result = await run(box, ["audit"], { ANSEO_DOWNLOAD_BASE: base });
+    assert.strictEqual(result.code, 1, base);
+    assert.ok(!(result.stdout + result.stderr).includes("s3cr3t"), `${base}\n${result.stderr}`);
+    assert.match(result.stderr, /URL|ANSEO_DOWNLOAD_BASE/, base);
+  }
+  assert.ok(!fs.existsSync(box.blocked), "no outbound connection may be attempted");
+});
+
+test("a network failure points to the source build and ANSEO_BINARY_PATH", async (t) => {
+  const box = await sandbox(t, {});
+  const closed = http.createServer();
+  await new Promise((resolve) => closed.listen(0, "127.0.0.1", resolve));
+  const { port } = closed.address();
+  await new Promise((resolve) => closed.close(resolve));
+  const result = await run(box, ["audit"], { ANSEO_DOWNLOAD_BASE: `http://127.0.0.1:${port}` });
+  assert.strictEqual(result.code, 1);
+  assert.match(result.stderr, /download of .* failed/);
+  assert.match(result.stderr, /cargo install/);
+  assert.match(result.stderr, /ANSEO_BINARY_PATH/);
+});
+
+test("an unwritable cache directory gives a clear message, not a stack trace", async (t) => {
+  const box = await sandbox(t, release());
+  fs.writeFileSync(box.cache, "a file where the cache directory should be");
+  const result = await run(box, ["audit"]);
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /cannot write to the cache directory/);
+  assert.match(result.stderr, /ANSEO_CACHE_DIR/);
+  assert.doesNotMatch(result.stderr, /^\s+at /m);
 });
 
 test("ANSEO_BINARY_PATH runs a local binary without downloading", async (t) => {

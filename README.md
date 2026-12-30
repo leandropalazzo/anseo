@@ -21,6 +21,20 @@ npx anseo audit https://example.com --format json
 npx anseo audit https://example.com --fail-on high
 ```
 
+Illustrative report (invented values for a made-up page, showing the layout only):
+
+```text
+Anseo audit report
+Target: https://example.com
+Overall score: 80/100
+Pages crawled: 1
+
+https://example.com/ — 80/100
+  title: Example Domain
+  [identity/medium] identity.canonical_url — Declare a canonical URL so engines can resolve duplicate page variants.
+  [extractability/medium] extractability.question_headings — Use question-form H1/H2/H3 headings for answerable sections.
+```
+
 The launcher downloads the binary for macOS or Linux (arm64 or x64), verifies its SHA-256 and caches it. See [`npm/README.md`](npm/README.md).
 
 ### Build the audit from source
@@ -52,7 +66,7 @@ Once published, an MCP client can start the server through the same package:
 }
 ```
 
-The `audit` tool needs no API, database or key. See [MCP server](#mcp-server) for the other tools.
+The `audit` tool needs no API, database or key unless `persist` is true. See the [npm package's MCP notes](npm/README.md#mcp-server) for the other tools.
 
 See also the [AI-Readiness Benchmark](https://anseo.ai/benchmark).
 

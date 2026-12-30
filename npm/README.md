@@ -29,7 +29,7 @@ The audit checks 10 open rules in three groups:
 | Extractability | `extractability.answer_blocks`, `extractability.question_headings`, `extractability.semantic_sections` |
 | Corroboration | `corroboration.outbound_links`, `corroboration.named_sources`, `corroboration.source_context` |
 
-`identity.llms_txt` passes when `/llms.txt` returns a 2xx response or the page declares an AI-crawler directive in `<meta name="robots">`. The audit does not read `robots.txt`.
+`identity.llms_txt` passes when `/llms.txt` returns a 2xx response, or when the page has a `<meta name="robots">` tag and a crawler token such as `noai` or `gptbot` appears anywhere in its HTML. The audit does not read `robots.txt`.
 
 The same binary also tracks how a brand ranks in LLM answers over time (`anseo init`, `anseo prompt run`, `anseo report generate`, `anseo check visibility`). Those commands need PostgreSQL and provider keys. See the [CLI manual](https://anseo.ai/docs/cli).
 
@@ -73,7 +73,7 @@ Requires Node.js 18 or newer. The launcher does not read `HTTP_PROXY` or `HTTPS_
 }
 ```
 
-The `audit` tool runs inside the server, with no API, database or key. `search_benchmarks` calls the public benchmark service. The other tools need a local Anseo API (`anseo serve`) and the `ANSEO_API_URL`, `ANSEO_API_KEY` and `ANSEO_PROJECT_ID` environment variables. Setup: [MCP guide](https://anseo.ai/docs/mcp).
+The `audit` tool runs inside the server, with no API, database or key unless `persist` is true. `search_benchmarks` calls the public benchmark service. The other tools need a local Anseo API (`anseo serve`) and `ANSEO_API_KEY`. `ANSEO_API_URL` (default `http://127.0.0.1:8080`) and `ANSEO_PROJECT_ID` (default `default`) are optional. Setup: [MCP guide](https://anseo.ai/docs/mcp).
 
 ## Links
 
