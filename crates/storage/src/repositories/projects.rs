@@ -468,7 +468,8 @@ pub const RENAME_BLOCKED_BY_UNMOVABLE_ROWS: &str = "the project has rows that ca
 /// deleted with the project. Both refuse the rename. Rows hidden by row
 /// security in tables without a foreign key to projects (accuracy_verdicts,
 /// brand_grants, recommendations) are not detected here; a connection that
-/// bypasses row security sees and moves them.
+/// bypasses row security sees them, so it moves the grants and recommendations
+/// and refuses a project with verdicts.
 async fn delete_renamed_project(
     conn: &mut sqlx::PgConnection,
     old_id: ProjectId,
