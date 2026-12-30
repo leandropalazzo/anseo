@@ -154,7 +154,7 @@ export function StepBrand({ onNext }: StepBrandProps) {
   }
 
   return (
-    <Card eyebrow="step 3 · brand & competitors" title="What are we tracking?">
+    <Card eyebrow={hosted ? "step 2 · brand & competitors" : "step 3 · brand & competitors"} title="What are we tracking?">
       <div className="grid grid-cols-2 gap-[12px]">
         <div>
           <div className="label-eyebrow text-[color:var(--text-faint)]">

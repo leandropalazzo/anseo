@@ -110,7 +110,7 @@ export function StepConnectProviders({ onNext }: StepConnectProvidersProps) {
 
   return (
     <Card
-      eyebrow="step 2 · access"
+      eyebrow={hosted ? "step 1 · access" : "step 2 · access"}
       title="Connect provider access"
       action={
         <Pill mono>
