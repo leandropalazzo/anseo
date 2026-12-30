@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { isHostedMode } from "@/lib/auth/mode";
 import { fetchMcpTools, fetchMcpCalls, type McpToolInfo, type McpCallRow } from "@/lib/api";
 import { PageHeader } from "@/components/ui/page-header";
@@ -18,7 +19,8 @@ export default async function McpPage() {
     ]);
     tools = toolsResp.tools;
     recentCalls = callsResp.calls;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     // Fallback to empty — shows skeleton state
   }
 

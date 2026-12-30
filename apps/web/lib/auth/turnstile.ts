@@ -1,9 +1,11 @@
 // Server-side Cloudflare Turnstile verification for sign-up (Story 66.2).
 // Server-only: the secret never leaves this module.
 
+import { appOrigin } from "@/lib/auth/mode";
+
 const SITEVERIFY = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
 
-/** The widget's `data-action`, checked when Cloudflare echoes it back. */
+/** The widget's `data-action`, which Cloudflare echoes back. */
 export const SIGNUP_ACTION = "signup";
 
 const MAX_TOKEN_LENGTH = 2048;
@@ -33,8 +35,17 @@ export async function verifyTurnstile(token: unknown): Promise<boolean> {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) return false;
-    const result = (await response.json()) as { success?: unknown; action?: unknown };
-    return result.success === true && (!result.action || result.action === SIGNUP_ACTION);
+    const result = (await response.json()) as {
+      success?: unknown;
+      action?: unknown;
+      hostname?: unknown;
+    };
+    // The token must have been solved on this app, by the sign-up widget.
+    return (
+      result.success === true &&
+      result.action === SIGNUP_ACTION &&
+      result.hostname === new URL(appOrigin()).hostname
+    );
   } catch {
     return false;
   }

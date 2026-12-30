@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { Card } from "@/components/ui/card";
 import { DemoBadge } from "@/components/demo-badge";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -171,7 +172,8 @@ export default async function CompetitorsPage() {
   try {
     const brandsResp = await fetchBrands();
     brands = brandsResp.items ?? [];
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     brands = [];
   }
 
@@ -198,7 +200,8 @@ export default async function CompetitorsPage() {
       );
       comparisonRows = cmp.rows ?? [];
       competitorsFromCompare = cmp.competitors ?? [];
-    } catch {
+    } catch (error) {
+      rethrowRedirect(error);
       comparisonRows = [];
     }
   }

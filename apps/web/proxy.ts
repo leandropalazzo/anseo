@@ -186,7 +186,18 @@ async function hosted(request: NextRequest): Promise<NextResponse> {
   const choosingOrganization =
     pathname === "/select-organization" || pathname.startsWith("/select-organization/");
   if (isApi || choosingOrganization) {
-    return handleAuthkitProxy(request, auth.headers);
+    const { requestHeaders, responseHeaders } = partitionAuthkitHeaders(request, auth.headers);
+    // A handler that refreshes again must hold the unspent refresh token.
+    const issued = issuedSession(responseHeaders);
+    if (issued) {
+      const cookies = cookiePairs(requestHeaders.get("cookie"));
+      cookies.set(sessionCookieName(), issued);
+      requestHeaders.set("cookie", cookieHeader(cookies));
+    }
+    return applyResponseHeaders(
+      NextResponse.next({ request: { headers: requestHeaders } }),
+      responseHeaders,
+    );
   }
 
   const redirectWithSession = (path: string) =>

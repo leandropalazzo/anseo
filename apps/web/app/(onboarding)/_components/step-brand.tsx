@@ -3,6 +3,7 @@
 import { ArrowRight, Sparkles } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
@@ -38,6 +39,7 @@ function splitAliases(s: string): string[] {
 }
 
 export function StepBrand({ onNext }: StepBrandProps) {
+  const hosted = useHosted();
   const [name, setName] = useState(DEFAULT_BRAND);
   const [aliases, setAliases] = useState(DEFAULT_BRAND_ALIASES);
   const [competitors, setCompetitors] = useState<string[]>([
@@ -239,7 +241,9 @@ export function StepBrand({ onNext }: StepBrandProps) {
               </>
             ) : (
               <span className="text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-                Add a provider key to enable AI suggestions.
+                {hosted
+                  ? "No provider is configured for this workspace yet."
+                  : "Add a provider key to enable AI suggestions."}
               </span>
             )}
           </div>

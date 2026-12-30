@@ -1,5 +1,6 @@
 "use client";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { useEffect, useState, useTransition } from "react";
 import { Plus, Trash2 } from "lucide-react";
 
@@ -43,6 +44,7 @@ function tagsToList(s: string): string[] {
 }
 
 export default function PromptsPage() {
+  const hosted = useHosted();
   const [prompts, setPrompts] = useState<PromptView[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -355,8 +357,9 @@ export default function PromptsPage() {
         >
           {providers.length === 0 ? (
             <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-              Configure a provider key in Settings to generate prompts grounded
-              in your brand and competitors.
+              {hosted
+                ? "No provider is configured for this workspace yet."
+                : "Configure a provider key in Settings to generate prompts grounded in your brand and competitors."}
             </p>
           ) : (
             <div className="flex flex-col gap-[10px]">

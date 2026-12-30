@@ -37,7 +37,9 @@ export default async function SelectOrganizationPage({
   return (
     <AuthCard testId="select-organization-page" title="Choose an organization">
       <p className="m-0 text-[color:var(--text-muted)]">
-        {user.email} belongs to more than one organization.
+        {organizations && organizations.length > 1
+          ? `${user.email} belongs to more than one organization.`
+          : `Signed in as ${user.email}.`}
       </p>
       {(params.error || !organizations) && (
         <p role="alert" className="m-0 text-[color:var(--danger)]">

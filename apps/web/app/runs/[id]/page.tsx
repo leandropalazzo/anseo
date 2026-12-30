@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Code, RefreshCw } from "lucide-react";
@@ -90,6 +91,7 @@ export default async function RunDetailPage({
   try {
     run = await fetchRunDetail(id);
   } catch (e) {
+    rethrowRedirect(e);
     if (e instanceof Error && e.message.includes("404")) notFound();
     return (
       <section data-testid="run-detail-error" className="space-y-2">

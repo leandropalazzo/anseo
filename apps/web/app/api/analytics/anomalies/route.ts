@@ -17,7 +17,7 @@ export async function GET(request: Request) {
     if (isHostedMode()) {
       // A route handler can refresh the session, which a server render cannot.
       const upstream = await apiFetch(`/v1/anomalies?window=${window}`);
-      if (upstream.status === 401) return upstream;
+      if (upstream.status === 401 || upstream.status === 409) return upstream;
       if (!upstream.ok) throw new Error("anomalies unavailable");
       const { items } = (await upstream.json()) as { items: unknown[] };
       return Response.json({ count: items.length }, { headers });

@@ -5,6 +5,7 @@ import { useState } from "react";
 import { Bot, Box, Cloud, Database, FolderTree, Lock, Search, Sparkles, Tag } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ICON_DEFAULTS } from "@/lib/icons";
@@ -46,7 +47,12 @@ const SECTIONS: ReadonlyArray<SectionMeta> = [
   { id: "billing",   label: "Billing",          icon: Box },
 ];
 
+/** Sections that exist in both modes; the rest describe a local deployment. */
+const HOSTED_SECTIONS: ReadonlySet<SectionId> = new Set(["projects", "providers", "brand"]);
+
 export default function SettingsPage() {
+  const hosted = useHosted();
+  const sections = hosted ? SECTIONS.filter((s) => HOSTED_SECTIONS.has(s.id)) : SECTIONS;
   const router = useRouter();
   const [section, setSection] = useState<SectionId>("projects");
 
@@ -67,7 +73,7 @@ export default function SettingsPage() {
       <div className="flex flex-col gap-[12px]">
         <Card padding={false} title="Settings">
           <div className="flex flex-col">
-            {SECTIONS.map((s) => {
+            {sections.map((s) => {
               const active = section === s.id;
               const Icon = s.icon;
               return (
@@ -97,8 +103,9 @@ export default function SettingsPage() {
         </Card>
         <Card eyebrow="first-run flow" title="Onboarding">
           <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-            Walk through the five-step setup again (init, providers, brand,
-            first run, schedule).
+            {hosted
+              ? "Walk through the four-step setup again (providers, brand, first run, schedule)."
+              : "Walk through the five-step setup again (init, providers, brand, first run, schedule)."}
           </p>
           <div className="mt-[10px]">
             <Button

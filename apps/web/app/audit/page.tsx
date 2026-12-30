@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
 import { fetchAuditRuns, fetchBrandConfig, type AuditRunItem } from "@/lib/api";
@@ -11,7 +12,8 @@ export default async function AuditPage() {
     const brand = await fetchBrandConfig();
     brandName = brand.name;
     siteUrl = brand.site_url;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     brandName = undefined;
     siteUrl = undefined;
   }
@@ -19,7 +21,8 @@ export default async function AuditPage() {
   let history: AuditRunItem[] = [];
   try {
     history = (await fetchAuditRuns(20)).items;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     history = [];
   }
 

@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { fetchRuns } from "@/lib/api";
 import { genRuns, type MockRun } from "@/lib/mock";
 
@@ -13,7 +14,8 @@ export default async function RunsPage() {
   try {
     const live = await fetchRuns({ limit: 80 });
     runs = live.runs.map((r, i) => enrichLiveRun(r, i));
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     runs = genRuns("healthy", 60);
   }
 

@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 
 import { Card } from "@/components/ui/card";
@@ -38,12 +39,14 @@ export default async function CrawlersPage({
   let ratio: CrawlReferReport | null = null;
   try {
     metrics = await fetchCrawlerMetrics(days);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     metrics = null;
   }
   try {
     ratio = await fetchCrawlReferRatio(days);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     ratio = null;
   }
 
@@ -51,7 +54,8 @@ export default async function CrawlersPage({
   try {
     const brands = await fetchBrands();
     primaryBrand = (brands.items.find((b) => b.is_primary) ?? brands.items[0])?.name;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     primaryBrand = undefined;
   }
 
