@@ -264,6 +264,7 @@ export function WidgetCard({
     <section
       aria-label={title}
       data-testid="widget-card"
+      data-edit={edit ? "" : undefined}
       className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col ${edit ? "!border-dashed !border-[color:var(--border-strong)]" : ""}`}
     >
       {header && (

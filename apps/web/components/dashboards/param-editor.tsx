@@ -45,7 +45,7 @@ export function ParamEditor({
   };
 
   return (
-    <div className="flex flex-col gap-[8px]">
+    <div className={board ? "grid grid-cols-1 gap-[12px] sm:grid-cols-2" : "flex flex-col gap-[8px]"}>
       {Object.entries(recipe.parameter_schema.properties)
         // The brand follows the selected project; it is never typed by hand.
         .filter(([name]) => name !== "brand_id")
@@ -55,11 +55,22 @@ export function ParamEditor({
             return (
               <fieldset
                 key={name}
-                className="m-0 border-0 p-0"
+                className={
+                  board
+                    ? "m-0 flex flex-wrap items-center gap-[8px] border-0 p-0 sm:col-span-2 [&_legend]:contents"
+                    : "m-0 border-0 p-0"
+                }
+                aria-labelledby={board ? `${hintId}-${name}-label` : undefined}
                 aria-describedby={name === "providers" ? `${hintId}-${name}` : undefined}
               >
-                <legend className={board ? "mb-[6px] text-[12px] font-semibold" : undefined}>{humanize(name)}</legend>
-                <div className="flex flex-wrap gap-[8px]">
+                {board ? (
+                  <span id={hintId + "-" + name + "-label"} className="text-[12px] font-semibold">
+                    {humanize(name)}
+                  </span>
+                ) : (
+                  <legend>{humanize(name)}</legend>
+                )}
+                <div className={board ? "contents" : "flex flex-wrap gap-[8px]"}>
                   {(schema.items?.enum ?? []).map((option) => (
                     <label
                       key={option}

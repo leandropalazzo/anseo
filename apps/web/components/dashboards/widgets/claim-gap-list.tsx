@@ -36,17 +36,22 @@ export function ClaimGapListWidget({ spec }: WidgetViewProps) {
         {spec.table.rows.map((row, i) => {
           const status = support >= 0 ? String(row[support] ?? "") : "";
           return (
-            <li key={i} className="border-t border-[color:var(--hairline)] py-[6px]">
+            <li
+              key={i}
+              className="flex flex-col items-start gap-[6px] border-t border-[color:var(--border)] pb-[12px] pt-[12px] text-[13px]"
+            >
+              {status && <Pill tone={TONES[status] ?? "neutral"}>{humanize(status)}</Pill>}
               <p className="m-0 break-words">{formatCell(row[claim] ?? null)}</p>
-              <p className="m-0 mt-[2px] flex flex-wrap items-center gap-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-                {status && <Pill tone={TONES[status] ?? "neutral"}>{humanize(status)}</Pill>}
-                {provider >= 0 && <span>{providerLabel(String(row[provider] ?? ""))}</span>}
-                {fact >= 0 && row[fact] !== null && (
-                  <span className="font-[family-name:var(--font-mono)]">
-                    Fact: {formatCell(row[fact] ?? null)}
-                  </span>
-                )}
-              </p>
+              {(provider >= 0 || (fact >= 0 && row[fact] !== null)) && (
+                <p className="m-0 flex flex-wrap items-center gap-[8px] text-[color:var(--text-muted)]">
+                  {provider >= 0 && <span>{providerLabel(String(row[provider] ?? ""))}</span>}
+                  {fact >= 0 && row[fact] !== null && (
+                    <span className="font-[family-name:var(--font-mono)]">
+                      Fact: {formatCell(row[fact] ?? null)}
+                    </span>
+                  )}
+                </p>
+              )}
             </li>
           );
         })}

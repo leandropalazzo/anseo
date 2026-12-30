@@ -83,7 +83,7 @@ export function DeltaBadge({ kpi, variant = "badge" }: { kpi: Kpi; variant?: "ba
 export function DataTable({ table, caption }: { table: WidgetTable; caption: string }) {
   return (
     <div
-      className="max-w-full overflow-x-auto"
+      className="-mx-[20px] max-w-none overflow-x-auto [[data-edit]_&]:-mx-[14px]"
       tabIndex={0}
       role="region"
       aria-label={`${caption}, scrollable table`}
@@ -106,14 +106,24 @@ export function DataTable({ table, caption }: { table: WidgetTable; caption: str
         <tbody>
           {table.rows.map((row, i) => (
             <tr key={i}>
-              {row.map((cell, j) => (
-                <td
-                  key={j}
-                  className="tabular-nums border-b border-[color:var(--border)] px-[16px] py-[12px] font-[family-name:var(--font-mono)]"
-                >
-                  {formatCell(cell)}
-                </td>
-              ))}
+              {row.map((cell, j) =>
+                j === 0 ? (
+                  <th
+                    key={j}
+                    scope="row"
+                    className="border-b border-[color:var(--border)] px-[16px] py-[12px] text-left font-semibold text-[color:var(--text)]"
+                  >
+                    {formatCell(cell)}
+                  </th>
+                ) : (
+                  <td
+                    key={j}
+                    className="tabular-nums border-b border-[color:var(--border)] px-[16px] py-[12px] font-[family-name:var(--font-mono)]"
+                  >
+                    {formatCell(cell)}
+                  </td>
+                ),
+              )}
             </tr>
           ))}
         </tbody>

@@ -204,7 +204,7 @@ export function AddWidgetDialog({
             })}
           </div>
         </fieldset>
-        <div className="flex flex-col gap-[8px]">
+        <div className="flex flex-col gap-[12px]">
           <p className={DASHBOARD_KICKER}>Governed recipe</p>
           {recipes === null && !error && <p role="status">Loading recipes…</p>}
           {recipes?.length === 0 && <p>No governed recipes are available.</p>}
@@ -233,7 +233,7 @@ export function AddWidgetDialog({
             void submit();
           }}
         >
-          <section className="flex flex-col gap-[8px]">
+          <section className="flex flex-col gap-[12px]">
             <p className={DASHBOARD_KICKER}>2 · Query builder</p>
             {recipe ? (
               <>
@@ -247,7 +247,7 @@ export function AddWidgetDialog({
               <p className="m-0 text-[color:var(--text-muted)]">Choose a governed recipe to set its parameters.</p>
             )}
           </section>
-          <section aria-label="Preview" data-testid="add-widget-preview" className="flex min-w-0 flex-col gap-[8px]">
+          <section aria-label="Preview" data-testid="add-widget-preview" className="flex min-w-0 flex-col gap-[12px]">
             <p className={DASHBOARD_KICKER}>3 · Preview</p>
             <div className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}>
               {!recipe && <p className="m-0 text-[color:var(--text-muted)]">The preview appears once you choose a recipe.</p>}
