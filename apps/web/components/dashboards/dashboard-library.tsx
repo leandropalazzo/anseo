@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
 import {
@@ -18,15 +19,22 @@ import { ShareDialog } from "@/components/dashboards/share-dialog";
 import { SHARE_PANEL_ID, ShareExportPanel } from "@/components/dashboards/share-export-panel";
 import { TemplateThumbnail } from "@/components/dashboards/template-thumbnail";
 import {
+  BOARD_BUTTON,
+  BOARD_BUTTON_PRIMARY,
+  BOARD_BUTTON_SMALL,
+  BOARD_BUTTON_SMALL_DANGER,
+  BOARD_FIELD,
+  BOARD_INPUT,
   BUTTON,
   BUTTON_DANGER,
   BUTTON_PRIMARY,
   CARD,
+  DASHBOARD_H2,
+  DASHBOARD_KICKER,
   Dialog,
   ErrorNote,
   Heading,
   INPUT,
-  KICKER,
   PILL,
 } from "@/components/dashboards/ui";
 import {
@@ -109,7 +117,8 @@ export function DashboardLibrary() {
   const shared = dashboards?.find((d) => d.id === sharing);
   const panelTarget = dashboards?.find((d) => d.id === selected) ?? sortDashboards(dashboards ?? [])[0];
   const showPanel = (dashboardId: string) => {
-    setSelected(dashboardId);
+    // Another dashboard remounts the panel, so render before focusing it.
+    flushSync(() => setSelected(dashboardId));
     const panel = document.getElementById(SHARE_PANEL_ID);
     panel?.focus({ preventScroll: true });
     panel?.scrollIntoView?.({ block: "nearest" });
@@ -149,13 +158,13 @@ export function DashboardLibrary() {
           Start from an empty canvas or a template. Pinned dashboards are listed first.
         </Heading>
         <div className="flex flex-wrap gap-[8px]">
-          <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
+          <button type="button" className={BOARD_BUTTON} onClick={() => setAsking(true)}>
             Ask Citation Intelligence
           </button>
           {canWrite && (
             <button
               type="button"
-              className={BUTTON_PRIMARY}
+              className={BOARD_BUTTON_PRIMARY}
               onClick={() => {
                 setName("");
                 setDescription("");
@@ -189,11 +198,11 @@ export function DashboardLibrary() {
       )}
 
       <section aria-label="Your dashboards" className="flex flex-col gap-[10px]">
-        <p className={KICKER}>Your dashboards</p>
-        <h2 className="font-display m-0 text-[24px] font-normal">Made by your team</h2>
-        <label className="flex max-w-[360px] flex-col gap-[2px]">
+        <p className={DASHBOARD_KICKER}>Your dashboards</p>
+        <h2 className={DASHBOARD_H2}>Made by your team</h2>
+        <label className={`${BOARD_FIELD} max-w-[360px]`}>
           Search dashboards
-          <input type="search" className={INPUT} value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input type="search" className={BOARD_INPUT} value={search} onChange={(e) => setSearch(e.target.value)} />
         </label>
         {dashboards === null && !loadError && <p role="status">Loading dashboards…</p>}
         {dashboards?.length === 0 && (
@@ -208,7 +217,7 @@ export function DashboardLibrary() {
           {shown.map((d) => (
             <li key={d.id} data-testid="dashboard-card" className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}>
               <div className="flex items-center justify-between gap-[8px]">
-                <h3 className="m-0 min-w-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">
+                <h3 id={`dashboard-name-${d.id}`} className="m-0 min-w-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">
                   <Link href={`/app/dashboards/${d.id}`} className="text-[color:var(--text)] underline-offset-4 hover:underline">
                     {d.name}
                   </Link>
@@ -227,21 +236,21 @@ export function DashboardLibrary() {
                   {lockedNote(d)}
                 </p>
               )}
-              <div className="mt-auto flex flex-wrap gap-[6px]">
-                <Link href={`/app/dashboards/${d.id}`} className={BUTTON} aria-label={`Open ${d.name}`}>
+              <div className="mt-auto flex flex-wrap gap-[8px]">
+                <Link href={`/app/dashboards/${d.id}`} className={BOARD_BUTTON_SMALL} aria-label={`Open ${d.name}`}>
                   Open
                 </Link>
                 {canWrite && (
                   <>
-                  <button type="button" className={BUTTON} aria-label={`Edit ${d.name}`} onClick={() => setEditing(d)}>
+                  <button type="button" className={BOARD_BUTTON_SMALL} aria-label={`Edit ${d.name}`} onClick={() => setEditing(d)}>
                     Edit
                   </button>
-                  <button type="button" className={BUTTON} disabled={busy} aria-label={`${d.is_pinned ? "Unpin" : "Pin"} ${d.name}`} onClick={() => void act(() => setDashboardPinned(d.id, !d.is_pinned))}>
+                  <button type="button" className={BOARD_BUTTON_SMALL} disabled={busy} aria-label={`${d.is_pinned ? "Unpin" : "Pin"} ${d.name}`} onClick={() => void act(() => setDashboardPinned(d.id, !d.is_pinned))}>
                     {d.is_pinned ? "Unpin" : "Pin"}
                   </button>
                   <button
                     type="button"
-                    className={BUTTON}
+                    className={BOARD_BUTTON_SMALL}
                     disabled={busy || duplicateLocked(d) || atLimit}
                     aria-label={`Duplicate ${d.name}`}
                     aria-describedby={duplicateLocked(d) ? `billing-note-${d.id}` : atLimit ? "dashboard-limit-note" : undefined}
@@ -251,22 +260,25 @@ export function DashboardLibrary() {
                   </button>
                   <button
                     type="button"
-                    className={BUTTON}
+                    className={BOARD_BUTTON_SMALL}
                     aria-label={`Share ${d.name}`}
                     aria-describedby={shareLocked(d) ? `billing-note-${d.id}` : undefined}
                     onClick={() => setSharing(d.id)}
                   >
                     Share
                   </button>
-                  <button type="button" className={BUTTON_DANGER} aria-label={`Delete ${d.name}`} onClick={() => setDeleting(d)}>
+                  <button type="button" className={BOARD_BUTTON_SMALL_DANGER} aria-label={`Delete ${d.name}`} onClick={() => setDeleting(d)}>
                     Delete
                   </button>
                   </>
                 )}
                 <button
                   type="button"
-                  className={BUTTON}
-                  aria-label={canWrite ? `Share or export ${d.name}` : "Download dashboard files"}
+                  className={BOARD_BUTTON_SMALL}
+                  // Readers keep the visible "Export" as the name: a dashboard
+                  // name may contain words that read as write actions.
+                  aria-label={canWrite ? `Share or export ${d.name}` : undefined}
+                  aria-describedby={canWrite ? undefined : `dashboard-name-${d.id}`}
                   aria-controls={SHARE_PANEL_ID}
                   onClick={() => showPanel(d.id)}
                 >
@@ -289,15 +301,15 @@ export function DashboardLibrary() {
 
       {canWrite && templates.length > 0 && (
         <section aria-label="Start from template" className="flex flex-col gap-[20px] border-t border-[color:var(--border)] pt-[32px]">
-          <p className={KICKER}>Starter templates</p>
-          <h2 className="font-display m-0 text-[24px] font-normal">Begin with a proven layout</h2>
+          <p className={DASHBOARD_KICKER}>Starter templates</p>
+          <h2 className={DASHBOARD_H2}>Begin with a proven layout</h2>
           <ul className="m-0 grid list-none grid-cols-1 gap-[20px] p-0 md:grid-cols-2 xl:grid-cols-4">
             {templates.map((t) => (
               <li key={t.template_id} data-testid={`template-${t.template_id}`} className={`${CARD} flex flex-col gap-[14px] p-[20px]`}>
                 <TemplateThumbnail templateId={t.template_id} />
                 <h3 className="m-0 font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">{t.name}</h3>
                 <p className="m-0 text-[color:var(--text-muted)]">{t.description}</p>
-                <button type="button" className={`${BUTTON} mt-auto self-start`} disabled={busy} aria-label={`Use template ${t.name}`} onClick={() => void open({ template_id: t.template_id })}>
+                <button type="button" className={`${BOARD_BUTTON} mt-auto w-full`} disabled={busy} aria-label={`Use template ${t.name}`} onClick={() => void open({ template_id: t.template_id })}>
                   Use template
                 </button>
               </li>

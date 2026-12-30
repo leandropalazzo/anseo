@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { BUTTON, BUTTON_DANGER, CARD, KICKER } from "@/components/dashboards/ui";
+import { BUTTON, BUTTON_DANGER, CARD, DASHBOARD_KICKER } from "@/components/dashboards/ui";
 import { CitationMatrixWidget } from "@/components/dashboards/widgets/citation-matrix";
 import { ClaimGapListWidget } from "@/components/dashboards/widgets/claim-gap-list";
 import { KpiStatWidget } from "@/components/dashboards/widgets/kpi-stat";
@@ -238,6 +238,9 @@ function MoveResizeControl({ title, onOp }: { title: string; onOp: (op: Keyboard
   );
 }
 
+const SIZE_LABEL =
+  "shrink-0 font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[13px] tabular-nums text-[color:var(--text-muted)]";
+
 export function WidgetCard({
   title,
   widgetType,
@@ -264,12 +267,20 @@ export function WidgetCard({
       className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col ${edit ? "!border-dashed !border-[color:var(--border-strong)]" : ""}`}
     >
       {header && (
-        <header className="flex flex-col gap-[6px] px-[20px] pt-[20px]">
-          {(kicker || columns !== undefined) && (
+        // Edit mode adds buttons and the size label, so it uses tighter spacing
+        // to keep a two-row KPI card from clipping.
+        <header className={`flex flex-col ${edit ? "gap-[4px] px-[14px] pt-[14px]" : "gap-[6px] px-[20px] pt-[20px]"}`}>
+          {!kicker && columns !== undefined && (
+            // Sits in the top padding, so it takes no height from the card.
+            <span data-testid="widget-size" className={`${SIZE_LABEL} absolute right-[14px] top-[1px]`}>
+              {columns} of 12
+            </span>
+          )}
+          {kicker && (
             <div className="flex items-baseline justify-between gap-[8px]">
-              {kicker && <p data-testid="widget-kicker" className={`${KICKER} min-w-0 truncate`}>{kicker}</p>}
+              <p data-testid="widget-kicker" className={`${DASHBOARD_KICKER} min-w-0 truncate`}>{kicker}</p>
               {columns !== undefined && (
-                <span data-testid="widget-size" className="ml-auto shrink-0 font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] tabular-nums text-[color:var(--text-muted)]">
+                <span data-testid="widget-size" className={`${SIZE_LABEL} ml-auto`}>
                   {columns} of 12
                 </span>
               )}
@@ -313,7 +324,8 @@ export function WidgetCard({
         </header>
       )}
       <div
-        className={`min-h-0 flex-1 overflow-auto px-[20px] pb-[12px] ${header ? "pt-[10px]" : "pt-[20px]"}`}
+        data-testid="widget-content"
+        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : "pt-[10px]") : "pt-[20px]"}`}
         tabIndex={0}
         role="group"
         aria-label={`${title} content`}

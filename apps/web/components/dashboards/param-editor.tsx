@@ -2,7 +2,7 @@
 
 import { useId } from "react";
 
-import { INPUT } from "@/components/dashboards/ui";
+import { BOARD_FIELD, BOARD_INPUT, INPUT } from "@/components/dashboards/ui";
 import { humanize, providerLabel } from "@/components/dashboards/widgets/shared";
 import type { RecipeDetail, WidgetParams } from "@/lib/dashboards/types";
 
@@ -25,10 +25,13 @@ export function ParamEditor({
   recipe,
   value,
   onChange,
+  board = false,
 }: {
   recipe: RecipeDetail;
   value: WidgetParams;
   onChange: (params: WidgetParams) => void;
+  /** The Add panel board: toggle-style choices and full-height inputs. */
+  board?: boolean;
 }) {
   const hintId = useId();
   const set = (name: string, next: unknown) => {
@@ -55,12 +58,21 @@ export function ParamEditor({
                 className="m-0 border-0 p-0"
                 aria-describedby={name === "providers" ? `${hintId}-${name}` : undefined}
               >
-                <legend>{humanize(name)}</legend>
+                <legend className={board ? "mb-[6px] text-[12px] font-semibold" : undefined}>{humanize(name)}</legend>
                 <div className="flex flex-wrap gap-[8px]">
                   {(schema.items?.enum ?? []).map((option) => (
-                    <label key={option} className="flex items-center gap-[4px]">
+                    <label
+                      key={option}
+                      className={
+                        board
+                          ? `relative inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-sm)] border px-[16px] text-[14px] font-semibold focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[color:var(--accent)] ${selected.includes(option) ? "border-[color:var(--accent)] bg-[color:var(--accent)] text-[color:var(--accent-ink)]" : "border-[color:var(--border)] bg-[color:var(--bg-elev)] text-[color:var(--text)]"}`
+                          : "flex items-center gap-[4px]"
+                      }
+                    >
                       <input
                         type="checkbox"
+                        // Covers the toggle, so the whole button is the checkbox.
+                        className={board ? "absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0" : undefined}
                         checked={selected.includes(option)}
                         onChange={(e) =>
                           set(
@@ -87,10 +99,10 @@ export function ParamEditor({
           const hinted = name === "end_date";
           return (
             <div key={name} className="flex flex-col gap-[2px]">
-              <label className="flex flex-col gap-[2px]">
+              <label className={board ? BOARD_FIELD : "flex flex-col gap-[2px]"}>
                 {name === "window_days" ? "Window (days)" : humanize(name)}
                 <input
-                  className={INPUT}
+                  className={board ? BOARD_INPUT : INPUT}
                   type={integer ? "number" : schema.format === "date" ? "date" : "text"}
                   min={schema.minimum}
                   max={schema.maximum}

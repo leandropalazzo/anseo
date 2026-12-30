@@ -22,6 +22,32 @@ export const INPUT =
 export const KICKER =
   "m-0 font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] uppercase tracking-[0.12em] text-[color:var(--text-muted)]";
 
+// The five dashboard boards use larger controls, accent kickers and larger
+// headings than the companion views, so those have their own classes.
+export const DASHBOARD_KICKER =
+  "m-0 font-[family-name:var(--font-mono)] text-[11px] uppercase leading-[1.2] tracking-[0.14em] text-[color:var(--accent)]";
+
+/** `.h2` on the boards, with the design system's smaller size on phones. */
+export const DASHBOARD_H2 =
+  "font-display m-0 break-words text-[23px] font-normal leading-[1.1] min-[761px]:text-[36px]";
+
+const BOARD_CONTROL =
+  "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-[8px] rounded-[var(--radius-sm)] border px-[16px] py-[8px] font-semibold disabled:cursor-not-allowed disabled:opacity-60";
+
+export const BOARD_BUTTON = `${BOARD_CONTROL} border-[color:var(--border)] bg-[color:var(--bg-elev)] text-[14px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]`;
+
+export const BOARD_BUTTON_PRIMARY = `${BOARD_CONTROL} border-[color:var(--accent)] bg-[color:var(--accent)] text-[14px] text-[color:var(--accent-ink)]`;
+
+/** Library card actions: full touch height with the boards' small button text. */
+export const BOARD_BUTTON_SMALL = `${BOARD_CONTROL} border-[color:var(--border)] bg-[color:var(--bg-elev)] text-[12px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]`;
+
+export const BOARD_BUTTON_SMALL_DANGER = `${BOARD_CONTROL} border-[color:var(--danger)] bg-transparent text-[12px] text-[color:var(--danger)]`;
+
+export const BOARD_INPUT =
+  "min-h-[44px] min-w-0 max-w-full rounded-[var(--radius-sm)] border border-[color:var(--border-strong)] bg-[color:var(--bg-elev)] px-[12px] py-[6px] text-[14px] font-normal text-[color:var(--text)]";
+
+export const BOARD_FIELD = "flex min-w-0 flex-col gap-[6px] text-[12px] font-semibold";
+
 export const PILL =
   "inline-flex shrink-0 items-center rounded-full border border-[color:var(--border)] px-[8px] py-[1px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] uppercase tracking-[0.08em] text-[color:var(--text)]";
 
@@ -36,8 +62,8 @@ export function Heading({
 }) {
   return (
     <div className="min-w-0">
-      <p className={KICKER}>{kicker}</p>
-      <h1 className="font-display m-0 break-words text-[36px] font-normal leading-[1.1] text-[color:var(--text)]">
+      <p className={DASHBOARD_KICKER}>{kicker}</p>
+      <h1 className="font-display m-0 break-words text-[30px] font-normal leading-[1.05] text-[color:var(--text)] min-[761px]:text-[48px]">
         {title}
       </h1>
       {children && (
@@ -68,6 +94,7 @@ export function Dialog({
   title,
   kicker,
   variant = "modal",
+  board = false,
   testId,
   drawerClassName = "max-w-[560px]",
   children,
@@ -77,6 +104,8 @@ export function Dialog({
   title: string;
   kicker?: string;
   variant?: "modal" | "drawer";
+  /** Uses the dashboard boards' heading and control sizes. */
+  board?: boolean;
   testId?: string;
   /** Width limit of the drawer variant; it is always full width below it. */
   drawerClassName?: string;
@@ -149,12 +178,12 @@ export function Dialog({
       >
         <div className="flex items-start justify-between gap-[12px] border-b border-[color:var(--hairline)] px-[16px] py-[12px]">
           <div className="min-w-0">
-            {kicker && <p className={KICKER}>{kicker}</p>}
-            <h2 id={titleId} className="font-display m-0 text-[24px] font-normal leading-tight">
+            {kicker && <p className={board ? DASHBOARD_KICKER : KICKER}>{kicker}</p>}
+            <h2 id={titleId} className={board ? DASHBOARD_H2 : "font-display m-0 text-[24px] font-normal leading-tight"}>
               {title}
             </h2>
           </div>
-          <button type="button" className={BUTTON} onClick={() => closeRef.current()}>
+          <button type="button" className={board ? `${BOARD_BUTTON} shrink-0` : BUTTON} onClick={() => closeRef.current()}>
             Close
           </button>
         </div>

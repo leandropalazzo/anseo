@@ -5,7 +5,17 @@ import { useEffect, useState } from "react";
 import { WidgetBody } from "@/components/dashboards/widgets/widget-card";
 
 import { initialParams, ParamEditor } from "@/components/dashboards/param-editor";
-import { BUTTON, BUTTON_PRIMARY, CARD, Dialog, ErrorNote, INPUT, KICKER } from "@/components/dashboards/ui";
+import {
+  BOARD_BUTTON,
+  BOARD_BUTTON_PRIMARY,
+  BOARD_FIELD,
+  BOARD_INPUT,
+  BUTTON,
+  CARD,
+  DASHBOARD_KICKER,
+  Dialog,
+  ErrorNote,
+} from "@/components/dashboards/ui";
 import { addWidget, errorMessage, getRecipe, runRecipe, searchRecipes } from "@/lib/api/dashboards";
 import type { WidgetSpec } from "@/lib/dashboards/types";
 import { pickParams, withoutComparison } from "@/lib/dashboards/filters";
@@ -163,13 +173,14 @@ export function AddWidgetDialog({
       title="Ask a question of your data"
       kicker="Add panel"
       variant="drawer"
+      board
       drawerClassName="max-w-[640px]"
       testId="add-widget-dialog"
     >
       <div className="flex flex-col gap-[28px]">
         {error && !recipe && <ErrorNote>{error}</ErrorNote>}
         <fieldset className="m-0 min-w-0 border-0 p-0">
-          <legend className={`${KICKER} mb-[12px]`}>1 · Widget catalog</legend>
+          <legend className={`${DASHBOARD_KICKER} mb-[12px]`}>1 · Widget catalog</legend>
           <div className="grid grid-cols-2 gap-[8px] sm:grid-cols-3">
             {WIDGET_TYPES.map((option) => {
               const on = type === option.type;
@@ -194,7 +205,7 @@ export function AddWidgetDialog({
           </div>
         </fieldset>
         <div className="flex flex-col gap-[8px]">
-          <p className={KICKER}>Governed recipe</p>
+          <p className={DASHBOARD_KICKER}>Governed recipe</p>
           {recipes === null && !error && <p role="status">Loading recipes…</p>}
           {recipes?.length === 0 && <p>No governed recipes are available.</p>}
           <ul className="m-0 flex list-none flex-col gap-[4px] p-0">
@@ -223,21 +234,21 @@ export function AddWidgetDialog({
           }}
         >
           <section className="flex flex-col gap-[8px]">
-            <p className={KICKER}>2 · Query builder</p>
+            <p className={DASHBOARD_KICKER}>2 · Query builder</p>
             {recipe ? (
               <>
-                <label className="flex flex-col gap-[2px]">
+                <label className={BOARD_FIELD}>
                   Widget title
-                  <input className={INPUT} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />
+                  <input className={BOARD_INPUT} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />
                 </label>
-                <ParamEditor recipe={recipe} value={params} onChange={setParams} />
+                <ParamEditor recipe={recipe} value={params} onChange={setParams} board />
               </>
             ) : (
               <p className="m-0 text-[color:var(--text-muted)]">Choose a governed recipe to set its parameters.</p>
             )}
           </section>
           <section aria-label="Preview" data-testid="add-widget-preview" className="flex min-w-0 flex-col gap-[8px]">
-            <p className={KICKER}>3 · Preview</p>
+            <p className={DASHBOARD_KICKER}>3 · Preview</p>
             <div className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}>
               {!recipe && <p className="m-0 text-[color:var(--text-muted)]">The preview appears once you choose a recipe.</p>}
               {recipe && <h3 className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold">{title.trim() || recipe.title}</h3>}
@@ -260,11 +271,11 @@ export function AddWidgetDialog({
           {recipe && error && <ErrorNote>{error}</ErrorNote>}
           <div className="flex flex-wrap gap-[8px]">
             {recipe && (
-              <button type="submit" className={BUTTON_PRIMARY} disabled={busy}>
+              <button type="submit" className={BOARD_BUTTON_PRIMARY} disabled={busy}>
                 {busy ? "Adding…" : "Add to dashboard"}
               </button>
             )}
-            <button type="button" className={BUTTON} onClick={close}>
+            <button type="button" className={BOARD_BUTTON} onClick={close}>
               Cancel
             </button>
           </div>

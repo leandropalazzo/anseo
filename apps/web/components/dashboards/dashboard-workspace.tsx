@@ -10,9 +10,10 @@ import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dial
 import { GlobalFilterBar } from "@/components/dashboards/global-filter-bar";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
 import {
+  BOARD_BUTTON,
+  BOARD_BUTTON_PRIMARY,
   BUTTON,
   BUTTON_DANGER,
-  BUTTON_PRIMARY,
   CARD,
   Dialog,
   ErrorNote,
@@ -217,18 +218,18 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
           <div className="flex flex-wrap gap-[8px]">
             {canWrite && (
               <>
-                <button type="button" className={BUTTON} onClick={() => setRenaming(true)}>
+                <button type="button" className={BOARD_BUTTON} onClick={() => setRenaming(true)}>
                   Edit details
                 </button>
-                <button type="button" className={BUTTON_PRIMARY} aria-pressed={editing} onClick={() => setEditing(!editing)}>
+                <button type="button" className={BOARD_BUTTON_PRIMARY} aria-pressed={editing} onClick={() => setEditing(!editing)}>
                   {editing ? "Done editing" : "Edit layout"}
                 </button>
-                <button type="button" className={BUTTON} onClick={() => setAdding(true)}>
+                <button type="button" className={BOARD_BUTTON} onClick={() => setAdding(true)}>
                   Add widget
                 </button>
                 <button
                   type="button"
-                  className={BUTTON}
+                  className={BOARD_BUTTON}
                   aria-describedby={shareReason ? "share-note" : undefined}
                   onClick={() => setSharing(true)}
                 >
@@ -236,7 +237,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
                 </button>
               </>
             )}
-            <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
+            <button type="button" className={BOARD_BUTTON} onClick={() => setAsking(true)}>
               Ask Citation Intelligence
             </button>
           </div>
@@ -311,7 +312,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         <button
           type="button"
           data-testid="add-panel-tile"
-          className="flex min-h-[96px] w-full cursor-pointer items-center justify-center rounded-[var(--radius)] border border-dashed border-[color:var(--border-strong)] bg-transparent text-[14px] font-semibold text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+          className="flex min-h-[96px] w-full cursor-pointer items-center justify-center rounded-[var(--radius)] border border-dashed border-[color:var(--border-strong)] bg-transparent text-[14px] font-semibold text-[color:var(--accent)] hover:bg-[color:var(--bg-elev-2)]"
           onClick={() => setAdding(true)}
         >
           + Add a panel here

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { BUTTON, BUTTON_PRIMARY, ErrorNote, INPUT } from "@/components/dashboards/ui";
+import { BOARD_BUTTON, BOARD_BUTTON_PRIMARY, BOARD_FIELD, BOARD_INPUT, ErrorNote } from "@/components/dashboards/ui";
 import { providerColor, providerLabel } from "@/components/dashboards/widgets/shared";
 import {
   filtersEqual,
@@ -93,30 +93,33 @@ export function GlobalFilterBar({
   return (
     <section aria-label="Global filters" className="flex min-w-0 flex-col gap-[12px]">
       <div className="flex flex-wrap items-end gap-[12px]">
-        <div role="group" aria-label="Date range" className="flex flex-wrap gap-[4px]">
+        <div role="group" aria-label="Date range" className={BOARD_FIELD}>
+          <span>Date range</span>
+          <div className="flex flex-wrap gap-[8px]">
           {(["default", "7d", "30d", "90d", "custom"] as const).map((option) => (
             <button
               key={option}
               type="button"
               aria-pressed={preset === option}
-              className={preset === option ? BUTTON_PRIMARY : BUTTON}
+              className={preset === option ? BOARD_BUTTON_PRIMARY : BOARD_BUTTON}
               onClick={() => choosePreset(option)}
             >
               {option === "default" ? "Widget default" : option === "custom" ? "Custom" : option}
             </button>
           ))}
+          </div>
         </div>
         {preset === "custom" && (
           <div className="flex flex-wrap items-end gap-[8px]">
-            <label className="flex flex-col gap-[2px]">
+            <label className={BOARD_FIELD}>
               Start date
-              <input type="date" className={INPUT} value={range.start} onChange={(e) => setRange({ ...range, start: e.target.value })} />
+              <input type="date" className={BOARD_INPUT} value={range.start} onChange={(e) => setRange({ ...range, start: e.target.value })} />
             </label>
-            <label className="flex flex-col gap-[2px]">
+            <label className={BOARD_FIELD}>
               End date
-              <input type="date" className={INPUT} value={range.end} onChange={(e) => setRange({ ...range, end: e.target.value })} />
+              <input type="date" className={BOARD_INPUT} value={range.end} onChange={(e) => setRange({ ...range, end: e.target.value })} />
             </label>
-            <button type="button" className={BUTTON} onClick={applyRange}>
+            <button type="button" className={BOARD_BUTTON} onClick={applyRange}>
               Apply range
             </button>
           </div>
@@ -128,19 +131,19 @@ export function GlobalFilterBar({
             applyDomain();
           }}
         >
-          <label className="flex flex-col gap-[2px]">
+          <label className={BOARD_FIELD}>
             Domain
-            <input className={INPUT} value={domain} placeholder="example.com" onChange={(e) => setDomain(e.target.value)} onBlur={applyDomain} />
+            <input className={BOARD_INPUT} value={domain} placeholder="example.com" onChange={(e) => setDomain(e.target.value)} onBlur={applyDomain} />
           </label>
-          <button type="submit" className={BUTTON}>
+          <button type="submit" className={BOARD_BUTTON}>
             Apply domain
           </button>
         </form>
-        <label className="flex flex-col gap-[2px]">
+        <label className={BOARD_FIELD}>
           Compare
           <select
             aria-label="Compare"
-            className={INPUT}
+            className={BOARD_INPUT}
             value={value.compare ?? "previous_period"}
             onChange={(e) => onChange({ ...value, compare: e.target.value as Compare })}
           >
@@ -152,7 +155,9 @@ export function GlobalFilterBar({
           </select>
         </label>
       </div>
-      <div role="group" aria-label="Providers" className="flex flex-wrap gap-[4px]">
+      <div role="group" aria-label="Providers" className={BOARD_FIELD}>
+        <span>Provider</span>
+        <div className="flex flex-wrap gap-[8px]">
         {PROVIDERS.map((provider) => {
           const on = value.providers?.includes(provider) ?? false;
           return (
@@ -160,7 +165,7 @@ export function GlobalFilterBar({
               key={provider}
               type="button"
               aria-pressed={on}
-              className={`${BUTTON} ${on ? "!border-[color:var(--accent)] !bg-[color:var(--accent-soft)] font-semibold" : ""}`}
+              className={`${BOARD_BUTTON} ${on ? "!border-[color:var(--accent)] !bg-[color:var(--accent-soft)] font-semibold" : ""}`}
               onClick={() => toggleProvider(provider)}
             >
               <span aria-hidden style={{ color: providerColor(provider) }}>
@@ -170,6 +175,7 @@ export function GlobalFilterBar({
             </button>
           );
         })}
+        </div>
       </div>
       {rangeError && <ErrorNote>The end date must be on or after the start date.</ErrorNote>}
       {error && (
@@ -178,7 +184,7 @@ export function GlobalFilterBar({
           {onRetryError && (
             <>
               {" "}
-              <button type="button" className={BUTTON} onClick={onRetryError}>
+              <button type="button" className={BOARD_BUTTON} onClick={onRetryError}>
                 Retry filters
               </button>
             </>
@@ -187,7 +193,7 @@ export function GlobalFilterBar({
       )}
       <div className="flex flex-wrap items-center gap-[8px]">
         {canSave ? (
-          <button type="button" className={BUTTON} disabled={saving || filtersEqual(value, saved)} onClick={onSave}>
+          <button type="button" className={BOARD_BUTTON} disabled={saving || filtersEqual(value, saved)} onClick={onSave}>
             {saving ? "Saving…" : "Save preset"}
           </button>
         ) : (
@@ -198,7 +204,7 @@ export function GlobalFilterBar({
         {!filtersEqual(value, saved) && (
           <button
             type="button"
-            className={BUTTON}
+            className={BOARD_BUTTON}
             onClick={() => {
               setCustom(false);
               onChange(saved);

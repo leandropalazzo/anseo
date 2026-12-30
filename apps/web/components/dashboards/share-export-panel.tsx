@@ -1,63 +1,14 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 
-import { BUTTON, CARD, ErrorNote, KICKER } from "@/components/dashboards/ui";
-import { errorMessage, getDashboard, getDashboardData, isWithheld } from "@/lib/api/dashboards";
-import { withoutComparison } from "@/lib/dashboards/filters";
-import type {
-  Dashboard,
-  DashboardDataResponse,
-  DashboardSummary,
-  TableCell,
-} from "@/lib/dashboards/types";
+import { PrintReport } from "@/components/dashboards/print-report";
+import { BOARD_BUTTON, CARD, DASHBOARD_KICKER, ErrorNote } from "@/components/dashboards/ui";
+import { errorMessage, getDashboard, getDashboardData } from "@/lib/api/dashboards";
+import { dashboardCsv, dashboardDefinition } from "@/lib/dashboards/export";
+import type { Dashboard, DashboardDataResponse, DashboardSummary } from "@/lib/dashboards/types";
 
 export const SHARE_PANEL_ID = "share-and-export";
-
-/** Quote for CSV, and stop spreadsheets from reading a text cell as a formula. */
-function csvCell(value: TableCell): string {
-  if (value === null) return "";
-  let text = String(value);
-  if (typeof value === "string" && /^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
-
-/** One line per figure. A withheld widget contributes its status and no data. */
-export function dashboardCsv(dashboard: Dashboard, data: DashboardDataResponse): string {
-  const titles = new Map(dashboard.widgets.map((w) => [w.id, w.title]));
-  const compare = dashboard.global_filters.compare !== "none";
-  const lines: TableCell[][] = [["widget", "status", "as_of", "row", "field", "value"]];
-  for (const item of data.widgets) {
-    const code = item.error?.code;
-    const stored = titles.get(item.widget_id) || item.title;
-    if (isWithheld(code) || code || !item.widget) {
-      lines.push([stored || "Widget", isWithheld(code) ? "withheld" : "error", null, null, null, null]);
-      continue;
-    }
-    const spec = compare ? item.widget : withoutComparison(item.widget);
-    const head: TableCell[] = [stored || spec.title, spec.status, spec.freshness.as_of];
-    const before = lines.length;
-    if (spec.status === "ok") {
-      for (const kpi of spec.kpi_summary) lines.push([...head, "summary", kpi.label, kpi.value]);
-      spec.table.rows.forEach((row, i) =>
-        row.forEach((cell, j) => lines.push([...head, i + 1, spec.table.columns[j], cell])),
-      );
-    }
-    if (lines.length === before) lines.push([...head, null, null, null]);
-  }
-  return lines.map((line) => line.map(csvCell).join(",")).join("\r\n") + "\r\n";
-}
-
-/** The dashboard's layout and recipe bindings, without results or identities. */
-export function dashboardDefinition(dashboard: Dashboard): string {
-  const { name, description, global_filters } = dashboard;
-  const widgets = dashboard.widgets.map(
-    ({ recipe_id, recipe_version, widget_type, title, params, x, y, w, h }) => ({
-      recipe_id, recipe_version, widget_type, title, params, x, y, w, h,
-    }),
-  );
-  return JSON.stringify({ name, description, global_filters, widgets }, null, 2);
-}
 
 function download(filename: string, type: string, content: string) {
   const url = URL.createObjectURL(new Blob([content], { type }));
@@ -84,8 +35,10 @@ export function ShareExportPanel({
   onManageLinks: () => void;
 }) {
   const [notice, setNotice] = useState("");
+  const reportButton = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<{ dashboard: Dashboard; data: DashboardDataResponse } | null>(null);
   const path = `/app/dashboards/${dashboard.id}`;
   const url = typeof window === "undefined" ? path : `${window.location.origin}${path}`;
 
@@ -118,6 +71,20 @@ export function ShareExportPanel({
     }
   };
 
+  const openReport = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice("");
+    try {
+      const [loaded, data] = await Promise.all([getDashboard(dashboard.id), getDashboardData(dashboard.id)]);
+      setReport({ dashboard: loaded, data });
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <section
       id={SHARE_PANEL_ID}
@@ -126,7 +93,7 @@ export function ShareExportPanel({
       data-testid="share-export-panel"
       className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}
     >
-      <p className={KICKER}>Share and export</p>
+      <p className={DASHBOARD_KICKER}>Share and export</p>
       <h3 className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">
         {dashboard.name}
       </h3>
@@ -140,11 +107,11 @@ export function ShareExportPanel({
             {url}
           </span>
           <div className="flex flex-wrap gap-[8px]">
-            <button type="button" className={BUTTON} onClick={() => void copy()}>
+            <button type="button" className={BOARD_BUTTON} onClick={() => void copy()}>
               Copy link
             </button>
             {canShare && (
-              <button type="button" className={BUTTON} onClick={onManageLinks}>
+              <button type="button" className={BOARD_BUTTON} onClick={onManageLinks}>
                 Manage read-only links
               </button>
             )}
@@ -153,10 +120,13 @@ export function ShareExportPanel({
         <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[12px]">
           <span className="text-[12px] font-semibold">Export the current view</span>
           <div className="flex flex-wrap gap-[8px]">
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => void exportFile("csv")}>
+            <button type="button" className={BOARD_BUTTON} disabled={busy} ref={reportButton} onClick={() => void openReport()}>
+              PDF report
+            </button>
+            <button type="button" className={BOARD_BUTTON} disabled={busy} onClick={() => void exportFile("csv")}>
               CSV data
             </button>
-            <button type="button" className={BUTTON} disabled={busy} onClick={() => void exportFile("definition")}>
+            <button type="button" className={BOARD_BUTTON} disabled={busy} onClick={() => void exportFile("definition")}>
               Dashboard definition
             </button>
           </div>
@@ -169,6 +139,7 @@ export function ShareExportPanel({
       <p role="status" className="m-0">
         {notice}
       </p>
+      {report && <PrintReport {...report} returnFocus={reportButton} onClose={() => setReport(null)} />}
     </section>
   );
 }
