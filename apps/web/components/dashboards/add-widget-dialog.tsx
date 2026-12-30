@@ -107,7 +107,7 @@ export function AddWidgetDialog({
   };
 
   return (
-    <Dialog open={open} onClose={close} title="Add widget" kicker="Widget library" testId="add-widget-dialog">
+    <Dialog open={open} onClose={close} title="Add widget" kicker="Widget library" variant="drawer" testId="add-widget-dialog">
       <div className="flex flex-col gap-[12px]">
         {error && !recipe && <ErrorNote>{error}</ErrorNote>}
         <fieldset className="m-0 border-0 p-0">

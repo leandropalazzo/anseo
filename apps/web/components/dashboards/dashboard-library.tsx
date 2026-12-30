@@ -251,9 +251,20 @@ export function DashboardLibrary() {
         <section aria-label="Start from template" className="flex flex-col gap-[10px]">
           <p className={KICKER}>Templates</p>
           <h2 className="font-display m-0 text-[24px] font-normal">Start from a template</h2>
-          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 lg:grid-cols-2">
+          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2 xl:grid-cols-4">
             {templates.map((t) => (
               <li key={t.template_id} data-testid={`template-${t.template_id}`} className={`${CARD} flex flex-col gap-[6px] p-[14px]`}>
+                <div
+                  aria-hidden
+                  className="mb-[6px] grid h-[84px] grid-cols-4 grid-rows-2 gap-[4px] rounded-[var(--radius-sm)] bg-[color:var(--bg-elev-2)] p-[8px]"
+                >
+                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
+                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
+                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
+                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
+                  <span className="col-span-2 rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
+                  <span className="col-span-2 rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
+                </div>
                 <h3 className="font-display m-0 text-[20px] font-normal">{t.name}</h3>
                 <p className="m-0 text-[color:var(--text-muted)]">{t.description}</p>
                 <button type="button" className={`${BUTTON} mt-auto self-start`} disabled={busy} aria-label={`Use template ${t.name}`} onClick={() => void open({ template_id: t.template_id })}>

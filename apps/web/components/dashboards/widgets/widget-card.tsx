@@ -255,11 +255,11 @@ export function WidgetCard({
     <section
       aria-label={title}
       data-testid="widget-card"
-      className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col`}
+      className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col ${edit ? "!border-dashed" : ""}`}
     >
       {!(state.shared && isWithheld(state.error)) && (
-        <header className="flex items-center justify-between gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[6px]">
-          <h2 className="m-0 min-w-0 truncate text-[length:var(--font-size-base)] font-semibold">
+        <header className="flex items-center justify-between gap-[8px] px-[14px] pb-[2px] pt-[12px]">
+          <h2 className="m-0 min-w-0 truncate font-[family-name:var(--font-body)] text-[length:var(--font-size-sm)] font-semibold text-[color:var(--text)]">
             {title}
           </h2>
           {edit && (

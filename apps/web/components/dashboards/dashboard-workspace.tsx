@@ -209,7 +209,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
                 <button type="button" className={BUTTON} onClick={() => setRenaming(true)}>
                   Edit details
                 </button>
-                <button type="button" className={editing ? BUTTON_PRIMARY : BUTTON} aria-pressed={editing} onClick={() => setEditing(!editing)}>
+                <button type="button" className={BUTTON_PRIMARY} aria-pressed={editing} onClick={() => setEditing(!editing)}>
                   {editing ? "Done editing" : "Edit layout"}
                 </button>
                 <button type="button" className={BUTTON} onClick={() => setAdding(true)}>
