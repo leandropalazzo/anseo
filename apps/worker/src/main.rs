@@ -19,6 +19,7 @@ use std::sync::Arc;
 use anseo_core::telemetry::init_tracing;
 use anseo_scheduler::worker::REAPER_IDLE_SECONDS;
 use anseo_storage::Storage;
+use anseo_worker::boot::{db_role_readiness, ensure_migrated, is_production};
 use anseo_worker::dispatch::{default_run_quota, BillingCreditGate};
 use anseo_worker::run::{load_dispatch_context, run_poll_loop, POLL_INTERVAL_SECONDS};
 use anyhow::Context;
@@ -40,10 +41,12 @@ async fn main() -> anyhow::Result<()> {
     let storage = Storage::connect(&database_url)
         .await
         .context("failed to open postgres pool")?;
-    storage
-        .migrate()
-        .await
-        .context("failed to apply migrations")?;
+    ensure_migrated(&storage).await?;
+    let production = is_production(
+        std::env::var("ANSEO_AUTH_PROVIDER").ok().as_deref(),
+        std::env::var("ANSEO_ENV").ok().as_deref(),
+    );
+    db_role_readiness(&storage, production).await?;
     let storage = Arc::new(storage);
 
     // Schedule dispatch substrate: load the base config + provider registry the

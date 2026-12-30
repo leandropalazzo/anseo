@@ -187,7 +187,7 @@ async fn restricted_pool(admin: &PgPool) -> PgPool {
             format!(
                 "GRANT USAGE ON SCHEMA public TO {APP_ROLE}; \
                  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {APP_ROLE}; \
-                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {APP_ROLE}"
+                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {APP_ROLE}; GRANT EXECUTE ON FUNCTION boot_active_api_key_count(UUID), boot_single_brand() TO {APP_ROLE}"
             )
             .as_str(),
         )

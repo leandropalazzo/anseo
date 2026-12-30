@@ -173,6 +173,18 @@ impl<'a> ApiKeyRepo<'a> {
         Ok(row.try_get("count")?)
     }
 
+    /// Active keys across every organization, for the boot bind guard under a
+    /// role subject to row security (Story 70.5). `None` counts the keys of
+    /// every project.
+    pub async fn boot_count_active(&self, project_id: Option<ProjectId>) -> Result<i64, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT public.boot_active_api_key_count($1)")
+                .bind(project_id)
+                .fetch_one(self.pool)
+                .await?,
+        )
+    }
+
     /// Soft-revoke by name. Returns Ok(true) if a row was updated, Ok(false)
     /// if no active key with that name existed (idempotent revoke).
     pub async fn revoke(

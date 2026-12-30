@@ -400,6 +400,9 @@ async fn transfer_ownership(pool: &PgPool) {
                FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP \
                  EXECUTE format('ALTER TABLE public.%I OWNER TO {MIGRATOR_ROLE}', r.tablename); \
                END LOOP; \
+               FOR r IN SELECT viewname FROM pg_views WHERE schemaname = 'public' LOOP \
+                 EXECUTE format('ALTER VIEW public.%I OWNER TO {MIGRATOR_ROLE}', r.viewname); \
+               END LOOP; \
                FOR r IN SELECT p.oid::regprocedure AS f FROM pg_proc p \
                  WHERE p.pronamespace = 'public'::regnamespace AND NOT EXISTS \
                    (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e') LOOP \

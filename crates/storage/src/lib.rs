@@ -87,6 +87,27 @@ impl Storage {
         self.migrate().await
     }
 
+    /// Embedded migrations the ledger does not record as applied, as
+    /// `<version> <description>` (Story 70.5).
+    pub async fn pending_migrations(&self) -> Result<Vec<String>, Error> {
+        let recorded: bool =
+            sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")
+                .fetch_one(&self.pool)
+                .await?;
+        let applied: Vec<i64> = if recorded {
+            sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success")
+                .fetch_all(&self.pool)
+                .await?
+        } else {
+            Vec::new()
+        };
+        Ok(MIGRATOR
+            .iter()
+            .filter(|m| !applied.contains(&m.version))
+            .map(|m| format!("{} {}", m.version, m.description))
+            .collect())
+    }
+
     async fn is_migrated(&self) -> Result<bool, Error> {
         let recorded: bool =
             sqlx::query_scalar("SELECT to_regclass('_sqlx_migrations') IS NOT NULL")

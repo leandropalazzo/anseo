@@ -57,6 +57,21 @@ GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer(TEXT) TO anseo_app;
 
 Do not grant it to read-only or analytics roles.
 
+The API also calls two boot lookups that `PUBLIC` cannot execute. The same rule
+applies: a role that exists when the migrations are applied is granted by the
+migration. For a role created afterwards, run as the migration role:
+
+```sql
+GRANT EXECUTE ON FUNCTION boot_active_api_key_count(UUID) TO anseo_app;
+GRANT EXECUTE ON FUNCTION boot_single_brand() TO anseo_app;
+```
+
+Then check the role, and repeat the check after every later migration:
+
+```bash
+DATABASE_URL="$MIGRATION_DATABASE_URL" bash scripts/check-restricted-role-readiness.sh anseo_app
+```
+
 On each release, apply the migrations before starting the new API:
 
 ```bash

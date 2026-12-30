@@ -159,9 +159,28 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     let default_org: uuid::Uuid = sqlx::query_scalar("SELECT default_org_id()")
         .fetch_one(storage.pool())
         .await?;
+    // Story 70.5 — under such a role the brand overlay and the key count must
+    // still cover every organization.
+    let row_security = !storage
+        .identity()
+        .current_db_role()
+        .await?
+        .bypasses_row_security();
+    let explicit_project = std::env::var("ANSEO_PROJECT_ID").is_ok() || loaded_config.is_some();
+    let lookups = if row_security {
+        BootLookups::AcrossOrgs { explicit_project }
+    } else {
+        BootLookups::Direct
+    };
     let seeded = anseo_storage::tenant::with_org(
         default_org,
-        load_and_seed(&storage, project_id, configured_project, loaded_config),
+        load_and_seed(
+            &storage,
+            lookups,
+            project_id,
+            configured_project,
+            loaded_config,
+        ),
     )
     .await?;
     let SeededProject {
@@ -279,17 +298,33 @@ struct SeededProject {
     active_keys: i64,
 }
 
+/// How boot reads the stored brand and counts active keys.
+#[derive(Clone, Copy)]
+enum BootLookups {
+    /// The role bypasses row security, so plain queries see every row.
+    Direct,
+    /// The role is subject to row security (Story 70.5). `explicit_project` is
+    /// set when `ANSEO_PROJECT_ID` or `anseo.yaml` names the boot project.
+    AcrossOrgs { explicit_project: bool },
+}
+
 /// Apply the stored brand over `anseo.yaml`, then seed the bootstrap key and
 /// the declared prompts.
 async fn load_and_seed(
     storage: &Storage,
+    lookups: BootLookups,
     mut project_id: anseo_core::ProjectId,
     mut configured_project: String,
     mut loaded_config: Option<anseo_core::Config>,
 ) -> Result<SeededProject, Box<dyn std::error::Error>> {
     // DB-authoritative brand config: once a project row exists, its
     // name/variants/competitors win over the bootstrap `anseo.yaml`.
-    if let Some(brand) = storage.projects().get_single_brand().await? {
+    let brand = match lookups {
+        BootLookups::Direct => storage.projects().get_single_brand().await?,
+        BootLookups::AcrossOrgs { .. } => storage.projects().boot_get_single_brand().await?,
+    };
+    let stored_brand = brand.is_some();
+    if let Some(brand) = brand {
         project_id = anseo_core::project_id_for_name(&brand.name);
         configured_project = brand.name.clone();
         if let Some(cfg) = loaded_config.as_mut() {
@@ -309,10 +344,20 @@ async fn load_and_seed(
     let loaded_config = loaded_config.map(Arc::new);
 
     // Story 12.1 NFR — boot-time bind acceptability check.
-    let mut active_keys = storage
-        .api_keys()
-        .count_active_for_project(project_id)
-        .await?;
+    let mut active_keys = match lookups {
+        BootLookups::Direct => {
+            storage
+                .api_keys()
+                .count_active_for_project(project_id)
+                .await?
+        }
+        BootLookups::AcrossOrgs { explicit_project } => {
+            // With no project named and none resolved from the database, the
+            // deployment is multi-tenant: any organization's key counts.
+            let boot_project = (explicit_project || stored_brand).then_some(project_id);
+            storage.api_keys().boot_count_active(boot_project).await?
+        }
+    };
     if active_keys == 0 {
         if let Ok(plaintext) = std::env::var("ANSEO_BOOTSTRAP_API_KEY") {
             let plaintext = plaintext.trim();

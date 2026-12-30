@@ -251,7 +251,7 @@ impl Orchestrator {
                             // (e.g. missing API key). Synthesise a failed record per
                             // (prompt, provider, model) so the output covers the full
                             // matrix.
-                            handles.push(tokio::spawn({
+                            handles.push(tokio::spawn(anseo_storage::tenant::inherit_scope({
                                 let prompt_name = prompt.name.clone();
                                 let provider_name = provider_cfg.name.clone();
                                 async move {
@@ -263,7 +263,7 @@ impl Orchestrator {
                                         model,
                                     )
                                 }
-                            }));
+                            })));
                             continue;
                         }
                     };

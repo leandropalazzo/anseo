@@ -12,6 +12,7 @@
 //! [`etl::enqueue_etl_job`] to schedule a ClickHouse migration; the worker
 //! binary claims and runs those jobs in its poll loop (see [`etl::drain_etl_jobs`]).
 
+pub mod boot;
 pub mod dispatch;
 pub mod etl;
 pub mod run;

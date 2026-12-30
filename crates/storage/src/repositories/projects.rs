@@ -3,6 +3,7 @@ use anseo_core::ids::ProjectId;
 use anseo_core::{project_id_for_name, BrandConfig};
 use chrono::Utc;
 use serde_json::Value as JsonValue;
+use sqlx::Row;
 
 use crate::error::Error;
 use crate::models::{BrandRow, ProjectRow};
@@ -190,6 +191,26 @@ impl<'a> ProjectRepo<'a> {
         } else {
             Ok(None)
         }
+    }
+
+    /// [`Self::get_single_brand`] across every organization, for the boot
+    /// brand overlay under a role subject to row security (Story 70.5).
+    pub async fn boot_get_single_brand(&self) -> Result<Option<BrandRow>, Error> {
+        let row = sqlx::query(
+            "SELECT id, name, variants, competitors, site_url FROM public.boot_single_brand()",
+        )
+        .fetch_optional(self.pool)
+        .await?;
+        row.map(|r| {
+            Ok(BrandRow {
+                id: r.try_get("id")?,
+                name: r.try_get("name")?,
+                variants: r.try_get("variants")?,
+                competitors: r.try_get("competitors")?,
+                site_url: r.try_get("site_url")?,
+            })
+        })
+        .transpose()
     }
 
     /// Count `prompt_runs` belonging to a project (via its prompts). Used to

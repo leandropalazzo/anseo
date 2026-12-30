@@ -824,7 +824,9 @@ async fn run_isolated(
         let permits = Arc::clone(&permits);
         let name = unit.name;
         let fut = unit.fut;
-        let handle = tokio::spawn(async move {
+        // Each unit sets its own organization (`with_org` in `fan_out`); the
+        // task also carries any scope the caller holds.
+        let handle = tokio::spawn(anseo_storage::tenant::inherit_scope(async move {
             // Bound concurrency: wait for a permit before running. A closed
             // semaphore means the runtime is shutting down; treat as a no-op.
             let _permit = match permits.acquire().await {
@@ -835,7 +837,7 @@ async fn run_isolated(
                 Ok(events) => ProjectOutcome::Ok(events),
                 Err(err) => ProjectOutcome::Failed(err),
             }
-        });
+        }));
         handles.push((name, handle));
     }
 
