@@ -35,17 +35,17 @@ export function KpiStatWidget({ spec, compare, title }: WidgetViewProps) {
           {headline.label}
         </p>
       )}
-      <div className="flex flex-wrap items-baseline gap-[8px]">
+      <div>
         <span
           data-testid="kpi-value"
           className="font-display tabular-nums text-[48px] leading-none text-[color:var(--text)]"
         >
           {formatValue(headline.value, headline.unit)}
         </span>
-        {compare && <DeltaBadge kpi={headline} />}
       </div>
+      {compare && <DeltaBadge kpi={headline} variant="line" />}
       {rest.length > 0 && (
-        <dl className="m-0 mt-[8px] flex flex-wrap gap-x-[16px] gap-y-[4px] text-[length:var(--font-size-sm)]">
+        <dl className="m-0 mt-[6px] flex flex-wrap gap-x-[16px] gap-y-[4px] text-[length:var(--font-size-sm)]">
           {rest.map((kpi) => (
             <div key={kpi.metric_id} className="flex items-baseline gap-[6px]">
               <dt className="text-[color:var(--text-muted)]">{kpi.label}</dt>

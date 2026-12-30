@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { AddWidgetDialog } from "@/components/dashboards/add-widget-dialog";
 import { AskDrawer } from "@/components/dashboards/ask-drawer";
@@ -9,6 +11,7 @@ import { DashboardGrid, type GridWidget } from "@/components/dashboards/dashboar
 import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { GlobalFilterBar } from "@/components/dashboards/global-filter-bar";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
+import { SHARE_PANEL_ID, ShareExportPanel } from "@/components/dashboards/share-export-panel";
 import {
   BOARD_BUTTON,
   BOARD_BUTTON_PRIMARY,
@@ -18,20 +21,27 @@ import {
   Dialog,
   ErrorNote,
   Heading,
-  PILL,
+  PILL_ACCENT,
 } from "@/components/dashboards/ui";
 import { useWidgetStates } from "@/components/dashboards/use-widget-states";
 import {
+  duplicateDashboard,
   errorMessage,
   getDashboard,
   getDashboardData,
+  listDashboards,
   parsePermissions,
   removeWidget,
   saveLayout,
   updateDashboard,
 } from "@/lib/api/dashboards";
 import { normalizeFilters } from "@/lib/dashboards/filters";
-import { shareBlockedReason, WRITE_UNAVAILABLE_NOTE } from "@/lib/dashboards/billing";
+import {
+  DUPLICATE_DENIED_NOTE,
+  DUPLICATE_UNAVAILABLE_NOTE,
+  shareBlockedReason,
+  WRITE_UNAVAILABLE_NOTE,
+} from "@/lib/dashboards/billing";
 import { toLayoutPayload, type GridItem } from "@/lib/dashboards/grid-layout";
 import type { Dashboard, DashboardDataResponse, GlobalFilters } from "@/lib/dashboards/types";
 
@@ -62,6 +72,10 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   const [sharing, setSharing] = useState(false);
   const [removing, setRemoving] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [duplicating, setDuplicating] = useState(false);
+  const [atLimit, setAtLimit] = useState(false);
+  const router = useRouter();
 
   // Layout saves run one at a time; a failure discards the ones queued after it.
   const confirmed = useRef<GridItem[]>([]);
@@ -109,6 +123,42 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
     !canWrite && loadError === null && permissions?.permissions_unavailable === true;
   const compare = (filters.compare ?? "previous_period") === "previous_period";
   const editingLayout = editing && canWrite;
+  const duplicateLocked = canWrite && permissions?.can_duplicate !== true;
+  const duplicateNote = duplicateLocked
+    ? permissions?.permissions_unavailable
+      ? DUPLICATE_UNAVAILABLE_NOTE
+      : DUPLICATE_DENIED_NOTE
+    : atLimit
+      ? "This organization has reached the limit of 100 dashboards. Delete a dashboard before duplicating another."
+      : null;
+
+  const duplicate = async () => {
+    setDuplicating(true);
+    setToast(null);
+    try {
+      // The copy should include any layout change still being saved.
+      await queue.current;
+      // The server enforces the limit; the count is read only when it matters.
+      if ((await listDashboards()).dashboards.length >= 100) {
+        setAtLimit(true);
+        return;
+      }
+      const copy = await duplicateDashboard(dashboardId);
+      router.push(`/app/dashboards/${copy.id}`);
+    } catch (e) {
+      setToast(errorMessage(e));
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
+  const toggleExport = () => {
+    // Render before focusing the panel.
+    flushSync(() => setExporting(!exporting));
+    const panel = document.getElementById(SHARE_PANEL_ID);
+    panel?.focus({ preventScroll: true });
+    panel?.scrollIntoView?.({ block: "nearest" });
+  };
 
   const changeLayout = (items: GridItem[]) => {
     setDashboard((current) => current && withPositions(current, items));
@@ -215,9 +265,31 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
             : dashboard.description}
         </Heading>
         <div className="flex min-w-0 flex-col items-start gap-[4px] sm:items-end">
-          <div className="flex flex-wrap gap-[8px]">
+          <div className="flex flex-wrap gap-[8px] sm:justify-end">
             {canWrite && (
               <>
+                {!editingLayout && (
+                  <>
+                    <button
+                      type="button"
+                      className={BOARD_BUTTON}
+                      disabled={duplicating || duplicateLocked || atLimit}
+                      aria-describedby={duplicateNote ? "duplicate-note" : undefined}
+                      onClick={() => void duplicate()}
+                    >
+                      Duplicate
+                    </button>
+                    <button
+                      type="button"
+                      className={BOARD_BUTTON}
+                      aria-expanded={exporting}
+                      aria-controls={exporting ? SHARE_PANEL_ID : undefined}
+                      onClick={toggleExport}
+                    >
+                      Share or export
+                    </button>
+                  </>
+                )}
                 <button type="button" className={BOARD_BUTTON} onClick={() => setRenaming(true)}>
                   Edit details
                 </button>
@@ -241,6 +313,11 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
               Ask Citation Intelligence
             </button>
           </div>
+          {duplicateNote && !editingLayout && (
+            <p id="duplicate-note" role="status" className="m-0 max-w-[48ch] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] sm:text-right">
+              {duplicateNote}
+            </p>
+          )}
           {shareReason && (
             <p id="share-note" role="status" className="m-0 max-w-[48ch] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] sm:text-right">
               {shareReason}
@@ -249,9 +326,18 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         </div>
       </div>
 
+      {exporting && canWrite && !editingLayout && (
+        <ShareExportPanel
+          dashboard={{ ...dashboard, widget_count: dashboard.widgets.length }}
+          canShare={canWrite}
+          onManageLinks={() => setSharing(true)}
+          headingLevel="h2"
+        />
+      )}
+
       {editingLayout && (
         <div data-testid="edit-mode-banner" className="flex flex-wrap items-center gap-[8px] rounded-[var(--radius)] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] px-[16px] py-[12px]">
-          <span className={`${PILL} !border-[color:var(--accent)]`}>Edit mode</span>
+          <span className={PILL_ACCENT}>Edit mode</span>
           <span>Panels snap to a 12-column grid.</span>
         </div>
       )}

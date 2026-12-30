@@ -36,7 +36,8 @@ import {
   Heading,
   INPUT,
   PILL,
-} from "@/components/dashboards/ui";
+  PILL_ACCENT,
+}from "@/components/dashboards/ui";
 import {
   createDashboard,
   deleteDashboard,
@@ -222,7 +223,7 @@ export function DashboardLibrary() {
                     {d.name}
                   </Link>
                 </h3>
-                <span className={d.is_pinned ? `${PILL} !border-[color:var(--accent)] bg-[color:var(--accent-soft)]` : PILL}>
+                <span className={d.is_pinned ? PILL_ACCENT : PILL}>
                   {d.is_pinned ? "Pinned" : "Not pinned"}
                 </span>
               </div>

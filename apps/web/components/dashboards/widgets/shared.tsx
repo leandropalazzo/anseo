@@ -34,7 +34,11 @@ export function humanize(column: string): string {
 export const providerLabel = (provider: string) => resolveProviderIdentity(provider).label;
 export const providerColor = (provider: string) => resolveProviderIdentity(provider).cssVar;
 
-export function DeltaBadge({ kpi }: { kpi: Kpi }) {
+/**
+ * `line` is the KPI card's change line under the value. It stays in the muted
+ * colour: a KPI carries no sign of whether a rise is good or bad.
+ */
+export function DeltaBadge({ kpi, variant = "badge" }: { kpi: Kpi; variant?: "badge" | "line" }) {
   if (kpi.delta === null) return null;
   const direction = kpi.delta > 0 ? "up" : kpi.delta < 0 ? "down" : "unchanged";
   const sign = kpi.delta > 0 ? "+" : "";
@@ -42,7 +46,11 @@ export function DeltaBadge({ kpi }: { kpi: Kpi }) {
   return (
     <span
       data-testid="delta-badge"
-      className="tabular-nums inline-flex items-center gap-[4px] rounded-[var(--radius-sm)] border border-[color:var(--border)] px-[6px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+      className={`tabular-nums items-center gap-[4px] font-[family-name:var(--font-mono)] ${
+        variant === "line"
+          ? "mt-[2px] flex text-[12px] leading-none text-[color:var(--text-muted)]"
+          : "inline-flex rounded-[var(--radius-sm)] border border-[color:var(--border)] px-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+      }`}
     >
       <span aria-hidden>{direction === "up" ? "▲" : direction === "down" ? "▼" : "■"}</span>
       {sign}

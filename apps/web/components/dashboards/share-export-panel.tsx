@@ -28,11 +28,14 @@ export function ShareExportPanel({
   dashboard,
   canShare,
   onManageLinks,
+  headingLevel: Title = "h3",
 }: {
   dashboard: DashboardSummary;
   /** Writers may open the share dialog; its own billing locks still apply. */
   canShare: boolean;
   onManageLinks: () => void;
+  /** "h2" where the panel sits directly under the page heading. */
+  headingLevel?: "h2" | "h3";
 }) {
   const [notice, setNotice] = useState("");
   const reportButton = useRef<HTMLButtonElement>(null);
@@ -94,9 +97,9 @@ export function ShareExportPanel({
       className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}
     >
       <p className={DASHBOARD_KICKER}>Share and export</p>
-      <h3 className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">
+      <Title className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">
         {dashboard.name}
-      </h3>
+      </Title>
       <div className="flex flex-wrap gap-[24px]">
         <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[12px]">
           <span className="text-[12px] font-semibold">Who can open it</span>

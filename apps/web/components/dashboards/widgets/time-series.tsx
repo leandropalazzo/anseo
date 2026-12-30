@@ -11,6 +11,13 @@ const DASHES = ["", "6 4", "2 3", "8 3 2 3"];
 const MARKERS = ["rounded-full", "rounded-none", "rounded-none rotate-45", "rounded-[2px]"];
 const color = (i: number) => `var(--chart-${(i % 7) + 1})`;
 
+/** The previous period is a thin faint dashed line, whatever its position. */
+function lineStyle(id: string, i: number) {
+  return id === "previous"
+    ? { stroke: "var(--text-faint)", width: "1.5", dash: "5 5" }
+    : { stroke: color(i), width: "2", dash: DASHES[i % DASHES.length] };
+}
+
 type Point = readonly [x: number, y: number];
 
 /** Contiguous runs of measured points; a missing day breaks the line. */
@@ -87,13 +94,13 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
           <li key={s.id} className="flex items-center gap-[6px]">
             <span aria-hidden className="relative flex h-[10px] w-[22px] shrink-0 items-center justify-center">
               <svg width="22" height="6" className="absolute">
-                <line x1="0" y1="3" x2="22" y2="3" stroke={color(i)} strokeWidth="2" strokeDasharray={DASHES[i % DASHES.length]} />
+                <line x1="0" y1="3" x2="22" y2="3" stroke={lineStyle(s.id, i).stroke} strokeWidth={lineStyle(s.id, i).width} strokeDasharray={lineStyle(s.id, i).dash} />
               </svg>
               {drawn[i].runs.some((run) => run.length === 1) && (
                 <span
                   data-testid="legend-marker"
                   className={`relative block h-[7px] w-[7px] ${MARKERS[i % MARKERS.length]}`}
-                  style={{ background: color(i) }}
+                  style={{ background: lineStyle(s.id, i).stroke }}
                 />
               )}
             </span>
@@ -153,16 +160,16 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
                       {spec.chart_type === "area" && (
                         <polygon
                           points={`${run[0][0]},${y(0)} ${points} ${run[run.length - 1][0]},${y(0)}`}
-                          fill={color(i)}
+                          fill={lineStyle(id, i).stroke}
                           opacity="0.14"
                         />
                       )}
                       <polyline
                         points={points}
                         fill="none"
-                        stroke={color(i)}
-                        strokeWidth="2"
-                        strokeDasharray={DASHES[i % DASHES.length]}
+                        stroke={lineStyle(id, i).stroke}
+                        strokeWidth={lineStyle(id, i).width}
+                        strokeDasharray={lineStyle(id, i).dash}
                         vectorEffect="non-scaling-stroke"
                       />
                     </g>
@@ -180,7 +187,7 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
                   aria-hidden
                   data-testid="point-marker"
                   className={`absolute -ml-[3.5px] -mt-[3.5px] block h-[7px] w-[7px] ${MARKERS[i % MARKERS.length]}`}
-                  style={{ left: `${px}%`, top: `${py}%`, background: color(i) }}
+                  style={{ left: `${px}%`, top: `${py}%`, background: lineStyle(id, i).stroke }}
                 />
               )),
           )}

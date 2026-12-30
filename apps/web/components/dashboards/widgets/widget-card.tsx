@@ -203,7 +203,7 @@ function MoveResizeControl({ title, onOp }: { title: string; onOp: (op: Keyboard
       <button
         ref={toggle}
         type="button"
-        className={BUTTON}
+        className={`${BUTTON} !bg-[color:var(--bg-elev-2)]`}
         aria-label={`Move or resize ${title}`}
         title="Move or resize"
         aria-expanded={open}
@@ -294,7 +294,7 @@ export function WidgetCard({
             <div className="flex shrink-0 gap-[6px]">
               <button
                 type="button"
-                className={`${BUTTON} cursor-grab max-md:hidden`}
+                className={`${BUTTON} !bg-[color:var(--bg-elev-2)] cursor-grab max-md:hidden`}
                 aria-label={`Drag ${title}. Arrow keys move, Shift and arrow keys resize.`}
                 onPointerDown={edit.onDragStart}
                 onKeyDown={(event) => {
@@ -325,7 +325,7 @@ export function WidgetCard({
       )}
       <div
         data-testid="widget-content"
-        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : "pt-[10px]") : "pt-[20px]"}`}
+        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : "pt-[10px]") : "pt-[20px]"}`}
         tabIndex={0}
         role="group"
         aria-label={`${title} content`}
@@ -350,9 +350,11 @@ export function WidgetCard({
           aria-label={`Resize ${title}`}
           data-testid="resize-handle"
           onPointerDown={edit.onResizeStart}
-          className="absolute bottom-0 right-0 hidden h-[18px] w-[18px] cursor-nwse-resize touch-none items-center justify-center text-[color:var(--text-muted)] md:flex"
+          className="absolute bottom-0 right-0 hidden h-[18px] w-[18px] cursor-nwse-resize touch-none items-center justify-center text-[color:var(--accent)] md:flex"
         >
-          <span aria-hidden>◢</span>
+          <svg aria-hidden width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2">
+            <path d="M16 4L4 16M16 11L11 16" />
+          </svg>
         </button>
       )}
     </section>
