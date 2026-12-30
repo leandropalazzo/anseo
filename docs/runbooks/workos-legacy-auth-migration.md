@@ -216,7 +216,7 @@ routes. The new columns are nullable and can stay.
 
 ### Self-host (`legacy`, the default)
 
-Unchanged. Tenant routes take a project API key in `X-Anseo-API-Key` (the
+Unchanged. An API key keeps single-tenant behavior: no caller context is created, so role checks are skipped and the key is allowed every capability (allow-all RBAC). Tenant routes take a project API key in `X-Anseo-API-Key` (the
 deprecated header alias still works). Access tokens are not accepted. The
 operator surfaces take `ANSEO_OPERATOR_API_KEY`. Brand and prompt renames
 behave as before. The new rename cases `409 project_exists`,
