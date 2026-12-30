@@ -448,10 +448,13 @@ const EXTRA_VIEWS: ReadonlyArray<ExtraView> = [
     name: "settings-brand",
     path: "/settings",
     open: clickSettings("brand"),
-    // BrandSection shows "Loading…" until /api/setup/brand returns.
+    // BrandSection shows "Loading…" until /api/setup/brand returns, and the
+    // AI-suggestion controls come from a separate /api/setup/status fetch.
     ready: async (page) => {
       await expect(page.getByTestId("brand-name-input")).toBeVisible();
       await expect(page.getByTestId("competitor-name-0")).toBeVisible();
+      await expect(page.getByTestId("suggest-provider")).toBeVisible();
+      await expect(page.getByTestId("suggest-competitors")).toBeVisible();
     },
   },
   { name: "settings-privacy", path: "/settings", open: clickSettings("privacy"), ready: visible("brand-visibility-toggle") },
