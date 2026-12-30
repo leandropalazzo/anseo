@@ -186,6 +186,8 @@ struct Identity {
 #[derive(Debug, Clone, Copy)]
 enum Rejection {
     Unauthenticated,
+    /// The token verified, but Anseo knows no such user or organization.
+    Unmapped,
     Forbidden(&'static str),
     OrganizationSelectionRequired,
     Unavailable,
@@ -197,6 +199,11 @@ impl IntoResponse for Rejection {
             Self::Unauthenticated => (
                 StatusCode::UNAUTHORIZED,
                 "auth_invalid",
+                "authentication failed",
+            ),
+            Self::Unmapped => (
+                StatusCode::UNAUTHORIZED,
+                "identity_unmapped",
                 "authentication failed",
             ),
             Self::Forbidden(detail) => (StatusCode::FORBIDDEN, "auth_forbidden", detail),
@@ -263,7 +270,7 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
         .operator_by_workos_user_id(&claims.sub)
         .await
         .map_err(unavailable)?
-        .ok_or(Rejection::Unauthenticated)?;
+        .ok_or(Rejection::Unmapped)?;
     if operator.deactivated {
         return Err(Rejection::Forbidden("this account is deactivated"));
     }
