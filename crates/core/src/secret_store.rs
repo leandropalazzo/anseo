@@ -935,9 +935,6 @@ impl SecretStore for AgeFileStore {
     /// absent file. Only a confirmed missing file or a dangling symlink target
     /// counts as absent.
     fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
-        // \`metadata\` follows symlinks, so a link whose target cannot be
-        // inspected is an error too. Only a confirmed missing file or dangling
-        // link counts as absent.
         match std::fs::metadata(&self.path) {
             Ok(_) => self.get(provider),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SecretStoreError::NotFound {
@@ -974,8 +971,8 @@ fn default_secrets_path() -> Option<PathBuf> {
 /// Existing deployments wrote their age-encrypted provider keys here before the
 /// OpenGEO → Anseo rebrand. [`default_chain`] adds an [`AgeFileStore`] rooted at
 /// this path as a READ fallback (when the file exists or cannot be inspected)
-/// so those keys keep
-/// resolving; new writes always target [`default_secrets_path`] (`anseo/`).
+/// so those keys keep resolving; new writes always target
+/// [`default_secrets_path`] (`anseo/`).
 fn legacy_secrets_path() -> Option<PathBuf> {
     secrets_path_under("opengeo")
 }
@@ -1233,8 +1230,7 @@ pub fn default_chain() -> ChainedStore {
     }
     // Back-compat: pre-rebrand installs stored secrets under `<config>/opengeo/`.
     // Add that path as a READ fallback (when the file exists or cannot be
-    // inspected) so
-    // existing provider keys keep resolving after the rename. It sits AFTER the
+    // inspected) so existing provider keys keep resolving after the rename. It sits AFTER the
     // `anseo/` leg, so `set`/`set_durable` (first accepting/durable leg wins)
     // always write to the new path, while `remove` (fans out to every leg)
     // still clears the old file too. Mirrors the legacy env-var and
