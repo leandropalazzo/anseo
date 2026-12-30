@@ -7,6 +7,9 @@
 // whose tag matches this package's version (package X.Y.Z -> release vX.Y.Z),
 // verifies the archive against that release's SHA256SUMS, caches the binary and
 // runs it with the user's arguments, forwarding its exit code and signals.
+// Later runs reuse the cached binary, but first re-check it against the
+// release SHA256SUMS (or a checksum pinned in package.json), so a cached run
+// still needs network access unless the checksum is pinned.
 // For `mcp serve` it also fetches `anseo-mcp` the same way.
 //
 // Release asset names and layout (must match .github/workflows/release.yml,
@@ -283,7 +286,10 @@ function lstatOrNull(filePath) {
     return fs.lstatSync(filePath);
   } catch (e) {
     if (e && e.code === "ENOENT") return null;
-    throw e;
+    throw new WrapperError(
+      `refusing to use cache: cannot inspect ${filePath} (${(e && e.code) || (e && e.message) || e}). ` +
+        "Set ANSEO_CACHE_DIR to a private directory owned by the current user."
+    );
   }
 }
 
@@ -506,8 +512,16 @@ function makeInstaller(version, target) {
             );
           }
           expectedBinary = readBinaryFromArchive(archive, name);
-          ensurePrivateCacheDir(source.root, dir);
-          writeAtomic(archivePath, archive, 0o600);
+          try {
+            ensurePrivateCacheDir(source.root, dir);
+            writeAtomic(archivePath, archive, 0o600);
+          } catch (e) {
+            if (e instanceof WrapperError) throw e;
+            throw new WrapperError(
+              `cannot write to the cache directory ${dir} (${e.code || e.message}). ` +
+                "Set ANSEO_CACHE_DIR to a writable directory."
+            );
+          }
         }
 
         const cachedBinary = fs.readFileSync(binPath);

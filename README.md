@@ -35,7 +35,7 @@ https://example.com/ — 80/100
   [extractability/medium] extractability.question_headings — Use question-form H1/H2/H3 headings for answerable sections.
 ```
 
-The launcher downloads the binary for macOS or Linux (arm64 or x64), verifies its SHA-256 and caches it. See [`npm/README.md`](npm/README.md).
+The launcher downloads the binary for macOS or Linux (arm64 or x64), verifies its SHA-256 and caches it. Later runs reuse the cached binary, and re-check it against the release `SHA256SUMS`, so they need network access. See [`npm/README.md`](npm/README.md).
 
 ### Build the audit from source
 

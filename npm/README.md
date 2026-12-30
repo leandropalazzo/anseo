@@ -35,7 +35,7 @@ The same binary also tracks how a brand ranks in LLM answers over time (`anseo i
 
 ## How this package works
 
-This package is a small Node.js launcher with no dependencies. On first run it downloads the prebuilt `anseo` binary for your platform from the matching [GitHub Release](https://github.com/leandropalazzo/anseo/releases) and verifies the archive's SHA-256 against that release's `SHA256SUMS`. It refuses to run anything if the checksum file or entry is missing or does not match. Later runs use the cached binary.
+This package is a small Node.js launcher with no dependencies. On first run it downloads the prebuilt `anseo` binary for your platform from the matching [GitHub Release](https://github.com/leandropalazzo/anseo/releases) and verifies the archive's SHA-256 against that release's `SHA256SUMS`. It refuses to run anything if the checksum file or entry is missing or does not match. Later runs reuse the cached binary without downloading the archive again, but each run fetches that release's `SHA256SUMS` and refuses to run the cached binary unless it still matches. A cached run therefore needs network access. Set `ANSEO_BINARY_PATH` to run a local binary without any download.
 
 The checksum comes from the same place as the archive, so it detects corrupted or altered downloads, not a compromised release or mirror.
 

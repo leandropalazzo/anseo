@@ -598,3 +598,14 @@ test("refuses tampered cached archive, binary, and stored hash together", async 
   assert.match(result.stderr, /failed SHA-256 verification against release SHA256SUMS/);
   assert.doesNotMatch(result.stdout + result.stderr, /PWNED/);
 });
+
+test("a cache path below a regular file fails closed with a clear message", async (t) => {
+  const box = await sandbox(t, release());
+  const file = path.join(box.dir, "not-a-directory");
+  fs.writeFileSync(file, "file");
+  const result = await run(box, ["ok"], { ANSEO_CACHE_DIR: path.join(file, "cache") });
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /refusing to use cache|cannot write to the cache directory/);
+  assert.doesNotMatch(result.stderr, /^\s+at /m);
+});
