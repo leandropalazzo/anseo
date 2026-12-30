@@ -50,6 +50,7 @@ async fn persisted_brand_response_extracts_and_stores_claims(pool: PgPool) {
             request_parameters: json!({}),
             status: "ok".into(),
             error_kind: None,
+            source: anseo_storage::models::PromptRunSource::Live,
             organization_id: None,
             tenant_id: None,
             created_at: now,

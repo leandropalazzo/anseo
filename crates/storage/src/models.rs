@@ -58,6 +58,62 @@ pub struct PromptRow {
     pub created_at: DateTime<Utc>,
 }
 
+/// Where a persisted Prompt Run's response came from (`prompt_runs.source`).
+///
+/// The column defaults to `'live'`, so a writer that produces synthetic runs
+/// has to say so explicitly. [`PromptRunRow::source`] is a required field for
+/// that reason: every construction site states its provenance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PromptRunSource {
+    /// A real provider call, or an externally observed run.
+    Live,
+    /// A synthetic response: a mock provider, the API's mock branch, seeding.
+    Mock,
+}
+
+impl PromptRunSource {
+    /// The value stored in `prompt_runs.source`.
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Mock => "mock",
+        }
+    }
+
+    /// Inverse of [`Self::as_wire_str`]. `None` for anything else.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "live" => Some(Self::Live),
+            "mock" => Some(Self::Mock),
+            _ => None,
+        }
+    }
+
+    pub fn is_mock(self) -> bool {
+        self == Self::Mock
+    }
+}
+
+impl std::fmt::Display for PromptRunSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_wire_str())
+    }
+}
+
+/// Raised when `prompt_runs.source` holds a value outside the CHECK set, which
+/// the constraint makes unreachable short of schema drift.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown prompt_runs.source value `{0}`")]
+pub struct UnknownPromptRunSource(pub String);
+
+impl TryFrom<String> for PromptRunSource {
+    type Error = UnknownPromptRunSource;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::parse(&value).ok_or(UnknownPromptRunSource(value))
+    }
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct PromptRunRow {
     pub id: PromptRunId,
@@ -71,6 +127,9 @@ pub struct PromptRunRow {
     pub request_parameters: JsonValue,
     pub status: String,
     pub error_kind: Option<String>,
+    /// Provenance discriminator (Story 37.15).
+    #[sqlx(try_from = "String")]
+    pub source: PromptRunSource,
     pub organization_id: Option<Uuid>,
     pub tenant_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,

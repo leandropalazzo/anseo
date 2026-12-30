@@ -65,6 +65,9 @@ struct BundleRun {
     provider: String,
     provider_model_version: String,
     status: String,
+    /// `prompt_runs.source` (`live` | `mock`), so a mock run stays a mock run
+    /// after import. Additive within bundle major version 1.
+    source: &'static str,
     started_at: chrono::DateTime<Utc>,
     finished_at: Option<chrono::DateTime<Utc>>,
     created_at: chrono::DateTime<Utc>,
@@ -112,6 +115,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
                     provider: r.provider,
                     provider_model_version: r.provider_model_version,
                     status: r.status,
+                    source: r.source.as_wire_str(),
                     started_at: r.started_at,
                     finished_at: r.finished_at,
                     created_at: r.created_at,

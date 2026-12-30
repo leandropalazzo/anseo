@@ -31,15 +31,17 @@
 //!
 //! Behavior: the route parses the YAML into a `Config`, constructs one
 //! `PromptRunRecord` per `runs[i]`, then calls the same `persist_records`
-//! pipeline the orchestrator uses — so seeded data is indistinguishable
-//! from a real Prompt Run on disk (same project / prompt upserts, same
-//! deterministic IDs, same status / error_kind taxonomy).
+//! pipeline the orchestrator uses — so seeded data has the same shape as a
+//! real Prompt Run on disk (same project / prompt upserts, same
+//! deterministic IDs, same status / error_kind taxonomy). The one difference
+//! is provenance: seeded rows are written with `prompt_runs.source = 'mock'`
+//! (Story 37.15), so they never advance `activation_state` to `activated`.
 //!
 //! trace: enables P0-010, P0-011, P0-012, P0-015, P0-016, P0-022, P0-024
 //! trace: also unblocks runs-partial-failure.spec.ts AC-6..AC-9
 
 use anseo_core::{Config, ProviderErrorKind, ProviderName, RequestId};
-use anseo_providers::orchestrator::{PromptRunRecord, PromptRunStatus};
+use anseo_providers::orchestrator::{PromptRunRecord, PromptRunSource, PromptRunStatus};
 use anseo_providers::persistence::persist_records;
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -180,6 +182,8 @@ async fn seed(
             error_kind: run.error_kind,
             error_message: run.error_kind.map(|k| format!("seeded {k}")),
             request_id: RequestId::new(),
+            // Seeded rows are synthetic: no provider was called.
+            source: PromptRunSource::Mock,
         });
     }
 

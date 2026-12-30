@@ -197,6 +197,7 @@ async fn ingest_scopes_to_resolved_project_and_persists() {
     assert_eq!(row.provider, "openai");
     assert_eq!(row.provider_model_version, "gpt-4o-2024-08-06");
     assert_eq!(row.status, "ok");
+    assert_eq!(row.source, anseo_storage::models::PromptRunSource::Live);
     assert_eq!(row.raw_response["id"], "resp_123");
     assert_eq!(row.request_parameters["metadata"]["sdk"], "python");
     assert_eq!(row.request_parameters["metadata"]["trace_id"], "trace-123");

@@ -20,12 +20,16 @@ impl<'a> PromptRunRepo<'a> {
         Ok(id)
     }
 
+    /// Runtime query (not the compile-time macro), like the other
+    /// `prompt_runs` writers, so the offline `.sqlx/` cache does not track this
+    /// table's column list. `source` is always written explicitly: the column
+    /// default (`'live'`) is never relied on from Rust.
     pub async fn insert_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         row: &PromptRunRow,
     ) -> Result<PromptRunId, Error> {
-        sqlx::query!(
+        sqlx::query(
             r#"
             INSERT INTO prompt_runs (
                 id,
@@ -39,27 +43,29 @@ impl<'a> PromptRunRepo<'a> {
                 request_parameters,
                 status,
                 error_kind,
+                source,
                 organization_id,
                 tenant_id,
                 created_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
             "#,
-            row.id as PromptRunId,
-            row.prompt_id as PromptId,
-            row.provider,
-            row.provider_model_version,
-            row.provider_region,
-            row.started_at,
-            row.finished_at,
-            row.raw_response,
-            row.request_parameters,
-            row.status,
-            row.error_kind,
-            row.organization_id,
-            row.tenant_id,
-            row.created_at,
         )
+        .bind(row.id)
+        .bind(row.prompt_id)
+        .bind(&row.provider)
+        .bind(&row.provider_model_version)
+        .bind(&row.provider_region)
+        .bind(row.started_at)
+        .bind(row.finished_at)
+        .bind(&row.raw_response)
+        .bind(&row.request_parameters)
+        .bind(&row.status)
+        .bind(&row.error_kind)
+        .bind(row.source.as_wire_str())
+        .bind(row.organization_id)
+        .bind(row.tenant_id)
+        .bind(row.created_at)
         .execute(&mut **tx)
         .await?;
         Ok(row.id)
@@ -78,7 +84,7 @@ impl<'a> PromptRunRepo<'a> {
             r#"
             SELECT id, prompt_id, provider, provider_model_version, provider_region,
                    started_at, finished_at, raw_response, request_parameters,
-                   status, error_kind, organization_id, tenant_id, created_at
+                   status, error_kind, source, organization_id, tenant_id, created_at
             FROM prompt_runs
             WHERE prompt_id = $1 AND started_at >= $2
             ORDER BY started_at, id
@@ -92,29 +98,16 @@ impl<'a> PromptRunRepo<'a> {
     }
 
     pub async fn get(&self, id: PromptRunId) -> Result<Option<PromptRunRow>, Error> {
-        let row = sqlx::query_as!(
-            PromptRunRow,
+        let row = sqlx::query_as::<_, PromptRunRow>(
             r#"
-            SELECT
-                id                     AS "id: PromptRunId",
-                prompt_id              AS "prompt_id: PromptId",
-                provider,
-                provider_model_version,
-                provider_region,
-                started_at,
-                finished_at,
-                raw_response,
-                request_parameters,
-                status,
-                error_kind,
-                organization_id,
-                tenant_id,
-                created_at
+            SELECT id, prompt_id, provider, provider_model_version, provider_region,
+                   started_at, finished_at, raw_response, request_parameters,
+                   status, error_kind, source, organization_id, tenant_id, created_at
             FROM prompt_runs
             WHERE id = $1
             "#,
-            id as PromptRunId,
         )
+        .bind(id)
         .fetch_optional(self.pool)
         .await?;
         Ok(row)

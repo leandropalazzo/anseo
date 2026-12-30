@@ -87,6 +87,7 @@ pub async fn persist_records(
             request_parameters: record.request_parameters.clone(),
             status: record.status.as_wire_str().to_string(),
             error_kind: record.error_kind.map(|k| k.as_wire_str().to_string()),
+            source: record.source,
             organization_id: None,
             tenant_id: None,
             created_at: Utc::now(),

@@ -611,6 +611,9 @@ async fn ingest_run(
         }),
         status: "ok".to_string(),
         error_kind: None,
+        // An externally observed answer from a real model, pushed by the
+        // caller's own pipeline; no mock provider is involved on this path.
+        source: anseo_storage::models::PromptRunSource::Live,
         organization_id: None,
         tenant_id: None,
         created_at: now,

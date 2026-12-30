@@ -170,6 +170,17 @@ pub trait Provider: Send + Sync {
 
     /// Issue a Prompt Run. The future MUST honor `request.timeout`.
     async fn run(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError>;
+
+    /// Whether this provider returns synthetic responses instead of calling a
+    /// real model (Story 37.15). The orchestrator stamps every record it
+    /// produces from a provider with this answer, and it is persisted as
+    /// `prompt_runs.source` (`'mock'` when true, `'live'` otherwise).
+    ///
+    /// Defaults to `false`. An adapter that answers from canned data must
+    /// override it; a wrapper must forward its inner provider's answer.
+    fn is_mock(&self) -> bool {
+        false
+    }
 }
 
 /// Shared HTTP client configuration. Both Phase 1 adapters consume this.
@@ -227,8 +238,8 @@ pub use anthropic::AnthropicProvider;
 pub use mock::MockProvider;
 pub use openai::OpenAiProvider;
 pub use orchestrator::{
-    Orchestrator, OrchestratorFilter, PromptRunRecord, PromptRunStatus, ProviderRegistry,
-    RunSummary,
+    Orchestrator, OrchestratorFilter, PromptRunRecord, PromptRunSource, PromptRunStatus,
+    ProviderRegistry, RunSummary,
 };
 pub use plugin::PluginProvider;
 
