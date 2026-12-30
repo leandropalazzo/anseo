@@ -1646,6 +1646,149 @@ async fn hosted_api_key_is_held_to_its_own_project(admin: PgPool) {
     assert_eq!(residual_app_org(&pool).await, "");
 }
 
+/// Hosted project API keys read benchmark citations of their own project only.
+/// Self-host keeps the previous, unfiltered reads.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_api_key_benchmark_reads_are_limited_to_its_project(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let second = add_project(&admin, a.org, "brand-second").await;
+    let empty = add_project(&admin, a.org, "brand-empty").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+
+    let own = seed_run(&admin, a.org, a.project, "own").await;
+    let own2 = seed_run(&admin, a.org, a.project, "own2").await;
+    let sibling = seed_run(&admin, a.org, second, "sibling").await;
+    let foreign = seed_run(&admin, b.org, b.project, "foreign").await;
+    for (org, run, domain, frequency) in [
+        (a.org, own, "shared.example", 2_i32),
+        (a.org, own2, "shared.example", 1),
+        (a.org, own, "own-top.example", 5),
+        (a.org, sibling, "shared.example", 40),
+        (a.org, sibling, "sibling-only.example", 30),
+        (b.org, foreign, "shared.example", 100),
+        (b.org, foreign, "foreign-only.example", 100),
+    ] {
+        sqlx::query(
+            "INSERT INTO citations (id, prompt_run_id, domain, frequency, org_id) \
+             VALUES (gen_random_uuid(), $1, $2, $3, $4)",
+        )
+        .bind(Uuid::from_bytes(run.into_ulid().to_bytes()))
+        .bind(domain)
+        .bind(frequency)
+        .bind(org)
+        .execute(&admin)
+        .await
+        .unwrap();
+    }
+
+    let key_a = api_key(&admin, &a).await;
+    let key_second = api_key(
+        &admin,
+        &Tenant {
+            org: a.org,
+            workos_org: a.workos_org.clone(),
+            brand: "brand-second".into(),
+            prompt: a.prompt,
+            project: second,
+        },
+    )
+    .await;
+    let key_empty = api_key(
+        &admin,
+        &Tenant {
+            org: a.org,
+            workos_org: a.workos_org.clone(),
+            brand: "brand-empty".into(),
+            prompt: a.prompt,
+            project: empty,
+        },
+    )
+    .await;
+
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let names = [
+        (key_a.clone(), "brand-aaa"),
+        (key_second.clone(), "brand-second"),
+        (key_empty.clone(), "brand-empty"),
+    ];
+    let get = |api: Router, key: String, uri: &'static str| {
+        let name = names.iter().find(|(k, _)| *k == key).map(|(_, n)| *n);
+        async move {
+            let (status, text) = call_with_key(&api, "GET", uri, &key, name, None).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+            json_body(&text)
+        }
+    };
+    let leaderboard = |body: Value| -> Vec<(String, i64)> {
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| {
+                (
+                    i["domain"].as_str().unwrap().to_string(),
+                    i["citation_count"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+    let pair = |d: &str, n: i64| (d.to_string(), n);
+
+    let board = "/v1/benchmark/leaderboard";
+    let shared = "/v1/benchmark/profile/shared.example";
+    let hidden = "/v1/benchmark/profile/sibling-only.example";
+
+    assert_eq!(
+        leaderboard(get(api.clone(), key_a.clone(), board).await),
+        vec![pair("own-top.example", 5), pair("shared.example", 3)]
+    );
+    let p = get(api.clone(), key_a.clone(), shared).await;
+    assert_eq!(p["total_citations"], 3, "{p}");
+    assert_eq!(p["contributor_count"], 2, "{p}");
+    assert_eq!(p["current_rank"], 2, "{p}");
+    let p = get(api.clone(), key_a.clone(), hidden).await;
+    assert_eq!(p["total_citations"], 0, "{p}");
+    assert_eq!(p["contributor_count"], 0, "{p}");
+    assert!(p["current_rank"].is_null(), "{p}");
+
+    assert_eq!(
+        leaderboard(get(api.clone(), key_second.clone(), board).await),
+        vec![pair("shared.example", 40), pair("sibling-only.example", 30)]
+    );
+    let p = get(api.clone(), key_second, shared).await;
+    assert_eq!(p["total_citations"], 40, "{p}");
+    assert_eq!(p["contributor_count"], 1, "{p}");
+    assert_eq!(p["current_rank"], 1, "{p}");
+
+    assert!(leaderboard(get(api.clone(), key_empty.clone(), board).await).is_empty());
+
+    // Naming a sibling project is refused.
+    for uri in [board, shared] {
+        let (status, text) =
+            call_with_key(&api, "GET", uri, &key_a, Some("brand-second"), None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {text}");
+        let (status, text) = call_with_key(&api, "GET", uri, &key_a, None, None).await;
+        assert_eq!(status, StatusCode::OK, "no header {uri}: {text}");
+        assert_eq!(json_body(&text), get(api.clone(), key_a.clone(), uri).await);
+    }
+
+    // Self-host is unchanged.
+    let legacy = router(legacy_state(&admin));
+    assert_eq!(
+        leaderboard(get(legacy.clone(), key_a.clone(), board).await),
+        vec![
+            pair("shared.example", 143),
+            pair("foreign-only.example", 100),
+            pair("sibling-only.example", 30),
+            pair("own-top.example", 5),
+        ]
+    );
+    let p = get(legacy, key_a, shared).await;
+    assert_eq!(p["total_citations"], 143, "{p}");
+    assert_eq!(p["contributor_count"], 4, "{p}");
+}
+
 /// The calls `apps/mcp` makes with a project API key: allowed on its own
 /// project, refused elsewhere and on closed routes.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
