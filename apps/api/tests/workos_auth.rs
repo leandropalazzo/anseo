@@ -2004,6 +2004,18 @@ async fn hosted_api_key_cannot_reach_or_leave_a_dashboard_without_widgets(admin:
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_project_creation_grants_the_creator_and_reports_taken_names(admin: PgPool) {
     let a = tenant_fixture(&admin, "aaa").await;
+    // Story 61.1 holds hosted project creation to the plan site limit.
+    // These tests create a second project, so the organization is on
+    // Enterprise, whose max_sites is unlimited. The limit itself is
+    // covered by prompt_bulk::hosted_organizations_are_held_to_their_site_limit.
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES ($1, 'enterprise', 1) \
+         ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan",
+    )
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
     tenant_fixture(&admin, "bbb").await;
     let operator = member_without_grant(&admin, "user_a", "operator", &a).await;
     let (_idp, _pool, state) = app(&admin).await;
@@ -2097,6 +2109,18 @@ async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgP
         "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
     );
     let a = tenant_fixture(&admin, "aaa").await;
+    // Story 61.1 holds hosted project creation to the plan site limit.
+    // These tests create a second project, so the organization is on
+    // Enterprise, whose max_sites is unlimited. The limit itself is
+    // covered by prompt_bulk::hosted_organizations_are_held_to_their_site_limit.
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES ($1, 'enterprise', 1) \
+         ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan",
+    )
+    .bind(a.org)
+    .execute(&admin)
+    .await
+    .unwrap();
     tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let operator = member_without_grant(&admin, "user_o", "operator", &a).await;
@@ -4875,6 +4899,14 @@ fn write_calls(
             route.clone(),
             json!({"name": body.brand, "variants": [], "competitors": [],
                    "site_url": format!("https://{}", body.domain)}),
+        )],
+        ("POST", "/v1/projects/:project_id/prompts/bulk") => vec![to(
+            format!(
+                "/v1/projects/{}/prompts/bulk",
+                brand_uuid(path.project)
+            ),
+            json!({"dry_run": true, "prompts": [{"text": "bulk", "cadence": "daily",
+                   "engines": [{"provider": "openai", "model": "gpt-6-luna"}]}]}),
         )],
         ("POST", "/v1/prompts") => vec![to(
             route.clone(),
