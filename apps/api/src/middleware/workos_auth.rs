@@ -281,7 +281,7 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
             .org_by_workos_org_id(workos_org)
             .await
             .map_err(unavailable)?
-            .ok_or(Rejection::Unauthenticated)?,
+            .ok_or(Rejection::Unmapped)?,
         None => match identity
             .member_orgs(operator.id, 2)
             .await
