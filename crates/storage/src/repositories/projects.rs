@@ -245,7 +245,8 @@ impl<'a> ProjectRepo<'a> {
     /// for the new id, update dashboard and recommendation references, then
     /// delete the old project row.
     ///
-    /// Nothing is deleted or left on the old id. A project with accuracy
+    /// No row in a table with a foreign key to projects is deleted or left on
+    /// the old id. A project with accuracy
     /// verdicts is refused ([`RENAME_BLOCKED_BY_VERDICTS`]), as is one with
     /// rows this connection cannot move
     /// ([`RENAME_BLOCKED_BY_UNMOVABLE_ROWS`]).
@@ -460,11 +461,14 @@ pub const RENAME_BLOCKED_BY_VERDICTS: &str = "the project has accuracy verdicts"
 pub const RENAME_BLOCKED_BY_UNMOVABLE_ROWS: &str = "the project has rows that cannot be moved";
 
 /// Delete the old row of a renamed project, refusing if that would lose or
-/// strand anything.
+/// strand a row in a table with a foreign key to projects.
 ///
-/// Foreign-key actions ignore row security, so a row the connection could not
-/// see, and therefore did not move, either blocks this delete or is deleted
-/// with the project. Both refuse the rename.
+/// Foreign-key actions ignore row security, so such a row that the connection
+/// could not see, and therefore did not move, either blocks this delete or is
+/// deleted with the project. Both refuse the rename. Rows hidden by row
+/// security in tables without a foreign key to projects (accuracy_verdicts,
+/// brand_grants, recommendations) are not detected here; a connection that
+/// bypasses row security sees and moves them.
 async fn delete_renamed_project(
     conn: &mut sqlx::PgConnection,
     old_id: ProjectId,
