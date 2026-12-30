@@ -27,6 +27,14 @@ export const DEFAULT_USERS = {
       { organizationId: "org_test_b", name: "Org B", role: "viewer" },
     ],
   },
+  // Tokens that expire almost at once. Not listed on the sign-in page.
+  brief: {
+    id: "user_test_brief",
+    email: "brief@example.test",
+    memberships: [{ organizationId: "org_test_a", name: "Org A", role: "operator" }],
+    accessTtl: 3,
+    hidden: true,
+  },
   stranger: {
     id: "user_test_stranger",
     email: "stranger@example.test",
@@ -98,7 +106,7 @@ export async function startMockWorkOs({
   }
 
   /** A session as `POST /user_management/authenticate` returns it. */
-  function session(user, membership, { sid = `session_${randomUUID()}`, ttl } = {}) {
+  function session(user, membership, { sid = `session_${randomUUID()}`, ttl = user.accessTtl } = {}) {
     const refreshToken = `rt_${randomUUID()}`;
     refreshTokens.set(refreshToken, { userId: user.id, organizationId: membership?.organizationId, sid });
     return {
@@ -144,6 +152,7 @@ export async function startMockWorkOs({
   /** The stand-in for the hosted sign-in page: one link per test user. */
   function signInPage(res, params) {
     const links = Object.keys(users)
+      .filter((key) => !users[key].hidden)
       .map((key) => {
         const next = new URLSearchParams(params);
         next.set("test_user", key);

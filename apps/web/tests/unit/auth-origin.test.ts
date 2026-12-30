@@ -50,6 +50,9 @@ const context = {
   }),
 };
 
+/** Posted to by an HTML form, not by script. */
+const FORM_HANDLERS = new Set(["POST /select-organization/choose"]);
+
 const CROSS_ORIGIN: Array<[string, Record<string, string>]> = [
   ["a foreign Origin", { origin: "https://evil.example" }],
   ["an opaque Origin", { origin: "null" }],
@@ -74,23 +77,28 @@ describe.each(CROSS_ORIGIN)("a mutation with %s", (_, headers) => {
 });
 
 describe("a mutation from this origin", () => {
-  it.each(HANDLERS)("$name is not refused", async ({ method, handler }) => {
+  it.each(HANDLERS)("$name is not refused", async ({ name, method, handler }) => {
     const { sealed } = await sessionCookie(hosted, "alice");
     const incoming = request("/api/x", { cookies: new Map([["wos-session", sealed]]) });
     const { proxy } = await import("@/proxy");
     serve(forwardedHeaders(incoming, await proxy(incoming)));
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
-    // A handler may reject the empty body; it must not reject the origin.
+    // A handler may reject the empty body; it must not reject the origin, and
+    // it must answer: a crash would prove nothing about the origin.
+    const form = FORM_HANDLERS.has(name);
     const response = await handler(
       request("/api/x", {
         method,
-        headers: { "content-type": "application/json", ...sameOrigin },
-        body: "{}",
+        headers: {
+          "content-type": form ? "application/x-www-form-urlencoded" : "application/json",
+          ...sameOrigin,
+        },
+        body: form ? "organizationId=org_test_a&returnTo=%2F" : "{}",
       }),
       context,
-    ).catch(() => null);
-    log.mockRestore();
-    expect(response?.status).not.toBe(403);
+    ).finally(() => log.mockRestore());
+    expect(response).toBeInstanceOf(Response);
+    expect(response.status).not.toBe(403);
   });
 });
 

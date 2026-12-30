@@ -9,7 +9,7 @@ export const ORG_PROJECTS = {
   org_test_b: ["beta-brand"],
 };
 
-const KNOWN_USERS = new Set(["user_test_alice", "user_test_bob", "user_test_multi"]);
+const KNOWN_USERS = new Set(["user_test_alice", "user_test_bob", "user_test_multi", "user_test_brief"]);
 
 export function claimsOf(authorization) {
   const token = /^Bearer (.+)$/.exec(authorization ?? "")?.[1];
@@ -26,7 +26,11 @@ export function claimsOf(authorization) {
  * @typedef {{status: number, body?: unknown, headers?: Record<string, string>}} Override
  */
 
-export async function startFakeApi({ port = 0, upstream } = {}) {
+/**
+ * `brand` replaces the data mock's legacy brand name in what it serves, so the
+ * hosted screens and screenshots carry a neutral one.
+ */
+export async function startFakeApi({ port = 0, upstream, brand } = {}) {
   const state = {
     /** @type {Recorded[]} */
     requests: [],
@@ -78,7 +82,9 @@ export async function startFakeApi({ port = 0, upstream } = {}) {
         body: ["GET", "HEAD"].includes(req.method) ? undefined : body,
       });
       res.writeHead(answer.status, { "Content-Type": answer.headers.get("content-type") ?? "application/json" });
-      return res.end(Buffer.from(await answer.arrayBuffer()));
+      const payload = Buffer.from(await answer.arrayBuffer());
+      if (!brand) return res.end(payload);
+      return res.end(payload.toString("utf8").replaceAll("OpenGEO", brand).replaceAll("opengeo", brand.toLowerCase()));
     }
 
     return send(200, {

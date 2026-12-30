@@ -20,7 +20,11 @@ stopOnExit();
 
 const workos = await startMockWorkOs({ appHostname: "localhost", port: WORKOS_PORT });
 run("node", ["tests/e2e/mock-api-server.mjs"], { MOCK_API_PORT: String(DATA_PORT) });
-const api = await startFakeApi({ port: API_PORT, upstream: `http://127.0.0.1:${DATA_PORT}` });
+const api = await startFakeApi({
+  port: API_PORT,
+  upstream: `http://127.0.0.1:${DATA_PORT}`,
+  brand: "Northwind",
+});
 // The fake records every request; nothing reads that here.
 setInterval(() => api.state.requests.splice(0), 10_000).unref();
 

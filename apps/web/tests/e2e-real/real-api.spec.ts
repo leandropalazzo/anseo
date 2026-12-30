@@ -138,6 +138,11 @@ test("a billing member gets no project and no project data", async ({ browser })
   expect((await call(biller, "GET", "/api/projects")).status).toBe(403);
   const cookies = await biller.context().cookies();
   expect(cookies.map((cookie) => cookie.name)).not.toContain("anseo_project");
+
+  // The refused run list renders as unavailable, never as sample rows.
+  await biller.goto("/runs");
+  await expect(biller.getByTestId("runs-page")).toContainText("Runs could not be loaded");
+  await expect(biller.getByTestId("runs-table")).toHaveCount(0);
 });
 
 test("choosing an organization switches the data with it", async ({ browser }) => {

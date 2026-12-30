@@ -111,6 +111,44 @@ test("sign-up continues only after the Turnstile check passes", async ({ page })
   await expect(page.getByRole("heading", { name: "Mock AuthKit sign-up" })).toBeVisible();
 });
 
+test("parallel requests on an expired session keep the user signed in", async ({ page }) => {
+  await page.goto("/");
+  // `brief` is not listed: its tokens last seconds.
+  const authorize = new URL(page.url());
+  authorize.searchParams.set("test_user", "brief");
+  await page.goto(authorize.toString());
+  await expect(page.getByTestId("account-menu")).toBeVisible();
+  const before = (await sessionCookie(page))?.value;
+
+  // Past the token's expiry: every request below needs the one refresh.
+  await page.waitForTimeout(4_000);
+  const statuses = await page.evaluate(() =>
+    Promise.all(
+      ["/api/projects", "/api/prompts", "/api/projects/select", "/api/serve/status", "/api/projects"].map(
+        async (path) => (await fetch(path)).status,
+      ),
+    ),
+  );
+  expect(statuses).toEqual([200, 200, 200, 200, 200]);
+  const after = (await sessionCookie(page))?.value;
+  expect(after).toBeTruthy();
+  expect(after).not.toBe(before);
+});
+
+test("a hosted body too large to forward is refused, not cut off", async ({ page }) => {
+  await signIn(page, "alice");
+  await expect(page.getByTestId("account-menu")).toBeVisible();
+  const status = await page.evaluate(async () => {
+    const response = await fetch("/api/prompts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "big", text: "x".repeat(11 * 1024 * 1024) }),
+    });
+    return response.status;
+  });
+  expect(status).toBe(413);
+});
+
 test("a share link reads the same signed in or out and uses no session", async ({ page, browser }) => {
   await signIn(page, "alice");
   await expect(page.getByTestId("account-menu")).toBeVisible();
@@ -124,15 +162,40 @@ test("a share link reads the same signed in or out and uses no session", async (
 
   await page.goto(url);
   await expect(page.getByTestId("account-menu")).toHaveCount(0);
-  const data = url.replace("/shared/", "/api/shared/");
-  const signedIn = await page.request.get(data);
-  expect(signedIn.status()).toBe(200);
-  expect(signedIn.headers()["set-cookie"]).toBeUndefined();
+  const rendered = async (reader: Page) => {
+    const shared = reader.getByTestId("shared-dashboard-page");
+    await expect(shared).toBeVisible();
+    await expect(shared.getByText("Loading dashboard…")).toHaveCount(0);
+    await reader.waitForLoadState("networkidle");
+    return shared.innerText();
+  };
+  const signedInPage = await rendered(page);
 
   const anonymous = await browser.newContext();
   const reader = await anonymous.newPage();
   await reader.goto(new URL(url, page.url()).toString());
   await expect(reader).toHaveURL(new RegExp(`${url}$`));
+  expect(await rendered(reader)).toBe(signedInPage);
+  expect(await anonymous.cookies()).toEqual([]);
+
+  // The same request from both visitors: status, body and headers.
+  const data = url.replace("/shared/", "/api/shared/");
+  const read = async (from: Page) => {
+    const response = await from.request.get(data);
+    // Only the clock and the connection may differ.
+    const headers = response.headers();
+    for (const name of ["date", "connection", "keep-alive"]) delete headers[name];
+    // The data mock stamps each answer with the time it was asked.
+    const body = (await response.text()).replace(/"executed_at":"[^"]*"/g, '"executed_at":"*"');
+    return { status: response.status(), headers, body };
+  };
+  const signedIn = await read(page);
+  expect(signedIn.status).toBe(200);
+  expect(signedIn.headers["set-cookie"]).toBeUndefined();
+  expect(signedIn.headers["cache-control"]).toContain("no-store");
+  expect(signedIn.headers["x-robots-tag"]).toContain("noindex");
+  expect(signedIn.headers["referrer-policy"]).toBe("no-referrer");
+  expect(await read(reader)).toEqual(signedIn);
   expect(await anonymous.cookies()).toEqual([]);
   await anonymous.close();
 });
@@ -173,6 +236,10 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.getByTestId("turnstile-widget")).toHaveAttribute("data-ready", "true");
       await capture("02-signup-turnstile");
 
+      await page.goto("/sign-in-again");
+      await expect(page.getByTestId("sign-in-again-page")).toBeVisible();
+      await capture("09-sign-in-again");
+
       await signIn(page, "multi");
       await expect(page.getByTestId("select-organization-page")).toBeVisible();
       await capture("03-organization-selection");
@@ -180,6 +247,8 @@ for (const theme of ["light", "dark"] as const) {
 
       await signIn(page, "alice");
       await expect(page.getByTestId("overview-page")).toBeVisible();
+      await expect(page.getByTestId("overview-page")).toContainText("Northwind");
+      await expect(page.locator("body")).not.toContainText(/opengeo/i);
       await capture("04-signed-in-citation-intelligence");
 
       await page.goto("/analytics");
@@ -191,6 +260,7 @@ for (const theme of ["light", "dark"] as const) {
       const signOut = page.getByTestId("sign-out").filter({ visible: true });
       await expect(signOut).toBeVisible();
       await expect(page.getByText("Loading…").filter({ visible: true })).toHaveCount(0);
+      await axe();
       await page.screenshot({
         path: `${EVIDENCE}/07-logout-menu-${theme}-${width}.png`,
         style: SCREENSHOT_STYLE,
