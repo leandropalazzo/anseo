@@ -1855,6 +1855,190 @@ async fn parity_reads_target_hosts_like_final_page_hosts(pool: PgPool) {
         "{w}"
     );
     assert!(!w.to_string().contains("user:pw"), "{w}");
+    // The two spellings of the internationalized host are one target host, so
+    // only its latest audit counts: one declared page, not two.
+    let idn = rows
+        .iter()
+        .find(|r| r[0] == "xn--mnchen-3ya.example")
+        .expect("idn row");
+    assert_eq!(
+        (idn[5].clone(), idn[6].clone()),
+        (json!(1), json!(0)),
+        "{idn}"
+    );
+
+    // Filtering by a listed domain finds it, also when the stored target was
+    // written with a query, fragment, userinfo or in Unicode.
+    for domain in [
+        "query.example",
+        "fragment.example",
+        "userinfo.example",
+        "xn--mnchen-3ya.example",
+    ] {
+        let w = parity(
+            &pool,
+            a.ctx(),
+            json!({"end_date": "2026-06-30", "domain": domain}),
+        )
+        .await;
+        let rows = w["table"]["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{domain}: {w}");
+        assert_eq!(rows[0][0], domain, "{domain}: {w}");
+    }
+    // Another organization cannot filter by these domains.
+    let b = org(&pool, "Initech").await;
+    for domain in ["query.example", "xn--mnchen-3ya.example"] {
+        assert!(
+            matches!(
+                execute(
+                    &pool,
+                    b.ctx(),
+                    PARITY,
+                    json!({"end_date": "2026-06-30", "domain": domain})
+                )
+                .await,
+                Err(RecipeError::NotFound("domain"))
+            ),
+            "{domain}"
+        );
+    }
+}
+
+/// The latest audit of a target host is chosen after the host is normalized:
+/// a newer audit stored under another spelling of the same host supersedes an
+/// older one that ended on a different host.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_latest_audit_follows_the_normalized_target_host(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://münchen.example",
+        "2026-06-10",
+        report(&[("https://www.xn--mnchen-3ya.example/", "pass")]),
+    )
+    .await;
+    audit_report(
+        &pool,
+        &a,
+        "https://xn--mnchen-3ya.example/about",
+        "2026-06-20",
+        report(&[("https://xn--mnchen-3ya.example/", "pass")]),
+    )
+    .await;
+    audit_report(
+        &pool,
+        &a,
+        "https://dot.example.",
+        "2026-06-10",
+        report(&[("https://www.dot.example/", "pass")]),
+    )
+    .await;
+    audit_report(
+        &pool,
+        &a,
+        "https://dot.example",
+        "2026-06-20",
+        report(&[("https://dot.example/", "fail")]),
+    )
+    .await;
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    for url in ["https://xn--mnchen-3ya.example/", "https://dot.example/"] {
+        sqlx::query(
+            "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+             VALUES ($1, $2, 'unused', $3, 1, $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(cited)
+        .bind(url)
+        .bind(a.id)
+        .execute(&pool)
+        .await
+        .expect("citation");
+    }
+    let w = parity(&pool, a.ctx(), json!({"end_date": "2026-06-30"})).await;
+    let rows = w["table"]["rows"].as_array().expect("rows");
+    let summary: Vec<Value> = rows
+        .iter()
+        .map(|r| json!([r[0], r[1], r[2], r[3], r[5], r[6]]))
+        .collect();
+    assert_eq!(
+        Value::Array(summary),
+        json!([
+            [
+                "dot.example",
+                "consistent",
+                "dot.example",
+                "dot.example",
+                0,
+                1
+            ],
+            [
+                "xn--mnchen-3ya.example",
+                "consistent",
+                "xn--mnchen-3ya.example",
+                "xn--mnchen-3ya.example",
+                1,
+                0
+            ],
+        ]),
+        "{w}"
+    );
+}
+
+/// Citations are grouped by host before the row cap, so many cited URLs on the
+/// audited hosts do not cut the counts.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_citation_counts_survive_a_small_row_cap(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://capped.example",
+        "2026-06-20",
+        report(&[("https://capped.example/", "pass")]),
+    )
+    .await;
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    for i in 0..6 {
+        for host in ["capped.example", "www.capped.example"] {
+            sqlx::query(
+                "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+                 VALUES ($1, $2, $3, $4, 1, $5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(cited)
+            .bind(host)
+            .bind(format!("https://{host}/page-{i}?q={i}"))
+            .bind(a.id)
+            .execute(&pool)
+            .await
+            .expect("citation");
+        }
+    }
+    let outcome = run_recipe_at(
+        &Storage::from_pool(pool.clone()),
+        EngineConfig {
+            row_cap: 3,
+            ..EngineConfig::default()
+        },
+        a.ctx(),
+        PARITY,
+        &json!({"end_date": "2026-06-30"}),
+        at("2026-06-30"),
+    )
+    .await
+    .expect("parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    let row = &w["table"]["rows"][0];
+    assert_eq!(row[0], "capped.example", "{w}");
+    assert_eq!(row[1], "split_variants", "{w}");
+    assert_eq!(
+        (row[7].clone(), row[9].clone()),
+        (json!(6), json!(6)),
+        "{w}"
+    );
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]

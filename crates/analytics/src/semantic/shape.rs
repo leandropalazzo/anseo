@@ -420,6 +420,16 @@ fn sov_trend(out: &mut Shaped, params: &Validated, daily: &[Value], runs: &[Valu
     )];
 }
 
+/// Whether the organization owns a domain the parity recipe lists: one of its
+/// audit targets or project site URLs, read with the same host parsing as the
+/// recipe, at any time. Other recipes keep the shared ownership check.
+pub(crate) fn parity_owns_domain(domain: &str, targets: &[Value], site_urls: &[Value]) -> bool {
+    let listed =
+        |value: &str| stored_host(value).is_some_and(|host| audited_domain(&host) == domain);
+    targets.iter().any(|row| listed(text(row, "target")))
+        || site_urls.iter().any(|row| listed(text(row, "site_url")))
+}
+
 /// Stored apex / www evidence of one audited domain.
 #[derive(Default)]
 struct HostEvidence {
@@ -499,10 +509,33 @@ fn audited_domain(host: &str) -> &str {
 
 fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value], domain: Option<&str>) {
     let mut domains: BTreeMap<String, HostEvidence> = BTreeMap::new();
+    // The latest audit of each target host, chosen after the host is read with
+    // the URL parser, so different spellings of one host share one latest audit.
+    let mut latest: BTreeMap<String, (String, String)> = BTreeMap::new();
     for row in audits {
         let Some(target) = stored_host(text(row, "target")) else {
             continue;
         };
+        let stamp = (
+            text(row, "created_at").to_string(),
+            text(row, "audit_id").to_string(),
+        );
+        let slot = latest.entry(target).or_insert_with(|| stamp.clone());
+        if stamp > *slot {
+            *slot = stamp;
+        }
+    }
+    for row in audits {
+        let Some(target) = stored_host(text(row, "target")) else {
+            continue;
+        };
+        let stamp = (
+            text(row, "created_at").to_string(),
+            text(row, "audit_id").to_string(),
+        );
+        if latest.get(&target) != Some(&stamp) {
+            continue;
+        }
         let key = audited_domain(&target).to_string();
         if domain.is_some_and(|wanted| wanted != key) {
             continue;
@@ -521,12 +554,13 @@ fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value], domain: Optio
     }
     for row in citations {
         // A cited URL's host takes precedence over the stored domain.
-        let url = text(row, "url");
-        let lower = url.to_ascii_lowercase();
-        let host = if lower.starts_with("http://") || lower.starts_with("https://") {
-            stored_host(url)
-        } else {
+        // The SQL groups citations by the host of an http(s) cited URL, which
+        // takes precedence over the stored domain.
+        let url_host = text(row, "url_host");
+        let host = if url_host.is_empty() {
             stored_host(text(row, "domain"))
+        } else {
+            stored_host(url_host)
         };
         let Some(host) = host else {
             continue;
