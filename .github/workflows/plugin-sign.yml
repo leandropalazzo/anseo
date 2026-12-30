@@ -132,9 +132,11 @@ jobs:
           validate "namespace" "${IN_NAMESPACE}" '^[A-Za-z0-9._-]+$'
           validate "keyid" "${IN_KEYID}" '^[A-Za-z0-9._-]+$'
 
-          echo "version_dir=${IN_VERSION_DIR}" >> "$GITHUB_OUTPUT"
-          echo "namespace=${IN_NAMESPACE}" >> "$GITHUB_OUTPUT"
-          echo "keyid=${IN_KEYID}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version_dir=${IN_VERSION_DIR}"
+            echo "namespace=${IN_NAMESPACE}"
+            echo "keyid=${IN_KEYID}"
+          } >> "$GITHUB_OUTPUT"
 
       # The CLI enables anseo-plugin-host/signing-tools unconditionally, so the
       # `anseo` binary always carries `plugin keygen` / `plugin sign`.
