@@ -69,12 +69,20 @@ mapped user, organization and role for each person who should see data.
 Site analytics, setup (including provider API keys and ClickHouse), the plugin
 marketplace and installer, hallucination review, the developer overview,
 per-tool MCP call logs, crawler ingest, and the source-connection panel on
-Crawlers. The navigation does not offer them.
+Crawlers. The navigation does not offer them. Settings shows only Projects,
+Providers and Brand, and onboarding skips the deployment step.
+
+**Hosted customers cannot manage provider keys, analytics model keys or billing
+from the dashboard UI.** The dashboard has no screen for any of the three. The
+existing API endpoints for them still enforce the user's role, so they remain
+usable by API clients according to that role.
 
 ## Turnstile does not gate account creation
 
 `/signup` verifies a Cloudflare Turnstile token on the server before it starts
-AuthKit sign-up. It is a speed bump for this entry point only: **the WorkOS
+AuthKit sign-up. The answer must name this application's host (from the
+redirect URI) and the widget's `signup` action, so the widget's allowed
+hostnames must include that host. It is a speed bump for this entry point only: **the WorkOS
 hosted sign-in page can itself offer sign-up**, so an account can be created
 without passing Turnstile. To close that, disable self-service sign-up in WorkOS
 (invitation only) or enable WorkOS's own bot protection.
