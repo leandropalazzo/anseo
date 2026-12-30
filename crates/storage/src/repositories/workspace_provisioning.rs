@@ -77,7 +77,14 @@ async fn lock_user(
     .fetch_optional(&mut **tx)
     .await?;
     let Some((operator_id, deactivated)) = existing else {
-        return Ok(None);
+        // A user deleted in WorkOS before any operator was mapped to them.
+        let tombstoned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workos_deleted_users WHERE workos_user_id = $1)",
+        )
+        .bind(workos_user_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        return Ok(tombstoned.then_some(ProvisionOutcome::Deactivated));
     };
     if deactivated {
         return Ok(Some(ProvisionOutcome::Deactivated));
@@ -236,5 +243,21 @@ impl<'a> WorkspaceProvisioningRepo<'a> {
         }
         tx.commit().await?;
         Ok(ProvisionOutcome::Written)
+    }
+}
+
+impl WorkspaceProvisioningRepo<'_> {
+    /// Record that a WorkOS user was deleted. Called for `user.deleted`, also
+    /// when no operator is mapped to the user id. Idempotent: the first
+    /// deletion time is kept.
+    pub async fn record_deleted_user(&self, workos_user_id: &str) -> Result<(), Error> {
+        sqlx::query(
+            "INSERT INTO workos_deleted_users (workos_user_id) VALUES ($1) \
+             ON CONFLICT (workos_user_id) DO NOTHING",
+        )
+        .bind(workos_user_id)
+        .execute(self.pool)
+        .await?;
+        Ok(())
     }
 }

@@ -1349,3 +1349,101 @@ async fn no_secret_or_token_reaches_logs_or_responses(admin: PgPool) {
         assert!(!responses.contains(secret), "returned: {secret}");
     }
 }
+
+// ── PM decisions: tombstones and unknown roles ───────────────────────────────
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_user_deleted_before_mapping_is_tombstoned_and_never_provisioned(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    let repo =
+        anseo_storage::repositories::workspace_provisioning::WorkspaceProvisioningRepo::new(&admin);
+
+    // Deleted in WorkOS before any operator was mapped: the tombstone is the record.
+    repo.record_deleted_user("user_gone").await.unwrap();
+    repo.record_deleted_user("user_gone").await.unwrap();
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+
+    // A still-valid token cannot create a workspace for the deleted user.
+    h.fake.user("user_gone", "gone@acme.test");
+    provision(&h, "user_gone")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+    assert!(h.fake.world().orgs.is_empty());
+
+    // Nor apply a stored membership.
+    h.fake.user("user_gone_member", "gm@acme.test");
+    h.fake
+        .membership("user_gone_member", "org_invite", "active", "admin");
+    repo.record_deleted_user("user_gone_member").await.unwrap();
+    provision(&h, "user_gone_member")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+    let members: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM operator_org_roles WHERE org_id = $1")
+            .bind(org)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(members, 0);
+
+    // Another user is not affected by someone else's tombstone.
+    h.fake.user("user_live", "live@acme.test");
+    provision(&h, "user_live")
+        .await
+        .expect(StatusCode::CREATED, "");
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_is_skipped_with_a_warning_and_known_memberships_still_join(admin: PgPool) {
+    let known = inviting_org(&admin, "org_known").await;
+    inviting_org(&admin, "org_odd").await;
+    let h = harness(&admin).await;
+    h.fake.user("user_mixed", "mixed@acme.test");
+    h.fake
+        .membership("user_mixed", "org_odd", "active", "member");
+    h.fake
+        .membership("user_mixed", "org_known", "active", "viewer");
+
+    let reply = provision(&h, "user_mixed").await;
+    reply.expect(StatusCode::OK, "");
+    assert_eq!(reply.body["org_id"], known.to_string());
+    assert_eq!(reply.body["role"], "viewer");
+    let roles: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT org_id, role::text FROM operator_org_roles")
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!(roles, vec![(known, "viewer".to_string())]);
+    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    assert!(logged.contains("workspace_provisioning.unknown_role"));
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_never_removes_an_existing_role(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    h.fake.user("user_kept", "kept@acme.test");
+    h.fake
+        .membership("user_kept", "org_invite", "active", "admin");
+    provision(&h, "user_kept").await.expect(StatusCode::OK, "");
+
+    // WorkOS now reports a role Anseo does not know. The stored role stays.
+    h.fake.world().memberships.retain(|m| m.user != "user_kept");
+    h.fake
+        .membership("user_kept", "org_invite", "active", "member");
+    let replay = provision(&h, "user_kept").await;
+    replay.expect(StatusCode::OK, "");
+    assert_eq!(replay.body["role"], "admin");
+    let role: String = sqlx::query_scalar(
+        "SELECT r.role::text FROM operator_org_roles r JOIN operators o ON o.id = r.operator_id \
+         WHERE o.workos_user_id = 'user_kept' AND r.org_id = $1",
+    )
+    .bind(org)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(role, "admin");
+}

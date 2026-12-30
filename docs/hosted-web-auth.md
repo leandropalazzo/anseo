@@ -132,3 +132,9 @@ pnpm test:e2e:real-api  # against a real API built with --features workos
 `test:e2e:real-api` needs `DATABASE_URL` (a migrated, disposable database),
 `psql`, and `ANSEO_API_BIN` pointing at an `anseo-api` built with
 `--features workos`.
+
+## Workspace provisioning: deleted users and unknown roles (Story 66.6)
+
+- **Deleted before mapping.** A `user.deleted` event for a WorkOS user id that has no operator yet is recorded as a tombstone in `workos_deleted_users` (`WorkspaceProvisioningRepo::record_deleted_user`). `POST /v1/workspaces` refuses a tombstoned user with 403 `account_deactivated` before it calls WorkOS, and the write paths check the tombstone again under the per-user advisory lock. No operator, membership or WorkOS organization is created for that user.
+- **Unknown WorkOS role.** Only the known role names (`owner`, `admin`, `billing`, `operator`, `viewer`) are mapped. An active membership with an unknown or missing role is skipped with a warning (`workspace_provisioning.unknown_role`) and never removes a role the member already has. If every active membership has an unknown role, the request is refused with 403 `unknown_role` and nothing is written.
+- **`session.revoked`.** Access tokens are verified statelessly, so a revoked session's access token stays valid until it expires. This is accepted only while the WorkOS access-token duration is at most 10 minutes. The WorkOS default is 5 minutes; the duration is a WorkOS dashboard setting (Applications, Sessions) and is not set in this repository. Keep it at 10 minutes or less.

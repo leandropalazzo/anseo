@@ -223,6 +223,23 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
         Challenge::Unavailable => return Err(unavailable()),
     }
 
+    // A user deleted in WorkOS before any operator was mapped to them has a
+    // tombstone and no operator row. Refuse before calling WorkOS, so no
+    // organization is created there either. The write paths check again under
+    // the per-user lock.
+    if operator.is_none() {
+        let tombstoned: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM workos_deleted_users WHERE workos_user_id = $1)",
+        )
+        .bind(&claims.sub)
+        .fetch_one(state.storage.pool())
+        .await
+        .map_err(|e| storage_failed(e.into()))?;
+        if tombstoned {
+            return Err(account_deactivated());
+        }
+    }
+
     let user = enabled
         .workos
         .user(&claims.sub)
@@ -251,12 +268,29 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
     };
 
     let memberships = enabled.workos.memberships(&claims.sub).await?;
-    let invited = invitations(&state, &enabled.workos, &claims, &user, &memberships).await?;
+    let mut invited = invitations(&state, &enabled.workos, &claims, &user, &memberships).await?;
+
+    // Map only known role names. An active membership with an unknown or
+    // missing role grants nothing and removes nothing: it is skipped with a
+    // warning, and the other memberships are applied as usual.
+    let mut unknown_role = false;
+    invited.joins.retain(|(_, role)| {
+        let known = is_known_role(role);
+        if !known {
+            unknown_role = true;
+            tracing::warn!(
+                event = "workspace_provisioning.unknown_role",
+                workos_user_id = %claims.sub,
+                "WorkOS membership role is not recognised; membership not applied"
+            );
+        }
+        known
+    });
+    if invited.joins.is_empty() && unknown_role {
+        return Err(forbidden("unknown_role", "role is not recognised"));
+    }
 
     if !invited.joins.is_empty() {
-        if invited.joins.iter().any(|(_, role)| !is_known_role(role)) {
-            return Err(forbidden("unknown_role", "role is not recognised"));
-        }
         let outcome = state
             .storage
             .workspace_provisioning()
