@@ -187,6 +187,23 @@ impl<'a> ContributionRepo<'a> {
         }
     }
 
+    /// Whether the consent event was recorded for this project. The foreign key
+    /// on `contributions.consent_record_id` is not subject to row security, so
+    /// it accepts another organization's consent; callers must check this
+    /// before writing a caller-supplied id.
+    pub async fn consent_belongs_to(
+        &self,
+        consent_record_id: Uuid,
+        project_id: ProjectId,
+    ) -> Result<bool, Error> {
+        let row = sqlx::query("SELECT 1 FROM benchmark_consent WHERE id = $1 AND project_id = $2")
+            .bind(consent_record_id)
+            .bind(project_id)
+            .fetch_optional(self.pool)
+            .await?;
+        Ok(row.is_some())
+    }
+
     /// Persist a resolved identified contribution. Returns the new row id. The
     /// caller must have already resolved the token to a verified domain
     /// ([`resolve_verified_domain`]) and verified the sealed payload — this is
