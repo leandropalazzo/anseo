@@ -148,6 +148,37 @@ impl Binds {
     }
 }
 
+/// Parity-recipe ownership: audit targets and project site URLs of the
+/// organization, read like the recipe reads them.
+async fn parity_owns_domain(
+    tx: &mut Transaction<'static, Postgres>,
+    org_id: Uuid,
+    domain: &str,
+) -> Result<bool, RecipeError> {
+    let targets = sqlx::query(
+        "SELECT to_jsonb(t) AS row FROM (SELECT a.target FROM audit_runs a          JOIN projects pj ON pj.id = a.project_id          WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1 AND a.org_id = $1) AS t",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let site_urls = sqlx::query(
+        "SELECT to_jsonb(p) AS row FROM (SELECT pj.site_url FROM projects pj          WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1          AND pj.site_url IS NOT NULL) AS p",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let json = |rows: Vec<sqlx::postgres::PgRow>| {
+        rows.iter()
+            .map(|r| r.try_get::<Value, _>("row"))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(shape::parity_owns_domain(
+        domain,
+        &json(targets)?,
+        &json(site_urls)?,
+    ))
+}
+
 /// Run one template under the row cap, returning each row as a JSON object.
 async fn fetch_capped(
     tx: &mut Transaction<'static, Postgres>,
@@ -301,12 +332,22 @@ async fn execute(
 
     if unavailable.is_empty() {
         if let Some(domain) = &validated.domain {
-            sqlx::query(template(catalog, "shared.domain_ownership")?)
+            let shared_owned = sqlx::query(template(catalog, "shared.domain_ownership")?)
                 .bind(ctx.org_id)
                 .bind(domain)
                 .fetch_optional(&mut **tx)
                 .await?
-                .ok_or(RecipeError::NotFound("domain"))?;
+                .is_some();
+            // The parity recipe lists domains read with the URL parser, so a
+            // domain it lists can fail the shared check, which splits the
+            // stored target as text. It then checks the organization's audit
+            // targets and site URLs with the recipe's own host parsing.
+            let owned = shared_owned
+                || (recipe.recipe_id == "apex_www_parity_evidence"
+                    && parity_owns_domain(tx, ctx.org_id, domain).await?);
+            if !owned {
+                return Err(RecipeError::NotFound("domain"));
+            }
         }
         for t in &recipe.templates {
             let sql = template(catalog, &format!("{}.{}", recipe.recipe_id, t.id))?;
