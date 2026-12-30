@@ -77,7 +77,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           },
         })),
     );
-    const cli: Command[] = [
+    // The `ogeo` CLI drives a self-host install; hosted users have none.
+    const cli: Command[] = hosted ? [] : [
       {
         id: "cli:run",
         label: "Run prompt",
@@ -166,7 +167,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command, prompt, or CLI snippet…"
+            placeholder={hosted ? "Type a command…" : "Type a command, prompt, or CLI snippet…"}
             className="flex-1 border-0 bg-transparent font-[family-name:var(--font-body)] text-[14px] text-[color:var(--text)] outline-0 placeholder:text-[color:var(--text-faint)]"
             data-testid="command-palette-input"
           />
@@ -222,9 +223,13 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           <span className="opacity-50">·</span>
           <KBD>↵</KBD>
           run
-          <span className="opacity-50">·</span>
-          <KBD>⌘C</KBD>
-          copy CLI
+          {!hosted && (
+            <>
+              <span className="opacity-50">·</span>
+              <KBD>⌘C</KBD>
+              copy CLI
+            </>
+          )}
         </div>
       </div>
     </div>

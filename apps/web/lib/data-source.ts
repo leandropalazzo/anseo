@@ -6,12 +6,14 @@
 // shown alongside a visible <DemoBadge/>. The guard test in `lib/api.test.ts`
 // enforces that mock imports under `app/**` only happen behind `IS_DEMO`.
 
+import { isWorkosMode } from "./auth/body-limit";
+
 /**
  * True when the dashboard is launched in demo mode (`OGEO_DEMO=1`). Never in
  * hosted mode: a customer must not see invented data when the API gives none.
  */
 export const IS_DEMO =
-  process.env.OGEO_DEMO === "1" && process.env.ANSEO_WEB_AUTH_MODE !== "workos";
+  process.env.OGEO_DEMO === "1" && !isWorkosMode(process.env.ANSEO_WEB_AUTH_MODE);
 
 export interface DemoOrEmptyResult<T> {
   data: T[];
