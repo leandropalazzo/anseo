@@ -1,3 +1,5 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ExternalLink } from "lucide-react";
@@ -16,6 +18,7 @@ export default async function PluginDetailPage({
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  if (isHostedMode()) return <NotAvailable title="Marketplace" />;
   const { slug } = await params;
   const plugin = await fetchMarketplacePlugin(decodeURIComponent(slug));
   if (!plugin) notFound();

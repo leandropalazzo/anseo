@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Code, RefreshCw } from "lucide-react";
@@ -35,6 +36,12 @@ const KNOWN_PROVIDERS: ReadonlyArray<ProviderId> = [
   "gemini",
   "perplexity",
 ];
+
+/** A failed panel read is "no rows"; a sign-in redirect still has to happen. */
+function noRows<T>(error: unknown): T[] {
+  rethrowRedirect(error);
+  return [];
+}
 
 /** Demo-mode adapters. Imported lazily so the mock module never reaches the
  *  bundle/render path unless `OGEO_DEMO=1` (see lib/data-source.ts). The mock
@@ -90,6 +97,7 @@ export default async function RunDetailPage({
   try {
     run = await fetchRunDetail(id);
   } catch (e) {
+    rethrowRedirect(e);
     if (e instanceof Error && e.message.includes("404")) notFound();
     return (
       <section data-testid="run-detail-error" className="space-y-2">
@@ -111,10 +119,10 @@ export default async function RunDetailPage({
   // treated as "no rows" so a single panel hiccup doesn't blank the page.
   const [liveMentions, liveCitations, liveResponses, liveProvenance] =
     await Promise.all([
-      fetchRunMentions(run.id).catch(() => [] as RunMentionEntry[]),
-      fetchRunCitations(run.id).catch(() => [] as RunCitationEntry[]),
-      fetchRunResponses(run.id).catch(() => [] as RunResponseEntry[]),
-      fetchRunProvenance(run.id).catch(() => [] as RunProvenanceStep[]),
+      fetchRunMentions(run.id).catch(noRows<RunMentionEntry>),
+      fetchRunCitations(run.id).catch(noRows<RunCitationEntry>),
+      fetchRunResponses(run.id).catch(noRows<RunResponseEntry>),
+      fetchRunProvenance(run.id).catch(noRows<RunProvenanceStep>),
     ]);
 
   // Demo-data contract: live present → render it; empty + demo → mock (with a

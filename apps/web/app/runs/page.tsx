@@ -1,20 +1,27 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { fetchRuns } from "@/lib/api";
-import { genRuns, type MockRun } from "@/lib/mock";
+import { isHostedMode } from "@/lib/auth/mode";
+import { genRuns } from "@/lib/mock";
 
+import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
+import type { RunRow } from "./_components/runs-table";
 import { RunsView } from "./_components/runs-view";
 
 export default async function RunsPage() {
   // Hybrid: prefer the live /api/runs list and enrich each row with the
   // mock fields (brand_rank, mentions, latency_ms, tokens) since the v1
   // RunListRow shape doesn't include them yet. If the API is unreachable,
-  // fall through to a pure-mock dataset so the UI still renders.
-  let runs: MockRun[];
+  // self-host falls through to a pure-mock dataset so the UI still renders.
+  // Hosted users see only what the API returned (Story 66.2).
+  const hosted = isHostedMode();
+  let runs: RunRow[] | null;
   try {
     const live = await fetchRuns({ limit: 80 });
-    runs = live.runs.map((r, i) => enrichLiveRun(r, i));
-  } catch {
-    runs = genRuns("healthy", 60);
+    runs = live.runs.map((r, i) => (hosted ? liveOnly(r) : enrichLiveRun(r, i)));
+  } catch (error) {
+    rethrowRedirect(error);
+    runs = hosted ? null : genRuns("healthy", 60);
   }
 
   return (
@@ -24,34 +31,54 @@ export default async function RunsPage() {
         description="Newest first. Tabs + provider chips filter the table."
         actions={
           <div className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-            {runs.length} rows
+            {runs ? `${runs.length} rows` : null}
           </div>
         }
       />
-      <RunsView runs={runs} />
+      {runs ? (
+        <RunsView runs={runs} />
+      ) : (
+        <EmptyState
+          title="Runs could not be loaded"
+          hint="Your role may not include run access, or the service is unavailable."
+        />
+      )}
     </section>
   );
 }
 
+interface LiveRun {
+  id: string;
+  prompt_name: string;
+  provider: string;
+  provider_model_version: string;
+  started_at: string;
+  status: "ok" | "failed";
+  error_kind: string | null;
+}
+
+/** A live row with the fields the API does not return left unknown. */
+function liveOnly(r: LiveRun): RunRow {
+  return {
+    ...r,
+    prompt_id: "",
+    finished_at: null,
+    brand_rank: null,
+    mentions: null,
+    latency_ms: null,
+    tokens_in: null,
+    tokens_out: null,
+  };
+}
+
 /**
- * Live → enriched mock-shape adapter. The live API returns the v1 RunListRow
+ * Self-host only. Live → enriched mock-shape adapter. The live API returns the v1 RunListRow
  * which lacks brand_rank/mentions/latency/tokens (these arrive once Story
  * 12.x extraction wiring lands). Until then we synthesize plausible values
  * keyed off the row index so the table renders without `null` placeholders
  * everywhere.
  */
-function enrichLiveRun(
-  r: {
-    id: string;
-    prompt_name: string;
-    provider: string;
-    provider_model_version: string;
-    started_at: string;
-    status: "ok" | "failed";
-    error_kind: string | null;
-  },
-  i: number,
-): MockRun {
+function enrichLiveRun(r: LiveRun, i: number): RunRow {
   // Pass the provider string through verbatim; renderers normalize legacy
   // OpenRouter-routed identities to their concrete provider label.
   return {

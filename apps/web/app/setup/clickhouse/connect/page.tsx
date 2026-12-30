@@ -1,6 +1,9 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import { ConnectForm } from "./_components/connect-form";
 
 export default function ConnectPage() {
+  if (isHostedMode()) return <NotAvailable title="Connect ClickHouse" />;
   return (
     <div
       data-testid="ch-connect-page"

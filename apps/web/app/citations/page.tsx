@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import {
   fetchCitationGraph,
   fetchCitationSummary,
@@ -37,21 +38,24 @@ export default async function CitationsPage() {
     const r = await fetchCitationSummary(50);
     liveRows = r.domains;
     score = r.citation_score;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     liveRows = [];
   }
 
   let liveGraph: CitationGraphData = EMPTY_GRAPH;
   try {
     liveGraph = await fetchCitationGraph(30);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     liveGraph = EMPTY_GRAPH;
   }
 
   let trend: Record<string, CitationTrendPoint[]> = {};
   try {
     trend = await fetchCitationTrend(7 * 24, 50);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     trend = {};
   }
 

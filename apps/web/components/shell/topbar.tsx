@@ -4,6 +4,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
 
+import { AccountMenu } from "@/components/auth/account-menu";
+import { useHosted } from "@/components/auth/hosted-context";
 import { ThemeToggle } from "@/app/theme-toggle";
 import { KBD } from "@/components/ui/kbd";
 import { useDeployment } from "@/components/shell/deployment-switch";
@@ -143,6 +145,7 @@ function Breadcrumbs({ project, title }: { project: string; title: string }) {
 function MobileNav({ onOpenPalette }: { onOpenPalette: () => void }) {
   // Links mount only while open, so they never duplicate the sidebar's text.
   const [open, setOpen] = useState(false);
+  const hosted = useHosted();
   return (
     <details
       className="relative md:hidden"
@@ -174,12 +177,13 @@ function MobileNav({ onOpenPalette }: { onOpenPalette: () => void }) {
             Search or run a command
           </button>
           <nav aria-label="Mobile" className="mt-[6px] flex max-h-[60vh] flex-col overflow-y-auto">
-            {visibleNavGroups().flatMap((g) => g.items).map((item) => (
+            {visibleNavGroups(hosted).flatMap((g) => g.items).map((item) => (
               <Link key={item.href} href={item.href} className="px-[8px] py-[6px] text-[color:var(--text)]">
                 {item.label}
               </Link>
             ))}
           </nav>
+          {hosted && <AccountMenu />}
         </div>
       )}
     </details>

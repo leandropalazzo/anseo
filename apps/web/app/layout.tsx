@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { IBM_Plex_Mono, Instrument_Serif, Plus_Jakarta_Sans } from "next/font/google";
 
 import { ShellGate } from "@/app/_components/shell-gate";
+import { HostedProvider } from "@/components/auth/hosted-context";
+import { isHostedMode } from "@/lib/auth/mode";
 
 import "./globals.css";
 
@@ -47,14 +50,20 @@ export const metadata: Metadata = {
   // Next.js app-router metadata file conventions.
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // The mode is a deployment setting, not a build one. No session is read here,
+  // so public share pages render the same for every visitor.
+  await connection();
+  const hosted = isHostedMode();
+
   return (
     <html
       lang="en"
+      data-auth-mode={hosted ? "workos" : undefined}
       className={`${instrumentSerif.variable} ${plusJakartaSans.variable} ${ibmPlexMono.variable} h-full`}
       suppressHydrationWarning
     >
@@ -62,7 +71,9 @@ export default function RootLayout({
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
       <body className="min-h-full">
-        <ShellGate>{children}</ShellGate>
+        <HostedProvider hosted={hosted}>
+          <ShellGate>{children}</ShellGate>
+        </HostedProvider>
       </body>
     </html>
   );

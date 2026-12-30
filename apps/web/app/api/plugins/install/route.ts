@@ -4,16 +4,17 @@
 // is a server-internal address.
 
 import { NextResponse } from "next/server";
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { refuseSelfHostOnly } from "@/lib/auth/hosted-closed";
+import { refuseCrossOrigin } from "@/lib/auth/same-origin";
+import { apiFetch } from "@/lib/auth/upstream";
 
 export async function POST(req: Request) {
+  const refused = refuseCrossOrigin(req);
+  if (refused) return refused;
+  const closed = refuseSelfHostOnly();
+  if (closed) return closed;
   const body = await req.text();
-  const r = await fetch(`${API_BASE_URL}/v1/plugins/install`, {
-    method: "POST",
-    headers: await setupHeaders(true),
-    body,
-    cache: "no-store",
-  });
+  const r = await apiFetch(`/v1/plugins/install`, { method: "POST", json: true, body });
   const out = await r.text();
   return new NextResponse(out, {
     status: r.status === 204 ? 200 : r.status,

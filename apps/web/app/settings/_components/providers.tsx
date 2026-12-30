@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useHosted } from "@/components/auth/hosted-context";
 import { Card } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
 import { ProviderDot } from "@/components/ui/provider-dot";
@@ -26,6 +27,7 @@ const DEFAULT_MODEL: Record<string, string> = {
 
 export function ProvidersSection() {
   const [apiKeys, setApiKeys] = useState<SetupStatus["api_keys"] | null>(null);
+  const hosted = useHosted();
 
   useEffect(() => {
     let cancelled = false;
@@ -44,13 +46,14 @@ export function ProvidersSection() {
 
   return (
     <div className="flex flex-col gap-[16px]" data-testid="settings-providers">
-      {apiKeys !== null && <ApiKeysCard api_keys={apiKeys} />}
+      {apiKeys !== null && !hosted && <ApiKeysCard api_keys={apiKeys} />}
       {apiKeys !== null && <ProviderOverview apiKeys={apiKeys} />}
     </div>
   );
 }
 
 function ProviderOverview({ apiKeys }: { apiKeys: SetupStatus["api_keys"] }) {
+  const hosted = useHosted();
   const concreteConfigured = new Set(configuredConcreteProviderIds(apiKeys));
   const directConfigured = new Set(
     apiKeys.filter((k) => k.configured).map((k) => k.provider.toLowerCase()),
@@ -61,7 +64,9 @@ function ProviderOverview({ apiKeys }: { apiKeys: SetupStatus["api_keys"] }) {
     <Card eyebrow="configured models" title="Providers">
       {concreteConfigured.size === 0 && (
         <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-          No providers configured yet. Add a key above to connect one.
+          {hosted
+            ? "No providers are configured for this workspace yet."
+            : "No providers configured yet. Add a key above to connect one."}
         </p>
       )}
       {CONCRETE_PROVIDER_IDS.map((provider, i) => {

@@ -1,3 +1,5 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
+import { isHostedMode } from "@/lib/auth/mode";
 import { fetchMcpTools, fetchMcpCalls, type McpToolInfo, type McpCallRow } from "@/lib/api";
 import { PageHeader } from "@/components/ui/page-header";
 import { ToolBrowser } from "./_components/tool-browser";
@@ -7,14 +9,18 @@ export default async function McpPage() {
   let tools: McpToolInfo[] = [];
   let recentCalls: McpCallRow[] = [];
 
+  // The call log is self-host only; hosted users see the tool catalogue.
+  const hosted = isHostedMode();
+
   try {
     const [toolsResp, callsResp] = await Promise.all([
       fetchMcpTools(),
-      fetchMcpCalls(20),
+      hosted ? Promise.resolve({ calls: [] }) : fetchMcpCalls(20),
     ]);
     tools = toolsResp.tools;
     recentCalls = callsResp.calls;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     // Fallback to empty — shows skeleton state
   }
 
@@ -25,7 +31,7 @@ export default async function McpPage() {
         description="Tools exposed to AI agents over the Model Context Protocol — the same surfaces as the Web UI, served by the Anseo MCP server."
       />
       <ToolBrowser tools={tools} />
-      <ActivityLog calls={recentCalls} />
+      {!hosted && <ActivityLog calls={recentCalls} />}
     </section>
   );
 }

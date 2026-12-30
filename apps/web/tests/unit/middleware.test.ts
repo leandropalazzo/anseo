@@ -2,7 +2,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { middleware } from "@/middleware";
+import { proxy as middleware } from "@/proxy";
 
 afterEach(() => vi.unstubAllGlobals());
 

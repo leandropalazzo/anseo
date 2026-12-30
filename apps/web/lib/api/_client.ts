@@ -3,6 +3,7 @@
 // directly during render; the API runs at ANSEO_API_BASE_URL (defaults to the
 // compose service name `api` or http://127.0.0.1:8080 outside compose).
 
+import { isHostedMode, sharedApiKey } from "@/lib/auth/mode";
 import { getSelectedProject } from "@/lib/projects";
 
 export const API_BASE_URL =
@@ -54,9 +55,13 @@ async function resolveValidProject(
  * the live project list so a stale cookie never sends an unknown project name.
  */
 async function baseHeaders(json: boolean): Promise<Record<string, string>> {
+  // Hosted calls carry the user's token and go through `lib/auth/upstream`.
+  if (isHostedMode()) {
+    throw new Error("shared-key headers are not available in hosted mode");
+  }
   const headers: Record<string, string> = {};
   if (json) headers["Content-Type"] = "application/json";
-  const apiKey = process.env.ANSEO_API_KEY;
+  const apiKey = sharedApiKey();
   if (apiKey) headers["X-Anseo-API-Key"] = apiKey;
   const cookie = await getSelectedProject();
   if (apiKey) {
@@ -70,6 +75,12 @@ async function baseHeaders(json: boolean): Promise<Record<string, string>> {
 }
 
 export async function getJson<T>(path: string): Promise<T> {
+  // Server renders in hosted mode act as the signed-in user. The guard keeps
+  // the server-only module out of browser execution.
+  if (typeof window === "undefined" && isHostedMode()) {
+    const { hostedGetJson } = await import("@/lib/auth/upstream");
+    return hostedGetJson<T>(path);
+  }
   const url = `${API_BASE_URL}${path}`;
   // Phase 2: the /v1 routes require X-Anseo-API-Key. The legacy /api root
   // paths share the same middleware now (Story 12.1 decision 3).

@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
@@ -462,7 +463,8 @@ async function tryFetchVisibilityMatrix(): Promise<VisibilityMatrixCell[]> {
   try {
     const r = await fetchVisibilityOverall(7);
     return arrayOrEmpty(r.matrix);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -506,7 +508,8 @@ async function tryFetchRunSummary(since: string): Promise<RunSummaryItem[]> {
   try {
     const r = await fetchRunSummary(since);
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -515,7 +518,8 @@ async function tryFetchTagSummary(since: string): Promise<TagSummaryItem[]> {
   try {
     const r = await fetchTagSummary(since);
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -524,7 +528,8 @@ async function tryFetchBrands(): Promise<BrandItem[]> {
   try {
     const r = await fetchBrands();
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -533,7 +538,8 @@ async function tryFetchAnomalies() {
   let items: AnomalyItem[] = [];
   try {
     items = await fetchAnomalies("7d");
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     items = [];
   }
   // Demo mode shows mock data behind a badge; otherwise empty → EmptyState.
@@ -546,7 +552,8 @@ async function tryFetchRecentRuns(): Promise<RecentRunRow[]> {
   try {
     const r = await fetchRuns({ limit: 8 });
     return arrayOrEmpty(r.runs).map(toRecentRunRow);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -569,7 +576,8 @@ async function tryFetchCitations(): Promise<CitationStripRow[]> {
       domain: d.domain,
       frequency: d.frequency,
     }));
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -578,7 +586,8 @@ async function tryFetchRecommendations(): Promise<Recommendation[]> {
   try {
     const r = await fetchRecommendations({ limit: 20 });
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }

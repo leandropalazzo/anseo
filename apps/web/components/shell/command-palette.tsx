@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { NAV_GROUPS } from "@/components/shell/sidebar";
+import { isHostedUnavailable } from "@/lib/auth/paths";
 import { KBD } from "@/components/ui/kbd";
 import { Icon, ICON_DEFAULTS } from "@/lib/icons";
 
@@ -33,6 +35,7 @@ interface CommandPaletteProps {
  */
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const router = useRouter();
+  const hosted = useHosted();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -62,7 +65,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const commands = useMemo<ReadonlyArray<Command>>(() => {
     const nav: Command[] = NAV_GROUPS.flatMap((g) =>
       g.items
-        .filter((n) => !n.disabled)
+        .filter((n) => !n.disabled && !(hosted && isHostedUnavailable(n.href)))
         .map((n) => ({
           id: `nav:${n.href}`,
           label: `Go to ${n.label}`,
@@ -125,7 +128,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       },
     ];
     return [...nav, ...cli, ...actions];
-  }, [router, close]);
+  }, [router, close, hosted]);
 
   const filtered = useMemo(() => {
     if (!query) return commands;

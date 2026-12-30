@@ -34,7 +34,6 @@ const KNOWN_MOCK_DEBT: ReadonlyArray<string> = [
   "app/prompts/_components/schedule-editor.tsx",
   "app/prompts/_components/yaml-editor.tsx",
   "app/runs/_components/runs-table.tsx",
-  "app/runs/_components/runs-view.tsx",
   "app/runs/page.tsx",
   "app/settings/_components/extractors.tsx",
   "app/settings/page.tsx",

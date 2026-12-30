@@ -4,23 +4,18 @@
 
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { refuseCrossOrigin } from "@/lib/auth/same-origin";
+import { apiFetch } from "@/lib/auth/upstream";
 
 export async function PUT(
   req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ) {
+  const refused = refuseCrossOrigin(req);
+  if (refused) return refused;
   const { id } = await ctx.params;
   const body = await req.text();
-  const r = await fetch(
-    `${API_BASE_URL}/v1/prompts/${encodeURIComponent(id)}`,
-    {
-      method: "PUT",
-      headers: await setupHeaders(true),
-      body,
-      cache: "no-store",
-    },
-  );
+  const r = await apiFetch(`/v1/prompts/${encodeURIComponent(id)}`, { method: "PUT", json: true, body });
   const out = await r.text();
   return new NextResponse(out, {
     status: r.status === 204 ? 200 : r.status,
@@ -29,18 +24,13 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   ctx: { params: Promise<{ id: string }> },
 ) {
+  const refused = refuseCrossOrigin(req);
+  if (refused) return refused;
   const { id } = await ctx.params;
-  const r = await fetch(
-    `${API_BASE_URL}/v1/prompts/${encodeURIComponent(id)}`,
-    {
-      method: "DELETE",
-      headers: await setupHeaders(false),
-      cache: "no-store",
-    },
-  );
+  const r = await apiFetch(`/v1/prompts/${encodeURIComponent(id)}`, { method: "DELETE" });
   if (r.status === 204) {
     return new NextResponse(null, { status: 204 });
   }

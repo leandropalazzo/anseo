@@ -3,21 +3,20 @@
 
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { refuseSelfHostOnly } from "@/lib/auth/hosted-closed";
+import { refuseCrossOrigin } from "@/lib/auth/same-origin";
+import { apiFetch } from "@/lib/auth/upstream";
 
 export async function POST(
-  _req: NextRequest,
+  req: NextRequest,
   ctx: { params: Promise<{ provider: string }> },
 ) {
+  const refused = refuseCrossOrigin(req);
+  if (refused) return refused;
+  const closed = refuseSelfHostOnly();
+  if (closed) return closed;
   const { provider } = await ctx.params;
-  const r = await fetch(
-    `${API_BASE_URL}/v1/setup/api-keys/${encodeURIComponent(provider)}/revoke`,
-    {
-      method: "POST",
-      headers: await setupHeaders(false),
-      cache: "no-store",
-    },
-  );
+  const r = await apiFetch(`/v1/setup/api-keys/${encodeURIComponent(provider)}/revoke`, { method: "POST" });
   if (r.status === 204) {
     return new NextResponse(null, { status: 204 });
   }

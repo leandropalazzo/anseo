@@ -48,15 +48,22 @@ export async function setAlertRuleStatus(
   name: string,
   status: AlertRuleStatus,
 ): Promise<AlertRule> {
-  const r = await fetch(
-    `${API_BASE_URL}/v1/alert-rules/${encodeURIComponent(name)}`,
-    {
-      method: "PATCH",
-      headers: await setupHeaders(true),
-      body: JSON.stringify({ status }),
-      cache: "no-store",
-    },
-  );
+  // A browser cannot hold the hosted user's token, so it goes through the BFF.
+  const hosted =
+    typeof document !== "undefined" && document.documentElement.dataset.authMode === "workos";
+  const r = hosted
+    ? await fetch(`/api/alert-rules/${encodeURIComponent(name)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+        cache: "no-store",
+      })
+    : await fetch(`${API_BASE_URL}/v1/alert-rules/${encodeURIComponent(name)}`, {
+        method: "PATCH",
+        headers: await setupHeaders(true),
+        body: JSON.stringify({ status }),
+        cache: "no-store",
+      });
   if (!r.ok) {
     throw new Error(`PATCH alert-rule -> ${r.status} ${r.statusText}`);
   }

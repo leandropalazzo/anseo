@@ -1,8 +1,11 @@
-// Server-only proxy behind the Citation Intelligence BFF routes. Attaches the
-// server-held API key and project, keeps status codes and `Retry-After`, and
+// Server-only proxy behind the Citation Intelligence BFF routes. Calls the API
+// as the signed-in user (hosted) or with the server-held key (self-host), keeps status codes and `Retry-After`, and
 // sanitizes every response body.
 
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { API_BASE_URL } from "@/lib/api";
+import { isHostedMode } from "@/lib/auth/mode";
+import { crossOriginForbidden, isSameOrigin } from "@/lib/auth/same-origin";
+import { apiFetch } from "@/lib/auth/upstream";
 import { sanitizeJson } from "@/lib/dashboards/sanitize";
 
 export interface ProxyOptions {
@@ -23,48 +26,6 @@ function json(status: number, body: unknown, headers: Headers): Response {
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-/** `host[:port]` in canonical form, or `null` if it cannot be read. */
-function canonicalHost(protocol: string, host: string): string | null {
-  try {
-    return new URL(`${protocol}//${host.trim()}`).host;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Cross-site request check for mutating methods, which run with the server's
- * API key.
- *
- * Only the host is compared with `Origin`: a TLS-terminating proxy forwards
- * over http, so the scheme seen here need not match the browser's. A request
- * with neither `Origin` nor `Sec-Fetch-Site` is a non-browser client (a script,
- * Playwright's `APIRequestContext`) and is allowed; browsers always send at
- * least `Origin` on a mutating fetch.
- */
-function isSameOrigin(request: Request): boolean {
-  const site = request.headers.get("sec-fetch-site");
-  if (site !== null && site !== "same-origin") return false;
-
-  const origin = request.headers.get("origin");
-  if (origin === null) return true;
-  // Also rejects `null`, other schemes and anything that is not a bare origin.
-  if (!/^https?:\/\/[^/\\?#@\s,]+$/i.test(origin)) return false;
-  let from: URL;
-  try {
-    from = new URL(origin);
-  } catch {
-    return false;
-  }
-
-  const hosts = [
-    request.headers.get("host"),
-    request.headers.get("x-forwarded-host")?.split(",")[0],
-  ].filter((host): host is string => Boolean(host?.trim()));
-  if (hosts.length === 0) hosts.push(new URL(request.url).host);
-  return hosts.some((host) => canonicalHost(from.protocol, host) === from.host);
-}
-
 export async function proxy(request: Request, options: ProxyOptions): Promise<Response> {
   const headers = new Headers({
     "Cache-Control": options.isPublic ? "private, no-store, max-age=0" : "no-store",
@@ -75,13 +36,8 @@ export async function proxy(request: Request, options: ProxyOptions): Promise<Re
 
   const method = request.method.toUpperCase();
   // Checked before the body is read or anything is sent upstream.
-  if (!SAFE_METHODS.has(method) && !isSameOrigin(request)) {
-    headers.set("Cache-Control", "no-store");
-    return json(
-      403,
-      { error: "cross_origin_forbidden", message: "Cross-origin requests are not allowed." },
-      headers,
-    );
+  if (!SAFE_METHODS.has(method) && !isSameOrigin(request, isHostedMode())) {
+    return crossOriginForbidden();
   }
   const body = method === "GET" || method === "DELETE" ? undefined : await request.text();
 
@@ -96,15 +52,19 @@ export async function proxy(request: Request, options: ProxyOptions): Promise<Re
 
   let upstream: Response;
   try {
-    const upstreamHeaders: Record<string, string> = options.isPublic
-      ? {}
-      : await setupHeaders(Boolean(body));
-    upstream = await fetch(`${API_BASE_URL}/v1/${path}${suffix}`, {
-      method,
-      headers: upstreamHeaders,
-      body: body || undefined,
-      cache: "no-store",
-    });
+    // A public share link never touches the session or any credential.
+    upstream = options.isPublic
+      ? await fetch(`${API_BASE_URL}/v1/${path}${suffix}`, {
+          method,
+          headers: {},
+          body: body || undefined,
+          cache: "no-store",
+        })
+      : await apiFetch(`/v1/${path}${suffix}`, {
+          method,
+          json: Boolean(body),
+          body: body || undefined,
+        });
   } catch {
     return json(
       502,
@@ -116,6 +76,11 @@ export async function proxy(request: Request, options: ProxyOptions): Promise<Re
   for (const name of ["retry-after", "x-robots-tag", "referrer-policy"]) {
     const value = upstream.headers.get(name);
     if (value) headers.set(name, value);
+  }
+
+  if (options.isPublic && isHostedMode()) {
+    headers.set("X-Robots-Tag", headers.get("X-Robots-Tag") ?? "noindex, nofollow");
+    headers.set("Referrer-Policy", "no-referrer");
   }
 
   if (upstream.status === 204) return new Response(null, { status: 204, headers });

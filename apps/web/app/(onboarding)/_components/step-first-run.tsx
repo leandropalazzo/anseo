@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowRight, Play } from "lucide-react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CodeBlock } from "@/components/ui/code-block";
@@ -17,6 +18,7 @@ const INPUT_CLASS =
   "mt-[6px] w-full border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[10px] py-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text)] outline-0 font-[family-name:var(--font-mono)]";
 
 export function StepFirstRun({ onNext }: StepFirstRunProps) {
+  const hosted = useHosted();
   const [running, setRunning] = useState(false);
   const [done, setDone] = useState(false);
 
@@ -40,10 +42,12 @@ export function StepFirstRun({ onNext }: StepFirstRunProps) {
             className={INPUT_CLASS}
           />
         </div>
-        <CodeBlock
-          lang="bash"
-          code={'ogeo prompt run --prompt "best vector database for production RAG"'}
-        />
+        {!hosted && (
+          <CodeBlock
+            lang="bash"
+            code={'ogeo prompt run --prompt "best vector database for production RAG"'}
+          />
+        )}
         <div
           className="min-h-[160px] border border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[12px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.7] text-[color:var(--text)]"
           data-testid="first-run-log"

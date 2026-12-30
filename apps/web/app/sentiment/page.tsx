@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 
 import { Card } from "@/components/ui/card";
@@ -56,7 +57,8 @@ export default async function SentimentPage({
   try {
     const r = await fetchSentiment(days);
     points = r.points;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     points = [];
   }
   const rolls = rollByEntity(points);

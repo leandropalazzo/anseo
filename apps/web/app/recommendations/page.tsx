@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 
 import { Card } from "@/components/ui/card";
@@ -32,13 +33,15 @@ export default async function RecommendationsPage() {
     const res = await fetchRecommendations({ limit: 50 });
     items = sortByPriority(res.items);
   } catch (e) {
+    rethrowRedirect(e);
     error = String(e);
   }
 
   let intelligence: KindAdoption[] = [];
   try {
     intelligence = (await fetchRecommendationIntelligence()).by_kind;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     intelligence = [];
   }
 

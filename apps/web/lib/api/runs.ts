@@ -1,5 +1,6 @@
 // Runs feature: live run list/detail + mock-enriched run fetchers.
 
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { getJson } from "./_client";
 import {
   EXTRACTED_MENTIONS,
@@ -54,11 +55,13 @@ export async function fetchDeclaredPrompts(): Promise<string[]> {
   try {
     const prompts = await getJson<Array<{ name: string }>>("/v1/prompts");
     return Array.from(new Set(prompts.map((p) => p.name))).sort();
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     try {
       const r = await fetchRuns({ limit: 200 });
       return Array.from(new Set(r.runs.map((row) => row.prompt_name))).sort();
-    } catch {
+    } catch (error) {
+      rethrowRedirect(error);
       return [];
     }
   }
