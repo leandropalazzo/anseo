@@ -137,6 +137,46 @@ impl<'a> PromptRepo<'a> {
         Ok(())
     }
 
+    /// The hosted form of [`Self::rename_on_empty`] (Story 70.3), which also
+    /// updates the prompt id held by recommendations in the same transaction.
+    pub async fn rename_on_empty_hosted(
+        &self,
+        old_id: PromptId,
+        new_id: PromptId,
+        new_name: &str,
+        text: &str,
+        tags: &[String],
+    ) -> Result<(), Error> {
+        let new_pid = uuid::Uuid::from_bytes(new_id.into_ulid().to_bytes());
+        let old_pid = uuid::Uuid::from_bytes(old_id.into_ulid().to_bytes());
+        let mut tx = self.pool.begin().await?;
+        let project: Option<uuid::Uuid> = sqlx::query_scalar(
+            r#"UPDATE prompts SET id = $1, name = $2, text = $3, tags = $4 WHERE id = $5
+               RETURNING project_id"#,
+        )
+        .bind(new_pid)
+        .bind(new_name)
+        .bind(text)
+        .bind(tags)
+        .bind(old_pid)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(project) = project {
+            sqlx::query(
+                "UPDATE recommendations \
+                 SET payload = jsonb_set(payload, '{affected_prompt_id}', to_jsonb($1::text)) \
+                 WHERE project_id = $2 AND payload->>'affected_prompt_id' = $3",
+            )
+            .bind(new_id.to_string())
+            .bind(project)
+            .bind(old_id.to_string())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn delete(&self, id: PromptId) -> Result<(), Error> {
         sqlx::query!(r#"DELETE FROM prompts WHERE id = $1"#, id as PromptId)
             .execute(self.pool)

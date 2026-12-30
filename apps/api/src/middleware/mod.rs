@@ -6,6 +6,8 @@ pub mod auth;
 pub mod authz;
 pub mod caller;
 pub mod geo_gate;
+pub mod hosted_policy;
 pub mod org_guc;
 pub mod rate_limit;
+pub mod route_access;
 pub mod workos_auth;

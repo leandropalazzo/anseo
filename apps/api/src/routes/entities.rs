@@ -217,30 +217,88 @@ pub struct LeaderboardEntry {
     pub verified_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// The project a hosted API key is limited to. A hosted key without a project
+/// is refused. Self-host and every other caller get `None`.
+fn citation_scope(
+    state: &AppState,
+    caller: Option<axum::Extension<anseo_core::access::CallerContext>>,
+) -> Result<Option<uuid::Uuid>, (StatusCode, Json<serde_json::Value>)> {
+    use crate::key_limit::KeyLimit;
+    match KeyLimit::of(state, caller.map(|c| c.0)) {
+        KeyLimit::Unlimited => Ok(None),
+        KeyLimit::Project(project) => Ok(Some(project)),
+        KeyLimit::Unbound => Err((
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "project_key_forbidden",
+                "message": "this API key is limited to its own project",
+                "detail": "this API key is limited to its own project",
+            })),
+        )),
+    }
+}
+
+/// The citations of one project, for a hosted API key. The project is bound
+/// as the query parameter named by the macro call.
+macro_rules! project_citations {
+    ($param:literal) => {
+        concat!(
+            r#"WITH project_citations AS (
+             SELECT c.domain, c.frequency, pr.id AS run_id
+             FROM citations c
+             JOIN prompt_runs pr ON pr.id = c.prompt_run_id
+             JOIN prompts p ON p.id = pr.prompt_id
+             WHERE p.project_id = "#,
+            $param,
+            r#" AND c.org_id = pr.org_id AND p.org_id = pr.org_id
+             ) "#
+        )
+    };
+}
+
 async fn get_leaderboard(
     State(state): State<AppState>,
+    caller: Option<axum::Extension<anseo_core::access::CallerContext>>,
 ) -> Result<Json<LeaderboardResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let scope = citation_scope(&state, caller)?;
     // Aggregate citation counts from the citations table (cross-project).
     // For each domain, look up entity registry enrichment.
-    let rows = sqlx::query(
-        r#"
-        SELECT
-            domain,
-            SUM(frequency)::bigint AS citation_count
-        FROM citations
-        GROUP BY domain
-        ORDER BY citation_count DESC
-        LIMIT 100
-        "#,
-    )
-    .fetch_all(state.storage.tenant_pool())
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "storage_error", "message": e.to_string() })),
+    let query = if let Some(project) = scope {
+        sqlx::query(concat!(
+            project_citations!("$1"),
+            r#"
+            SELECT
+                domain,
+                SUM(frequency)::bigint AS citation_count
+            FROM project_citations
+            GROUP BY domain
+            ORDER BY citation_count DESC, domain
+            LIMIT 100
+            "#
+        ))
+        .bind(project)
+    } else {
+        sqlx::query(
+            r#"
+            SELECT
+                domain,
+                SUM(frequency)::bigint AS citation_count
+            FROM citations
+            GROUP BY domain
+            ORDER BY citation_count DESC
+            LIMIT 100
+            "#,
         )
-    })?;
+    };
+    let rows = query
+        .fetch_all(state.storage.tenant_pool())
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "storage_error", "message": e.to_string() })),
+            )
+        })?;
 
     let repo = state.storage.entities();
     let mut items = Vec::with_capacity(rows.len());
@@ -320,7 +378,9 @@ pub struct BrandProfileResponse {
 async fn get_brand_profile(
     Path(raw_domain): Path<String>,
     State(state): State<AppState>,
+    caller: Option<axum::Extension<anseo_core::access::CallerContext>>,
 ) -> Result<Json<BrandProfileResponse>, (StatusCode, Json<serde_json::Value>)> {
+    let scope = citation_scope(&state, caller)?;
     let domain = anseo_storage::repositories::entities::EntityRepo::normalize_domain(&raw_domain);
 
     // Fetch entity record (may not exist for unclaimed domains).
@@ -332,25 +392,41 @@ async fn get_brand_profile(
     })?;
 
     // Citation stats from the citations table.
-    let stats_row = sqlx::query(
-        r#"
-        SELECT
-            SUM(frequency)::bigint AS total_citations,
-            COUNT(DISTINCT pr.id)::bigint AS contributor_count
-        FROM citations c
-        JOIN prompt_runs pr ON pr.id = c.prompt_run_id
-        WHERE c.domain = $1
-        "#,
-    )
-    .bind(&domain)
-    .fetch_optional(state.storage.tenant_pool())
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": "storage_error", "message": e.to_string() })),
+    let stats_query = if let Some(project) = scope {
+        sqlx::query(concat!(
+            project_citations!("$2"),
+            r#"
+            SELECT
+                SUM(frequency)::bigint AS total_citations,
+                COUNT(DISTINCT run_id)::bigint AS contributor_count
+            FROM project_citations
+            WHERE domain = $1
+            "#
+        ))
+        .bind(&domain)
+        .bind(project)
+    } else {
+        sqlx::query(
+            r#"
+            SELECT
+                SUM(frequency)::bigint AS total_citations,
+                COUNT(DISTINCT pr.id)::bigint AS contributor_count
+            FROM citations c
+            JOIN prompt_runs pr ON pr.id = c.prompt_run_id
+            WHERE c.domain = $1
+            "#,
         )
-    })?;
+        .bind(&domain)
+    };
+    let stats_row = stats_query
+        .fetch_optional(state.storage.tenant_pool())
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "storage_error", "message": e.to_string() })),
+            )
+        })?;
 
     let total_citations: i64 = stats_row
         .as_ref()
@@ -370,25 +446,47 @@ async fn get_brand_profile(
         .unwrap_or(0);
 
     // Compute rank by counting domains with more citations.
-    let rank_row = sqlx::query(
-        r#"
-        SELECT (
-            SELECT COUNT(DISTINCT c2.domain)::bigint
-            FROM citations c2
-            GROUP BY c2.domain
-            HAVING SUM(c2.frequency) > (
-                SELECT COALESCE(SUM(c3.frequency), 0)
-                FROM citations c3
-                WHERE c3.domain = $1
-            )
-        ) AS domains_above
-        "#,
-    )
-    .bind(&domain)
-    .fetch_optional(state.storage.tenant_pool())
-    .await
-    .ok()
-    .flatten();
+    let rank_query = if let Some(project) = scope {
+        sqlx::query(concat!(
+            project_citations!("$2"),
+            r#"
+            SELECT COUNT(*)::bigint AS domains_above
+            FROM (
+                SELECT domain
+                FROM project_citations
+                GROUP BY domain
+                HAVING SUM(frequency) > (
+                    SELECT COALESCE(SUM(frequency), 0)
+                    FROM project_citations
+                    WHERE domain = $1
+                )
+            ) AS ranked
+            "#
+        ))
+        .bind(&domain)
+        .bind(project)
+    } else {
+        sqlx::query(
+            r#"
+            SELECT (
+                SELECT COUNT(DISTINCT c2.domain)::bigint
+                FROM citations c2
+                GROUP BY c2.domain
+                HAVING SUM(c2.frequency) > (
+                    SELECT COALESCE(SUM(c3.frequency), 0)
+                    FROM citations c3
+                    WHERE c3.domain = $1
+                )
+            ) AS domains_above
+            "#,
+        )
+        .bind(&domain)
+    };
+    let rank_row = rank_query
+        .fetch_optional(state.storage.tenant_pool())
+        .await
+        .ok()
+        .flatten();
 
     let current_rank: Option<i64> = if total_citations > 0 {
         rank_row

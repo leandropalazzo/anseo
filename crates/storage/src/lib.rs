@@ -33,6 +33,7 @@
 //! `crates/storage/tests/migration.rs` for the Story 1.3 smoke test.
 
 pub mod error;
+pub mod key_scope;
 pub mod models;
 pub mod repositories;
 pub mod tenant;

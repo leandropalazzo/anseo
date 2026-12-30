@@ -129,6 +129,7 @@ fn parse_prompt_id(raw: &str) -> Result<PromptId, ApiError> {
 async fn brand_name_for(state: &AppState, project_id: ProjectId) -> String {
     match state.storage.projects().get_brand(project_id).await {
         Ok(Some(row)) => row.name,
+        _ if state.auth_provider.is_workos() => project_id.to_string(),
         _ => state.configured_project.as_str().to_string(),
     }
 }
@@ -281,10 +282,16 @@ async fn update_prompt(
                 format!("a prompt named `{name}` already exists"),
             ));
         }
-        prompts
-            .rename_on_empty(current_id, new_id, &name, &body.text, &tags)
-            .await
-            .map_err(storage_err)?;
+        let moved = if state.auth_provider.is_workos() {
+            prompts
+                .rename_on_empty_hosted(current_id, new_id, &name, &body.text, &tags)
+                .await
+        } else {
+            prompts
+                .rename_on_empty(current_id, new_id, &name, &body.text, &tags)
+                .await
+        };
+        moved.map_err(storage_err)?;
     } else {
         prompts
             .update_content(current_id, &body.text, &tags)
@@ -636,6 +643,7 @@ pub struct SuggestPromptsResult {
 async fn suggest_prompts(
     Extension(project): Extension<ProjectScope>,
     State(state): State<AppState>,
+    caller: Option<Extension<anseo_core::access::CallerContext>>,
     Json(body): Json<SuggestPromptsRequest>,
 ) -> Result<Json<SuggestPromptsResult>, ApiError> {
     let project_id = project.id();
@@ -720,13 +728,15 @@ async fn suggest_prompts(
 
     let request = ProviderRequest::new(prompt, model.clone())
         .with_timeout(std::time::Duration::from_secs(30));
-    let response = provider.run(request).await.map_err(|e| {
-        err(
-            StatusCode::BAD_GATEWAY,
-            "provider_error",
-            format!("provider call failed: {e}"),
-        )
-    })?;
+    let response = crate::billing_gate::charged_completion(
+        &state,
+        caller.map(|c| c.0),
+        project_id,
+        provider.as_ref(),
+        &body.provider,
+        request,
+    )
+    .await?;
 
     let parsed = parse_suggested_prompts(&response.message_text)
         .map_err(|m| err(StatusCode::BAD_GATEWAY, "unparseable_suggestion", m))?;

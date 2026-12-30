@@ -463,6 +463,18 @@ async fn run_schedule_now(
         (None, None)
     };
 
+    let project_config = crate::project_config::project_config(&state, config, project_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "project configuration lookup failed");
+            err(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal_error",
+                "failed to load the project configuration",
+            )
+        })?;
+    let config = &project_config;
+
     let project_uuid = Uuid::from_bytes(project_id.into_ulid().to_bytes());
     let outcome = anseo_scheduler::dispatch::run_schedule_now(
         state.storage.tenant_pool(),

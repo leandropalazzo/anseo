@@ -11,6 +11,7 @@
 //! - Corroboration (AEO: be credible) — outbound links, named sources, source context
 
 pub mod central_log;
+pub mod public_web;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
@@ -36,6 +37,12 @@ pub enum AuditError {
     HttpStatus { url: String, status: u16 },
     #[error("skipping non-HTML response ({content_type}): {url}")]
     NotHtml { url: String, content_type: String },
+    #[error("audit target is not a public web address: {0}")]
+    ForbiddenTarget(String),
+    #[error("too many redirects: {0}")]
+    TooManyRedirects(String),
+    #[error("response too large: {0}")]
+    TooLarge(String),
 }
 
 #[derive(Debug, Clone)]
@@ -236,6 +243,16 @@ pub async fn crawl_and_audit(
     Ok(audit_pages(target, pages, meta))
 }
 
+/// [`crawl_and_audit`] for targets chosen by untrusted callers: only public
+/// `http` and `https` addresses are fetched, and local files never are.
+pub async fn crawl_and_audit_public(
+    target: &str,
+    options: AuditOptions,
+) -> Result<AuditReport, AuditError> {
+    let (pages, meta) = Crawler::public(options).crawl(target).await?;
+    Ok(audit_pages(target, pages, meta))
+}
+
 pub fn audit_pages(target: &str, mut pages: Vec<PageInput>, meta: CrawlMeta) -> AuditReport {
     pages.sort_by(|a, b| a.url.cmp(&b.url));
     pages.dedup_by(|a, b| a.url == b.url);
@@ -264,6 +281,7 @@ pub fn audit_pages(target: &str, mut pages: Vec<PageInput>, meta: CrawlMeta) -> 
 pub struct Crawler {
     options: AuditOptions,
     client: reqwest::Client,
+    public: Option<public_web::PublicWeb>,
 }
 
 impl Crawler {
@@ -273,7 +291,20 @@ impl Crawler {
             .user_agent("anseo-audit/0.6")
             .build()
             .expect("reqwest client builder");
-        Self { options, client }
+        Self {
+            options,
+            client,
+            public: None,
+        }
+    }
+
+    /// A crawler limited to the public web.
+    pub fn public(options: AuditOptions) -> Self {
+        let public = public_web::PublicWeb::new(options.timeout);
+        Self {
+            public: Some(public),
+            ..Self::new(options)
+        }
     }
 
     pub async fn crawl(&self, target: &str) -> Result<(Vec<PageInput>, CrawlMeta), AuditError> {
@@ -321,6 +352,12 @@ impl Crawler {
             return false;
         };
         let llms_url = format!("{}/llms.txt", root.origin().ascii_serialization());
+        if let Some(public) = &self.public {
+            let Ok(url) = Url::parse(&llms_url) else {
+                return false;
+            };
+            return public.get(url).await.is_ok_and(|r| r.status().is_success());
+        }
         self.client
             .get(&llms_url)
             .send()
@@ -351,6 +388,9 @@ impl Crawler {
     }
 
     async fn fetch(&self, target: &str) -> Result<PageInput, AuditError> {
+        if self.public.is_some() && parse_web_url(target).is_none() {
+            return Err(AuditError::ForbiddenTarget(target.to_string()));
+        }
         if let Some(path) = local_path(target) {
             let html = std::fs::read_to_string(&path).map_err(|source| AuditError::ReadFile {
                 path: path.display().to_string(),
@@ -367,15 +407,18 @@ impl Crawler {
             return Err(AuditError::InvalidTarget(target.to_string()));
         }
 
-        let resp = self
-            .client
-            .get(url.clone())
-            .send()
-            .await
-            .map_err(|source| AuditError::Fetch {
-                url: target.to_string(),
-                source,
-            })?;
+        let resp = match &self.public {
+            Some(public) => public.get(url.clone()).await?,
+            None => self
+                .client
+                .get(url.clone())
+                .send()
+                .await
+                .map_err(|source| AuditError::Fetch {
+                    url: target.to_string(),
+                    source,
+                })?,
+        };
         let status = resp.status();
         if !status.is_success() {
             return Err(AuditError::HttpStatus {
@@ -397,10 +440,14 @@ impl Crawler {
             });
         }
         let final_url = resp.url().to_string();
-        let html = resp.text().await.map_err(|source| AuditError::Fetch {
-            url: final_url.clone(),
-            source,
-        })?;
+        let html = if self.public.is_some() {
+            public_web::read_body(resp).await?
+        } else {
+            resp.text().await.map_err(|source| AuditError::Fetch {
+                url: final_url.clone(),
+                source,
+            })?
+        };
         Ok(PageInput {
             url: final_url,
             html,

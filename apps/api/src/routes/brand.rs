@@ -77,6 +77,79 @@ fn err(code: StatusCode, error: &str, message: String) -> (StatusCode, Json<serd
     )
 }
 
+fn secret_store_unavailable() -> (StatusCode, Json<serde_json::Value>) {
+    err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "secret_store_unavailable",
+        "the secret store could not be read, so the brand was not renamed".to_string(),
+    )
+}
+
+/// Whether the secret store holds a provider secret or a benchmark KEK keyed
+/// by this project id.
+fn holds_project_secret(
+    store: &dyn anseo_core::SecretStore,
+    project: anseo_core::ProjectId,
+) -> Result<bool, anseo_core::SecretStoreError> {
+    let id = project.to_string();
+    let uuid = uuid::Uuid::from_bytes(project.into_ulid().to_bytes()).to_string();
+    let keys = ProviderName::all_wire_names()
+        .iter()
+        .map(|provider| anseo_core::provider_secret_key(&id, provider))
+        .chain([
+            anseo_benchmark::kek_secret_key(&id),
+            anseo_benchmark::kek_secret_key(&uuid),
+        ]);
+    for key in keys {
+        match store.get(&key) {
+            Ok(_) => return Ok(true),
+            Err(anseo_core::SecretStoreError::NotFound { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
+}
+
+fn hosted_rename_error(
+    e: anseo_storage::Error,
+    name: &str,
+) -> (StatusCode, Json<serde_json::Value>) {
+    use crate::routes::projects::is_unique_violation;
+    use anseo_storage::repositories::projects::RENAME_BLOCKED_BY_VERDICTS;
+    if matches!(
+        e,
+        anseo_storage::Error::Conflict(RENAME_BLOCKED_BY_VERDICTS)
+    ) {
+        return err(
+            StatusCode::CONFLICT,
+            "rename_blocked_has_verdicts",
+            "this project has accuracy verdicts and cannot be renamed".to_string(),
+        );
+    }
+    if let anseo_storage::Error::Vault(vault) = &e {
+        tracing::error!(error = %vault, "brand rename could not move provider keys");
+        return err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "vault_unavailable",
+            "the project's provider keys could not be moved, so the brand was not renamed"
+                .to_string(),
+        );
+    }
+    if is_unique_violation(&e) {
+        return err(
+            StatusCode::CONFLICT,
+            "project_exists",
+            format!("the project name `{name}` is not available"),
+        );
+    }
+    tracing::error!(error = %e, "brand rename failed");
+    err(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "rename_failed",
+        "failed to rename the brand".to_string(),
+    )
+}
+
 fn parse_competitors(v: &serde_json::Value) -> Vec<CompetitorConfig> {
     serde_json::from_value(v.clone()).unwrap_or_default()
 }
@@ -96,6 +169,11 @@ async fn get_brand(
         })),
         // No DB row yet — fall back to the bootstrap YAML so the editor can
         // render the seeded values before the first save.
+        Ok(None) if state.auth_provider.is_workos() => Err(err(
+            StatusCode::NOT_FOUND,
+            "project_not_found",
+            "no such project".to_string(),
+        )),
         Ok(None) => match state.config.as_ref() {
             Some(cfg) => Ok(Json(BrandView {
                 project_id: project_id.to_string(),
@@ -194,6 +272,37 @@ async fn put_brand(
                 ),
             ));
         }
+        let hosted = state.auth_provider.is_workos();
+        if hosted {
+            // The secret store keys some secrets by project id, outside the
+            // database transaction, so a rename cannot carry them along.
+            let store = state.secret_store.clone();
+            let held = tokio::task::spawn_blocking(move || match store {
+                Some(store) => holds_project_secret(store.as_ref(), current_id),
+                None => holds_project_secret(&anseo_core::default_chain(), current_id),
+            })
+            .await;
+            match held {
+                Ok(Ok(false)) => {}
+                Ok(Ok(true)) => {
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "rename_blocked_has_secrets",
+                        "the secret store holds secrets tied to this project's id, \
+                         so the brand cannot be renamed"
+                            .to_string(),
+                    ));
+                }
+                Ok(Err(e)) => {
+                    tracing::error!(error = %e, "brand rename could not read the secret store");
+                    return Err(secret_store_unavailable());
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "brand rename secret store check failed");
+                    return Err(secret_store_unavailable());
+                }
+            }
+        }
         // Remap every existing prompt id to its new-brand-name derivation.
         let prompts = state
             .storage
@@ -211,24 +320,40 @@ async fn put_brand(
             .iter()
             .map(|p| (p.id, prompt_id_for(&name, &p.name)))
             .collect();
-        projects
-            .rename_on_empty(
-                current_id,
-                new_id,
-                &name,
-                &body.variants,
-                &competitors_json,
-                body.site_url.as_deref(),
-                &remap,
-            )
-            .await
-            .map_err(|e| {
-                err(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "rename_failed",
-                    e.to_string(),
+        if hosted {
+            projects
+                .rename_on_empty_hosted(
+                    current_id,
+                    new_id,
+                    &name,
+                    &body.variants,
+                    &competitors_json,
+                    body.site_url.as_deref(),
+                    &remap,
                 )
-            })?;
+                .await
+                .map_err(|e| hosted_rename_error(e, &name))?;
+            crate::routes::ingest::move_rate_limit(&current_id.to_string(), &new_id.to_string());
+        } else {
+            projects
+                .rename_on_empty(
+                    current_id,
+                    new_id,
+                    &name,
+                    &body.variants,
+                    &competitors_json,
+                    body.site_url.as_deref(),
+                    &remap,
+                )
+                .await
+                .map_err(|e| {
+                    err(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "rename_failed",
+                        e.to_string(),
+                    )
+                })?;
+        }
     } else {
         projects
             .update_brand(
@@ -279,6 +404,7 @@ pub struct SuggestResult {
 async fn suggest_competitors(
     project: crate::extractors::ProjectScope,
     State(state): State<AppState>,
+    caller: Option<axum::Extension<anseo_core::access::CallerContext>>,
     Json(body): Json<SuggestRequest>,
 ) -> Result<Json<SuggestResult>, (StatusCode, Json<serde_json::Value>)> {
     let Some(provider_name) = ProviderName::parse(&body.provider) else {
@@ -316,13 +442,15 @@ async fn suggest_competitors(
     );
 
     let request = ProviderRequest::new(prompt, model.clone()).with_timeout(Duration::from_secs(30));
-    let response = provider.run(request).await.map_err(|e| {
-        err(
-            StatusCode::BAD_GATEWAY,
-            "provider_error",
-            format!("provider call failed: {e}"),
-        )
-    })?;
+    let response = crate::billing_gate::charged_completion(
+        &state,
+        caller.map(|c| c.0),
+        project.id(),
+        provider.as_ref(),
+        &body.provider,
+        request,
+    )
+    .await?;
 
     let names = parse_competitor_names(&response.message_text)
         .map_err(|m| err(StatusCode::BAD_GATEWAY, "unparseable_suggestion", m))?;

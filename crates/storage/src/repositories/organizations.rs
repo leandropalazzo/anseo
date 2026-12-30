@@ -160,6 +160,31 @@ impl<'a> OrgsRepo<'a> {
         Ok(rows)
     }
 
+    /// Creates a project in `org_id` and grants it to `operator_id` in one
+    /// transaction, so a failed grant leaves no project behind.
+    pub async fn create_project_with_grant(
+        &self,
+        org_id: Uuid,
+        operator_id: Uuid,
+        brand: &anseo_core::BrandConfig,
+    ) -> Result<ProjectId, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        let id = crate::repositories::projects::insert_project(&mut *tx, brand).await?;
+        ensure_brand_in_org(&mut tx, org_id, id).await?;
+        sqlx::query(
+            "INSERT INTO brand_grants (operator_id, project_id, org_id, granted_by) \
+             VALUES ($1, $2, $3, $1)",
+        )
+        .bind(operator_id)
+        .bind(id)
+        .bind(org_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(map_grant_write_error)?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
     /// Grant an operator access to a brand of the org. Idempotent for repeated
     /// grants within the same org.
     ///

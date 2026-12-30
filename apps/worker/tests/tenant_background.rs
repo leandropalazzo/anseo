@@ -15,7 +15,7 @@ use anseo_scheduler::worker::reap_orphans;
 use anseo_storage::tenant::current_org;
 use anseo_storage::Storage;
 use anseo_worker::dispatch::{
-    fan_out_dispatch, BillingCreditGate, DEFAULT_MAX_PROJECT_CONCURRENCY,
+    fan_out_dispatch, fan_out_hosted_dispatch, BillingCreditGate, DEFAULT_MAX_PROJECT_CONCURRENCY,
 };
 use anseo_worker::etl::{in_project_org, ClaimedEtlJob};
 use sqlx::{Executor, PgPool};
@@ -37,11 +37,16 @@ async fn tenant(pool: &PgPool, brand: &str) -> Tenant {
             .fetch_one(pool)
             .await
             .expect("org");
+    tenant_in(pool, brand, org, Some(org)).await
+}
+
+async fn tenant_in(pool: &PgPool, brand: &str, org: Uuid, binding: Option<Uuid>) -> Tenant {
     let project = Uuid::from_bytes(anseo_core::project_id_for_name(brand).0.to_bytes());
     let schedule = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $3)")
+    sqlx::query("INSERT INTO projects (id, name, organization_id, org_id) VALUES ($1, $2, $3, $4)")
         .bind(project)
         .bind(brand)
+        .bind(binding)
         .bind(org)
         .execute(pool)
         .await
@@ -315,6 +320,98 @@ async fn credit_debits_run_in_the_jobs_organization(pool: PgPool) {
     .expect("debits");
     assert_eq!(debits, sorted(vec![a.org, b.org]));
     assert_eq!(orgs_in(&pool, "prompt_runs").await, debits);
+}
+
+/// Story 70.3 — a hosted deployment bills default-organization projects too;
+/// self-host leaves them unbilled.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_dispatch_bills_default_organization_projects(pool: PgPool) {
+    use anseo_worker::run::hosted_from_auth_provider;
+    assert!(hosted_from_auth_provider(Some("workos")));
+    assert!(hosted_from_auth_provider(Some("typo")));
+    for legacy in [None, Some(""), Some("legacy")] {
+        assert!(!hosted_from_auth_provider(legacy));
+    }
+
+    let default_org: Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+    let t = tenant_in(&pool, "Acme", default_org, None).await;
+    let storage = Arc::new(Storage::from_pool(restricted(&pool).await));
+    let gate = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+    let debits = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'debit'",
+        )
+        .bind(default_org)
+        .fetch_one(&pool)
+        .await
+        .expect("debits")
+    };
+
+    // Without a balance the hosted run is paused.
+    let now = chrono::Utc::now();
+    fan_out_hosted_dispatch(
+        &storage,
+        &config(),
+        &registry(),
+        "test-worker",
+        now,
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        gate.clone(),
+    )
+    .await
+    .expect("fan-out");
+    let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM prompt_runs")
+        .fetch_all(&pool)
+        .await
+        .expect("runs");
+    assert_eq!(statuses, vec!["paused_insufficient_credits".to_string()]);
+    assert_eq!(debits().await, 0);
+
+    Storage::from_pool(pool.clone())
+        .credits()
+        .grant_monthly_credits(default_org, 4000, now + chrono::Duration::days(10), None)
+        .await
+        .expect("credits");
+    fan_out_hosted_dispatch(
+        &storage,
+        &config(),
+        &registry(),
+        "test-worker",
+        now + chrono::Duration::hours(2),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        gate.clone(),
+    )
+    .await
+    .expect("fan-out");
+    let hosted = debits().await;
+    assert!(hosted > 0, "the default organization's run was not charged");
+
+    fan_out_dispatch(
+        &storage,
+        &config(),
+        &registry(),
+        "test-worker",
+        now + chrono::Duration::hours(4),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        Some(gate),
+    )
+    .await
+    .expect("fan-out");
+    let ticks: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM schedule_ticks WHERE schedule_id = $1")
+            .bind(t.schedule)
+            .fetch_one(&pool)
+            .await
+            .expect("ticks");
+    assert_eq!(ticks, 3);
+    assert_eq!(debits().await, hosted, "self-host must stay unbilled");
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

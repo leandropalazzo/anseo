@@ -204,3 +204,64 @@ async fn rename_preserves_id_when_name_unchanged(pool: PgPool) {
     let _ = ProjectId::new();
     let _ = pool;
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rename_on_empty_hosted_rekeys_project_and_prompts(pool: PgPool) {
+    let storage = Storage::from_pool(pool);
+    let old_id = storage.projects().insert(&project("acme")).await.unwrap();
+    let prompt = prompt_id_for("acme", "headline");
+    storage
+        .prompts()
+        .insert(&PromptRow {
+            id: prompt,
+            project_id: old_id,
+            name: "headline".into(),
+            text: "q".into(),
+            tags: Vec::new(),
+            organization_id: None,
+            tenant_id: None,
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+    let new_id = project_id_for_name("zenith");
+    let new_prompt = prompt_id_for("zenith", "headline");
+    storage
+        .projects()
+        .rename_on_empty_hosted(
+            old_id,
+            new_id,
+            "zenith",
+            &[],
+            &json!([]),
+            None,
+            &[(prompt, new_prompt)],
+        )
+        .await
+        .unwrap();
+    let prompts = storage.prompts().list_by_project(new_id).await.unwrap();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0].id, new_prompt);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rename_covers_every_table_scoped_by_project(pool: PgPool) {
+    use anseo_storage::repositories::projects::RENAMED_PROJECT_TABLES;
+    let scoped: Vec<String> = sqlx::query_scalar(
+        "SELECT c.table_name::text FROM information_schema.columns c \
+         JOIN information_schema.tables t USING (table_schema, table_name) \
+         WHERE c.table_schema = 'public' AND t.table_type = 'BASE TABLE' \
+           AND c.column_name = 'project_id' ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let mut covered: Vec<String> = RENAMED_PROJECT_TABLES
+        .iter()
+        .map(|t| t.to_string())
+        .collect();
+    // Append-only: a project with verdicts is refused instead.
+    covered.push("accuracy_verdicts".into());
+    covered.sort();
+    assert_eq!(scoped, covered);
+}

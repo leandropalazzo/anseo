@@ -210,14 +210,22 @@ fn forbidden_body() -> Response {
         .into_response()
 }
 
+/// Set by tenant authentication on a signed-in user's request to a route that
+/// reads nothing by project, so no project has to be selected or visible.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OrganizationRoute;
+
 /// Route-layer middleware enforcing per-request resolution for every `/v1/*`
-/// route. Mounted in `apps/api/src/lib.rs` alongside `require_api_key`.
+/// route. Mounted in `apps/api/src/lib.rs` alongside tenant authentication.
 pub async fn project_header_guard(
     State(state): State<AppState>,
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    let scope = request_scope(&state, request.headers()).await?;
+    if request.extensions().get::<OrganizationRoute>().is_some() {
+        return Ok(next.run(request).await);
+    }
+    let scope = authenticated_scope(&state, settled_scope(&request), request.headers()).await?;
     let caller_ctx = request.extensions().get::<CallerContext>().copied();
     ensure_brand_visible(&state, caller_ctx, &scope).await?;
     request.extensions_mut().insert(scope);
@@ -236,9 +244,29 @@ pub async fn project_scope_guard(
     mut request: Request<Body>,
     next: Next,
 ) -> Result<Response, Response> {
-    let scope = request_scope(&state, request.headers()).await?;
+    if request.extensions().get::<OrganizationRoute>().is_some() {
+        return Ok(next.run(request).await);
+    }
+    let scope = authenticated_scope(&state, settled_scope(&request), request.headers()).await?;
     request.extensions_mut().insert(scope);
     Ok(next.run(request).await)
+}
+
+/// The project authentication already settled on (a hosted credential, Story
+/// 70.3), else the one named by the request headers.
+async fn authenticated_scope(
+    state: &AppState,
+    settled: Option<ProjectScope>,
+    headers: &HeaderMap,
+) -> Result<ProjectScope, Response> {
+    match settled {
+        Some(scope) => Ok(scope),
+        None => request_scope(state, headers).await,
+    }
+}
+
+fn settled_scope(request: &Request<Body>) -> Option<ProjectScope> {
+    request.extensions().get::<ProjectScope>().cloned()
 }
 
 /// Resolve the project named by the request headers.
@@ -262,7 +290,7 @@ async fn ensure_brand_visible(
     };
     // Convert ProjectId (ULID-backed) to Uuid for the policy call.
     let brand_uuid = Uuid::from_bytes(scope.id.0.to_bytes());
-    match state.policy.can_access_brand(&ctx, brand_uuid).await {
+    match state.brand_access(&ctx, brand_uuid).await {
         Decision::Allow { .. } => Ok(()),
         Decision::Deny { .. } => Err(forbidden_body()),
         Decision::Unavailable => Err((

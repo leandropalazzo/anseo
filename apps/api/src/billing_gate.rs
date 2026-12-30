@@ -11,10 +11,20 @@ use anseo_billing::{
     plan_limits, request_enables_web_search_or_grounding, EngineCreditTier,
     ManagedRunClassification, Plan,
 };
-use anseo_providers::{PreFlightDecision, PreFlightError, PreFlightHook};
+use anseo_core::access::CallerContext;
+use anseo_core::ProjectId;
+use anseo_providers::{
+    PreFlightDecision, PreFlightError, PreFlightHook, Provider, ProviderError, ProviderRequest,
+    ProviderResponse,
+};
 use anseo_storage::repositories::credits::{CreditError, DebitReceipt};
 use anseo_storage::Storage;
+use axum::http::StatusCode;
+use axum::Json;
+use serde_json::json;
 use uuid::Uuid;
+
+use crate::AppState;
 
 pub struct BillingCreditGate {
     storage: Arc<Storage>,
@@ -216,6 +226,100 @@ impl PreFlightHook for BillingCreditGate {
             .await
             .map_err(|e| PreFlightError::Storage(e.to_string()))
     }
+}
+
+type CallError = (StatusCode, Json<serde_json::Value>);
+
+fn call_error(status: StatusCode, error: &str, message: impl Into<String>) -> CallError {
+    let message = message.into();
+    (status, Json(json!({ "error": error, "message": message })))
+}
+
+/// One managed LLM call made outside the run orchestrator (the suggestion
+/// routes), charged like a run (Story 70.3).
+///
+/// A hosted caller is debited before the provider is called and refunded if the
+/// call fails: `402 insufficient_credits` without a balance, `503` without a
+/// credit gate. Self-host, or a request without a caller context, is not charged.
+pub(crate) async fn charged_completion(
+    state: &AppState,
+    caller: Option<CallerContext>,
+    project_id: ProjectId,
+    provider: &dyn Provider,
+    provider_name: &str,
+    request: ProviderRequest,
+) -> Result<ProviderResponse, CallError> {
+    let provider_failed = |e: ProviderError| {
+        call_error(
+            StatusCode::BAD_GATEWAY,
+            "provider_error",
+            format!("provider call failed: {e}"),
+        )
+    };
+    let Some(ctx) = caller.filter(|_| state.auth_provider.is_workos()) else {
+        return provider.run(request).await.map_err(provider_failed);
+    };
+    let unavailable = || {
+        call_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "credit_gate_unavailable",
+            "the credit gate is required for hosted LLM calls and is not available",
+        )
+    };
+    let gate = state.credit_gate.as_ref().ok_or_else(unavailable)?;
+    let ref_id = format!("suggest:{}", ulid::Ulid::new());
+    let decision = gate
+        .pre_flight(
+            ctx.org_id,
+            Uuid::from_bytes(project_id.0.to_bytes()),
+            &ref_id,
+            provider_name,
+            &request.model,
+            false,
+            &serde_json::Value::Null,
+        )
+        .await
+        .map_err(|e| {
+            tracing::error!(event = "credit_gate.pre_flight_failed", error = %e);
+            unavailable()
+        })?;
+    let receipt = match decision {
+        PreFlightDecision::Proceed(receipt) => receipt,
+        PreFlightDecision::PauseInsufficientCredits => {
+            return Err(call_error(
+                StatusCode::PAYMENT_REQUIRED,
+                "insufficient_credits",
+                "the organization has no Run Credits left for this call",
+            ))
+        }
+        PreFlightDecision::RejectedBeforeDebit {
+            error_code,
+            message,
+        } => {
+            return Err(call_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                &error_code,
+                message,
+            ))
+        }
+        PreFlightDecision::SkipDuplicate => {
+            return Err(call_error(
+                StatusCode::CONFLICT,
+                "duplicate_request",
+                "this call was already charged",
+            ))
+        }
+    };
+    let outcome = provider.run(request).await;
+    let settled = match &outcome {
+        Ok(_) => gate.on_success(ctx.org_id, &ref_id).await,
+        Err(_) => gate.on_provider_error(ctx.org_id, &ref_id, &receipt).await,
+    };
+    if let Err(e) = settled {
+        // The pending-refund entry stays for the worker sweep.
+        tracing::warn!(event = "credit_gate.settle_failed", error = %e);
+    }
+    outcome.map_err(provider_failed)
 }
 
 /// AC6: after a successful monthly debit, check if the balance has crossed

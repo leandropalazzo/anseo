@@ -51,6 +51,11 @@ def _parse_response(
 
         return response_409
 
+    if response.status_code == 503:
+        response_503 = Error.from_dict(response.json())
+
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -76,6 +81,10 @@ def sync_detailed(
 ) -> Response[BrandUpdateResult | Error]:
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
+
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
 
     Args:
         x_anseo_project (str | Unset):
@@ -110,6 +119,10 @@ def sync(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
+
     Args:
         x_anseo_project (str | Unset):
         body (BrandUpdate):
@@ -137,6 +150,10 @@ async def asyncio_detailed(
 ) -> Response[BrandUpdateResult | Error]:
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
+
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
 
     Args:
         x_anseo_project (str | Unset):
@@ -168,6 +185,10 @@ async def asyncio(
 ) -> BrandUpdateResult | Error | None:
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
+
+     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
+    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
+    and 503 vault_unavailable and secret_store_unavailable.
 
     Args:
         x_anseo_project (str | Unset):

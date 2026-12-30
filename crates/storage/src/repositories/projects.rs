@@ -117,25 +117,7 @@ impl<'a> ProjectRepo<'a> {
     /// written through; `competitors` keeps its DB default and is edited later
     /// via [`update_brand`]. Returns the derived [`ProjectId`].
     pub async fn create_project(&self, brand: &BrandConfig) -> Result<ProjectId, Error> {
-        let id = project_id_for_name(&brand.name);
-        sqlx::query!(
-            r#"
-            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)
-            VALUES (
-                $1, $2, $3, $4, $5,
-                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),
-                default_org_id()
-            )
-            "#,
-            id as ProjectId,
-            brand.name,
-            &brand.variants,
-            brand.site_url.as_deref(),
-            Utc::now(),
-        )
-        .execute(self.pool)
-        .await?;
-        Ok(id)
+        insert_project(self.pool, brand).await
     }
 
     /// Soft-delete a project: stamp `archived_at` so it drops out of
@@ -274,6 +256,59 @@ impl<'a> ProjectRepo<'a> {
         site_url: Option<&str>,
         prompt_id_remap: &[(anseo_core::PromptId, anseo_core::PromptId)],
     ) -> Result<(), Error> {
+        self.rename_with(
+            old_id,
+            new_id,
+            new_name,
+            variants,
+            competitors,
+            site_url,
+            prompt_id_remap,
+            false,
+        )
+        .await
+    }
+
+    /// The hosted form of [`Self::rename_on_empty`] (Story 70.3). It moves
+    /// every table keyed by the project, encrypts project-scoped provider keys
+    /// again for the new id, updates dashboard and recommendation references,
+    /// and refuses a project with accuracy verdicts.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn rename_on_empty_hosted(
+        &self,
+        old_id: ProjectId,
+        new_id: ProjectId,
+        new_name: &str,
+        variants: &[String],
+        competitors: &JsonValue,
+        site_url: Option<&str>,
+        prompt_id_remap: &[(anseo_core::PromptId, anseo_core::PromptId)],
+    ) -> Result<(), Error> {
+        self.rename_with(
+            old_id,
+            new_id,
+            new_name,
+            variants,
+            competitors,
+            site_url,
+            prompt_id_remap,
+            true,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn rename_with(
+        &self,
+        old_id: ProjectId,
+        new_id: ProjectId,
+        new_name: &str,
+        variants: &[String],
+        competitors: &JsonValue,
+        site_url: Option<&str>,
+        prompt_id_remap: &[(anseo_core::PromptId, anseo_core::PromptId)],
+        hosted: bool,
+    ) -> Result<(), Error> {
         use anseo_core::PromptId;
         let mut tx = self.pool.begin().await?;
 
@@ -308,48 +343,151 @@ impl<'a> ProjectRepo<'a> {
         .execute(&mut *tx)
         .await?;
 
-        // Re-point every child table that carries project_id. The new parent
-        // row already exists, so these UPDATEs satisfy the FK; the old row is
-        // deleted last once nothing references it. Dynamic SQL (not query!)
-        // keeps this list maintainable without a macro per table.
-        for table in [
-            "prompts",
-            "api_keys",
-            "schedules",
-            "webhooks",
-            "notification_targets",
-            "benchmark_consent",
-            // Story 44.1: identified-tier contributions carry an ON DELETE
-            // RESTRICT FK to projects, so the old project row cannot be deleted
-            // (below) until these rows are re-pointed at the new id. Their
-            // `consent_record_id` FK targets benchmark_consent.id (the row id,
-            // unchanged by a re-key), so it stays valid across the move.
-            "contributions",
-            "anonymous_contributions",
-            "etl_jobs",
-            "alert_rules",
-            // No FK to projects, but scoped by project_id (see migration
-            // 20260530120000 / analytics_migration_state).
-            "recommendations",
-            "analytics_migration_state",
-        ] {
-            let sql = format!("UPDATE {table} SET project_id = $1 WHERE project_id = $2");
-            sqlx::query(&sql)
-                .bind(new_id)
-                .bind(old_id)
+        if hosted {
+            // Re-point every child table that carries project_id. The new parent
+            // row already exists, so these UPDATEs satisfy the FK; the old row is
+            // deleted last once nothing references it. Dynamic SQL (not query!)
+            // keeps this list maintainable without a macro per table.
+            // Accuracy verdicts are append-only, so they cannot follow the project.
+            let verdicts: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM accuracy_verdicts WHERE project_id = $1)",
+            )
+            .bind(old_id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if verdicts {
+                return Err(Error::Conflict(RENAME_BLOCKED_BY_VERDICTS));
+            }
+
+            let old_uuid = uuid::Uuid::from_bytes(old_id.0.to_bytes());
+            let new_uuid = uuid::Uuid::from_bytes(new_id.0.to_bytes());
+            use crate::repositories::org_provider_keys::move_project_keys;
+            // Keys are locked before the project, in the order a rotation takes
+            // them. Holding the project then stops new keys, and a second pass
+            // moves any added in between.
+            move_project_keys(&mut tx, old_uuid, new_uuid).await?;
+            sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE")
+                .bind(old_uuid)
                 .execute(&mut *tx)
                 .await?;
-        }
+            move_project_keys(&mut tx, old_uuid, new_uuid).await?;
 
-        // Re-key prompt ids (safe: zero prompt_runs reference them here).
-        for (old_pid, new_pid) in prompt_id_remap {
-            sqlx::query!(
-                r#"UPDATE prompts SET id = $1 WHERE id = $2"#,
-                *new_pid as PromptId,
-                *old_pid as PromptId,
+            for table in RENAMED_PROJECT_TABLES {
+                // Moved above, encrypted again for the new id.
+                if *table == "org_provider_keys" {
+                    continue;
+                }
+                let sql = format!("UPDATE {table} SET project_id = $1 WHERE project_id = $2");
+                sqlx::query(&sql)
+                    .bind(new_id)
+                    .bind(old_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+
+            // Dashboards name the brand inside widget parameters and share links.
+            let widgets: Vec<(uuid::Uuid, String)> = sqlx::query_as(
+                "SELECT id, params->>'brand_id' FROM dashboard_widgets \
+                 WHERE org_id = $1 AND jsonb_typeof(params->'brand_id') = 'string' FOR UPDATE",
             )
+            .bind(existing.org_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (widget, brand) in widgets {
+                let named = uuid::Uuid::parse_str(&brand).ok().or_else(|| {
+                    brand
+                        .parse::<ProjectId>()
+                        .ok()
+                        .map(|p| uuid::Uuid::from_bytes(p.0.to_bytes()))
+                });
+                if named == Some(old_uuid) {
+                    sqlx::query(
+                        "UPDATE dashboard_widgets \
+                         SET params = jsonb_set(params, '{brand_id}', to_jsonb($1::text)) \
+                         WHERE org_id = $2 AND id = $3",
+                    )
+                    .bind(new_uuid.to_string())
+                    .bind(existing.org_id)
+                    .bind(widget)
+                    .execute(&mut *tx)
+                    .await?;
+                }
+            }
+            sqlx::query(
+                "UPDATE dashboard_share_links \
+                 SET authorized_brand_ids = array_replace(authorized_brand_ids, $1, $2) \
+                 WHERE org_id = $3 AND $1 = ANY (authorized_brand_ids)",
+            )
+            .bind(old_uuid)
+            .bind(new_uuid)
+            .bind(existing.org_id)
             .execute(&mut *tx)
             .await?;
+
+            // Re-key prompt ids (safe: zero prompt_runs reference them here).
+            for (old_pid, new_pid) in prompt_id_remap {
+                sqlx::query(
+                    "UPDATE recommendations \
+                     SET payload = jsonb_set(payload, '{affected_prompt_id}', to_jsonb($1::text)) \
+                     WHERE project_id = $2 AND payload->>'affected_prompt_id' = $3",
+                )
+                .bind(new_pid.to_string())
+                .bind(new_id)
+                .bind(old_pid.to_string())
+                .execute(&mut *tx)
+                .await?;
+                sqlx::query!(
+                    r#"UPDATE prompts SET id = $1 WHERE id = $2"#,
+                    *new_pid as PromptId,
+                    *old_pid as PromptId,
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
+        } else {
+            // Re-point every child table that carries project_id. The new parent
+            // row already exists, so these UPDATEs satisfy the FK; the old row is
+            // deleted last once nothing references it. Dynamic SQL (not query!)
+            // keeps this list maintainable without a macro per table.
+            for table in [
+                "prompts",
+                "api_keys",
+                "schedules",
+                "webhooks",
+                "notification_targets",
+                "benchmark_consent",
+                // Story 44.1: identified-tier contributions carry an ON DELETE
+                // RESTRICT FK to projects, so the old project row cannot be deleted
+                // (below) until these rows are re-pointed at the new id. Their
+                // `consent_record_id` FK targets benchmark_consent.id (the row id,
+                // unchanged by a re-key), so it stays valid across the move.
+                "contributions",
+                "anonymous_contributions",
+                "etl_jobs",
+                "alert_rules",
+                // No FK to projects, but scoped by project_id (see migration
+                // 20260530120000 / analytics_migration_state).
+                "recommendations",
+                "analytics_migration_state",
+            ] {
+                let sql = format!("UPDATE {table} SET project_id = $1 WHERE project_id = $2");
+                sqlx::query(&sql)
+                    .bind(new_id)
+                    .bind(old_id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+
+            // Re-key prompt ids (safe: zero prompt_runs reference them here).
+            for (old_pid, new_pid) in prompt_id_remap {
+                sqlx::query!(
+                    r#"UPDATE prompts SET id = $1 WHERE id = $2"#,
+                    *new_pid as PromptId,
+                    *old_pid as PromptId,
+                )
+                .execute(&mut *tx)
+                .await?;
+            }
         }
 
         sqlx::query!(r#"DELETE FROM projects WHERE id = $1"#, old_id as ProjectId,)
@@ -359,4 +497,68 @@ impl<'a> ProjectRepo<'a> {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// [`Error::Conflict`] reason when a project with accuracy verdicts is renamed.
+pub const RENAME_BLOCKED_BY_VERDICTS: &str = "the project has accuracy verdicts";
+
+/// Every table whose `project_id` follows a project renamed when hosted. A
+/// test checks this list against the schema.
+pub const RENAMED_PROJECT_TABLES: &[&str] = &[
+    "prompts",
+    "api_keys",
+    "schedules",
+    "webhooks",
+    "notification_targets",
+    "benchmark_consent",
+    // Story 44.1: identified-tier contributions carry an ON DELETE
+    // RESTRICT FK to projects, so the old project row cannot be deleted
+    // until these rows are re-pointed at the new id. Their
+    // `consent_record_id` FK targets benchmark_consent.id (the row id,
+    // unchanged by a re-key), so it stays valid across the move.
+    "contributions",
+    "anonymous_contributions",
+    "contribution_resolutions",
+    "etl_jobs",
+    "alert_rules",
+    // No FK to projects, but scoped by project_id (see migration
+    // 20260530120000 / analytics_migration_state).
+    "recommendations",
+    "analytics_migration_state",
+    // Story 70.3: grants, project-scoped keys and recorded history.
+    "brand_grants",
+    "org_provider_keys",
+    "audit_runs",
+    "crawler_events",
+    "brand_ground_truth_facts",
+];
+
+/// Inserts a project owned by the organization of the current scope. The
+/// executor must run inside that scope.
+pub(crate) async fn insert_project<'e, E>(
+    executor: E,
+    brand: &BrandConfig,
+) -> Result<ProjectId, Error>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Postgres>,
+{
+    let id = project_id_for_name(&brand.name);
+    sqlx::query!(
+        r#"
+            INSERT INTO projects (id, name, variants, site_url, created_at, organization_id, org_id)
+            VALUES (
+                $1, $2, $3, $4, $5,
+                NULLIF(default_org_id(), (SELECT id FROM organizations WHERE slug = 'default')),
+                default_org_id()
+            )
+            "#,
+        id as ProjectId,
+        brand.name,
+        &brand.variants,
+        brand.site_url.as_deref(),
+        Utc::now(),
+    )
+    .execute(executor)
+    .await?;
+    Ok(id)
 }

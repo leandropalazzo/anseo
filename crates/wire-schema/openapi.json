@@ -9439,6 +9439,7 @@
       "put": {
         "operationId": "updateBrand",
         "summary": "Update brand config. Changing the name re-derives project_id (allowed only before the first run) and sets restart_required.",
+        "description": "In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs. Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists, and 503 vault_unavailable and secret_store_unavailable.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -9469,7 +9470,17 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "409": {
-            "description": "Rename blocked by existing runs.",
+            "description": "Rename refused: the project has prompt runs (rename_blocked_has_runs). Hosted mode only: the project has accuracy verdicts (rename_blocked_has_verdicts), the secret store holds secrets tied to the project id (rename_blocked_has_secrets), or the new name is taken (project_exists).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Hosted mode only. Rename refused and nothing changed: the project's provider keys could not be encrypted again for the new project id (vault_unavailable), or the secret store could not be read (secret_store_unavailable).",
             "content": {
               "application/json": {
                 "schema": {

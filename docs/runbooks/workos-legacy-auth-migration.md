@@ -109,7 +109,7 @@ Build the API with `--features workos` (`cargo build --release -p anseo-api
 
 | Variable | Notes |
 |---|---|
-| `ANSEO_AUTH_PROVIDER` | `workos` |
+| `ANSEO_AUTH_PROVIDER` | `workos`, on the API and on the worker. The worker then bills every project's scheduled runs, including those of the default organization. |
 | `WORKOS_CLIENT_ID` | required |
 | `WORKOS_ISSUER`, `WORKOS_JWKS_URL` | optional; read from the OpenID configuration when unset |
 | `WORKOS_AUDIENCE` | only if a JWT template adds `aud` |
@@ -178,14 +178,94 @@ Review, then run. Dropping the column is a later migration.
 Before step 6, setting `ANSEO_AUTH_PROVIDER=legacy` restores the previous
 routes. The new columns are nullable and can stay.
 
-## What access tokens can reach
+## Authentication after the switch
 
-A signed-in user can read runs, citations, visibility, comparisons, anomalies,
-analytics, brands, schedules and recommendations; manage prompts and alert
-rules (of the selected project); and change a recommendation's state, as their role allows. Every other
-route answers 403 to an access token, including project management, running
-prompts, schedule changes, recommendation generation and setup.
+`ANSEO_AUTH_PROVIDER` selects one of two behaviours. An unknown value, or
+`workos` with missing configuration, stops the boot.
 
-`owner` and `admin` reach every brand of their organization. `operator` and
-`viewer` reach only brands they hold a `brand_grants` row for, so create those
-grants before switching; without one, every brand-data request answers 403.
+### Self-host (`legacy`, the default)
+
+Unchanged. An API key keeps single-tenant behavior: no caller context is created, so role checks are skipped and the key is allowed every capability (allow-all RBAC). Tenant routes take a project API key in `X-Anseo-API-Key` (the
+deprecated header alias still works). Access tokens are not accepted. The
+operator surfaces take `ANSEO_OPERATOR_API_KEY`. Brand and prompt renames
+behave as before. The new rename cases `409 project_exists`,
+`409 rename_blocked_has_verdicts`, `409 rename_blocked_has_secrets`,
+`503 vault_unavailable` and `503 secret_store_unavailable` are hosted-only.
+
+### Hosted (`workos`)
+
+Send exactly one credential. A request with both a `Bearer` token and an API
+key, whether a project key or the operator key, answers
+`400 mixed_credentials` on tenant and operator surfaces alike.
+
+**Signed-in users** (`Authorization: Bearer`) act with their stored role:
+
+- `owner` and `admin` reach every brand of their organization. `operator` and
+  `viewer` reach only brands they hold a `brand_grants` row for, so create
+  those grants before switching; without one, brand-data requests answer 403.
+- An `operator` who creates a project is granted that project.
+- `billing` reaches billing and organization-wide reads, no brand data.
+- Every capability a route needs comes from the role matrix. This includes
+  billing self-serve, project management, prompts, schedules, runs,
+  dashboards, governed analytics and audits.
+
+**Project API keys** act with the `operator` role on their own project only:
+
+- Naming another project in `X-Anseo-Project` or in the path answers
+  `403 project_key_forbidden`; a project the organization does not have
+  answers 404; another project's run or dashboard answers 404.
+- With no header the key's project is used.
+- Project and dashboard lists are limited to the key's project. A dashboard is
+  visible to a key only when it has at least one widget, every widget reads
+  that project and it has no domain filter. A key cannot create a dashboard
+  without widgets or remove a dashboard's last widget. Organization-wide analytics recipes are refused.
+- `GET /v1/benchmark/leaderboard` and `GET /v1/benchmark/profile/:domain` count
+  and rank only the citations of the key's project. A hosted key without a
+  project scope answers 403. `/v1/entities/:domain` reads the shared entity
+  registry and returns no citation data.
+- Refused to every key: creating and archiving projects, BYO-key and analytics model key
+  changes, dashboard share links, billing, deployment-wide settings (provider
+  API keys, ClickHouse install), account sessions, MCP call logs.
+
+**Behaviour changes for existing hosted integrations:**
+
+- A key can no longer read a sibling project of its organization.
+- Prompt runs, manual schedule runs and AI suggestions made with a key are now
+  charged Run Credits, the same as for users. Without a balance a run is stored
+  as `paused_insufficient_credits` and a suggestion answers
+  `402 insufficient_credits`.
+- `/v1/analytics/site-overview` and `/v1/analytics/funnels` (Anseo's own public
+  site), `/v1/plugins`, `/v1/marketplace/plugins` and plugin install, upgrade and
+  removal now need the operator key; tenant keys and tokens are refused. The
+  anseo-web admin console calls none of these routes, so it needs no change.
+- Prompt runs, manual schedule runs, recommendations, prompt similarity and
+  ingestion use the selected project's own brand and prompts, never the boot
+  `anseo.yaml`.
+- `POST /v1/audit` fetches only public `http` and `https` addresses. Private,
+  loopback and other internal addresses are refused on every redirect.
+- Creating a project, or renaming a brand, to a name that is already taken
+  answers `409 project_exists`. A rename keeps the project's grants, BYO keys,
+  history and dashboard references. Project-scoped BYO keys are encrypted again
+  for the new project id; if the vault cannot do that, the rename answers
+  `503 vault_unavailable` and changes nothing. A project with accuracy verdicts
+  cannot be renamed and answers `409 rename_blocked_has_verdicts`. If the
+  secret store holds a provider secret or benchmark key tied to the project
+  id, the rename answers `409 rename_blocked_has_secrets`; if the store cannot
+  be read, it answers `503 secret_store_unavailable`. These rename cases are
+  hosted-only.
+- Brand claims (`POST /v1/entities`, `/v1/verification/start` and
+  `/v1/verification/check`) are self-host only, so no tenant can claim a brand
+  when hosted.
+- `/v1/setup/status` reports only which providers are configured.
+- `/v1/analytics/ask` costs no Run Credits. Its fair-use limit is shared by the
+  organization's users and keys.
+
+**Operator key.** `ANSEO_OPERATOR_API_KEY` still guards `/v1/orgs/**`,
+`/v1/admin/**`, `/v1/operator/**` and dispute review. A tenant key or token never
+satisfies it.
+
+**MCP.** `anseo-mcp` sends a project API key, so the key rules above apply to
+every tool call. Set its project to the key's project or leave it unset.
+
+The per-route rules are in `apps/api/src/middleware/route_access.rs`. A route
+without a rule is closed to tokens and hosted keys.

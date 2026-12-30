@@ -173,6 +173,18 @@ impl ProjectRateLimiter {
         window.push(now);
         true
     }
+
+    fn rename(&self, old: &str, new: &str) {
+        let mut windows = self.windows.lock().expect("ingest rate limiter poisoned");
+        if let Some(seen) = windows.remove(old) {
+            windows.entry(new.to_string()).or_default().extend(seen);
+        }
+    }
+}
+
+/// Carry a renamed project's ingest rate-limit window to its new id.
+pub(crate) fn move_rate_limit(old: &str, new: &str) {
+    ingest_rate_limiter().rename(old, new);
 }
 
 fn ingest_rate_limiter() -> &'static ProjectRateLimiter {
@@ -749,7 +761,19 @@ async fn ingest_run(
     })?;
 
     let should_extract = message_text.is_some() || has_annotation_citations(&raw_response);
-    if let (Some(config), true) = (state.config.as_ref(), should_extract) {
+    let extraction_config = match (state.config.as_ref(), should_extract) {
+        (Some(base), true) => {
+            match crate::project_config::project_config(&state, base, project_id).await {
+                Ok(config) => Some(config),
+                Err(e) => {
+                    tracing::warn!(error = %e, "ingest: project configuration unavailable");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(config) = extraction_config.as_ref() {
         if let Err(e) = anseo_extractors::extract_and_persist(
             &state.storage,
             config,
@@ -795,6 +819,18 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     const PROJECT: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    #[test]
+    fn rate_limit_window_follows_a_renamed_project() {
+        let limiter = ProjectRateLimiter::default();
+        let now = Instant::now();
+        for _ in 0..INGEST_RATE_LIMIT_MAX {
+            assert!(limiter.check("old", now));
+        }
+        limiter.rename("old", "new");
+        assert!(!limiter.check("new", now));
+        assert!(limiter.check("old", now));
+    }
 
     fn req(text: Option<&str>, domains: Option<Vec<&str>>) -> IngestRunRequest {
         IngestRunRequest {

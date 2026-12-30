@@ -128,6 +128,46 @@ pub async fn probe_all(state: &AppState) -> SetupStatus {
     }
 }
 
+/// What a hosted tenant learns (Story 70.3): which providers are configured.
+/// The deployment's internals and organization-wide activity are withheld.
+pub async fn probe_hosted() -> SetupStatus {
+    let unknown = || "unknown".to_string();
+    SetupStatus {
+        postgres: PostgresSection {
+            state: unknown(),
+            schema_version: None,
+            row_count_estimate: None,
+            last_write_at: None,
+            error: None,
+        },
+        clickhouse: ClickHouseSection {
+            state: unknown(),
+            url: None,
+            row_count: None,
+            etl_lag_seconds: None,
+            error: None,
+        },
+        worker: WorkerSection {
+            state: unknown(),
+            uptime_seconds: None,
+            queue_depth: None,
+            error: None,
+        },
+        webhook_target: WebhookSection {
+            configured: false,
+            last_delivery_at: None,
+            last_status: None,
+            error: None,
+        },
+        api_keys: probe_api_keys().await,
+        docker: DockerSection {
+            present: false,
+            version: None,
+            error: None,
+        },
+    }
+}
+
 /// Postgres section. Reads `_sqlx_migrations` for `schema_version`,
 /// `prompt_runs` reltuples for `row_count_estimate`, and `MAX(created_at)`
 /// for `last_write_at`. Bounded at `DEFAULT_PROBE_TIMEOUT`.

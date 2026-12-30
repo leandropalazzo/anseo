@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::json;
 
+use crate::key_limit::{key_forbidden, KeyLimit};
 use crate::middleware::authz::enforce_capability;
 use crate::AppState;
 
@@ -21,6 +22,10 @@ pub async fn enforce_recipe(
     caller: Option<CallerContext>,
     recipe: &Recipe,
 ) -> Result<(), Response> {
+    // An organization-wide recipe reaches beyond a hosted API key's project.
+    if !recipe.brand_scoped && KeyLimit::of(state, caller).is_limited() {
+        return Err(key_forbidden());
+    }
     match recipe.gate() {
         Gate::Open => Ok(()),
         Gate::Requires { slug, .. } => enforce_capability(state, caller, slug).await.map(|_| ()),

@@ -80,6 +80,7 @@ pub struct SimilarityResponse {
 
 async fn similarity_index(
     State(state): State<AppState>,
+    scope: Option<axum::Extension<crate::extractors::ProjectScope>>,
     Query(q): Query<SimilarityQuery>,
 ) -> Result<Json<SimilarityResponse>, StatusCode> {
     if q.text.is_empty() || q.text.chars().count() > MAX_INPUT_CHARS {
@@ -99,13 +100,30 @@ async fn similarity_index(
     // set rather than 503 — the extension treats "no matches" as "no
     // overlay" and the absence of YAML is a configuration, not a
     // failure, state.
-    let prompts: Vec<(String, String)> = match state.config.as_ref() {
-        Some(cfg) => cfg
-            .prompts
-            .iter()
-            .map(|p| (p.name.clone(), p.text.clone()))
-            .collect(),
-        None => Vec::new(),
+    let prompts: Vec<(String, String)> = if state.auth_provider.is_workos() {
+        // Hosted: only the selected project's own prompts.
+        let axum::Extension(scope) = scope.ok_or(StatusCode::FORBIDDEN)?;
+        state
+            .storage
+            .prompts()
+            .list_by_project(scope.id())
+            .await
+            .map_err(|e| {
+                tracing::error!(error = %e, "prompt lookup failed");
+                StatusCode::INTERNAL_SERVER_ERROR
+            })?
+            .into_iter()
+            .map(|p| (p.name, p.text))
+            .collect()
+    } else {
+        match state.config.as_ref() {
+            Some(cfg) => cfg
+                .prompts
+                .iter()
+                .map(|p| (p.name.clone(), p.text.clone()))
+                .collect(),
+            None => Vec::new(),
+        }
     };
 
     let index = MinHashIndex::build(&prompts);
