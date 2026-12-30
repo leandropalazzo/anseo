@@ -15,6 +15,9 @@ export default defineConfig({
       "lib/**/*.{test,spec}.{ts,tsx}",
     ],
     exclude: ["tests/e2e/**", "node_modules/**", ".next/**"],
+    // Transform AuthKit through Vite so the aliases and `next/headers` mock
+    // below apply inside it.
+    server: { deps: { inline: ["@workos-inc/authkit-nextjs"] } },
     coverage: {
       provider: "v8",
       reporter: ["text", "html", "lcov"],
@@ -26,6 +29,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./", import.meta.url)),
+      "server-only": fileURLToPath(new URL("./tests/support/server-only.ts", import.meta.url)),
     },
   },
 });

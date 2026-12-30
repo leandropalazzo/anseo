@@ -18,6 +18,11 @@ export function ShellGate({ children }: { children: ReactNode }) {
   const bare =
     pathname === "/onboarding" ||
     pathname?.startsWith("/onboarding/") ||
+    // Sign-in screens come before there is a workspace to navigate.
+    pathname === "/signup" ||
+    pathname === "/no-workspace" ||
+    pathname === "/sign-in-again" ||
+    pathname === "/select-organization" ||
     // Public read-only links carry no signed-in chrome.
     pathname?.startsWith("/shared/dashboards/");
   if (bare) return <>{children}</>;

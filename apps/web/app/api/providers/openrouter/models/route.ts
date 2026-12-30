@@ -4,16 +4,10 @@
 // so they call this same-origin route.
 
 import { NextResponse } from "next/server";
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { apiFetch } from "@/lib/auth/upstream";
 
 export async function GET() {
-  const r = await fetch(`${API_BASE_URL}/v1/providers/openrouter/models`, {
-    method: "GET",
-    headers: await setupHeaders(false),
-    // Catalog changes rarely; let Next cache it briefly to avoid hammering
-    // OpenRouter on every dialog open.
-    next: { revalidate: 3600 },
-  });
+  const r = await apiFetch(`/v1/providers/openrouter/models`, { revalidate: 3600 });
   const body = await r.text();
   return new NextResponse(body, {
     status: r.status === 204 ? 200 : r.status,

@@ -4,14 +4,10 @@
 // we forward to the backend with the key read from server env.
 
 import { NextResponse } from "next/server";
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { apiFetch } from "@/lib/auth/upstream";
 
 export async function GET() {
-  const r = await fetch(`${API_BASE_URL}/v1/setup/status`, {
-    method: "GET",
-    headers: await setupHeaders(false),
-    cache: "no-store",
-  });
+  const r = await apiFetch(`/v1/setup/status`);
   const body = await r.text();
   return new NextResponse(body, {
     status: r.status === 204 ? 200 : r.status,
