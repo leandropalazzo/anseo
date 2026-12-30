@@ -88,7 +88,7 @@ export function DataTable({ table, caption }: { table: WidgetTable; caption: str
       role="region"
       aria-label={`${caption}, scrollable table`}
     >
-      <table className="w-full border-collapse text-left text-[length:var(--font-size-sm)]">
+      <table className="w-full border-collapse text-left text-[13px]">
         <caption className="sr-only">{caption}</caption>
         <thead>
           <tr>
@@ -96,7 +96,7 @@ export function DataTable({ table, caption }: { table: WidgetTable; caption: str
               <th
                 key={column}
                 scope="col"
-                className="whitespace-nowrap border-b border-[color:var(--hairline)] px-[8px] py-[4px] font-semibold text-[color:var(--text-muted)]"
+                className="whitespace-nowrap border-b border-[color:var(--border)] px-[16px] py-[12px] font-[family-name:var(--font-mono)] text-[11px] font-medium uppercase tracking-[0.08em] text-[color:var(--text-faint)]"
               >
                 {humanize(column)}
               </th>
@@ -109,7 +109,7 @@ export function DataTable({ table, caption }: { table: WidgetTable; caption: str
               {row.map((cell, j) => (
                 <td
                   key={j}
-                  className="tabular-nums border-b border-[color:var(--hairline)] px-[8px] py-[4px] font-[family-name:var(--font-mono)]"
+                  className="tabular-nums border-b border-[color:var(--border)] px-[16px] py-[12px] font-[family-name:var(--font-mono)]"
                 >
                   {formatCell(cell)}
                 </td>

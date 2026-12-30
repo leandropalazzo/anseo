@@ -269,7 +269,7 @@ export function WidgetCard({
       {header && (
         // Edit mode adds buttons and the size label, so it uses tighter spacing
         // to keep a two-row KPI card from clipping.
-        <header className={`flex flex-col ${edit ? "gap-[4px] px-[14px] pt-[14px]" : "gap-[6px] px-[20px] pt-[20px]"}`}>
+        <header className={`flex flex-col ${edit ? "gap-[4px] px-[14px] pt-[14px]" : "gap-[14px] px-[20px] pt-[20px]"}`}>
           {!kicker && columns !== undefined && (
             // Sits in the top padding, so it takes no height from the card.
             <span data-testid="widget-size" className={`${SIZE_LABEL} absolute right-[14px] top-[1px]`}>
@@ -325,7 +325,7 @@ export function WidgetCard({
       )}
       <div
         data-testid="widget-content"
-        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : widgetType === "kpi" ? "pt-[14px]" : "pt-[10px]") : "pt-[20px]"}`}
+        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : "pt-[14px]") : "pt-[20px]"}`}
         tabIndex={0}
         role="group"
         aria-label={`${title} content`}
