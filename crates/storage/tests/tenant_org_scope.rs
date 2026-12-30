@@ -714,8 +714,8 @@ async fn backfill_adopts_hosted_projects_without_organization_id(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("conflict");
-    // `rename_on_empty` is for a brand without runs, and it does not move
-    // ground-truth facts.
+    // `rename_on_empty` is for a brand without runs, and since Story 70.4 it
+    // moves ground-truth facts in every mode.
     let renamable = api_created_project(&pool, a).await;
     for sql in [
         "DELETE FROM anonymous_contributions WHERE prompt_run_id = $1",

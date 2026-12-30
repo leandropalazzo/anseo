@@ -1056,17 +1056,16 @@ impl std::fmt::Debug for ChainedStore {
 
 impl SecretStore for ChainedStore {
     /// A secret found by any leg is returned. Otherwise a leg that failed (for
-    /// example a secrets file without its passphrase) is an error. An
-    /// unavailable OS keyring is still skipped: headless hosts have none.
+    /// example a secrets file without its passphrase, or an OS keyring that is
+    /// locked, denied or unavailable) is an error, because a secret it holds
+    /// cannot be ruled out. A host without a usable keyring leaves the keyring
+    /// leg out of the chain (`ANSEO_DISABLE_KEYRING`).
     fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
         let mut unreadable = None;
         for leg in &self.legs {
             match leg.get_strict(provider) {
                 Ok(secret) => return Ok(secret),
                 Err(SecretStoreError::NotFound { .. }) => {}
-                Err(SecretStoreError::Backend {
-                    backend: "keyring", ..
-                }) => {}
                 Err(e) => unreadable = Some(e),
             }
         }
@@ -1320,12 +1319,28 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let damaged = dir.path().join("secrets.age");
         std::fs::write(&damaged, b"not an age file").unwrap();
-        let headless =
+        let unreadable_keyring =
             ChainedStore::new(vec![Box::new(FailingLeg), Box::new(InMemoryStore::new())]);
         assert!(matches!(
-            headless.get_strict("openai"),
+            unreadable_keyring.get("openai"),
             Err(SecretStoreError::NotFound { .. })
         ));
+        let strict = unreadable_keyring.get_strict("openai");
+        assert!(matches!(
+            strict,
+            Err(SecretStoreError::Backend {
+                backend: "keyring",
+                ..
+            })
+        ));
+
+        // A secret another leg holds is still returned.
+        let memory = InMemoryStore::new();
+        memory
+            .set("openai", Secret::new("sk-openai".to_string()))
+            .unwrap();
+        let found = ChainedStore::new(vec![Box::new(FailingLeg), Box::new(memory)]);
+        assert_eq!(found.get_strict("openai").unwrap().expose(), "sk-openai");
 
         let chain = ChainedStore::new(vec![
             Box::new(AgeFileStore::at(damaged)),

@@ -206,7 +206,9 @@ It is refused, changing nothing, with:
 - `409 project_exists` if the name is taken;
 - `503 vault_unavailable` if project-scoped BYO keys cannot be encrypted again;
 - `503 secret_store_unavailable` if the secret store cannot be read, including
-  a secrets file whose passphrase is missing or wrong.
+  a secrets file whose passphrase is missing or wrong, or an OS keyring that is
+  locked, denied or unavailable. A host without a usable keyring sets
+  `ANSEO_DISABLE_KEYRING=1`, which leaves the keyring out of the secret store.
 
 ### Hosted (`workos`)
 
