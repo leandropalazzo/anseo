@@ -977,3 +977,25 @@ async fn self_host_is_not_plan_metered(admin: PgPool) {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{got}");
 }
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn bulk_route_accepts_the_documented_uuid_and_the_ulid(admin: PgPool) {
+    let a = tenant(&admin, "aaa", "agency").await;
+    let b = tenant(&admin, "bbb", "agency").await;
+    let owner = member(&admin, "user_owner", "owner", &a, true).await;
+    let app = hosted(&admin).await;
+    let body = json!({"dry_run": true, "prompts": [prompt("new", "daily")]});
+
+    let ulid = a.bulk_uri();
+    let (status, got) = post(&app.api, &ulid, Auth::Bearer(&owner), &body).await;
+    assert_eq!(status, StatusCode::OK, "ulid: {got}");
+
+    let uuid = format!("/v1/projects/{}/prompts/bulk", a.project_uuid());
+    let (status, got) = post(&app.api, &uuid, Auth::Bearer(&owner), &body).await;
+    assert_eq!(status, StatusCode::OK, "uuid: {got}");
+
+    let foreign = format!("/v1/projects/{}/prompts/bulk", b.project_uuid());
+    let (status, got) = post(&app.api, &foreign, Auth::Bearer(&owner), &body).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "foreign uuid: {got}");
+    assert_eq!(got["error"], "project_not_found");
+}

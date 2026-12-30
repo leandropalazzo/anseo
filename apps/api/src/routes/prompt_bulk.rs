@@ -11,6 +11,7 @@
 //! scoped to the project's organization.
 
 use std::collections::{BTreeMap, HashSet};
+use std::str::FromStr;
 
 use anseo_billing::{
     estimate, plan_limits, price_engine, Cadence, EngineSpec, Estimate, EstimateMode, Plan,
@@ -630,7 +631,13 @@ async fn bulk_import(
             "no such project",
         )
     };
-    let project: ProjectId = raw_project.parse().map_err(|_| project_not_found())?;
+    // OpenAPI documents project_id as a UUID. Project ids are also written as
+    // ULIDs. Accept both, as the caller-identity middleware does.
+    let project = Uuid::parse_str(&raw_project)
+        .map(|u| ProjectId::from_ulid(ulid::Ulid::from_bytes(*u.as_bytes())))
+        .ok()
+        .or_else(|| ProjectId::from_str(&raw_project).ok())
+        .ok_or_else(project_not_found)?;
     let project_id = Uuid::from_bytes(project.0.to_bytes());
 
     let Json(body) = body.map_err(|e| err(e.status(), "invalid_request", e.body_text()))?;
