@@ -1,6 +1,7 @@
 import Link from "next/link";
 
 import { Card } from "@/components/ui/card";
+import { isHostedMode } from "@/lib/auth/mode";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
 import {
@@ -55,6 +56,8 @@ export default async function CrawlersPage({
   }
 
   const hasBots = (metrics?.bots.length ?? 0) > 0;
+  // Log ingest needs a machine token, which hosted users do not have.
+  const canIngest = !isHostedMode();
 
   return (
     <section data-testid="crawlers-page" className="space-y-[12px]">
@@ -83,7 +86,11 @@ export default async function CrawlersPage({
       />
 
       {!hasBots ? (
-        <ConnectSource projectName={primaryBrand} />
+        canIngest ? (
+          <ConnectSource projectName={primaryBrand} />
+        ) : (
+          <EmptyState title="No crawler activity yet" hint="Verified AI-crawler hits appear here." />
+        )
       ) : (
         <>
           <Card eyebrow="bots" title="Verified AI-crawler activity">
@@ -182,7 +189,7 @@ export default async function CrawlersPage({
         )}
       </Card>
 
-      {hasBots && <ConnectSource projectName={primaryBrand} />}
+      {hasBots && canIngest && <ConnectSource projectName={primaryBrand} />}
     </section>
   );
 }

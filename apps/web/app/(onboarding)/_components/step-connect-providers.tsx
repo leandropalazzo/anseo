@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { ArrowRight, Check } from "lucide-react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
@@ -49,12 +50,20 @@ export function StepConnectProviders({ onNext }: StepConnectProvidersProps) {
   const [draftKey, setDraftKey] = useState("");
   const [saving, setSaving] = useState<ProviderId | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Hosted keys are managed per workspace, not stored from this screen.
+  const hosted = useHosted();
 
   // Seed connection state from live setup status so providers already keyed
   // (e.g. via the CLI or settings) show as connected.
   useEffect(() => {
     let cancelled = false;
-    fetchSetupStatus()
+    const status = hosted
+      ? // The browser holds no credential, so ask through the BFF.
+        fetch("/api/setup/status", { cache: "no-store" }).then((r) =>
+          r.ok ? (r.json() as Promise<SetupStatus>) : Promise.reject(r.status),
+        )
+      : fetchSetupStatus();
+    status
       .then((s: SetupStatus) => {
         if (cancelled) return;
         const next = new Set<ProviderId>();
@@ -69,7 +78,7 @@ export function StepConnectProviders({ onNext }: StepConnectProvidersProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [hosted]);
 
   const concreteConnectedCount = configuredConcreteProviderIds(
     [...connected].map((provider) => ({ provider, configured: true })),
@@ -141,6 +150,7 @@ export function StepConnectProviders({ onNext }: StepConnectProvidersProps) {
                     </div>
                   )}
                 </div>
+                {(!hosted || isConnected) && (
                 <Button
                   size="sm"
                   variant={isConnected ? "ghost" : "primary"}
@@ -160,6 +170,7 @@ export function StepConnectProviders({ onNext }: StepConnectProvidersProps) {
                 >
                   {isConnected ? "Connected" : isEditing ? "Cancel" : "Connect"}
                 </Button>
+                )}
               </div>
 
               {isEditing && !isConnected && (
@@ -202,13 +213,13 @@ export function StepConnectProviders({ onNext }: StepConnectProvidersProps) {
       </div>
       <div className="mt-[16px] flex items-center justify-between">
         <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-          keys stored in OS keychain. Never transmitted.
+          {hosted ? "Providers for this workspace." : "keys stored in OS keychain. Never transmitted."}
         </span>
         <Button
           variant="primary"
           size="sm"
           onClick={onNext}
-          disabled={concreteConnectedCount === 0}
+          disabled={!hosted && concreteConnectedCount === 0}
           leadingIcon={
             <ArrowRight size={11} strokeWidth={ICON_DEFAULTS.strokeWidth} />
           }

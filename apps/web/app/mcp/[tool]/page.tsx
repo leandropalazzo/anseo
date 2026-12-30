@@ -1,3 +1,5 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { fetchMcpToolStats, fetchMcpCalls, type McpCallRow } from "@/lib/api";
@@ -18,6 +20,7 @@ export default async function McpToolDetailPage({
 }: {
   params: Promise<{ tool: string }>;
 }) {
+  if (isHostedMode()) return <NotAvailable title="MCP tool activity" />;
   const { tool } = await params;
 
   if (!KNOWN_TOOLS.includes(tool)) {

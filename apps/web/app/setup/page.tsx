@@ -1,3 +1,5 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import {
   fetchSetupStatus,
   fetchClickHouseEtlStatus,
@@ -25,6 +27,7 @@ export default async function SetupPage({
 }: {
   searchParams: Promise<{ empty?: string }>;
 }) {
+  if (isHostedMode()) return <NotAvailable title="Deployment Setup" />;
   // `?empty=1` is an E2E-only affordance: it forwards to the mock backend so
   // the Playwright empty-state spec can exercise the no-keys / unconfigured
   // path through SSR. The live API ignores it.
