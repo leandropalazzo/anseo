@@ -42,16 +42,18 @@ mapped user, organization and role for each person who should see data.
   to AuthKit, which returns to `/callback` and then to the page asked for. Return
   targets outside this origin are replaced with `/`.
 - **Public paths.** `/login`, `/signup`, `/signup/verify`, `/callback`,
-  `/logout`, `/invite`, `/no-workspace`, `/api/health`, static assets, and share
-  links (`/shared/...`, `/api/shared/...`). Share links never read, set or
-  refresh a session.
+  `/logout`, `/invite`, `/no-workspace`, `/sign-in-again`, `/api/health`, static
+  assets, and share links (`/shared/...`, `/api/shared/...`). Share links never
+  read, set or refresh a session.
 - **Session.** AuthKit seals the tokens in an `HttpOnly`, `SameSite=Lax` cookie
   (`Secure` on https). Browser code never sees them. The request gate
   (`proxy.ts`) refreshes an expiring session.
 - **API calls.** Server renders and route handlers send the user's own access
   token. If the API answers `401 auth_invalid`, the session is refreshed once and
   the call retried once; if the refresh fails the session is cleared. No other
-  response is retried.
+  response is retried. When a freshly refreshed token is still refused, the
+  session is cleared and the user lands on `/sign-in-again`, which has a Sign in
+  button and does not redirect by itself.
 - **Concurrent refresh.** Refresh tokens are single use, so each server process
   gives every request holding the same one a single result, kept in memory for 30
   seconds (at most 500). **Separate instances do not share it:** run one instance

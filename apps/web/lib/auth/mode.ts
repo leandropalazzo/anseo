@@ -4,8 +4,11 @@
 // WorkOS-related is configured. Hosted mode is opted into explicitly and never
 // falls back to the shared API key.
 //
-// Pure and dependency-free: imported by the proxy, instrumentation, server code
-// and (harmlessly) client bundles, where the environment is empty.
+// Pure, with no dependency beyond the import-free `body-limit`: imported by the
+// proxy, instrumentation, server code and (harmlessly) client bundles, where the
+// environment is empty.
+
+import { isWorkosMode } from "./body-limit";
 
 export type AuthMode = "selfhost" | "workos";
 
@@ -24,9 +27,8 @@ const isWorkOsName = (name: string): boolean =>
   name.startsWith("WORKOS_") || name.startsWith("NEXT_PUBLIC_WORKOS_");
 
 export function getAuthMode(env: Env = process.env): AuthMode {
-  const mode = env.ANSEO_WEB_AUTH_MODE?.trim() ?? "";
-  if (mode === "workos") return "workos";
-  if (mode !== "") {
+  if (isWorkosMode(env.ANSEO_WEB_AUTH_MODE)) return "workos";
+  if (present(env.ANSEO_WEB_AUTH_MODE)) {
     throw new AuthConfigError(
       "ANSEO_WEB_AUTH_MODE has an unknown value. Use `workos`, or leave it unset for self-host.",
     );

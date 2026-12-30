@@ -7,6 +7,13 @@
 const MB = 1024 * 1024;
 
 /**
+ * Whether an `ANSEO_WEB_AUTH_MODE` value selects hosted mode. The one place
+ * that decides it, so the config loader, the demo switch and `getAuthMode`
+ * agree on a value padded by an env file (`workos `, `workos\r`).
+ */
+export const isWorkosMode = (value: string | undefined): boolean => value?.trim() === "workos";
+
+/**
  * Self-host had no limit before the proxy covered API routes (ingest uploads can
  * be large). Hosted stays small: a body is buffered before sign-in is checked.
  */

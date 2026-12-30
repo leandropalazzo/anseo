@@ -90,6 +90,9 @@ describe("self-host /runs", () => {
 describe("demo mode", () => {
   it.each([
     ["workos", false],
+    ["workos ", false],
+    ["workos\r", false],
+    [" workos\r\n", false],
     ["", true],
   ])("with auth mode %j is %j", async (mode, expected) => {
     vi.stubEnv("OGEO_DEMO", "1");

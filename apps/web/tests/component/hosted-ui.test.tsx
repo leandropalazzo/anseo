@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { NotAvailable } from "@/components/auth/not-available";
 import { HostedProvider } from "@/components/auth/hosted-context";
+import { CommandPalette } from "@/components/shell/command-palette";
 import { Sidebar } from "@/components/shell/sidebar";
 
 vi.mock("next/navigation", () => ({
@@ -47,6 +48,40 @@ describe("navigation", () => {
     renderSidebar(false);
     expect(hrefs()).toContain("/analytics");
     expect(screen.queryByTestId("account-menu")).toBeNull();
+  });
+});
+
+describe("command palette", () => {
+  const CLI = ["ogeo run --prompt vector-db", "ogeo schedule list", "ogeo benchmark"];
+
+  const renderPalette = (hosted: boolean) =>
+    render(
+      <HostedProvider hosted={hosted}>
+        <CommandPalette open onClose={() => {}} />
+      </HostedProvider>,
+    );
+
+  it("offers no self-host CLI command when hosted", () => {
+    renderPalette(true);
+    const palette = screen.getByRole("dialog", { name: "Command palette" });
+    expect(palette).not.toHaveTextContent(/ogeo/);
+    expect(palette).not.toHaveTextContent(/CLI/);
+    expect(screen.getByTestId("command-palette-input").getAttribute("placeholder")).not.toMatch(/CLI/);
+    for (const label of ["Run prompt", "List schedules", "Run benchmark"]) {
+      expect(within(palette).queryByRole("button", { name: new RegExp(label) })).toBeNull();
+    }
+    // Navigation and actions are still offered.
+    expect(within(palette).getByRole("button", { name: /Toggle theme/ })).toBeInTheDocument();
+    expect(within(palette).getAllByRole("button", { name: /^Go to / }).length).toBeGreaterThan(0);
+  });
+
+  it("keeps them in self-host", () => {
+    renderPalette(false);
+    const palette = screen.getByRole("dialog", { name: "Command palette" });
+    for (const command of CLI) {
+      expect(palette).toHaveTextContent(`$ ${command}`);
+    }
+    expect(palette).toHaveTextContent("copy CLI");
   });
 });
 

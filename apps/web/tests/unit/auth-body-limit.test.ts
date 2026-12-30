@@ -33,6 +33,13 @@ describe("the configured limit", () => {
     expect(await configured("workos")).toBe(10 * MB);
   });
 
+  it.each(["workos ", "workos\r", " workos\r\n"])(
+    "stays small for hosted when the value is padded (%j)",
+    async (mode) => {
+      expect(await configured(mode)).toBe(10 * MB);
+    },
+  );
+
   it("ships with the runtime image, which `next start` reads it from", () => {
     const dockerfile = readFileSync("Dockerfile", "utf8");
     for (const file of ["next.config.ts", "lib/auth/body-limit.ts"]) {
