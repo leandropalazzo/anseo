@@ -26,6 +26,7 @@
 //!   accidental promo string can never ship on the transactional stream.
 //! * [`token`] — opaque HMAC-derived preference-center tokens. No-login access
 //!   to the preference center and one-click unsubscribe.
+//! * [`transactional`] — the embedded hosted templates (Story 66.3).
 //! * [`dispatch`] — the send orchestrator. Applies the suppression list, the
 //!   EU-consent gate, the magic-link idempotency guard, and writes the audit
 //!   log, then hands the assembled message to the [`transport::Transport`].
@@ -37,6 +38,7 @@ pub mod repo;
 pub mod resend;
 pub mod template;
 pub mod token;
+pub mod transactional;
 pub mod transport;
 
 pub use recipient::recipient_hash;

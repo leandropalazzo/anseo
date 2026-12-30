@@ -1,0 +1,19 @@
+{{org_name}} has no Run Credits left
+
+Hi {{first_name}}, your organization has used all of its available Run Credits. Runs and scheduled checks that consume credits are paused until credits are added or your included credits reset.
+
+Plan:                    {{plan_name}}
+Credits used:            {{credits_used}} of {{credits_available}}
+Included credits reset:  {{period_end}}
+
+Your existing results, reports, and settings stay available. Checks that do not consume credits keep working.
+
+Add Run Credits: {{topup_url}}
+
+Credit Pack credits are valid for 90 days from purchase. You can also review your plan in billing settings: {{billing_url}}
+
+---
+You are receiving this service notice because you manage billing or own the {{org_name}} organization on Anseo.
+Questions? Write to support@anseo.ai.
+{{legal_entity_name}} · {{registered_address}}
+Privacy: https://anseo.ai/privacy · Terms: https://anseo.ai/terms

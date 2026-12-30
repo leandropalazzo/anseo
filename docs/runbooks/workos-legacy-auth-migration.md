@@ -113,7 +113,19 @@ Build the API with `--features workos` (`cargo build --release -p anseo-api
 | `WORKOS_CLIENT_ID` | required |
 | `WORKOS_ISSUER`, `WORKOS_JWKS_URL` | optional; read from the OpenID configuration when unset |
 | `WORKOS_AUDIENCE` | only if a JWT template adds `aud` |
-| `RESEND_API_KEY`, `ANSEO_MAIL_FROM`, `ANSEO_MAIL_REPLY_TO` | required; boot fails without them |
+| `RESEND_API_KEY`, `ANSEO_MAIL_FROM`, `ANSEO_MAIL_REPLY_TO` | required; boot fails without them. `ANSEO_EMAIL_FROM` overrides `ANSEO_MAIL_FROM` |
+| `WORKOS_WEBHOOK_SECRET` | API; `POST /v1/webhooks/workos` answers 503 without it |
+| `WORKOS_API_KEY` | API; fetches the codes and links for the auth emails |
+| `ANSEO_LEGAL_ENTITY_NAME`, `ANSEO_REGISTERED_ADDRESS` | API and worker; no template is sent without both |
+| `ANSEO_DASHBOARD_URL` | API and worker; base of the links in the emails |
+
+The worker sends the credit, dunning and welcome emails, so it needs
+`ANSEO_AUTH_PROVIDER=workos`, the `RESEND_API_KEY` and `ANSEO_MAIL_*` settings
+and the last two rows too.
+
+Point a WorkOS webhook at `https://<api host>/v1/webhooks/workos` for
+`email_verification.created`, `password_reset.created`, `invitation.created`,
+`organization_membership.*`, `user.deleted` and `session.revoked`.
 
 In WorkOS, create the role slugs `owner`, `admin`, `billing`, `operator` and
 `viewer`. The default `member` role is refused with 403.

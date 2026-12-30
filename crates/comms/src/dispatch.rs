@@ -103,12 +103,12 @@ pub enum DispatchResult {
 }
 
 /// Orchestrator bound to a repo + transport.
-pub struct Dispatcher<'a, T: Transport> {
+pub struct Dispatcher<'a, T: Transport + ?Sized> {
     repo: CommsRepo<'a>,
     transport: &'a T,
 }
 
-impl<'a, T: Transport> Dispatcher<'a, T> {
+impl<'a, T: Transport + ?Sized> Dispatcher<'a, T> {
     pub fn new(pool: &'a sqlx::PgPool, transport: &'a T) -> Self {
         Self {
             repo: CommsRepo::new(pool),
@@ -190,6 +190,52 @@ impl<'a, T: Transport> Dispatcher<'a, T> {
                 Ok(DispatchResult::Failed(err))
             }
         }
+    }
+
+    /// Send a transactional email unless `key` already has a `sent` audit row
+    /// (Story 66.3). The row is written after the send, so an interrupted
+    /// attempt is retried; the provider idempotency key covers that window.
+    pub async fn send_once(
+        &self,
+        recipient_hash: &str,
+        email_type: &str,
+        key: &str,
+        message: &Message,
+    ) -> Result<DispatchResult, sqlx::Error> {
+        if self.repo.already_sent_dedup(key).await? {
+            return Ok(DispatchResult::AlreadySent);
+        }
+        let error = self
+            .transport
+            .send(message)
+            .await
+            .err()
+            .map(|e| e.to_string());
+        let (outcome, dedup_key) = match error {
+            None => (SendOutcome::Sent, Some(key)),
+            Some(_) => (SendOutcome::Failed, None),
+        };
+        match self
+            .repo
+            .log_send(
+                recipient_hash,
+                message.stream.as_str(),
+                email_type,
+                outcome,
+                error.as_deref(),
+                dedup_key,
+            )
+            .await
+        {
+            Ok(()) => {}
+            // A concurrent sender recorded the same message first.
+            Err(sqlx::Error::Database(db)) if db.code().as_deref() == Some("23505") => {}
+            Err(e) => return Err(e),
+        }
+        Ok(match error {
+            None => DispatchResult::Sent,
+            Some(e) => DispatchResult::Failed(e),
+        })
     }
 
     /// Send a transactional email. Transactional mail is single-purpose and

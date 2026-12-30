@@ -21,6 +21,7 @@ pub mod credits;
 pub mod dashboards;
 pub mod disputes;
 pub mod dsar;
+pub mod email_outbox;
 pub mod entities;
 pub mod identity;
 pub mod impersonation;

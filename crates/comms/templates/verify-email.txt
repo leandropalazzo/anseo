@@ -1,0 +1,17 @@
+Confirm your email address
+
+Hi {{first_name}}, enter this code to finish setting up your Anseo account:
+
+    {{verification_code}}
+
+This code expires in {{expires_in_minutes}} minutes.
+
+You can also continue verification here: {{verify_url}}
+
+Anseo will never ask you for this code by phone, chat, or a reply to this email.
+
+---
+You are receiving this email because this address was used to sign up for Anseo. If this was not you, you can ignore this email.
+Questions? Write to support@anseo.ai.
+{{legal_entity_name}} · {{registered_address}}
+Privacy: https://anseo.ai/privacy · Terms: https://anseo.ai/terms

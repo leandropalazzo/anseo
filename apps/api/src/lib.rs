@@ -196,6 +196,11 @@ pub struct AppState {
     pub workos: Option<Arc<dyn AccessTokenVerifier>>,
     /// Story 66.1 — why `/healthz` must report not-ready, if it must.
     pub readiness_failure: Option<&'static str>,
+    /// Story 66.3 — WorkOS webhook receiver. `None` (no
+    /// `WORKOS_WEBHOOK_SECRET`) answers 503.
+    pub workos_webhooks: Option<Arc<routes::workos_webhooks::WorkOsWebhookConfig>>,
+    /// Story 66.3 — hosted transactional email. `None` sends nothing.
+    pub mailer: Option<Arc<anseo_comms::transactional::Mailer>>,
 }
 
 impl AppState {
@@ -239,6 +244,8 @@ impl AppState {
             auth_provider: AuthProvider::Legacy,
             workos: None,
             readiness_failure: None,
+            workos_webhooks: None,
+            mailer: None,
         }
     }
 
@@ -282,6 +289,21 @@ impl AppState {
     pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
         self.workos = Some(verifier);
         self.with_auth_provider(AuthProvider::Workos)
+    }
+
+    /// Accept signed WorkOS webhooks (Story 66.3).
+    pub fn with_workos_webhooks(
+        mut self,
+        config: Option<Arc<routes::workos_webhooks::WorkOsWebhookConfig>>,
+    ) -> Self {
+        self.workos_webhooks = config;
+        self
+    }
+
+    /// Set the transactional mailer (Story 66.3).
+    pub fn with_mailer(mut self, mailer: Option<Arc<anseo_comms::transactional::Mailer>>) -> Self {
+        self.mailer = mailer;
+        self
     }
 
     /// Set the project `Config` loaded from `anseo.yaml`.
@@ -666,6 +688,8 @@ pub fn router_with(
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
         .merge(routes::site_events::v1_router())
+        // Story 66.3 — WorkOS webhooks, authorized by their signature.
+        .merge(routes::workos_webhooks::public_router())
         // Story 69.2 — public share view, authorized by its token alone.
         .merge(routes::dashboards::public_router());
     let v1_public_surface = merge_family(
