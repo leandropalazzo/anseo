@@ -98,7 +98,13 @@ describe("a mutation from this origin", () => {
       context,
     ).finally(() => log.mockRestore());
     expect(response).toBeInstanceOf(Response);
-    expect(response.status).not.toBe(403);
+    if (name === "POST /api/workspaces") {
+      // Provisioning defaults to off when unset; verify it passed origin check and hit provisioning_disabled.
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: "provisioning_disabled" });
+    } else {
+      expect(response.status).not.toBe(403);
+    }
   });
 });
 

@@ -102,8 +102,22 @@ function checkOverrides(env: Env, production: boolean): void {
 }
 
 /** Throws unless the configuration is safe to serve. Never quotes a secret. */
+/**
+ * Self-serve workspace provisioning switch (Story 66.6).
+ * Off whenever unset, in every environment. Unknown values fail at boot.
+ */
+export function isSelfServeProvisioningEnabled(env: Env = process.env): boolean {
+  const raw = env.ANSEO_SELF_SERVE_PROVISIONING?.trim().toLowerCase() ?? "";
+  if (raw === "" || raw === "off" || raw === "false" || raw === "0") return false;
+  if (raw === "on" || raw === "true" || raw === "1") return true;
+  throw new AuthConfigError(
+    "ANSEO_SELF_SERVE_PROVISIONING has an unknown value. Use on or off, or leave it unset.",
+  );
+}
+
 export function validateAuthConfig(env: Env = process.env): AuthMode {
   const mode = getAuthMode(env);
+  isSelfServeProvisioningEnabled(env);
   if (mode === "selfhost") return mode;
 
   const missing = REQUIRED.filter((name) => !present(env[name]));

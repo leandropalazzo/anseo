@@ -10,6 +10,7 @@ export const ORG_PROJECTS = {
 };
 
 const KNOWN_USERS = new Set(["user_test_alice", "user_test_bob", "user_test_multi", "user_test_brief"]);
+const PROVISIONED_ORGS = new Map();
 
 export function claimsOf(authorization) {
   const token = /^Bearer (.+)$/.exec(authorization ?? "")?.[1];
@@ -56,14 +57,36 @@ export async function startFakeApi({ port = 0, upstream, brand } = {}) {
     const overridden = state.override?.(record);
     if (overridden) return send(overridden.status, overridden.body ?? {}, overridden.headers);
 
+    if (url.pathname === "/v1/workspaces" && req.method === "POST") {
+      const claims = claimsOf(req.headers.authorization);
+      if (!claims || claims.exp * 1000 < Date.now() || req.headers["x-anseo-api-key"]) {
+        return send(401, { error: "auth_invalid" });
+      }
+      let payload = {};
+      try { payload = body ? JSON.parse(body) : {}; } catch { return send(400, { error: "invalid_request" }); }
+      if (!payload.turnstile_token || payload.turnstile_token === "invalid") {
+        return send(403, { error: "challenge_failed" });
+      }
+      KNOWN_USERS.add(claims.sub);
+      PROVISIONED_ORGS.set(claims.sub, "org_test_a");
+      return send(201, {
+        org_id: "00000000-0000-0000-0000-000000000001",
+        organization_slug: "new-workspace",
+        role: "owner",
+        workos_organization_id: "org_test_a",
+        session_refresh_required: false,
+      });
+    }
+
     const shared = url.pathname.startsWith("/v1/shared/");
     if (!shared) {
       const claims = claimsOf(req.headers.authorization);
       const expired = !claims || claims.exp * 1000 < Date.now();
       if (expired) return send(401, { error: "auth_invalid" });
       if (!KNOWN_USERS.has(claims.sub)) return send(401, { error: "identity_unmapped" });
-      if (!claims.org_id) return send(409, { error: "organization_selection_required" });
-      const projects = ORG_PROJECTS[claims.org_id];
+      const effectiveOrg = PROVISIONED_ORGS.get(claims.sub) ?? claims.org_id;
+      if (!effectiveOrg) return send(409, { error: "organization_selection_required" });
+      const projects = ORG_PROJECTS[effectiveOrg];
       if (!projects) return send(401, { error: "identity_unmapped" });
       if (claims.role === "billing") return send(403, { error: "auth_forbidden" });
       const selected = req.headers["x-anseo-project"];

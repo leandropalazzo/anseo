@@ -43,4 +43,5 @@ run("node_modules/.bin/next", ["dev", "-p", String(APP_PORT)], {
   NEXT_PUBLIC_TURNSTILE_SITE_KEY: "test-site-key",
   TURNSTILE_SECRET_KEY: randomBytes(16).toString("hex"),
   TURNSTILE_SITEVERIFY_URL: `${workos.url}/turnstile/siteverify`,
+  ANSEO_SELF_SERVE_PROVISIONING: process.env.ANSEO_SELF_SERVE_PROVISIONING ?? "",
 });
