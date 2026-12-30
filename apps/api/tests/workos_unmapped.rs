@@ -35,7 +35,7 @@ impl AccessTokenVerifier for Verified {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn an_unmapped_identity_is_not_an_invalid_token(admin: PgPool) {
     sqlx::query(
-        "INSERT INTO organizations (slug, name, workos_org_id) VALUES ('a', 'a', 'org_known')",
+        "INSERT INTO organizations (slug, name, workos_org_id) VALUES ('known-org', 'Known Organization', 'org_known')",
     )
     .execute(&admin)
     .await
