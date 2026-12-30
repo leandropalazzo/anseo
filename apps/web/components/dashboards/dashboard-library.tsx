@@ -133,8 +133,8 @@ export function DashboardLibrary() {
   return (
     <div className="flex min-w-0 flex-col gap-[20px]" data-testid="dashboards-page">
       <div className="flex flex-wrap items-end justify-between gap-[12px]">
-        <Heading kicker="Citation Intelligence" title="Custom Dashboards">
-          Arrange governed analyses into views your team can return to and share.
+        <Heading kicker="Dashboard library" title="Build the view you need">
+          Start from an empty canvas or a template. Pinned dashboards stay at the top of your sidebar.
         </Heading>
         <div className="flex flex-wrap gap-[8px]">
           <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
@@ -177,8 +177,8 @@ export function DashboardLibrary() {
       )}
 
       <section aria-label="Your dashboards" className="flex flex-col gap-[10px]">
-        <p className={KICKER}>Library</p>
-        <h2 className="font-display m-0 text-[24px] font-normal">Your dashboards</h2>
+        <p className={KICKER}>Your dashboards</p>
+        <h2 className="font-display m-0 text-[24px] font-normal">Made by your team</h2>
         <label className="flex max-w-[360px] flex-col gap-[2px]">
           Search dashboards
           <input type="search" className={INPUT} value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -249,8 +249,8 @@ export function DashboardLibrary() {
 
       {canWrite && templates.length > 0 && (
         <section aria-label="Start from template" className="flex flex-col gap-[10px]">
-          <p className={KICKER}>Templates</p>
-          <h2 className="font-display m-0 text-[24px] font-normal">Start from a template</h2>
+          <p className={KICKER}>Starter templates</p>
+          <h2 className="font-display m-0 text-[24px] font-normal">Begin with a proven layout</h2>
           <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2 xl:grid-cols-4">
             {templates.map((t) => (
               <li key={t.template_id} data-testid={`template-${t.template_id}`} className={`${CARD} flex flex-col gap-[6px] p-[14px]`}>
