@@ -9,7 +9,9 @@ use anseo_storage::repositories::email_outbox::{
     emit_in_tx, emit_workspace_provisioned, INVOICE_PAYMENT_FAILED,
 };
 use anseo_storage::Storage;
-use anseo_worker::notifications::{deliver_credit_thresholds, deliver_outbox};
+use anseo_worker::notifications::{
+    deliver_credit_thresholds, deliver_outbox, reconcile_memberships,
+};
 use serde_json::{json, Value};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
@@ -375,4 +377,107 @@ async fn welcome_consumes_the_provisioning_event_once(admin: PgPool) {
 
     deliver_outbox(&storage, &mailer).await.unwrap();
     assert_eq!(mail(&server).await.len(), 1);
+}
+
+/// Story 66.3 AC6 — a 100% signal is not an "exhausted" email while the
+/// organization still has monthly credits.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn exhausted_email_waits_until_no_credits_are_left(admin: PgPool) {
+    let (org, _) = org_with_members(&admin).await;
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count, monthly_allowance_qcr, synced_at)          VALUES ($1, 'pro', 1, 800, now())",
+    )
+    .bind(org)
+    .execute(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let server = accepting_server().await;
+    let mailer = mailer(&server);
+
+    // The signal exists, but 40 credits are still available.
+    balance(&admin, org, 160).await;
+    signal(&admin, org, 100).await;
+    deliver_credit_thresholds(&storage, &mailer).await.unwrap();
+    assert!(mail(&server).await.is_empty());
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM credit_threshold_signals WHERE notified_at IS NULL"
+        )
+        .await,
+        1
+    );
+
+    balance(&admin, org, 0).await;
+    sqlx::query("UPDATE credit_threshold_signals SET notify_next_attempt_at = NULL")
+        .execute(&admin)
+        .await
+        .unwrap();
+    assert_eq!(
+        deliver_credit_thresholds(&storage, &mailer).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        addresses(&mail(&server).await),
+        ["billing@acme.test", "owner@acme.test"]
+    );
+}
+
+/// Story 66.3 AC5 — a membership stored before its user was mapped is applied
+/// once the operator exists, and a later removal is applied too.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn memberships_stored_before_mapping_are_applied_later(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id)          VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    // The membership event arrived before the operator row existed.
+    sqlx::query(
+        "INSERT INTO workos_memberships              (membership_id, workos_user_id, workos_org_id, role_slug, active, deleted, last_event_at)          VALUES ('om_1', 'user_1', 'org_01', 'viewer', TRUE, FALSE, now())",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+
+    let operator: Uuid = sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id)          VALUES ('ada', 'ada@acme.test', 'user_1') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    let role = |operator: Uuid| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT role::text FROM operator_org_roles WHERE operator_id = $1 AND org_id IS NOT NULL",
+            )
+            .bind(operator)
+            .fetch_optional(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    assert_eq!(role(operator).await.as_deref(), Some("viewer"));
+    // Applied once: nothing changes on the next sweep.
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+    assert_eq!(role(operator).await.as_deref(), Some("viewer"));
+
+    // A newer deletion arrived after the membership was applied. The webhook
+    // records received_at on delivery; here the operator stays mapped, so the
+    // sweep must notice the newer state and remove the role.
+    sqlx::query(
+        "UPDATE workos_memberships SET deleted = TRUE, active = FALSE, received_at = now() + interval '1 second'",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    assert_eq!(role(operator).await, None);
+    let _ = org;
 }

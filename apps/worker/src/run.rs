@@ -23,7 +23,7 @@ use anseo_storage::Storage;
 use uuid::Uuid;
 
 use crate::etl::{drain_etl_jobs, in_project_org, run_migration};
-use crate::notifications::{deliver_credit_thresholds, deliver_outbox};
+use crate::notifications::{deliver_credit_thresholds, deliver_outbox, reconcile_memberships};
 use crate::verification::{HickoryTxtResolver, REVERIFY_INTERVAL};
 use crate::{DEFAULT_ETL_CITATION_LIMIT, DEFAULT_ETL_DAYS, DEFAULT_ETL_MAX_JOBS_PER_SWEEP};
 
@@ -164,6 +164,9 @@ async fn maybe_deliver_email(storage: &Storage, mailer: &Mailer, last_run: &mut 
     }
     *last_run = Some(Instant::now());
 
+    if let Err(err) = reconcile_memberships(storage).await {
+        tracing::warn!(event = "email.membership_reconcile_failed", error = %err);
+    }
     if let Err(err) = deliver_outbox(storage, mailer).await {
         tracing::warn!(event = "email.outbox_sweep_failed", error = %err);
     }

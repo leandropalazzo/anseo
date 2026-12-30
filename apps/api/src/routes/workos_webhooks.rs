@@ -583,7 +583,19 @@ async fn sync_membership(
             .bind(user)
             .fetch_optional(&mut *tx)
             .await?;
-    // Provisioning organizations and operators belongs to sign-up.
+    // Mapped now: this delivery applies the state below.
+    sqlx::query(
+        "UPDATE workos_memberships SET received_at = now(), \
+             applied_at = CASE WHEN $2 THEN now() END \
+         WHERE workos_user_id = $1 AND workos_org_id = $3",
+    )
+    .bind(user)
+    .bind(org.is_some() && operator.is_some())
+    .bind(workos_org)
+    .execute(&mut *tx)
+    .await?;
+    // Provisioning organizations and operators belongs to sign-up. The worker
+    // applies the stored state once both are mapped.
     let (Some(org), Some(operator)) = (org, operator) else {
         tx.commit().await?;
         return Ok("membership_recorded_unmapped");

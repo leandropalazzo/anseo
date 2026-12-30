@@ -27,7 +27,11 @@ CREATE TABLE workos_memberships (
     role_slug      TEXT,
     active         BOOLEAN     NOT NULL,
     deleted        BOOLEAN     NOT NULL DEFAULT FALSE,
-    last_event_at  TIMESTAMPTZ NOT NULL
+    last_event_at  TIMESTAMPTZ NOT NULL,
+    -- When an event for this row was last received.
+    received_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- When the stored state was last applied to operator_org_roles.
+    applied_at     TIMESTAMPTZ
 );
 CREATE INDEX workos_memberships_pair_idx ON workos_memberships (workos_user_id, workos_org_id);
 REVOKE ALL ON workos_memberships FROM PUBLIC;
