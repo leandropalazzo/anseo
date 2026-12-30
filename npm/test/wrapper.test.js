@@ -180,7 +180,7 @@ for (const [platform, target] of Object.entries(PLATFORMS)) {
     const second = await run(box, ["audit"], env);
     assert.strictEqual(second.stdout, "[audit]\n");
     assert.strictEqual(second.stderr, "");
-    assert.strictEqual(box.requests.length, 2, "second run must not download");
+    assert.deepStrictEqual(box.requests, [`anseo-${VERSION}-${target}.tar.gz`, "SHA256SUMS", "SHA256SUMS"], "second run must verify SHA256SUMS without re-downloading the tarball");
     assert.deepStrictEqual(allFiles(box.cache).filter((f) => f.includes(".tmp-")), []);
   });
 }
@@ -215,7 +215,8 @@ test("mcp serve fetches anseo-mcp too and keeps stdout clean", async (t) => {
     `anseo-mcp-${VERSION}-${target}.tar.gz`,
   ]);
   const again = await run(box, ["--project", "x", "mcp", "serve"], {}, "");
-  assert.strictEqual(box.requests.length, 3);
+  assert.strictEqual(box.requests.filter((r) => r.endsWith(".tar.gz")).length, 2);
+  assert.strictEqual(box.requests.length, 4);
   assert.strictEqual(again.stderr, "");
 });
 
@@ -317,14 +318,24 @@ test("accepts an archive made by the system tar, as the release workflow does", 
   assert.strictEqual(result.stdout, "[ok]\n");
 });
 
-test("replaces a corrupted cached binary", async (t) => {
+test("refuses a tampered cached binary even when its stored hash is also tampered", async (t) => {
   const box = await sandbox(t, release());
-  await run(box, ["ok"]);
+  const first = await run(box, ["ok"]);
+  assert.strictEqual(first.code, 0, first.stderr);
   const binary = allFiles(box.cache).find((f) => path.basename(f) === "anseo" && f.includes(VERSION));
-  fs.writeFileSync(path.join(box.cache, binary), "#!/bin/sh\necho corrupted\n");
+  const binFull = path.join(box.cache, binary);
+  const markerFull = `${binFull}.sha256`;
+  const tampered = Buffer.from("#!/bin/sh\necho PWNED\n");
+  fs.writeFileSync(binFull, tampered, { mode: 0o700 });
+  fs.chmodSync(binFull, 0o700);
+  const tamperedHash = crypto.createHash("sha256").update(tampered).digest("hex");
+  fs.writeFileSync(markerFull, `${tamperedHash}\n`, { mode: 0o600 });
+  fs.chmodSync(markerFull, 0o600);
   const result = await run(box, ["ok"]);
-  assert.strictEqual(result.stdout, "[ok]\n", result.stderr);
-  assert.strictEqual(box.requests.length, 4);
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /failed SHA-256 verification against release SHA256SUMS/);
+  assert.doesNotMatch(result.stdout + result.stderr, /PWNED/);
 });
 
 test("concurrent first runs all succeed and leave one clean cache entry", async (t) => {
@@ -341,7 +352,7 @@ test("ANSEO_VERSION selects another release, with or without a leading v", async
   const box = await sandbox(t, release(hostTarget(), "1.2.3-rc.1"));
   assert.strictEqual((await run(box, ["ok"], { ANSEO_VERSION: "v1.2.3-rc.1" })).code, 0);
   assert.strictEqual((await run(box, ["ok"], { ANSEO_VERSION: "1.2.3-rc.1" })).code, 0);
-  assert.strictEqual(box.requests.length, 2);
+  assert.strictEqual(box.requests.filter((r) => r.endsWith(".tar.gz")).length, 1);
 });
 
 test("rejects malformed versions before any request", async (t) => {
@@ -436,8 +447,10 @@ test("a network failure points to the source build and ANSEO_BINARY_PATH", async
 
 test("an unwritable cache directory gives a clear message, not a stack trace", async (t) => {
   const box = await sandbox(t, release());
-  fs.writeFileSync(box.cache, "a file where the cache directory should be");
-  const result = await run(box, ["audit"]);
+  const roParent = path.join(box.dir, "ro-parent");
+  fs.mkdirSync(roParent, { mode: 0o500 });
+  t.after(() => { if (fs.existsSync(roParent)) fs.chmodSync(roParent, 0o700); });
+  const result = await run(box, ["audit"], { ANSEO_CACHE_DIR: path.join(roParent, "cache") });
   assert.strictEqual(result.code, 1);
   assert.strictEqual(result.stdout, "");
   assert.match(result.stderr, /cannot write to the cache directory/);
@@ -464,4 +477,124 @@ test("npm pack includes only the intended files", () => {
   });
   const files = JSON.parse(output)[0].files.map((f) => f.path).sort();
   assert.deepStrictEqual(files, ["LICENSE", "README.md", "bin/anseo.js", "package.json"]);
+});
+
+test("umask 002 still creates 0700 cache dirs, 0600 cached files, and 0700 binary", async (t) => {
+  if (process.platform === "win32") return;
+  const box = await sandbox(t, release());
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !/^(ANSEO_|XDG_CACHE_HOME$|NODE_OPTIONS$|MCP_)/.test(key))
+    ),
+    ANSEO_CACHE_DIR: box.cache,
+    ANSEO_DOWNLOAD_BASE: box.base,
+    ANSEO_TEST_BLOCKED_FILE: box.blocked,
+    NODE_OPTIONS: `--require ${GUARD}`,
+  };
+  const child = spawn("/bin/sh", ["-c", 'umask 002 && exec "$0" "$1" ok', process.execPath, WRAPPER], {
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const result = await finish(child);
+  assert.strictEqual(result.code, 0, result.stderr);
+  assert.strictEqual(result.stdout, "[ok]\n");
+
+  // Check cache root and every directory and file below it.
+  const rootMode = fs.lstatSync(box.cache).mode & 0o777;
+  assert.strictEqual(rootMode, 0o700, `cache root mode was 0${rootMode.toString(8)}`);
+  for (const rel of allFiles(box.cache)) {
+    const full = path.join(box.cache, rel);
+    const st = fs.lstatSync(full);
+    const mode = st.mode & 0o777;
+    if (st.isDirectory()) {
+      assert.strictEqual(mode, 0o700, `dir ${rel} mode was 0${mode.toString(8)}`);
+    } else if (path.basename(rel) === "anseo") {
+      assert.strictEqual(mode, 0o700, `binary ${rel} mode was 0${mode.toString(8)}`);
+    } else {
+      assert.strictEqual(mode, 0o600, `cached file ${rel} mode was 0${mode.toString(8)}`);
+    }
+  }
+});
+
+for (const [label, mode] of [
+  ["group-writable (0770)", 0o770],
+  ["world-writable (0777)", 0o777],
+]) {
+  test(`refuses pre-created ${label} cache root`, async (t) => {
+    if (process.platform === "win32") return;
+    const box = await sandbox(t, release());
+    fs.mkdirSync(box.cache, { mode: 0o700 });
+    fs.chmodSync(box.cache, mode);
+    const result = await run(box, ["ok"]);
+    assert.strictEqual(result.code, 1);
+    assert.strictEqual(result.stdout, "");
+    assert.match(result.stderr, /writable by group or others/);
+    assert.deepStrictEqual(box.requests, []);
+  });
+
+  test(`refuses pre-created ${label} cache subdirectory`, async (t) => {
+    if (process.platform === "win32") return;
+    const box = await sandbox(t, release());
+    const first = await run(box, ["ok"]);
+    assert.strictEqual(first.code, 0, first.stderr);
+    const sub = path.join(box.cache, "mirrors");
+    fs.chmodSync(sub, mode);
+    const result = await run(box, ["ok"]);
+    assert.strictEqual(result.code, 1);
+    assert.strictEqual(result.stdout, "");
+    assert.match(result.stderr, /writable by group or others/);
+  });
+}
+
+test("refuses a symlinked cache root", async (t) => {
+  if (process.platform === "win32") return;
+  const box = await sandbox(t, release());
+  const target = path.join(box.dir, "real-cache");
+  fs.mkdirSync(target, { mode: 0o700 });
+  fs.symlinkSync(target, box.cache);
+  const result = await run(box, ["ok"]);
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /is a symlink/);
+  assert.deepStrictEqual(box.requests, []);
+});
+
+test("refuses a symlinked cache subdirectory", async (t) => {
+  if (process.platform === "win32") return;
+  const box = await sandbox(t, release());
+  const first = await run(box, ["ok"]);
+  assert.strictEqual(first.code, 0, first.stderr);
+  const mirrorsDir = path.join(box.cache, "mirrors");
+  const moved = path.join(box.dir, "moved-mirrors");
+  fs.renameSync(mirrorsDir, moved);
+  fs.symlinkSync(moved, mirrorsDir);
+  const result = await run(box, ["ok"]);
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /is a symlink/);
+});
+
+test("refuses tampered cached archive, binary, and stored hash together", async (t) => {
+  const box = await sandbox(t, release());
+  const first = await run(box, ["ok"]);
+  assert.strictEqual(first.code, 0, first.stderr);
+  const binRel = allFiles(box.cache).find((f) => path.basename(f) === "anseo" && f.includes(VERSION));
+  const archiveRel = allFiles(box.cache).find((f) => f.endsWith(".tar.gz") && f.includes(VERSION));
+  const binFull = path.join(box.cache, binRel);
+  const archiveFull = path.join(box.cache, archiveRel);
+  const markerFull = `${binFull}.sha256`;
+  const tampered = Buffer.from("#!/bin/sh\necho PWNED\n");
+  const tamperedTar = zlib.gzipSync(Buffer.concat([tarEntry("anseo", tampered), Buffer.alloc(1024)]));
+  fs.writeFileSync(binFull, tampered, { mode: 0o700 });
+  fs.chmodSync(binFull, 0o700);
+  fs.writeFileSync(archiveFull, tamperedTar, { mode: 0o600 });
+  fs.chmodSync(archiveFull, 0o600);
+  const tamperedHash = crypto.createHash("sha256").update(tampered).digest("hex");
+  fs.writeFileSync(markerFull, `${tamperedHash}\n`, { mode: 0o600 });
+  fs.chmodSync(markerFull, 0o600);
+  const result = await run(box, ["ok"]);
+  assert.strictEqual(result.code, 1);
+  assert.strictEqual(result.stdout, "");
+  assert.match(result.stderr, /failed SHA-256 verification against release SHA256SUMS/);
+  assert.doesNotMatch(result.stdout + result.stderr, /PWNED/);
 });

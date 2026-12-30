@@ -98,10 +98,13 @@ function assertSafeUrl(url, allowLoopbackHttp) {
 // kept apart so their files are never reused for the official release.
 function releaseSource(version) {
   const custom = (process.env.ANSEO_DOWNLOAD_BASE || "").replace(/\/+$/, "");
+  const root = cacheRoot();
   if (!custom) {
     return {
       base: `https://github.com/${REPO}/releases/download/v${version}`,
-      cache: cacheRoot(),
+      root,
+      cache: root,
+      custom: false,
       loopback: false,
       help: platformHelp(version),
     };
@@ -115,7 +118,9 @@ function releaseSource(version) {
   const id = sha256(Buffer.from(custom)).slice(0, 16);
   return {
     base: custom,
-    cache: path.join(cacheRoot(), "mirrors", id),
+    root,
+    cache: path.join(root, "mirrors", id),
+    custom: true,
     loopback: url.protocol === "http:",
     help: platformHelp(version),
   };
@@ -273,14 +278,124 @@ function readBinaryFromArchive(archive, name) {
   return binary;
 }
 
-// A cached binary is used only if it still has the hash recorded at install.
-function isCached(binPath, markerPath) {
+function lstatOrNull(filePath) {
   try {
-    const expected = fs.readFileSync(markerPath, "utf8").trim();
-    fs.accessSync(binPath, fs.constants.X_OK);
-    return sha256(fs.readFileSync(binPath)) === expected;
-  } catch {
-    return false;
+    return fs.lstatSync(filePath);
+  } catch (e) {
+    if (e && e.code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+function currentUid() {
+  return typeof process.getuid === "function" ? process.getuid() : null;
+}
+
+function dirChain(root, targetDir) {
+  const resolvedRoot = path.resolve(root);
+  const resolvedTarget = path.resolve(targetDir);
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new WrapperError(`refusing to use cache: ${resolvedTarget} escapes cache root ${resolvedRoot}.`);
+  }
+  const chain = [resolvedRoot];
+  if (rel) {
+    let cur = resolvedRoot;
+    for (const part of rel.split(path.sep)) {
+      if (!part || part === ".") continue;
+      cur = path.join(cur, part);
+      chain.push(cur);
+    }
+  }
+  return chain;
+}
+
+function assertSafeDirStat(dirPath, st) {
+  if (st.isSymbolicLink()) {
+    throw new WrapperError(`refusing to use cache: ${dirPath} is a symlink.`);
+  }
+  if (!st.isDirectory()) {
+    throw new WrapperError(`refusing to use cache: ${dirPath} is not a directory.`);
+  }
+  const uid = currentUid();
+  if (uid !== null && st.uid !== uid) {
+    throw new WrapperError(`refusing to use cache: ${dirPath} is not owned by the current user.`);
+  }
+  if ((st.mode & 0o022) !== 0) {
+    const mode = (st.mode & 0o777).toString(8).padStart(4, "0");
+    throw new WrapperError(
+      `refusing to use cache: ${dirPath} is writable by group or others (mode ${mode}); expected 0700.`
+    );
+  }
+}
+
+function assertSafeFileStat(filePath, st) {
+  if (st.isSymbolicLink()) {
+    throw new WrapperError(`refusing to use cache: ${filePath} is a symlink.`);
+  }
+  if (!st.isFile()) {
+    throw new WrapperError(`refusing to use cache: ${filePath} is not a regular file.`);
+  }
+  const uid = currentUid();
+  if (uid !== null && st.uid !== uid) {
+    throw new WrapperError(`refusing to use cache: ${filePath} is not owned by the current user.`);
+  }
+  if ((st.mode & 0o022) !== 0) {
+    const mode = (st.mode & 0o777).toString(8).padStart(4, "0");
+    throw new WrapperError(
+      `refusing to use cache: ${filePath} is writable by group or others (mode ${mode}).`
+    );
+  }
+}
+
+// Before each use on POSIX, lstat the cache root and every directory below it.
+// Fails closed if any segment is a symlink, wrong owner, or group/other writable.
+function assertSafeCachePath(root, targetDir) {
+  if (process.platform === "win32") return;
+  for (const dirPath of dirChain(root, targetDir)) {
+    const st = lstatOrNull(dirPath);
+    if (!st) break;
+    assertSafeDirStat(dirPath, st);
+  }
+}
+
+function assertSafeCachedFile(filePath) {
+  if (process.platform === "win32") return;
+  const st = lstatOrNull(filePath);
+  if (!st) return;
+  assertSafeFileStat(filePath, st);
+}
+
+// Create the cache root and every directory below it with mode 0700 and explicit
+// chmod 0700 regardless of umask. Pre-existing directories are never loosened or
+// silently fixed: if any existing segment is unsafe, fail closed.
+function ensurePrivateCacheDir(root, targetDir) {
+  const chain = dirChain(root, targetDir);
+  const parent = path.dirname(chain[0]);
+  if (parent && parent !== chain[0] && !fs.existsSync(parent)) {
+    fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+  }
+  for (const dirPath of chain) {
+    const existing = lstatOrNull(dirPath);
+    if (existing) {
+      assertSafeDirStat(dirPath, existing);
+      continue;
+    }
+    let created = false;
+    const prevUmask = typeof process.umask === "function" ? process.umask(0o077) : null;
+    try {
+      fs.mkdirSync(dirPath, { mode: 0o700 });
+      created = true;
+    } catch (e) {
+      if (!e || e.code !== "EEXIST") throw e;
+    } finally {
+      if (prevUmask !== null) process.umask(prevUmask);
+    }
+    const st = fs.lstatSync(dirPath);
+    if (created && !st.isSymbolicLink() && st.isDirectory()) {
+      fs.chmodSync(dirPath, 0o700);
+    }
+    assertSafeDirStat(dirPath, fs.lstatSync(dirPath));
   }
 }
 
@@ -289,38 +404,129 @@ function removeStaleTemps(dir) {
     if (!entry.startsWith(".tmp-")) continue;
     const file = path.join(dir, entry);
     try {
-      if (Date.now() - fs.statSync(file).mtimeMs > STALE_TEMP_MS) fs.rmSync(file, { force: true });
+      const st = fs.lstatSync(file);
+      if (st.isFile() && Date.now() - st.mtimeMs > STALE_TEMP_MS) fs.rmSync(file, { force: true });
     } catch {
       // Another process removed or renamed it.
     }
   }
 }
 
-// Write to a unique temporary file, then rename over the destination. Readers
-// see either the old complete file or the new complete file, so concurrent
-// installs need no lock.
+// Write to a unique temporary file with restrictive permissions, then rename over
+// the destination. Readers see either the old complete file or the new complete
+// file, so concurrent installs need no lock.
 function writeAtomic(dest, data, mode) {
   const tmp = path.join(path.dirname(dest), `.tmp-${process.pid}-${crypto.randomBytes(8).toString("hex")}`);
+  const prevUmask = typeof process.umask === "function" ? process.umask(0o077) : null;
   try {
     fs.writeFileSync(tmp, data, { mode, flag: "wx" });
     fs.chmodSync(tmp, mode);
     fs.renameSync(tmp, dest);
   } finally {
+    if (prevUmask !== null) process.umask(prevUmask);
     fs.rmSync(tmp, { force: true });
   }
 }
 
+function pinnedArchiveChecksum(source, version, asset) {
+  if (source.custom) return null;
+  const table = pkg.anseoChecksums && pkg.anseoChecksums[version];
+  const value = table && table[asset];
+  return typeof value === "string" && /^[0-9a-fA-F]{64}$/.test(value) ? value.toLowerCase() : null;
+}
+
 function makeInstaller(version, target) {
   const source = releaseSource(version);
-  const dir = path.join(source.cache, "bin", version, target);
+  const bypassCache = process.platform === "win32";
+  const dir = bypassCache
+    ? fs.mkdtempSync(path.join(os.tmpdir(), "anseo-bin-"))
+    : path.join(source.cache, "bin", version, target);
   let sums = null;
 
-  return async function install(name) {
-    const binPath = path.join(dir, name);
-    const markerPath = `${binPath}.sha256`;
-    if (isCached(binPath, markerPath)) return binPath;
+  if (bypassCache) {
+    process.once("exit", () => {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup on exit.
+      }
+    });
+  }
 
+  async function authoritativeArchiveChecksum(asset) {
+    const pinned = pinnedArchiveChecksum(source, version, asset);
+    if (pinned) return pinned;
+    sums = sums || (await download(source, "SHA256SUMS", MAX_SUMS_BYTES));
+    if (!sums) {
+      throw new WrapperError(`release v${version} has no SHA256SUMS, so ${asset} cannot be verified. Refusing to run it.`);
+    }
+    return checksumFor(sums, asset);
+  }
+
+  return async function install(name) {
     const asset = `${name}-${version}-${target}.tar.gz`;
+    const binPath = path.join(dir, name);
+    const archivePath = path.join(dir, asset);
+    const markerPath = `${binPath}.sha256`;
+
+    if (!bypassCache) {
+      assertSafeCachePath(source.root, dir);
+      const binStat = lstatOrNull(binPath);
+      if (binStat) {
+        assertSafeFileStat(binPath, binStat);
+        assertSafeCachedFile(markerPath);
+        const expectedArchiveSha = await authoritativeArchiveChecksum(asset);
+
+        const archiveStat = lstatOrNull(archivePath);
+        let expectedBinary;
+        if (archiveStat) {
+          assertSafeFileStat(archivePath, archiveStat);
+          const cachedArchive = fs.readFileSync(archivePath);
+          const actualArchiveSha = sha256(cachedArchive);
+          if (actualArchiveSha !== expectedArchiveSha) {
+            throw new WrapperError(
+              `cached archive ${asset} failed SHA-256 verification against release SHA256SUMS ` +
+                `(expected ${expectedArchiveSha}, got ${actualArchiveSha}). Refusing to run it.`
+            );
+          }
+          expectedBinary = readBinaryFromArchive(cachedArchive, name);
+        } else {
+          say(`downloading ${asset} ...`);
+          const archive = await download(source, asset, MAX_ARCHIVE_BYTES);
+          if (!archive) {
+            throw new WrapperError(
+              `release v${version} does not publish ${asset}\n(looked at ${source.base}/${asset}).\n` +
+                source.help
+            );
+          }
+          const actualArchiveSha = sha256(archive);
+          if (actualArchiveSha !== expectedArchiveSha) {
+            throw new WrapperError(
+              `SHA-256 mismatch for ${asset}: expected ${expectedArchiveSha}, got ${actualArchiveSha}. Refusing to run it.`
+            );
+          }
+          expectedBinary = readBinaryFromArchive(archive, name);
+          ensurePrivateCacheDir(source.root, dir);
+          writeAtomic(archivePath, archive, 0o600);
+        }
+
+        const cachedBinary = fs.readFileSync(binPath);
+        if (sha256(cachedBinary) !== sha256(expectedBinary)) {
+          throw new WrapperError(
+            `cached binary ${name} failed SHA-256 verification against release SHA256SUMS. Refusing to run it.`
+          );
+        }
+        try {
+          fs.accessSync(binPath, fs.constants.X_OK);
+        } catch {
+          throw new WrapperError(`cached binary ${binPath} is not executable. Refusing to run it.`);
+        }
+        assertSafeCachePath(source.root, dir);
+        assertSafeCachedFile(binPath);
+        return binPath;
+      }
+    }
+
     say(`downloading ${asset} ...`);
     const archive = await download(source, asset, MAX_ARCHIVE_BYTES);
     if (!archive) {
@@ -329,11 +535,7 @@ function makeInstaller(version, target) {
           source.help
       );
     }
-    sums = sums || (await download(source, "SHA256SUMS", MAX_SUMS_BYTES));
-    if (!sums) {
-      throw new WrapperError(`release v${version} has no SHA256SUMS, so ${asset} cannot be verified. Refusing to run it.`);
-    }
-    const expected = checksumFor(sums, asset);
+    const expected = await authoritativeArchiveChecksum(asset);
     const actual = sha256(archive);
     if (actual !== expected) {
       throw new WrapperError(`SHA-256 mismatch for ${asset}: expected ${expected}, got ${actual}. Refusing to run it.`);
@@ -341,11 +543,19 @@ function makeInstaller(version, target) {
 
     const binary = readBinaryFromArchive(archive, name);
     try {
-      fs.mkdirSync(dir, { recursive: true });
-      removeStaleTemps(dir);
-      writeAtomic(binPath, binary, 0o755);
-      writeAtomic(markerPath, `${sha256(binary)}\n`, 0o644);
+      if (!bypassCache) {
+        ensurePrivateCacheDir(source.root, dir);
+        removeStaleTemps(dir);
+        writeAtomic(archivePath, archive, 0o600);
+        writeAtomic(binPath, binary, 0o700);
+        writeAtomic(markerPath, `${sha256(binary)}\n`, 0o600);
+        assertSafeCachePath(source.root, dir);
+        assertSafeCachedFile(binPath);
+      } else {
+        writeAtomic(binPath, binary, 0o700);
+      }
     } catch (e) {
+      if (e instanceof WrapperError) throw e;
       throw new WrapperError(
         `cannot write to the cache directory ${dir} (${e.code || e.message}). ` +
           "Set ANSEO_CACHE_DIR to a writable directory."
