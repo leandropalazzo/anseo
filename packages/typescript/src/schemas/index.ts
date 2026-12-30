@@ -133,6 +133,7 @@ export * from './recommendationTraceability';
 export * from './runListResponse';
 export * from './runListResponseRunsItem';
 export * from './setupStatus';
+export * from './setupStatusActivationState';
 export * from './setupStatusApiKeysItem';
 export * from './setupStatusClickhouse';
 export * from './setupStatusClickhouseState';

@@ -121,6 +121,7 @@ from .recommendation_traceability import RecommendationTraceability
 from .run_list_response import RunListResponse
 from .run_list_response_runs_item import RunListResponseRunsItem
 from .setup_status import SetupStatus
+from .setup_status_activation_state import SetupStatusActivationState
 from .setup_status_api_keys_item import SetupStatusApiKeysItem
 from .setup_status_clickhouse import SetupStatusClickhouse
 from .setup_status_clickhouse_state import SetupStatusClickhouseState
@@ -257,6 +258,7 @@ __all__ = (
     "RunListResponse",
     "RunListResponseRunsItem",
     "SetupStatus",
+    "SetupStatusActivationState",
     "SetupStatusApiKeysItem",
     "SetupStatusClickhouse",
     "SetupStatusClickhouseState",

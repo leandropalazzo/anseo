@@ -49,6 +49,23 @@ pub struct SetupStatus {
     pub webhook_target: WebhookSection,
     pub api_keys: Vec<ApiKeyEntry>,
     pub docker: DockerSection,
+    /// Story 37.12 — derived lifecycle state. Never null, never omitted.
+    pub activation_state: ActivationState,
+}
+
+/// Where the instance is in the activation funnel. Computed fresh on every
+/// request from existing state; see [`derive_activation_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivationState {
+    /// No `anseo_sentinel` row, or the database could not be queried.
+    NeedsSetup,
+    /// Sentinel present, but no provider API key is configured.
+    NeedsOnboarding,
+    /// A provider key is configured, but no prompt run has succeeded.
+    OnboardingComplete,
+    /// At least one prompt run has succeeded.
+    Activated,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,14 +127,18 @@ pub struct DockerSection {
 /// Aggregate probe — runs all sections in parallel within the per-probe
 /// timeout budgets, then assembles the response.
 pub async fn probe_all(state: &AppState) -> SetupStatus {
-    let (postgres, clickhouse, worker, webhook_target, api_keys, docker) = tokio::join!(
+    let (postgres, clickhouse, worker, webhook_target, api_keys, docker, activation) = tokio::join!(
         probe_postgres(state),
         probe_clickhouse(),
         probe_worker(state),
         probe_webhook_target(state),
         probe_api_keys(),
         probe_docker(),
+        probe_activation_facts(state),
     );
+    // Derived from the same `api_keys` inventory that is returned below, so the
+    // two can never disagree within one response.
+    let activation_state = activation_state_for(activation, &api_keys);
     SetupStatus {
         postgres,
         clickhouse,
@@ -125,6 +146,81 @@ pub async fn probe_all(state: &AppState) -> SetupStatus {
         webhook_target,
         api_keys,
         docker,
+        activation_state,
+    }
+}
+
+/// The database half of the activation derivation. `Default` (nothing present)
+/// is the conservative answer used whenever the database cannot be read.
+#[derive(Debug, Clone, Copy, Default)]
+struct ActivationFacts {
+    has_sentinel: bool,
+    has_successful_run: bool,
+}
+
+/// Reads [`ActivationFacts`], bounded by `DEFAULT_PROBE_TIMEOUT`. Any query
+/// error or timeout yields the default, which derives to `needs_setup`. That
+/// includes a missing `anseo_sentinel` table (`undefined_table`): the table is
+/// created by the CLI preflight rather than by a migration.
+async fn probe_activation_facts(state: &AppState) -> ActivationFacts {
+    let pool = state.storage.pool();
+    let fut = async {
+        let has_sentinel: bool =
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM anseo_sentinel)")
+                .fetch_one(pool)
+                .await?;
+        if !has_sentinel {
+            return Ok(ActivationFacts::default());
+        }
+        // TODO(37.15): filter out source='mock' once the column lands
+        let has_successful_run: bool = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM prompt_runs WHERE status = 'ok')",
+        )
+        .fetch_one(pool)
+        .await?;
+        Ok::<_, sqlx::Error>(ActivationFacts {
+            has_sentinel,
+            has_successful_run,
+        })
+    };
+    match timeout(DEFAULT_PROBE_TIMEOUT, fut).await {
+        Ok(Ok(facts)) => facts,
+        Ok(Err(e)) => {
+            tracing::debug!(error = %e, "activation probe failed; reporting needs_setup");
+            ActivationFacts::default()
+        }
+        Err(_) => {
+            tracing::debug!("activation probe timed out; reporting needs_setup");
+            ActivationFacts::default()
+        }
+    }
+}
+
+/// Combines the database facts with the key inventory from [`probe_api_keys`].
+/// An unreadable or timed-out secret store already reports every provider as
+/// unconfigured there, so it can only hold the state back, never advance it.
+fn activation_state_for(facts: ActivationFacts, api_keys: &[ApiKeyEntry]) -> ActivationState {
+    derive_activation_state(
+        facts.has_sentinel,
+        api_keys.iter().any(|k| k.configured),
+        facts.has_successful_run,
+    )
+}
+
+/// First match wins, in funnel order.
+fn derive_activation_state(
+    has_sentinel: bool,
+    has_provider_key: bool,
+    has_successful_run: bool,
+) -> ActivationState {
+    if !has_sentinel {
+        ActivationState::NeedsSetup
+    } else if !has_provider_key {
+        ActivationState::NeedsOnboarding
+    } else if !has_successful_run {
+        ActivationState::OnboardingComplete
+    } else {
+        ActivationState::Activated
     }
 }
 
@@ -428,5 +524,228 @@ pub async fn probe_docker() -> DockerSection {
                 DOCKER_PROBE_TIMEOUT.as_millis()
             )),
         },
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    //! Key-present states are exercised by handing [`activation_state_for`] an
+    //! explicit key inventory, so no test depends on the developer's keychain,
+    //! secret files or environment.
+
+    use std::sync::Arc;
+
+    use anseo_core::ProjectId;
+    use sqlx::PgPool;
+
+    use super::*;
+
+    fn keys(configured: bool) -> Vec<ApiKeyEntry> {
+        [("openai", false), ("anthropic", configured)]
+            .into_iter()
+            .map(|(provider, configured)| ApiKeyEntry {
+                provider: provider.to_string(),
+                configured,
+                last_used_at: None,
+            })
+            .collect()
+    }
+
+    fn state_for(pool: PgPool) -> AppState {
+        let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
+        let (events, _rx) = anseo_scheduler::worker::event_channel();
+        anseo_core::forbid_keyring();
+        AppState::new(
+            storage,
+            ProjectId::new(),
+            events,
+            Arc::new("default".to_string()),
+        )
+    }
+
+    async fn derived(pool: &PgPool, has_key: bool) -> ActivationState {
+        let facts = probe_activation_facts(&state_for(pool.clone())).await;
+        activation_state_for(facts, &keys(has_key))
+    }
+
+    /// Same DDL as the CLI preflight (`apps/cli/src/preflight.rs`); no
+    /// migration creates this table.
+    async fn create_sentinel_table(pool: &PgPool) {
+        sqlx::query(
+            "CREATE TABLE anseo_sentinel (\
+                id            TEXT        PRIMARY KEY DEFAULT 'instance',\
+                instance_uuid UUID        NOT NULL,\
+                created_at    TIMESTAMPTZ NOT NULL DEFAULT now()\
+            )",
+        )
+        .execute(pool)
+        .await
+        .expect("create anseo_sentinel");
+    }
+
+    async fn seed_sentinel(pool: &PgPool) {
+        create_sentinel_table(pool).await;
+        sqlx::query("INSERT INTO anseo_sentinel (instance_uuid) VALUES ($1)")
+            .bind(uuid::Uuid::new_v4())
+            .execute(pool)
+            .await
+            .expect("seed sentinel row");
+    }
+
+    async fn seed_run(pool: &PgPool, status: &str) {
+        let project_id = uuid::Uuid::new_v4();
+        let prompt_id = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO projects (id, name) VALUES ($1, $2)")
+            .bind(project_id)
+            .bind(format!("proj-{project_id}"))
+            .execute(pool)
+            .await
+            .expect("seed project");
+        sqlx::query("INSERT INTO prompts (id, project_id, name, text) VALUES ($1, $2, 'p', 't')")
+            .bind(prompt_id)
+            .bind(project_id)
+            .execute(pool)
+            .await
+            .expect("seed prompt");
+        sqlx::query(
+            "INSERT INTO prompt_runs \
+                 (id, prompt_id, provider, provider_model_version, started_at, status) \
+             VALUES ($1, $2, 'openai', 'test-model', now(), $3)",
+        )
+        .bind(uuid::Uuid::new_v4())
+        .bind(prompt_id)
+        .bind(status)
+        .execute(pool)
+        .await
+        .expect("seed prompt run");
+    }
+
+    #[test]
+    fn derivation_is_first_match_wins() {
+        use ActivationState::*;
+        for (sentinel, key, run, expected) in [
+            (false, false, false, NeedsSetup),
+            (false, false, true, NeedsSetup),
+            (false, true, false, NeedsSetup),
+            (false, true, true, NeedsSetup),
+            (true, false, false, NeedsOnboarding),
+            (true, false, true, NeedsOnboarding),
+            (true, true, false, OnboardingComplete),
+            (true, true, true, Activated),
+        ] {
+            assert_eq!(
+                derive_activation_state(sentinel, key, run),
+                expected,
+                "sentinel={sentinel} key={key} run={run}"
+            );
+        }
+    }
+
+    #[test]
+    fn states_serialize_as_snake_case() {
+        for (state, wire) in [
+            (ActivationState::NeedsSetup, "needs_setup"),
+            (ActivationState::NeedsOnboarding, "needs_onboarding"),
+            (ActivationState::OnboardingComplete, "onboarding_complete"),
+            (ActivationState::Activated, "activated"),
+        ] {
+            assert_eq!(serde_json::to_value(state).unwrap(), wire);
+        }
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn needs_setup_when_sentinel_table_is_missing(pool: PgPool) {
+        seed_run(&pool, "ok").await;
+        assert_eq!(derived(&pool, true).await, ActivationState::NeedsSetup);
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn needs_setup_when_sentinel_table_is_empty(pool: PgPool) {
+        create_sentinel_table(&pool).await;
+        seed_run(&pool, "ok").await;
+        assert_eq!(derived(&pool, true).await, ActivationState::NeedsSetup);
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn needs_onboarding_when_sentinel_but_no_key(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        assert_eq!(
+            derived(&pool, false).await,
+            ActivationState::NeedsOnboarding
+        );
+        // A successful run does not skip past the missing key.
+        seed_run(&pool, "ok").await;
+        assert_eq!(
+            derived(&pool, false).await,
+            ActivationState::NeedsOnboarding
+        );
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn onboarding_complete_when_key_but_no_successful_run(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        assert_eq!(
+            derived(&pool, true).await,
+            ActivationState::OnboardingComplete
+        );
+        seed_run(&pool, "failed").await;
+        assert_eq!(
+            derived(&pool, true).await,
+            ActivationState::OnboardingComplete
+        );
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn activated_when_key_and_successful_run(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        seed_run(&pool, "failed").await;
+        seed_run(&pool, "ok").await;
+        assert_eq!(derived(&pool, true).await, ActivationState::Activated);
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn needs_setup_when_run_query_fails(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        sqlx::query("ALTER TABLE prompt_runs RENAME TO prompt_runs_gone")
+            .execute(&pool)
+            .await
+            .expect("rename prompt_runs");
+        assert_eq!(derived(&pool, true).await, ActivationState::NeedsSetup);
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn needs_setup_when_probe_times_out(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        let mut blocker = pool.begin().await.expect("begin");
+        sqlx::query("LOCK TABLE anseo_sentinel IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *blocker)
+            .await
+            .expect("lock sentinel");
+        assert_eq!(derived(&pool, true).await, ActivationState::NeedsSetup);
+        blocker.rollback().await.expect("rollback");
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn needs_setup_when_pool_is_closed(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        let state = state_for(pool.clone());
+        pool.close().await;
+        let status = probe_all(&state).await;
+        assert_eq!(status.activation_state, ActivationState::NeedsSetup);
+    }
+
+    /// Runs the real secret-store chain, whose contents differ per machine, so
+    /// it asserts the relation between `api_keys` and `activation_state`.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn probe_all_agrees_with_its_own_key_inventory(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        seed_run(&pool, "ok").await;
+        let status = probe_all(&state_for(pool)).await;
+        let expected = if status.api_keys.iter().any(|k| k.configured) {
+            ActivationState::Activated
+        } else {
+            ActivationState::NeedsOnboarding
+        };
+        assert_eq!(status.activation_state, expected);
     }
 }

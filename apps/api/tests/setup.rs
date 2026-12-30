@@ -111,6 +111,62 @@ async fn status_returns_200_with_all_sections() {
     assert!(json["api_keys"].is_array(), "api_keys must be an array");
 }
 
+// ─── Story 37.12 — activation_state ──────────────────────────────────────────
+
+const ACTIVATION_STATES: [&str; 4] = [
+    "needs_setup",
+    "needs_onboarding",
+    "onboarding_complete",
+    "activated",
+];
+
+async fn get_status(app: axum::Router) -> serde_json::Value {
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/v1/setup/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+// AC1 + AC6 — always present; an unreachable DB is `needs_setup`.
+#[tokio::test]
+async fn status_activation_state_is_needs_setup_when_db_unreachable() {
+    let json = get_status(build_setup_only_router()).await;
+    let state = json["activation_state"]
+        .as_str()
+        .expect("activation_state must be a non-null string");
+    assert!(ACTIVATION_STATES.contains(&state), "unknown state {state}");
+    assert_eq!(state, "needs_setup");
+}
+
+// AC1 + AC2 — a reachable, migrated DB with no sentinel table.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn status_activation_state_is_needs_setup_without_sentinel(pool: sqlx::PgPool) {
+    let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
+    let (events, _rx) = anseo_scheduler::worker::event_channel();
+    anseo_core::forbid_keyring();
+    let state = AppState::new(
+        storage,
+        ProjectId::new(),
+        events,
+        Arc::new("default".to_string()),
+    );
+    let app = axum::Router::new()
+        .nest("/v1", anseo_api::routes::setup::v1_router())
+        .with_state(state);
+
+    let json = get_status(app).await;
+    assert_eq!(json["postgres"]["state"], "healthy");
+    assert_eq!(json["activation_state"], "needs_setup");
+}
+
 #[tokio::test]
 async fn install_returns_202_with_ulid_install_id() {
     let app = build_setup_only_router();
