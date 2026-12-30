@@ -11,7 +11,7 @@ import {
   type ReactNode,
 } from "react";
 
-import { BUTTON, BUTTON_DANGER, CARD } from "@/components/dashboards/ui";
+import { BUTTON, BUTTON_DANGER, CARD, KICKER } from "@/components/dashboards/ui";
 import { CitationMatrixWidget } from "@/components/dashboards/widgets/citation-matrix";
 import { ClaimGapListWidget } from "@/components/dashboards/widgets/claim-gap-list";
 import { KpiStatWidget } from "@/components/dashboards/widgets/kpi-stat";
@@ -22,7 +22,7 @@ import type { WidgetViewProps } from "@/components/dashboards/widgets/shared";
 import { TimeSeriesWidget } from "@/components/dashboards/widgets/time-series";
 import { isWithheld, type WithheldCode } from "@/lib/api/dashboards";
 import type { KeyboardOp } from "@/lib/dashboards/grid-layout";
-import type { WidgetSpec, WidgetType } from "@/lib/dashboards/types";
+import { WIDGET_TYPES, type WidgetSpec, type WidgetType } from "@/lib/dashboards/types";
 
 const VIEWS: Readonly<Record<WidgetType, (props: WidgetViewProps) => ReactNode>> = {
   kpi: KpiStatWidget,
@@ -60,6 +60,8 @@ export interface WidgetState {
 }
 
 export interface EditControls {
+  /** Current width in grid columns, shown as "N of 12". */
+  columns?: number;
   onOp: (op: KeyboardOp) => void;
   onRemove: () => void;
   onDragStart: (event: ReactPointerEvent) => void;
@@ -251,15 +253,30 @@ export function WidgetCard({
   compareRequested?: boolean;
   edit?: EditControls;
 }) {
+  const header = !(state.shared && isWithheld(state.error));
+  // KPI cards are headline and figure only; every other type names itself first.
+  const kicker = widgetType === "kpi" ? undefined : WIDGET_TYPES.find((t) => t.type === widgetType)?.label;
+  const columns = edit?.columns;
   return (
     <section
       aria-label={title}
       data-testid="widget-card"
-      className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col ${edit ? "!border-dashed" : ""}`}
+      className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col ${edit ? "!border-dashed !border-[color:var(--border-strong)]" : ""}`}
     >
-      {!(state.shared && isWithheld(state.error)) && (
-        <header className="flex items-center justify-between gap-[8px] px-[14px] pb-[2px] pt-[12px]">
-          <h2 className="m-0 min-w-0 truncate font-[family-name:var(--font-body)] text-[length:var(--font-size-sm)] font-semibold text-[color:var(--text)]">
+      {header && (
+        <header className="flex flex-col gap-[6px] px-[20px] pt-[20px]">
+          {(kicker || columns !== undefined) && (
+            <div className="flex items-baseline justify-between gap-[8px]">
+              {kicker && <p data-testid="widget-kicker" className={`${KICKER} min-w-0 truncate`}>{kicker}</p>}
+              {columns !== undefined && (
+                <span data-testid="widget-size" className="ml-auto shrink-0 font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] tabular-nums text-[color:var(--text-muted)]">
+                  {columns} of 12
+                </span>
+              )}
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-[8px]">
+          <h2 className="m-0 min-w-0 truncate font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35] text-[color:var(--text)]">
             {title}
           </h2>
           {edit && (
@@ -292,10 +309,11 @@ export function WidgetCard({
               </button>
             </div>
           )}
+          </div>
         </header>
       )}
       <div
-        className="min-h-0 flex-1 overflow-auto px-[12px] py-[8px]"
+        className={`min-h-0 flex-1 overflow-auto px-[20px] pb-[12px] ${header ? "pt-[10px]" : "pt-[20px]"}`}
         tabIndex={0}
         role="group"
         aria-label={`${title} content`}
@@ -309,7 +327,7 @@ export function WidgetCard({
         />
       </div>
       {state.spec && !state.loading && !isWithheld(state.error) && (
-        <footer className="border-t border-[color:var(--hairline)] px-[12px] py-[4px]">
+        <footer className="border-t border-[color:var(--hairline)] px-[20px] py-[4px]">
           <LineageBadge spec={state.spec} />
         </footer>
       )}

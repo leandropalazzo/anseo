@@ -8,7 +8,7 @@ import { initialParams, ParamEditor } from "@/components/dashboards/param-editor
 import { BUTTON, BUTTON_PRIMARY, CARD, Dialog, ErrorNote, INPUT, KICKER } from "@/components/dashboards/ui";
 import { addWidget, errorMessage, getRecipe, runRecipe, searchRecipes } from "@/lib/api/dashboards";
 import type { WidgetSpec } from "@/lib/dashboards/types";
-import { pickParams } from "@/lib/dashboards/filters";
+import { pickParams, withoutComparison } from "@/lib/dashboards/filters";
 import {
   WIDGET_TYPES,
   type RecipeDetail,
@@ -38,11 +38,14 @@ export function widgetTypeFor(chartType: string): WidgetType {
 export function AddWidgetDialog({
   open,
   dashboardId,
+  compare = true,
   onClose,
   onAdded,
 }: {
   open: boolean;
   dashboardId: string;
+  /** The dashboard's compare setting, so the preview matches its widgets. */
+  compare?: boolean;
   onClose: () => void;
   onAdded: () => void;
 }) {
@@ -119,13 +122,15 @@ export function AddWidgetDialog({
     previewRequest !== null && previewResult?.key === previewRequest ? previewResult : null;
   const previewState: "idle" | "loading" | "error" =
     previewRequest === null ? "idle" : previewSettled === null ? "loading" : previewSettled.error ? "error" : "idle";
-  const preview = previewSettled?.spec ?? null;
+  const run = previewSettled?.spec ?? null;
+  const preview = run && !compare ? withoutComparison(run) : run;
   const previewError = previewSettled?.error ?? null;
 
   const close = () => {
     setPicked(null);
     setRecipe(null);
     setError(null);
+    setPreviewResult(null);
     onClose();
   };
 
@@ -152,29 +157,43 @@ export function AddWidgetDialog({
   };
 
   return (
-    <Dialog open={open} onClose={close} title="Add widget" kicker="Widget library" variant="drawer" testId="add-widget-dialog">
-      <div className="flex flex-col gap-[12px]">
+    <Dialog
+      open={open}
+      onClose={close}
+      title="Ask a question of your data"
+      kicker="Add panel"
+      variant="drawer"
+      drawerClassName="max-w-[640px]"
+      testId="add-widget-dialog"
+    >
+      <div className="flex flex-col gap-[28px]">
         {error && !recipe && <ErrorNote>{error}</ErrorNote>}
-        <fieldset className="m-0 border-0 p-0">
-          <legend className={KICKER}>1 · Widget catalog</legend>
-          <div className="grid grid-cols-1 gap-[6px] sm:grid-cols-2">
-            {WIDGET_TYPES.map((option) => (
-              <label key={option.type} className={`${CARD} flex gap-[8px] p-[8px]`}>
-                <input
-                  type="radio"
-                  name="widget-type"
-                  checked={type === option.type}
-                  onChange={() => setPicked(option.type)}
-                />
-                <span>
-                  <span className="block font-semibold">{option.label}</span>
-                  <span className="text-[color:var(--text-muted)]">{option.hint}</span>
-                </span>
-              </label>
-            ))}
+        <fieldset className="m-0 min-w-0 border-0 p-0">
+          <legend className={`${KICKER} mb-[12px]`}>1 · Widget catalog</legend>
+          <div className="grid grid-cols-2 gap-[8px] sm:grid-cols-3">
+            {WIDGET_TYPES.map((option) => {
+              const on = type === option.type;
+              return (
+                <label
+                  key={option.type}
+                  className={`relative flex min-h-[72px] min-w-0 flex-col gap-[4px] rounded-[var(--radius)] border p-[12px] focus-within:outline focus-within:outline-2 focus-within:outline-[color:var(--accent)] ${on ? "border-[color:var(--accent)] bg-[color:var(--accent-soft)]" : "border-[color:var(--border)] bg-[color:var(--bg-elev)]"}`}
+                >
+                  {/* Covers the tile, so the whole tile selects the radio. */}
+                  <input
+                    type="radio"
+                    name="widget-type"
+                    className="absolute inset-0 m-0 h-full w-full cursor-pointer opacity-0"
+                    checked={on}
+                    onChange={() => setPicked(option.type)}
+                  />
+                  <span className="text-[13px] font-semibold">{option.label}</span>
+                  <span className={on ? "text-[color:var(--text)]" : "text-[color:var(--text-muted)]"}>{option.hint}</span>
+                </label>
+              );
+            })}
           </div>
         </fieldset>
-        <div>
+        <div className="flex flex-col gap-[8px]">
           <p className={KICKER}>Governed recipe</p>
           {recipes === null && !error && <p role="status">Loading recipes…</p>}
           {recipes?.length === 0 && <p>No governed recipes are available.</p>}
@@ -189,29 +208,39 @@ export function AddWidgetDialog({
                 >
                   <span>
                     <span className="block font-semibold">{r.title}</span>
-                    <span className="text-[color:var(--text-muted)]">{r.description}</span>
+                    <span className={recipe?.recipe_id === r.recipe_id ? "text-[color:var(--text)]" : "text-[color:var(--text-muted)]"}>{r.description}</span>
                   </span>
                 </button>
               </li>
             ))}
           </ul>
         </div>
-        {recipe && (
-          <form
-            className="flex flex-col gap-[8px]"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submit();
-            }}
-          >
-            <p className={`${KICKER} m-0`}>2 · Query builder</p>
-            <label className="flex flex-col gap-[2px]">
-              Widget title
-              <input className={INPUT} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />
-            </label>
-            <ParamEditor recipe={recipe} value={params} onChange={setParams} />
-            <section aria-label="Preview" data-testid="add-widget-preview" className={`${CARD} flex min-w-0 flex-col gap-[8px] p-[10px]`}>
-              <p className={KICKER}>3 · Preview</p>
+        <form
+          className="flex flex-col gap-[28px]"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <section className="flex flex-col gap-[8px]">
+            <p className={KICKER}>2 · Query builder</p>
+            {recipe ? (
+              <>
+                <label className="flex flex-col gap-[2px]">
+                  Widget title
+                  <input className={INPUT} value={title} maxLength={120} onChange={(e) => setTitle(e.target.value)} />
+                </label>
+                <ParamEditor recipe={recipe} value={params} onChange={setParams} />
+              </>
+            ) : (
+              <p className="m-0 text-[color:var(--text-muted)]">Choose a governed recipe to set its parameters.</p>
+            )}
+          </section>
+          <section aria-label="Preview" data-testid="add-widget-preview" className="flex min-w-0 flex-col gap-[8px]">
+            <p className={KICKER}>3 · Preview</p>
+            <div className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}>
+              {!recipe && <p className="m-0 text-[color:var(--text-muted)]">The preview appears once you choose a recipe.</p>}
+              {recipe && <h3 className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold">{title.trim() || recipe.title}</h3>}
               {previewState === "loading" && <p role="status" className="m-0 text-[color:var(--text-muted)]">Loading preview…</p>}
               {previewState === "error" && (
                 <div className="flex flex-col items-start gap-[6px]">
@@ -223,16 +252,23 @@ export function AddWidgetDialog({
               )}
               {preview && previewState !== "loading" && (
                 <div data-testid="add-widget-preview-body" className="min-w-0">
-                  <WidgetBody widgetType={type ?? widgetTypeFor(preview.chart_type)} state={{ spec: preview }} compare />
+                  <WidgetBody widgetType={type ?? widgetTypeFor(preview.chart_type)} state={{ spec: preview }} compare={compare} title={title.trim() || recipe?.title} />
                 </div>
               )}
-            </section>
-            {error && <ErrorNote>{error}</ErrorNote>}
-            <button type="submit" className={BUTTON_PRIMARY} disabled={busy}>
-              {busy ? "Adding…" : "Add to dashboard"}
+            </div>
+          </section>
+          {recipe && error && <ErrorNote>{error}</ErrorNote>}
+          <div className="flex flex-wrap gap-[8px]">
+            {recipe && (
+              <button type="submit" className={BUTTON_PRIMARY} disabled={busy}>
+                {busy ? "Adding…" : "Add to dashboard"}
+              </button>
+            )}
+            <button type="button" className={BUTTON} onClick={close}>
+              Cancel
             </button>
-          </form>
-        )}
+          </div>
+        </form>
       </div>
     </Dialog>
   );

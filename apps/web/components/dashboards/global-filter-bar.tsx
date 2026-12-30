@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import { BUTTON, BUTTON_PRIMARY, CARD, ErrorNote, INPUT, KICKER } from "@/components/dashboards/ui";
+import { BUTTON, BUTTON_PRIMARY, ErrorNote, INPUT } from "@/components/dashboards/ui";
 import { providerColor, providerLabel } from "@/components/dashboards/widgets/shared";
 import {
   filtersEqual,
@@ -91,8 +91,7 @@ export function GlobalFilterBar({
   };
 
   return (
-    <section aria-label="Global filters" className={`${CARD} flex min-w-0 flex-col gap-[8px] p-[12px]`}>
-      <p className={KICKER}>Filters</p>
+    <section aria-label="Global filters" className="flex min-w-0 flex-col gap-[12px]">
       <div className="flex flex-wrap items-end gap-[12px]">
         <div role="group" aria-label="Date range" className="flex flex-wrap gap-[4px]">
           {(["default", "7d", "30d", "90d", "custom"] as const).map((option) => (

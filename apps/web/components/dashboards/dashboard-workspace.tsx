@@ -17,6 +17,7 @@ import {
   Dialog,
   ErrorNote,
   Heading,
+  PILL,
 } from "@/components/dashboards/ui";
 import { useWidgetStates } from "@/components/dashboards/use-widget-states";
 import {
@@ -106,6 +107,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   const writeUnavailable =
     !canWrite && loadError === null && permissions?.permissions_unavailable === true;
   const compare = (filters.compare ?? "previous_period") === "previous_period";
+  const editingLayout = editing && canWrite;
 
   const changeLayout = (items: GridItem[]) => {
     setDashboard((current) => current && withPositions(current, items));
@@ -194,13 +196,22 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   }));
 
   return (
-    <div data-testid="dashboard-workspace" className="flex min-w-0 flex-col gap-[16px]">
+    <div data-testid="dashboard-workspace" className="flex min-w-0 flex-col gap-[32px]">
       <Link href="/app/dashboards" className="self-start text-[color:var(--accent)] underline">
         Back to dashboards
       </Link>
-      <div className="flex flex-wrap items-end justify-between gap-[12px]">
-        <Heading kicker="Citation Intelligence" title={dashboard.name}>
-          {dashboard.description}
+      <div className="flex flex-wrap items-end justify-between gap-[20px] border-b border-[color:var(--border)] pb-[24px]">
+        <Heading
+          kicker={
+            editingLayout
+              ? "Editing layout · changes save as you make them"
+              : `Dashboard · ${dashboard.is_pinned ? "pinned" : "not pinned"}`
+          }
+          title={dashboard.name}
+        >
+          {editingLayout
+            ? "Drag a panel to move it. Use the Move or resize button if you prefer not to drag."
+            : dashboard.description}
         </Heading>
         <div className="flex min-w-0 flex-col items-start gap-[4px] sm:items-end">
           <div className="flex flex-wrap gap-[8px]">
@@ -236,6 +247,13 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
           )}
         </div>
       </div>
+
+      {editingLayout && (
+        <div data-testid="edit-mode-banner" className="flex flex-wrap items-center gap-[8px] rounded-[var(--radius)] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] px-[16px] py-[12px]">
+          <span className={`${PILL} !border-[color:var(--accent)]`}>Edit mode</span>
+          <span>Panels snap to a 12-column grid.</span>
+        </div>
+      )}
 
       {writeUnavailable && (
         <p role="status" className={`${CARD} m-0 px-[12px] py-[8px]`}>
@@ -284,13 +302,23 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
           widgets={widgets}
           compare={compare}
           compareRequested={compare}
-          editing={editing && canWrite}
+          editing={editingLayout}
           onLayout={changeLayout}
           onRemove={setRemoving}
         />
       )}
+      {editingLayout && (
+        <button
+          type="button"
+          data-testid="add-panel-tile"
+          className="flex min-h-[96px] w-full cursor-pointer items-center justify-center rounded-[var(--radius)] border border-dashed border-[color:var(--border-strong)] bg-transparent text-[14px] font-semibold text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+          onClick={() => setAdding(true)}
+        >
+          + Add a panel here
+        </button>
+      )}
 
-      <AddWidgetDialog open={adding && canWrite} dashboardId={dashboardId} onClose={() => setAdding(false)} onAdded={() => void load()} />
+      <AddWidgetDialog open={adding && canWrite} dashboardId={dashboardId} compare={compare} onClose={() => setAdding(false)} onAdded={() => void load()} />
       <EditDashboardDialog
         dashboard={renaming && canWrite ? dashboard : null}
         onClose={() => setRenaming(false)}

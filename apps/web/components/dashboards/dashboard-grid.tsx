@@ -162,6 +162,7 @@ export function DashboardGrid({
               edit={
                 editing
                   ? {
+                      columns: widget.w,
                       onOp: (op) => applyOp(widget.id, op),
                       onRemove: () => onRemove?.(widget.id),
                       onDragStart: (event) => startPointer(widget.id, "move", event),

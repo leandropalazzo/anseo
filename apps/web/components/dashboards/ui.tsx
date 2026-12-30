@@ -22,6 +22,9 @@ export const INPUT =
 export const KICKER =
   "m-0 font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] uppercase tracking-[0.12em] text-[color:var(--text-muted)]";
 
+export const PILL =
+  "inline-flex shrink-0 items-center rounded-full border border-[color:var(--border)] px-[8px] py-[1px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] uppercase tracking-[0.08em] text-[color:var(--text)]";
+
 export function Heading({
   kicker,
   title,
@@ -66,6 +69,7 @@ export function Dialog({
   kicker,
   variant = "modal",
   testId,
+  drawerClassName = "max-w-[560px]",
   children,
 }: {
   open: boolean;
@@ -74,6 +78,8 @@ export function Dialog({
   kicker?: string;
   variant?: "modal" | "drawer";
   testId?: string;
+  /** Width limit of the drawer variant; it is always full width below it. */
+  drawerClassName?: string;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -137,7 +143,7 @@ export function Dialog({
         className={[
           "relative flex min-w-0 flex-col overflow-hidden border-[color:var(--border)] bg-[color:var(--bg-elev)]",
           drawer
-            ? "h-full w-full max-w-[560px] border-l"
+            ? `h-full w-full border-l ${drawerClassName}`
             : "max-h-full w-full max-w-[640px] rounded-[var(--radius)] border",
         ].join(" ")}
       >

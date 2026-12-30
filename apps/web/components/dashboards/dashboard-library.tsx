@@ -15,6 +15,8 @@ import {
 } from "@/lib/dashboards/billing";
 import { EditDashboardDialog } from "@/components/dashboards/edit-dashboard-dialog";
 import { ShareDialog } from "@/components/dashboards/share-dialog";
+import { SHARE_PANEL_ID, ShareExportPanel } from "@/components/dashboards/share-export-panel";
+import { TemplateThumbnail } from "@/components/dashboards/template-thumbnail";
 import {
   BUTTON,
   BUTTON_DANGER,
@@ -25,6 +27,7 @@ import {
   Heading,
   INPUT,
   KICKER,
+  PILL,
 } from "@/components/dashboards/ui";
 import {
   createDashboard,
@@ -62,6 +65,8 @@ export function DashboardLibrary() {
   const [deleting, setDeleting] = useState<DashboardSummary | null>(null);
   const [sharing, setSharing] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  // Null shows the default: the first pinned dashboard, else the first one.
+  const [selected, setSelected] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(
@@ -102,6 +107,13 @@ export function DashboardLibrary() {
     (d) => parsePermissions(d.permissions).permissions_unavailable,
   );
   const shared = dashboards?.find((d) => d.id === sharing);
+  const panelTarget = dashboards?.find((d) => d.id === selected) ?? sortDashboards(dashboards ?? [])[0];
+  const showPanel = (dashboardId: string) => {
+    setSelected(dashboardId);
+    const panel = document.getElementById(SHARE_PANEL_ID);
+    panel?.focus({ preventScroll: true });
+    panel?.scrollIntoView?.({ block: "nearest" });
+  };
 
   const act = async (action: () => Promise<unknown>) => {
     setBusy(true);
@@ -131,10 +143,10 @@ export function DashboardLibrary() {
   );
 
   return (
-    <div className="flex min-w-0 flex-col gap-[20px]" data-testid="dashboards-page">
-      <div className="flex flex-wrap items-end justify-between gap-[12px]">
+    <div className="flex min-w-0 flex-col gap-[32px]" data-testid="dashboards-page">
+      <div className="flex flex-wrap items-end justify-between gap-[20px] border-b border-[color:var(--border)] pb-[24px]">
         <Heading kicker="Dashboard library" title="Build the view you need">
-          Start from an empty canvas or a template. Pinned dashboards stay at the top of your sidebar.
+          Start from an empty canvas or a template. Pinned dashboards are listed first.
         </Heading>
         <div className="flex flex-wrap gap-[8px]">
           <button type="button" className={BUTTON} onClick={() => setAsking(true)}>
@@ -192,26 +204,35 @@ export function DashboardLibrary() {
         {dashboards !== null && dashboards.length > 0 && shown.length === 0 && (
           <p className="m-0">No dashboards match your search.</p>
         )}
-        <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 lg:grid-cols-2 xl:grid-cols-3">
+        <ul className="m-0 grid list-none grid-cols-1 gap-[20px] p-0 lg:grid-cols-2 xl:grid-cols-3">
           {shown.map((d) => (
-            <li key={d.id} data-testid="dashboard-card" className={`${CARD} flex min-w-0 flex-col gap-[8px] p-[14px]`}>
-              <p className={KICKER}>
-                {d.is_pinned ? "Pinned" : "Dashboard"} · {d.widget_count}{" "}
-                {d.widget_count === 1 ? "widget" : "widgets"}
+            <li key={d.id} data-testid="dashboard-card" className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}>
+              <div className="flex items-center justify-between gap-[8px]">
+                <h3 className="m-0 min-w-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">
+                  <Link href={`/app/dashboards/${d.id}`} className="text-[color:var(--text)] underline-offset-4 hover:underline">
+                    {d.name}
+                  </Link>
+                </h3>
+                <span className={d.is_pinned ? `${PILL} !border-[color:var(--accent)] bg-[color:var(--accent-soft)]` : PILL}>
+                  {d.is_pinned ? "Pinned" : "Not pinned"}
+                </span>
+              </div>
+              <p className="m-0 text-[12px] text-[color:var(--text-muted)]">
+                {d.is_pinned ? "Pinned · " : ""}
+                {d.widget_count} {d.widget_count === 1 ? "widget" : "widgets"} · updated {d.updated_at.slice(0, 10)}
               </p>
-              <h3 className="font-display m-0 break-words text-[22px] font-normal">
-                <Link href={`/app/dashboards/${d.id}`} className="text-[color:var(--text)] underline-offset-4 hover:underline">
-                  {d.name}
-                </Link>
-              </h3>
               {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
               {canWrite && (shareLocked(d) || duplicateLocked(d)) && (
                 <p id={`billing-note-${d.id}`} role="status" className="m-0 text-[color:var(--text-muted)]">
                   {lockedNote(d)}
                 </p>
               )}
-              {canWrite && (
-                <div className="mt-auto flex flex-wrap gap-[6px]">
+              <div className="mt-auto flex flex-wrap gap-[6px]">
+                <Link href={`/app/dashboards/${d.id}`} className={BUTTON} aria-label={`Open ${d.name}`}>
+                  Open
+                </Link>
+                {canWrite && (
+                  <>
                   <button type="button" className={BUTTON} aria-label={`Edit ${d.name}`} onClick={() => setEditing(d)}>
                     Edit
                   </button>
@@ -240,32 +261,41 @@ export function DashboardLibrary() {
                   <button type="button" className={BUTTON_DANGER} aria-label={`Delete ${d.name}`} onClick={() => setDeleting(d)}>
                     Delete
                   </button>
-                </div>
-              )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  className={BUTTON}
+                  aria-label={canWrite ? `Share or export ${d.name}` : "Download dashboard files"}
+                  aria-controls={SHARE_PANEL_ID}
+                  onClick={() => showPanel(d.id)}
+                >
+                  {canWrite ? "Share or export" : "Export"}
+                </button>
+              </div>
             </li>
           ))}
         </ul>
       </section>
 
+      {panelTarget && (
+        <ShareExportPanel
+          key={panelTarget.id}
+          dashboard={panelTarget}
+          canShare={canWrite}
+          onManageLinks={() => setSharing(panelTarget.id)}
+        />
+      )}
+
       {canWrite && templates.length > 0 && (
-        <section aria-label="Start from template" className="flex flex-col gap-[10px]">
+        <section aria-label="Start from template" className="flex flex-col gap-[20px] border-t border-[color:var(--border)] pt-[32px]">
           <p className={KICKER}>Starter templates</p>
           <h2 className="font-display m-0 text-[24px] font-normal">Begin with a proven layout</h2>
-          <ul className="m-0 grid list-none grid-cols-1 gap-[12px] p-0 md:grid-cols-2 xl:grid-cols-4">
+          <ul className="m-0 grid list-none grid-cols-1 gap-[20px] p-0 md:grid-cols-2 xl:grid-cols-4">
             {templates.map((t) => (
-              <li key={t.template_id} data-testid={`template-${t.template_id}`} className={`${CARD} flex flex-col gap-[6px] p-[14px]`}>
-                <div
-                  aria-hidden
-                  className="mb-[6px] grid h-[84px] grid-cols-4 grid-rows-2 gap-[4px] rounded-[var(--radius-sm)] bg-[color:var(--bg-elev-2)] p-[8px]"
-                >
-                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
-                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
-                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
-                  <span className="rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
-                  <span className="col-span-2 rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
-                  <span className="col-span-2 rounded-[3px] border border-[color:var(--hairline)] bg-[color:var(--bg-elev)]" />
-                </div>
-                <h3 className="font-display m-0 text-[20px] font-normal">{t.name}</h3>
+              <li key={t.template_id} data-testid={`template-${t.template_id}`} className={`${CARD} flex flex-col gap-[14px] p-[20px]`}>
+                <TemplateThumbnail templateId={t.template_id} />
+                <h3 className="m-0 font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">{t.name}</h3>
                 <p className="m-0 text-[color:var(--text-muted)]">{t.description}</p>
                 <button type="button" className={`${BUTTON} mt-auto self-start`} disabled={busy} aria-label={`Use template ${t.name}`} onClick={() => void open({ template_id: t.template_id })}>
                   Use template
