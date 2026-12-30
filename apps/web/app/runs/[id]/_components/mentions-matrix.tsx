@@ -1,3 +1,6 @@
+"use client";
+
+import { useHosted } from "@/components/auth/hosted-context";
 import { DemoBadge } from "@/components/demo-badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Card } from "@/components/ui/card";
@@ -33,6 +36,7 @@ function rankCellStyle(r: number): React.CSSProperties {
 }
 
 export function MentionsMatrix({ mentions, isDemo = false }: MentionsMatrixProps) {
+  const hosted = useHosted();
   if (mentions.length === 0) {
     return (
       <EmptyState
@@ -79,7 +83,7 @@ export function MentionsMatrix({ mentions, isDemo = false }: MentionsMatrixProps
           </thead>
           <tbody>
             {rows.map((m) => {
-              const ours = m.entity.toLowerCase() === "pinecone";
+              const ours = !hosted && m.entity.toLowerCase() === "pinecone";
               return (
                 <tr
                   key={m.id}

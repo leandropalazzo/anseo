@@ -40,11 +40,12 @@ function splitAliases(s: string): string[] {
 
 export function StepBrand({ onNext }: StepBrandProps) {
   const hosted = useHosted();
-  const [name, setName] = useState(DEFAULT_BRAND);
-  const [aliases, setAliases] = useState(DEFAULT_BRAND_ALIASES);
-  const [competitors, setCompetitors] = useState<string[]>([
-    ...DEFAULT_COMPETITORS,
-  ]);
+  // Sample values are self-host only; a hosted user could save them as theirs.
+  const [name, setName] = useState(hosted ? "" : DEFAULT_BRAND);
+  const [aliases, setAliases] = useState(hosted ? "" : DEFAULT_BRAND_ALIASES);
+  const [competitors, setCompetitors] = useState<string[]>(
+    hosted ? [] : [...DEFAULT_COMPETITORS],
+  );
   const [draftCompetitor, setDraftCompetitor] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, startSaving] = useTransition();
