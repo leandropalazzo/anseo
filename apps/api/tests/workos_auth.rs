@@ -4901,10 +4901,7 @@ fn write_calls(
                    "site_url": format!("https://{}", body.domain)}),
         )],
         ("POST", "/v1/projects/:project_id/prompts/bulk") => vec![to(
-            format!(
-                "/v1/projects/{}/prompts/bulk",
-                brand_uuid(path.project)
-            ),
+            format!("/v1/projects/{}/prompts/bulk", path.project),
             json!({"dry_run": true, "prompts": [{"text": "bulk", "cadence": "daily",
                    "engines": [{"provider": "openai", "model": "gpt-6-luna"}]}]}),
         )],
