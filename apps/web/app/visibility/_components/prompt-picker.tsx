@@ -23,7 +23,7 @@ export function PromptPicker({ prompts, value, onChange }: PromptPickerProps) {
         const next = prompts.find((p) => p.id === e.target.value);
         if (next) onChange(next);
       }}
-      className="cursor-pointer appearance-none border border-[color:var(--border)] bg-[color:var(--bg-sunken)] py-[5px] pl-[10px] pr-[28px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+      className="min-w-0 max-w-full cursor-pointer appearance-none border border-[color:var(--border)] bg-[color:var(--bg-sunken)] py-[5px] pl-[10px] pr-[28px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
       style={{
         backgroundImage: `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 24 24' fill='none' stroke='%23999' stroke-width='2'><path d='M6 9l6 6 6-6'/></svg>")`,
         backgroundRepeat: "no-repeat",

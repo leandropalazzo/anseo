@@ -192,7 +192,9 @@ export default async function OverviewPage() {
   const hasKpis = totalRuns > 0 || brands.length > 0;
 
   return (
-    <section data-testid="overview-page" className="flex flex-col gap-[16px]">
+    // Breakpoints inside are container queries: the sidebar takes 224px from
+    // 768px up, so the viewport width does not say how much room a card has.
+    <section data-testid="overview-page" className="@container flex flex-col gap-[16px]">
       <HeroStrip
         brandName={brandName}
         avgRank={primaryRank}
@@ -219,7 +221,10 @@ export default async function OverviewPage() {
       )}
 
       {hasKpis ? (
-        <div className="grid grid-cols-4 gap-[12px]">
+        <div
+          data-testid="kpi-grid"
+          className="grid grid-cols-1 gap-[12px] @min-[320px]:grid-cols-2 @min-[720px]:grid-cols-4"
+        >
           <StatTile
             label="Brand avg rank"
             value={primaryRank !== undefined ? primaryRank.toFixed(2) : "—"}
@@ -232,6 +237,7 @@ export default async function OverviewPage() {
                   points={rankSeries}
                   color="var(--accent)"
                   width={140}
+                  responsive
                 />
               ) : undefined
             }
@@ -244,7 +250,7 @@ export default async function OverviewPage() {
             mono
             sparkline={
               successSeries.length > 1 ? (
-                <Sparkline points={successSeries} color="var(--ok)" width={140} />
+                <Sparkline points={successSeries} color="var(--ok)" width={140} responsive />
               ) : undefined
             }
           />
@@ -256,7 +262,7 @@ export default async function OverviewPage() {
             mono
             sparkline={
               runsSeries.length > 1 ? (
-                <Sparkline points={runsSeries} color="var(--accent)" width={140} />
+                <Sparkline points={runsSeries} color="var(--accent)" width={140} responsive />
               ) : undefined
             }
           />
@@ -272,6 +278,7 @@ export default async function OverviewPage() {
                   points={latencySeries}
                   color="var(--warn)"
                   width={140}
+                  responsive
                 />
               ) : undefined
             }
@@ -284,7 +291,10 @@ export default async function OverviewPage() {
         />
       )}
 
-      <div className="grid grid-cols-[1.4fr_1fr] gap-[12px]">
+      <div
+        data-testid="overview-providers-row"
+        className="grid grid-cols-1 gap-[12px] @min-[720px]:grid-cols-[1.4fr_1fr]"
+      >
         <Card
           title="Visibility by provider"
           eyebrow="last 7 days"
@@ -336,7 +346,10 @@ export default async function OverviewPage() {
         </Card>
       </div>
 
-      <div className="grid grid-cols-2 gap-[12px]">
+      <div
+        data-testid="overview-citations-row"
+        className="grid grid-cols-1 gap-[12px] @min-[720px]:grid-cols-2"
+      >
         <Card
           title="Top citations"
           eyebrow="aggregated · last 7d"
@@ -409,22 +422,29 @@ export default async function OverviewPage() {
         }
       >
         {tagSummary.length > 0 ? (
-          <div data-testid="tag-summary" className="flex flex-col">
-            <div className="grid grid-cols-[1fr_80px_80px_90px_1fr] gap-[8px] border-b border-[color:var(--hairline)] pb-[6px] text-[length:var(--font-size-xs)] uppercase tracking-[0.06em] text-[color:var(--text-faint)]">
+          <div data-testid="tag-summary" className="@container flex flex-col">
+            <div
+              data-testid="tag-summary-header"
+              className="grid grid-cols-[minmax(0,1.2fr)_repeat(3,minmax(0,1fr))] gap-[8px] border-b border-[color:var(--hairline)] pb-[6px] text-[length:var(--font-size-xs)] uppercase tracking-[0.06em] text-[color:var(--text-faint)] @min-[512px]:grid-cols-[1fr_80px_80px_90px_1fr]"
+            >
               <span>tag</span>
               <span className="text-right">prompts</span>
               <span className="text-right">runs</span>
               <span className="text-right">success</span>
-              <span>providers</span>
+              <span className="col-span-4 @min-[512px]:col-span-1">providers</span>
             </div>
             {tagSummary.map((t) => (
               <div
                 key={t.tag}
                 data-testid={`tag-row-${t.tag}`}
-                className="grid grid-cols-[1fr_80px_80px_90px_1fr] items-center gap-[8px] border-b border-[color:var(--hairline)] py-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+                className="grid grid-cols-[minmax(0,1.2fr)_repeat(3,minmax(0,1fr))] items-center gap-[8px] @min-[512px]:grid-cols-[1fr_80px_80px_90px_1fr] border-b border-[color:var(--hairline)] py-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
               >
-                <span>
-                  <Pill mono tone={t.tag === "AUTO" ? "info" : undefined}>
+                <span className="min-w-0">
+                  <Pill
+                    mono
+                    tone={t.tag === "AUTO" ? "info" : undefined}
+                    className="max-w-full !whitespace-normal [overflow-wrap:anywhere]"
+                  >
                     {t.tag}
                   </Pill>
                 </span>
@@ -439,7 +459,10 @@ export default async function OverviewPage() {
                     ? `${(t.success_rate * 100).toFixed(0)}%`
                     : "—"}
                 </span>
-                <span className="overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+                <span
+                  title={t.providers.join(", ")}
+                  className="col-span-4 min-w-0 text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] [overflow-wrap:anywhere] @min-[512px]:col-span-1 @min-[512px]:overflow-hidden @min-[512px]:text-ellipsis @min-[512px]:whitespace-nowrap"
+                >
                   {t.providers.length > 0 ? t.providers.join(", ") : "—"}
                 </span>
               </div>

@@ -48,11 +48,11 @@ export function TopRecommendations({ items }: { items: Recommendation[] }) {
             data-rec-id={rec.id}
             className="flex flex-col gap-[3px] border border-[color:var(--border)] px-[10px] py-[7px] hover:border-[color:var(--accent)]"
           >
-            <div className="flex items-center gap-[8px]">
+            <div className="flex flex-wrap items-center gap-[8px]">
               <PriorityLabel severity={rec.severity} />
               <NdpMarkerFor rec={rec} />
             </div>
-            <span className="text-[length:var(--font-size-sm)] text-[color:var(--text)]">
+            <span className="text-[length:var(--font-size-sm)] text-[color:var(--text)] [overflow-wrap:anywhere]">
               {rec.summary}
             </span>
           </Link>

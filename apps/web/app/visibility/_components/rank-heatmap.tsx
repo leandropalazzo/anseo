@@ -52,7 +52,7 @@ export function RankHeatmap({ rows }: RankHeatmapProps) {
           </div>
           <div
             className="grid gap-[2px]"
-            style={{ gridTemplateColumns: `repeat(${cellCount}, 1fr)` }}
+            style={{ gridTemplateColumns: `repeat(${cellCount}, minmax(0, 1fr))` }}
           >
             {r.ranks.map((rank, i) => {
               if (rank === null) {

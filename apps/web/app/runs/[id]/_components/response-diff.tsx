@@ -95,7 +95,7 @@ export function ResponseDiff({
           return (
             <div key={r.provider} className="flex flex-col">
               <div
-                className="flex items-center gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[8px]"
+                className="flex flex-wrap items-center gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[8px]"
                 style={{
                   background: `color-mix(in oklch, ${identity.cssVar} 8%, transparent)`,
                 }}

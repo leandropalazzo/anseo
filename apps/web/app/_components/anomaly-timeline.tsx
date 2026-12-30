@@ -41,13 +41,14 @@ export function AnomalyTimeline({ items }: AnomalyTimelineProps) {
         </>
       }
     >
-      <div className="flex flex-col">
+      <div className="@container flex flex-col">
         {items.map((item, i) => {
           const tone = SEVERITY_TONE[item.severity];
           return (
             <div
               key={item.id}
-              className="grid grid-cols-[100px_16px_1fr_auto] items-center gap-[12px] py-[8px]"
+              data-testid="anomaly-row"
+              className="grid grid-cols-[16px_minmax(0,1fr)] items-center gap-x-[12px] gap-y-[6px] py-[8px] @min-[576px]:grid-cols-[100px_16px_1fr_auto] @min-[576px]:gap-y-[12px]"
               style={{
                 borderBottom:
                   i === items.length - 1
@@ -55,25 +56,29 @@ export function AnomalyTimeline({ items }: AnomalyTimelineProps) {
                     : "1px solid var(--hairline)",
               }}
             >
-              <div className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+              <div className="col-start-2 font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)] @min-[576px]:col-start-auto">
                 {new Date(item.detected_at)
                   .toISOString()
                   .slice(5, 16)
                   .replace("T", " ")}
               </div>
               <div
-                className="h-[10px] w-[10px] rounded-full"
+                className="col-start-1 row-start-2 h-[10px] w-[10px] rounded-full @min-[576px]:col-start-auto @min-[576px]:row-start-auto"
                 style={{
                   background: `var(--${tone})`,
                   boxShadow: `0 0 0 4px color-mix(in oklch, var(--${tone}) 18%, transparent)`,
                 }}
                 aria-hidden
               />
-              <div className="min-w-0">
-                <div className="flex items-center gap-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
+              <div className="col-start-2 row-start-2 min-w-0 @min-[576px]:col-start-auto @min-[576px]:row-start-auto">
+                <div className="flex flex-wrap items-center gap-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
                   {KIND_TITLE[item.kind]}
                   <ProviderDot provider={item.provider} />
-                  {item.prompt && <Pill mono>prompt:{item.prompt}</Pill>}
+                  {item.prompt && (
+                    <Pill mono className="min-w-0 !whitespace-normal [overflow-wrap:anywhere]">
+                      prompt:{item.prompt}
+                    </Pill>
+                  )}
                 </div>
                 <div className="mt-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
                   {item.provider} · Δ {item.delta.toFixed(2)} over{" "}
@@ -82,7 +87,7 @@ export function AnomalyTimeline({ items }: AnomalyTimelineProps) {
               </div>
               <Link
                 href="/runs"
-                className="inline-flex items-center gap-[5px] border border-[color:var(--border)] px-[8px] py-[4px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+                className="col-start-2 inline-flex items-center gap-[5px] justify-self-start border border-[color:var(--border)] @min-[576px]:col-start-auto px-[8px] py-[4px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
               >
                 Investigate <ArrowRight size={11} strokeWidth={1.5} />
               </Link>

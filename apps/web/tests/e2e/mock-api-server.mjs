@@ -653,6 +653,44 @@ function archiveProject(id) {
   if (idx >= 0) PROJECTS.splice(idx, 1);
 }
 
+// Story 69.6 — data for the layout checks on the other main pages.
+const RECOMMENDATION_INTELLIGENCE = {
+  by_kind: [
+    { kind: "improve_citation_coverage", surfaced: 4, acted: 2, dismissed: 1 },
+    { kind: "non_deterministic_ranking", surfaced: 2, acted: 0, dismissed: 1 },
+  ],
+};
+const SITE_OVERVIEW = {
+  period_days: 7,
+  sessions_per_day: [
+    { date: "2026-05-30", count: 12 },
+    { date: "2026-05-31", count: 19 },
+  ],
+  top_pages: [{ path: "/docs/getting-started/installing-with-docker-compose", views: 41 }],
+  top_referrers: [{ domain: "news.example.net", visits: 9 }],
+};
+const SITE_FUNNELS = {
+  period_days: 7,
+  contribute: [
+    { label: "contribute_start", count: 20, drop_off_pct: null },
+    { label: "contribute_complete", count: 12, drop_off_pct: 40 },
+  ],
+  verify: [{ method: "dns", start: 8, complete: 6, fail: 2, success_rate_pct: 75 }],
+  badge_embeds_per_day: [{ date: "2026-05-31", count: 5 }],
+};
+const AUDIT_RUNS = {
+  items: [
+    {
+      id: "01JAUDIT000000000000000001",
+      target: "https://example.com/docs/getting-started/sitemap.xml",
+      overall_score: 82,
+      pages_crawled: 14,
+      gate_passed: true,
+      created_at: "2026-05-31T09:00:00Z",
+    },
+  ],
+};
+
 // ─── Routing ─────────────────────────────────────────────────────────────────
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -666,6 +704,14 @@ function send(res, status, body) {
 function routeGet(pathname, searchParams, projectHeader) {
   // Static exact matches first.
   switch (pathname) {
+    case "/v1/recommendations/intelligence":
+      return RECOMMENDATION_INTELLIGENCE;
+    case "/v1/analytics/site-overview":
+      return SITE_OVERVIEW;
+    case "/v1/analytics/funnels":
+      return SITE_FUNNELS;
+    case "/v1/audit/runs":
+      return AUDIT_RUNS;
     case "/healthz":
       return { ok: true };
     case "/v1/mcp/tools":

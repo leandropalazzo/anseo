@@ -97,7 +97,7 @@ export function DeploySection() {
   web:      { image: anseo/web:0.4.2, ports: [3000] }`}
         />
       </Card>
-      <div className="grid grid-cols-2 gap-[12px]">
+      <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
         <Card eyebrow="commands" title="Manage from CLI">
           <CodeBlock
             lang="bash"

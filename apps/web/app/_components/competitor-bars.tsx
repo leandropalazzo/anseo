@@ -26,7 +26,7 @@ export function CompetitorBars({ rows }: CompetitorBarsProps) {
             className="grid grid-cols-[120px_1fr_60px] items-center gap-[12px]"
           >
             <span
-              className="inline-flex items-center gap-[6px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)]"
+              className="inline-flex min-w-0 items-center gap-[6px] [overflow-wrap:anywhere] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)]"
               style={{
                 color: c.isPrimary ? "var(--text)" : "var(--text-muted)",
                 fontWeight: c.isPrimary ? 600 : 400,

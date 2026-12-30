@@ -90,7 +90,7 @@ export function PrivacySection() {
         eyebrow="phase-1 default"
         title="Localhost-first · zero telemetry"
       >
-        <div className="grid grid-cols-2 gap-[12px]">
+        <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
           <PostureLine
             ok
             label="Keys stay on this machine"

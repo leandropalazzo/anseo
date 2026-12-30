@@ -15,7 +15,7 @@ export function RawPanel({ run }: RawPanelProps) {
     }
   })();
   return (
-    <div className="grid grid-cols-[1.4fr_1fr] gap-[12px]">
+    <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-[1.4fr_1fr]">
       <Card eyebrow={`GET /api/runs/${run.id}`} title="Raw response">
         <CodeBlock lang="json" code={pretty} />
       </Card>

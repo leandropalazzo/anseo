@@ -23,30 +23,35 @@ export function CliParity() {
         </Link>
       }
     >
-      <div className="grid grid-cols-3 gap-[12px]">
-        <div>
-          <ParityLabel icon={<Terminal size={11} strokeWidth={1.5} />}>CLI</ParityLabel>
-          <CodeBlock
-            lang="bash"
-            code={`ogeo prompt run --prompt vector-db
+      <div className="@container">
+        <div
+          data-testid="parity-grid"
+          className="grid grid-cols-1 gap-[12px] @min-[672px]:grid-cols-3"
+        >
+          <div className="min-w-0">
+            <ParityLabel icon={<Terminal size={11} strokeWidth={1.5} />}>CLI</ParityLabel>
+            <CodeBlock
+              lang="bash"
+              code={`ogeo prompt run --prompt vector-db
 ogeo report generate --window 7d`}
-          />
-        </div>
-        <div>
-          <ParityLabel icon={<Globe size={11} strokeWidth={1.5} />}>Web</ParityLabel>
-          <div className="border border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
-            <div>→ overview / runs / visibility</div>
-            <div>→ ⌘K command palette</div>
-            <div>→ deep links to every run</div>
+            />
           </div>
-        </div>
-        <div>
-          <ParityLabel icon={<Bot size={11} strokeWidth={1.5} />}>MCP (agent)</ParityLabel>
-          <CodeBlock
-            lang="json"
-            code={`{ "tool": "get_visibility",
+          <div className="min-w-0">
+            <ParityLabel icon={<Globe size={11} strokeWidth={1.5} />}>Web</ParityLabel>
+            <div className="border border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+              <div>→ overview / runs / visibility</div>
+              <div>→ ⌘K command palette</div>
+              <div>→ deep links to every run</div>
+            </div>
+          </div>
+          <div className="min-w-0">
+            <ParityLabel icon={<Bot size={11} strokeWidth={1.5} />}>MCP (agent)</ParityLabel>
+            <CodeBlock
+              lang="json"
+              code={`{ "tool": "get_visibility",
   "prompt": "vector-db", "days": 7 }`}
-          />
+            />
+          </div>
         </div>
       </div>
     </Card>

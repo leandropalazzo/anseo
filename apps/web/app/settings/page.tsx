@@ -62,7 +62,7 @@ export default function SettingsPage() {
   return (
     <section
       data-testid="settings-page"
-      className="grid gap-[12px] [grid-template-columns:200px_1fr]"
+      className="grid grid-cols-1 gap-[12px] md:[grid-template-columns:200px_1fr]"
     >
       <div className="flex flex-col gap-[12px]">
         <Card padding={false} title="Settings">
@@ -118,7 +118,7 @@ export default function SettingsPage() {
           </div>
         </Card>
       </div>
-      <div>
+      <div className="min-w-0">
         {section === "projects" && <ProjectsSection />}
         {section === "providers" && <ProvidersSection />}
         {section === "brand" && <BrandSection />}

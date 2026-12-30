@@ -21,12 +21,12 @@ export interface RecentRunsListProps {
 
 export function RecentRunsList({ runs }: RecentRunsListProps) {
   return (
-    <div>
+    <div className="@container">
       {runs.map((r, i) => (
         <Link
           key={r.id}
           href={`/runs/${r.id}`}
-          className="grid w-full grid-cols-[60px_12px_1fr_auto] items-center gap-[10px] px-[14px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+          className="grid w-full grid-cols-[60px_12px_minmax(0,1fr)] items-center gap-x-[10px] gap-y-[4px] @min-[400px]:grid-cols-[60px_12px_minmax(0,1fr)_auto] px-[14px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
           style={{
             borderBottom:
               i === runs.length - 1 ? undefined : "1px solid var(--hairline)",
@@ -37,14 +37,20 @@ export function RecentRunsList({ runs }: RecentRunsListProps) {
 
           </span>
           <ProviderDot provider={r.provider} />
-          <span className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--font-size-sm)]">
+          <span
+            title={r.prompt_name}
+            className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--font-size-sm)]">
             {r.prompt_name}
           </span>
-          {r.status === "ok" ? (
-            <Pill tone="ok">ok</Pill>
-          ) : (
-            <Pill tone="danger">{r.error_kind ?? "failed"}</Pill>
-          )}
+          <span className="col-start-3 min-w-0 justify-self-start @min-[400px]:col-start-auto">
+            {r.status === "ok" ? (
+              <Pill tone="ok">ok</Pill>
+            ) : (
+              <Pill tone="danger" className="!whitespace-normal [overflow-wrap:anywhere]">
+                {r.error_kind ?? "failed"}
+              </Pill>
+            )}
+          </span>
         </Link>
       ))}
     </div>

@@ -28,12 +28,12 @@ export function CitationsPanel({ citations, isDemo = false }: CitationsPanelProp
       title="Citations"
       action={isDemo ? <DemoBadge /> : undefined}
     >
-      <div className="flex flex-col">
+      <div className="@container flex flex-col">
         {citations.map((c, i) => {
           return (
             <div
               key={c.id}
-              className="grid grid-cols-[1fr_90px_220px] items-center gap-[10px] py-[8px]"
+              className="grid grid-cols-1 items-center justify-items-start gap-[6px] py-[8px] @min-[512px]:grid-cols-[1fr_90px_220px] @min-[512px]:justify-items-stretch @min-[512px]:gap-[10px]"
               style={{
                 borderBottom:
                   i === citations.length - 1
@@ -41,7 +41,7 @@ export function CitationsPanel({ citations, isDemo = false }: CitationsPanelProp
                     : "1px solid var(--hairline)",
               }}
             >
-              <div>
+              <div className="min-w-0 [overflow-wrap:anywhere]">
                 <div className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
                   {c.url ?? c.domain}
                 </div>

@@ -18,7 +18,7 @@ import {
 } from "@/lib/provider-colors";
 
 const inputClass =
-  "flex-1 rounded-[6px] border border-[color:var(--hairline)] bg-[color:var(--surface)] px-[10px] py-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]";
+  "min-w-0 flex-1 rounded-[6px] border border-[color:var(--hairline)] bg-[color:var(--surface)] px-[10px] py-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]";
 
 function linesToList(s: string): string[] {
   return s

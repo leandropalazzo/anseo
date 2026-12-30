@@ -152,9 +152,9 @@ export default async function RunDetailPage({
   return (
     <section data-testid="run-detail-page" className="flex flex-col gap-[12px]">
       <Card padding={false}>
-        <div className="flex items-center justify-between gap-[12px] p-[14px]">
-          <div className="min-w-0">
-            <div className="flex items-center gap-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+        <div className="flex flex-wrap items-center justify-between gap-[12px] p-[14px]">
+          <div className="min-w-0 flex-1 basis-[280px] [overflow-wrap:anywhere]">
+            <div className="flex flex-wrap items-center gap-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
               <Link
                 href="/runs"
                 className="inline-flex items-center gap-[5px] border border-[color:var(--border)] px-[8px] py-[4px] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
@@ -181,7 +181,7 @@ export default async function RunDetailPage({
               )}
             </div>
           </div>
-          <div className="flex flex-shrink-0 gap-[6px]">
+          <div className="flex max-w-full flex-wrap gap-[6px]">
             <CopyButton value={run.id}>Copy run id</CopyButton>
             <Button
               variant="ghost"

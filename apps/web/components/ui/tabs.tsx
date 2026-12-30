@@ -30,7 +30,7 @@ export function Tabs<V extends string = string>({
   return (
     <div
       className={[
-        "flex items-center border-b border-[color:var(--border)]",
+        "flex max-w-full flex-wrap items-center border-b border-[color:var(--border)]",
         className,
       ]
         .filter(Boolean)

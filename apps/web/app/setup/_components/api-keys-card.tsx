@@ -74,7 +74,7 @@ export function ApiKeysCard({ api_keys: initialKeys }: Props) {
 
   return (
     <Card eyebrow="credentials" title="API Keys">
-      <div data-testid="api-keys-table" className="flex flex-col gap-0">
+      <div data-testid="api-keys-table" className="flex flex-col gap-0 overflow-x-auto">
         {keys.length === 0 ? (
           <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
             No API keys configured.
@@ -106,6 +106,7 @@ export function ApiKeysCard({ api_keys: initialKeys }: Props) {
               <div
                 key={key.provider}
                 data-testid={`api-key-row-${key.provider}`}
+                className="max-lg:min-w-[420px]"
                 style={{ borderBottom: "1px solid var(--hairline)" }}
               >
                 <div
@@ -114,7 +115,9 @@ export function ApiKeysCard({ api_keys: initialKeys }: Props) {
                 >
                   <span className="inline-flex min-w-0 items-center gap-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
                     <ProviderDot provider={key.provider} size={14} />
-                    <span className="truncate">{keyLabel(key.provider)}</span>
+                    <span className="truncate" title={keyLabel(key.provider)}>
+                      {keyLabel(key.provider)}
+                    </span>
                   </span>
 
                   <Pill tone={key.configured ? "ok" : "neutral"}>

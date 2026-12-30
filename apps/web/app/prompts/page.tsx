@@ -233,7 +233,7 @@ export default function PromptsPage() {
   return (
     <section
       data-testid="prompts-page"
-      className="grid min-h-[600px] gap-[12px] [grid-template-columns:300px_1fr]"
+      className="grid grid-cols-1 gap-[12px] lg:min-h-[600px] lg:[grid-template-columns:300px_1fr]"
     >
       {/* Left: prompt list */}
       <Card
@@ -298,10 +298,13 @@ export default function PromptsPage() {
                 }}
                 data-testid={`prompt-row-${p.name}`}
               >
-                <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
+                <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)] [overflow-wrap:anywhere]">
                   {p.name}
                 </span>
-                <div className="overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+                <div
+                  title={p.text}
+                  className="overflow-hidden text-ellipsis whitespace-nowrap text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+                >
                   {p.text}
                 </div>
                 {p.tags.length > 0 && (
@@ -326,7 +329,7 @@ export default function PromptsPage() {
           title="Generate prompts"
           action={
             providers.length > 0 ? (
-              <div className="flex items-center gap-[8px]">
+              <div className="flex min-w-0 flex-wrap items-center gap-[8px]">
                 <select
                   data-testid="suggest-provider"
                   aria-label="Provider for AI prompt suggestions"
@@ -513,7 +516,7 @@ export default function PromptsPage() {
                   )}
                 </label>
 
-                <div className="flex items-center gap-[10px]">
+                <div className="flex flex-wrap items-center gap-[10px]">
                   <Button
                     variant="primary"
                     size="sm"
@@ -555,7 +558,7 @@ export default function PromptsPage() {
       {loadError && (
         <p
           role="alert"
-          className="col-span-2 m-0 text-[length:var(--font-size-sm)] text-[color:var(--danger)]"
+          className="m-0 lg:col-span-2 text-[length:var(--font-size-sm)] text-[color:var(--danger)]"
         >
           Failed to load prompts: {loadError}
         </p>

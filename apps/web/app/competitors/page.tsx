@@ -244,7 +244,7 @@ export default async function CompetitorsPage() {
             <ShareOfVoiceChart rows={share} primary={primary} />
           </Card>
 
-          <div className="grid gap-[12px] lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
             <Card
               eyebrow="head-to-head"
               title={

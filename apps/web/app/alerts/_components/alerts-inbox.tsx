@@ -71,7 +71,7 @@ export function AlertsInbox({ incidents }: AlertsInboxProps) {
     );
   }
   return (
-    <div>
+    <div className="@container">
       {incidents.map((a, i) => {
         const level = SEVERITY_LEVEL[a.severity];
         const v = LEVEL_VAR[level];
@@ -83,7 +83,7 @@ export function AlertsInbox({ incidents }: AlertsInboxProps) {
         return (
           <div
             key={a.id}
-            className="grid grid-cols-[auto_1fr_auto] items-center gap-[14px] px-[14px] py-[12px]"
+            className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-[14px] px-[14px] py-[12px] @min-[576px]:grid-cols-[auto_1fr_auto]"
             style={{
               borderBottom:
                 i === incidents.length - 1
@@ -98,12 +98,16 @@ export function AlertsInbox({ incidents }: AlertsInboxProps) {
             >
               <LevelGlyph level={level} />
             </div>
-            <div>
+            <div className="min-w-0 [overflow-wrap:anywhere]">
               <div className="flex flex-wrap items-center gap-[8px]">
                 <span className="text-[length:var(--font-size-base)] text-[color:var(--text)]">
                   {KIND_TITLE[a.kind]}
                 </span>
-                {a.prompt && <Pill mono>prompt:{a.prompt}</Pill>}
+                {a.prompt && (
+                  <Pill mono className="min-w-0 !whitespace-normal">
+                    prompt:{a.prompt}
+                  </Pill>
+                )}
                 {a.provider !== "*" && (
                   <Pill mono>
                     <ProviderDot provider={a.provider} />
@@ -121,7 +125,7 @@ export function AlertsInbox({ incidents }: AlertsInboxProps) {
                 {detailLine(a)}
               </div>
             </div>
-            <div className="flex gap-[6px]">
+            <div className="col-start-2 flex flex-wrap gap-[6px] @min-[576px]:col-start-auto">
               <Button size="sm" variant="ghost">
                 Snooze
               </Button>

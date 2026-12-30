@@ -13,7 +13,7 @@ interface ProjectView {
 }
 
 const inputClass =
-  "flex-1 rounded-[6px] border border-[color:var(--hairline)] bg-[color:var(--surface)] px-[10px] py-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]";
+  "min-w-0 flex-1 rounded-[6px] border border-[color:var(--hairline)] bg-[color:var(--surface)] px-[10px] py-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]";
 
 /**
  * Projects settings (Story 36.8) — create + archive projects via the 36.3
@@ -147,10 +147,12 @@ export function ProjectsSection() {
               className="flex items-center justify-between gap-[8px] border-b border-[color:var(--hairline)] pb-[8px]"
             >
               <span className="flex min-w-0 flex-col">
-                <span className="truncate text-[length:var(--font-size-sm)] text-[color:var(--text)]">
+                <span
+                  title={p.name}
+                  className="truncate text-[length:var(--font-size-sm)] text-[color:var(--text)]">
                   {p.name}
                 </span>
-                <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+                <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)] [overflow-wrap:anywhere]">
                   {p.project_id}
                 </span>
               </span>

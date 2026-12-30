@@ -125,7 +125,7 @@ export function VisibilityView({
   return (
     <div className="flex flex-col gap-[12px]">
       <div className="flex flex-wrap items-center justify-between gap-[12px] border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[12px]">
-        <div className="flex flex-wrap items-center gap-[12px]">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-[12px]">
           <PromptPicker prompts={prompts} value={prompt} onChange={setPrompt} />
           <span className="h-[18px] w-px bg-[color:var(--border)]" />
           <SegControl<TrendMetric>
@@ -175,7 +175,7 @@ export function VisibilityView({
         <TrendChart series={series} metric={metric} anomalyBandTrailing={null} />
       </Card>
 
-      <div className="grid gap-[12px] lg:grid-cols-[1.4fr_1fr]">
+      <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-[1.4fr_1fr]">
         <Card
           eyebrow={`rank heatmap · last ${heatmapRows[0]?.ranks.length ?? 0} days`}
           title="Where we showed up"

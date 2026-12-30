@@ -10,6 +10,8 @@ export interface SparklineProps {
   stroke?: number;
   ariaLabel?: string;
   dataTestId?: string;
+  /** Shrink with the container; `width` becomes the maximum. */
+  responsive?: boolean;
 }
 
 /**
@@ -26,6 +28,7 @@ export function Sparkline({
   stroke = 1.25,
   ariaLabel,
   dataTestId,
+  responsive = false,
 }: SparklineProps) {
   const id = useId();
   if (!points || points.length < 2) return null;
@@ -48,11 +51,17 @@ export function Sparkline({
   return (
     <svg
       data-testid={dataTestId}
-      width={width}
+      width={responsive ? "100%" : width}
       height={height}
+      viewBox={responsive ? `0 0 ${width} ${height}` : undefined}
+      preserveAspectRatio={responsive ? "none" : undefined}
       role={ariaLabel ? "img" : "presentation"}
       aria-label={ariaLabel}
-      style={{ overflow: "visible", display: "block" }}
+      style={{
+        overflow: "visible",
+        display: "block",
+        maxWidth: responsive ? width : undefined,
+      }}
     >
       {fill && (
         <defs>
@@ -70,6 +79,7 @@ export function Sparkline({
         strokeWidth={stroke}
         strokeLinejoin="round"
         strokeLinecap="round"
+        vectorEffect={responsive ? "non-scaling-stroke" : undefined}
       />
     </svg>
   );
