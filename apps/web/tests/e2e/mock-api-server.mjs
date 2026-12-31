@@ -1,12 +1,12 @@
 // Test-time mock API backend for the Playwright E2E suite.
 //
-// The dashboard pages are Next.js server components that fetch the OpenGEO API
-// during SSR (e.g. `await fetchMcpTools()` -> GET ${OGEO_API_BASE_URL}/v1/mcp/tools).
+// The dashboard pages are Next.js server components that fetch the Anseo API
+// during SSR (e.g. `await fetchMcpTools()` -> GET ${ANSEO_API_BASE_URL}/v1/mcp/tools).
 // Playwright `page.route()` only intercepts *browser* requests, never the
 // server-side SSR fetches, so with no backend those fetches fail and the pages
 // render empty/EmptyState. This zero-dependency Node http server stands in for
 // the real API during the Playwright run: `playwright.config.ts` starts it and
-// points the dev server's OGEO_API_BASE_URL at it so SSR fetches return canned
+// points the dev server's ANSEO_API_BASE_URL at it so SSR fetches return canned
 // data that satisfies the specs' assertions.
 //
 // Response shapes mirror `apps/web/lib/api/*.ts` 1:1. Mock data includes every
@@ -49,7 +49,7 @@ const MCP_TOOLS = {
 };
 
 // /v1/mcp/calls -> { calls: McpCallRow[] } — empty so ActivityLog shows its
-// "ogeo mcp serve" empty state (mcp-dashboard.spec).
+// "anseo mcp serve" empty state (mcp-dashboard.spec).
 const MCP_CALLS = { calls: [] };
 
 // /v1/mcp/stats -> McpToolStats
@@ -190,11 +190,11 @@ function runDetailFor(id) {
 const RUN_MENTIONS = [
   {
     id: "01JMEN0000000000000000AA01",
-    entity: "OpenGEO",
+    entity: "Anseo",
     provider: "openai",
     rank: 1,
     char_offset: 42,
-    matched_text: "OpenGEO",
+    matched_text: "Anseo",
   },
 ];
 const RUN_CITATIONS = [
@@ -296,7 +296,7 @@ const VISIBILITY_TREND = {
 
 // /api/visibility/overall -> VisibilityOverall
 const VISIBILITY_OVERALL = {
-  brand: "OpenGEO",
+  brand: "Anseo",
   window_days: 7,
   matrix: [
     {
@@ -382,7 +382,7 @@ const ANOMALIES = {
 // /comparisons -> CompareBrandsOutput
 const COMPARISONS = {
   window: "7d",
-  brand: "OpenGEO",
+  brand: "Anseo",
   competitors: ["Acme", "Globex"],
   rows: [
     {
@@ -390,7 +390,7 @@ const COMPARISONS = {
       prompt_name: "best crm software",
       provider: "openai",
       cells: [
-        { subject: "OpenGEO", ranking: 1, mention_count: 5 },
+        { subject: "Anseo", ranking: 1, mention_count: 5 },
         { subject: "Acme", ranking: 2, mention_count: 3 },
         { subject: "Globex", mention_count: 1 },
       ],
@@ -403,7 +403,7 @@ const COMPARISONS = {
 const BRANDS = {
   items: [
     {
-      name: "OpenGEO",
+      name: "Anseo",
       is_primary: true,
       mention_count_7d: 42,
       avg_rank_7d: 1.4,
@@ -925,14 +925,10 @@ const server = http.createServer((req, res) => {
 
   const method = (req.method ?? "GET").toUpperCase();
 
-  // Read the canonical X-Anseo-Project header, with the legacy X-OpenGEO-Project
-  // accepted as a fallback (mirrors the backend's back-compat acceptance).
   const projectHeader =
     req.headers["x-anseo-project"] !== undefined
       ? String(req.headers["x-anseo-project"])
-      : req.headers["x-opengeo-project"] !== undefined
-        ? String(req.headers["x-opengeo-project"])
-        : undefined;
+      : undefined;
 
   // Buffer the request body so mutations (create project) can read it.
   const chunks = [];
@@ -986,7 +982,7 @@ const server = http.createServer((req, res) => {
 // Bind IPv4 loopback explicitly. With a bare `listen(PORT)` the server binds
 // the unspecified address, which on dual-stack CI runners (GitHub ubuntu has
 // `::1 localhost` in /etc/hosts) leaves the dev server's Node `fetch` (undici)
-// resolving OGEO_API_BASE_URL=`localhost` to `::1` first and failing to reach
+// resolving ANSEO_API_BASE_URL=`localhost` to `::1` first and failing to reach
 // an IPv4-only listener — Playwright's own healthcheck still passes, so SSR
 // fetches silently return empty and only the no-fallback pages (mcp/setup)
 // break. Pinning both the bind and the URL to 127.0.0.1 removes the ambiguity.

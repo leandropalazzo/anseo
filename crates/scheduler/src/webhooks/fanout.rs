@@ -6,7 +6,7 @@
 //! rows and signs+sends them.
 //!
 //! Disabled webhooks are skipped here — no row gets created. The
-//! operator's `ogeo webhook reenable` is the only path to start
+//! operator's `anseo webhook reenable` is the only path to start
 //! receiving new events again.
 //!
 //! `enqueue_event` is the public entry point producers call. The pure

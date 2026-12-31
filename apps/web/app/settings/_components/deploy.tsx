@@ -63,7 +63,7 @@ export function DeploySection() {
   const mode = status?.mode ?? "standalone";
   const modeTitle =
     mode === "supervisor"
-      ? `${tier} · ogeo serve (supervisor)`
+      ? `${tier} · anseo serve (supervisor)`
       : `${tier} · standalone API`;
 
   // api + worker are driven by the live supervisor health (Story 37.1). The
@@ -101,9 +101,9 @@ export function DeploySection() {
         <Card eyebrow="commands" title="Manage from CLI">
           <CodeBlock
             lang="bash"
-            code={`ogeo compose up
-ogeo compose status
-ogeo compose logs --service api`}
+            code={`anseo compose up
+anseo compose status
+anseo compose logs --service api`}
           />
         </Card>
         <Card eyebrow="health" title="Cluster health">
