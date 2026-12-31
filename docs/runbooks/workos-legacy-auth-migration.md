@@ -63,6 +63,61 @@ On each release, apply the migrations before starting the new API:
 sqlx migrate run --source crates/storage/migrations --database-url "$MIGRATION_DATABASE_URL"
 ```
 
+Crawler events and this release (migration
+`20261229036500_crawler_events_project_key.sql`, hosted and self-host):
+
+- **Errors during the release.** The migration replaces the unique key of
+  `crawler_events`. An API from before this release cannot write crawler
+  events under the new key: `POST /v1/crawlers/ingest` answers 500 from the
+  moment the migration is applied until the new API runs. Nothing is stored
+  for such a request, so post those lines again afterwards. This is only
+  true for an old API process that was already running when the migration
+  was applied. This window cannot be removed: the old key is the fault, and
+  the old API works only with the old key.
+- **No way back to the old build without a restore.** An API or a worker
+  from before this release does not start on a database that has this
+  migration: at boot it finds a migration it does not know and stops. So an
+  old API process that restarts in the window above does not come back, and
+  then every route is down, not only crawler ingest. After a failed release,
+  go forward: start the new API, or a fixed build that contains this
+  migration. Going back to the old build needs a database restore from
+  before the migration. Do not delete the migration's row in
+  `_sqlx_migrations`: the old key would still be missing.
+- **Large `crawler_events` table.** The migration builds a unique index, and
+  crawler writes wait while it is built. To avoid the wait, run this one
+  statement by hand before the upgrade, outside a transaction, as the
+  migration role:
+
+  ```sql
+  CREATE UNIQUE INDEX CONCURRENTLY crawler_events_project_source_raw_unique
+      ON crawler_events (project_id, source_adapter, raw_event_id);
+  ```
+
+  The migration then uses that index. If the statement fails, it leaves an
+  invalid index behind and the migration stops on it. Run
+  `DROP INDEX crawler_events_project_source_raw_unique;` and start again.
+- **What counts as one crawler hit.** A record without an id of its own gets
+  an id made of what its row stores: the time, the bot, the path, the status,
+  the region and the client address in its stored form. The posted line is
+  not hashed, so the id tells nothing about the address that the row does not
+  store.
+  - Hits with the same stored content in different posts count once. Access
+    logs have one-second times, so two real hits of one bot on one path in
+    the same second, from the same stored address, count once when they
+    arrive in different posts. In one post both count.
+  - This also holds for hits that differ only in something the row does not
+    store: the method, the response size, the referrer, the exact agent
+    text, and in `truncated` mode the hidden part of the address.
+  - A line whose time cannot be read is stored with the time of ingest, and
+    its id holds no time. Such lines with the same bot, path, status and
+    stored address count once across posts.
+  - A line ingested before this release is stored once more if it is posted
+    again, because its id used to be its position in the request.
+  - The same line posted again with another privacy mode, or in `hashed` mode
+    after a change of `ANSEO_CRAWLER_PRIVACY_SALT`, is stored once more,
+    because its stored address is another value. A record without a client
+    address is not stored again.
+
 The organization backfill moves the rows of hosted projects to the owning
 organization: `projects.organization_id`, or `projects.org_id` when
 `organization_id` is NULL and `org_id` is not the default organization. The
@@ -223,6 +278,15 @@ key, whether a project key or the operator key, answers
   and rank only the citations of the key's project. A hosted key without a
   project scope answers 403. `/v1/entities/:domain` reads the shared entity
   registry and returns no citation data.
+- `POST /v1/crawlers/ingest` writes to the key's project and stores each
+  crawler hit once per project. Hits the same project already posted are
+  not stored again, and `ingested` counts only the new rows. Two equal hits in
+  one request are two hits. No other project's lines, in the same organization
+  or another, change what is stored or what `ingested` reports. Crawler
+  metrics, the ratio and the Grafana query read only the key's project. The
+  crawler tables have no row security; the project filter in the queries is
+  what separates projects. Section 1.1 says what counts as one hit and what
+  is stored once more. Self-host follows the same rule.
 - Refused to every key: creating and archiving projects, BYO-key and analytics model key
   changes, dashboard share links, billing, deployment-wide settings (provider
   API keys, ClickHouse install), account sessions, MCP call logs.

@@ -2,8 +2,8 @@
 
 use anseo_crawler_ingest::metrics::{MetricsParams, MetricsStore};
 use anseo_crawler_ingest::{
-    AccessLogAdapter, AccessLogFormat, BotRangeVerifier, IngestSink, PostgresCrawlerSink,
-    PrivacyMode,
+    AccessLogAdapter, AccessLogFormat, BotRangeVerifier, ContentIds, IngestSink,
+    PostgresCrawlerSink, PrivacyMode,
 };
 use axum::extract::{Extension, Query, State};
 use axum::http::StatusCode;
@@ -147,7 +147,9 @@ pub struct IngestRequest {
 pub struct IngestResult {
     /// Lines that parsed into a recognized crawler hit.
     pub parsed: usize,
-    /// Normalized events newly written (idempotent on source+raw_event_id).
+    /// Normalized events newly written. A line this project already posted is
+    /// not written again, so this is lower than `parsed` on a repeated post.
+    /// Only this project's own earlier posts can lower it.
     pub ingested: u64,
     /// Lines that did not parse (malformed or non-crawler user-agents).
     pub skipped: usize,
@@ -172,6 +174,14 @@ fn parse_privacy_mode(raw: Option<&str>) -> PrivacyMode {
 /// the in-tree access-log adapter, verify bot identity, and write them to the
 /// project's crawler-event sink. The "fire it up from the UI" path: paste a
 /// slice of your server logs and they appear in `/v1/crawlers/metrics`.
+///
+/// Each hit is stored once per project. Its event id is a hash of what the
+/// row stores of it (time, bot, path, status and the client address in the
+/// form the privacy mode leaves) plus a counter for equal hits in the same
+/// request. The posted line itself is not hashed, so the id tells nothing
+/// about the address that the row does not store. Posting the same lines
+/// again stores nothing new, two equal hits in one request are two hits, and
+/// other hits are always stored, whatever any project posted before.
 async fn ingest_handler(
     Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
     State(state): State<AppState>,
@@ -194,19 +204,23 @@ async fn ingest_handler(
 
     let mut events = Vec::new();
     let mut skipped = 0usize;
-    for (i, line) in req.lines.iter().enumerate() {
+    let mut ids = ContentIds::new();
+    for line in &req.lines {
         if line.trim().is_empty() {
             skipped += 1;
             continue;
         }
-        match AccessLogAdapter::parse_line(i as u64, line, format, None, "api_ingest") {
+        match AccessLogAdapter::parse_stored_line(line, format, None, "api_ingest") {
             Some(hit) => {
                 let ip_verified = hit
                     .client_ip
                     .as_deref()
                     .map(|ip| verifier.verify_user_agent_ip(&hit.user_agent, ip))
                     .unwrap_or(false);
-                match hit.normalize(project_id, privacy_mode, &salt, ip_verified) {
+                // The event id is made here, after privacy processing.
+                let event =
+                    hit.normalize_in_batch(&mut ids, project_id, privacy_mode, &salt, ip_verified);
+                match event {
                     Some(event) => events.push(event),
                     None => skipped += 1, // non-crawler user-agent
                 }

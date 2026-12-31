@@ -529,6 +529,9 @@ pub const RENAMED_PROJECT_TABLES: &[&str] = &[
     "brand_grants",
     "org_provider_keys",
     "audit_runs",
+    // Unique per (project_id, source_adapter, raw_event_id) since migration
+    // 20261229036500. A renamed project gets an id that holds no crawler
+    // rows yet, so moving the rows cannot break that key.
     "crawler_events",
     "brand_ground_truth_facts",
 ];
