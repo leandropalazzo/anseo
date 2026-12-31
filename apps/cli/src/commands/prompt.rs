@@ -1,4 +1,4 @@
-//! `ogeo prompt add` and `ogeo prompt list` (FR-12).
+//! `anseo prompt add` and `anseo prompt list` (FR-12).
 //!
 //! Both commands operate on `anseo.yaml` at the working directory (or
 //! `--config PATH`).
@@ -17,7 +17,7 @@
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
-use anseo_core::{Config, OpenGeoError, PromptConfig};
+use anseo_core::{AnseoError, Config, PromptConfig};
 use clap::{Args, ValueEnum};
 
 const DEFAULT_CONFIG_PATH: &str = "anseo.yaml";
@@ -61,10 +61,10 @@ pub enum ListFormat {
 
 fn resolve_config_path(arg: Option<PathBuf>) -> PathBuf {
     let path = arg.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH));
-    Config::auto_migrate_config_filename(&path, "opengeo.yaml")
+    Config::auto_migrate_config_filename(&path, anseo_core::legacy_compat::LEGACY_CONFIG_FILENAME)
 }
 
-pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
+pub fn run_add(args: AddArgs) -> Result<(), AnseoError> {
     let path = resolve_config_path(args.config.clone());
     let mut cfg = Config::from_path(&path)?;
 
@@ -73,8 +73,8 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
         (Some(name), Some(text)) => (name, text, args.description),
         // Either flag missing in a non-interactive context → structured error.
         (name, text) if !std::io::stdin().is_terminal() => {
-            return Err(OpenGeoError::Config(format!(
-                "non-interactive `ogeo prompt add` requires --name and --text \
+            return Err(AnseoError::Config(format!(
+                "non-interactive `anseo prompt add` requires --name and --text \
                  (got --name={}, --text={})",
                 pretty_present(name.as_deref()),
                 pretty_present(text.as_deref())
@@ -116,7 +116,7 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
     };
 
     if cfg.prompts.iter().any(|p| p.name == name) {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "duplicate prompt name `{name}`; pick a different slug"
         )));
     }
@@ -129,7 +129,7 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
 
     // Re-validate before writing — surfaces slug-shape errors etc.
     let yaml = serde_yaml::to_string(&cfg)
-        .map_err(|e| OpenGeoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
     let _round_trip = Config::from_yaml_str(&yaml)?; // catches invalid slugs etc.
 
     write_atomic(&path, &yaml)?;
@@ -141,7 +141,7 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-pub fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     let path = resolve_config_path(args.config.clone());
     let cfg = Config::from_path(&path)?;
     match args.format {
@@ -158,7 +158,7 @@ pub fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
                 })
                 .collect();
             let json = serde_json::to_string_pretty(&rows).map_err(|e| {
-                OpenGeoError::Internal(anyhow::anyhow!("failed to serialize prompts as JSON: {e}"))
+                AnseoError::Internal(anyhow::anyhow!("failed to serialize prompts as JSON: {e}"))
             })?;
             println!("{json}");
         }
@@ -194,13 +194,13 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn write_atomic(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
+fn write_atomic(path: &Path, contents: &str) -> Result<(), AnseoError> {
     // Plain write is fine for Phase 1 — `anseo.yaml` is small and humans
     // edit it. We just guard against missing parent dirs.
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                OpenGeoError::Config(format!(
+                AnseoError::Config(format!(
                     "failed to create parent dir `{}`: {e}",
                     parent.display()
                 ))
@@ -208,12 +208,12 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
         }
     }
     std::fs::write(path, contents)
-        .map_err(|e| OpenGeoError::Config(format!("failed to write `{}`: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("failed to write `{}`: {e}", path.display())))?;
     Ok(())
 }
 
-fn prompt_err(e: dialoguer::Error) -> OpenGeoError {
-    OpenGeoError::Config(format!("interactive prompt failed: {e}"))
+fn prompt_err(e: dialoguer::Error) -> AnseoError {
+    AnseoError::Config(format!("interactive prompt failed: {e}"))
 }
 
 fn pretty_present(o: Option<&str>) -> &str {

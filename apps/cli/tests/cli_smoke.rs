@@ -1,7 +1,7 @@
-//! End-to-end CLI smoke tests for FR-10 (`ogeo init`) and FR-12
-//! (`ogeo prompt add` / `ogeo prompt list`).
+//! End-to-end CLI smoke tests for FR-10 (`anseo init`) and FR-12
+//! (`anseo prompt add` / `anseo prompt list`).
 //!
-//! Tests spawn the real `ogeo` binary via `assert_cmd` against a temp dir so
+//! Tests spawn the real `anseo` binary via `assert_cmd` against a temp dir so
 //! they exercise argument parsing, exit codes, and stdout/stderr.
 
 use assert_cmd::Command;

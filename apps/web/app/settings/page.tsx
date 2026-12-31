@@ -8,7 +8,7 @@ import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ICON_DEFAULTS } from "@/lib/icons";
-import { ONBOARDED_FLAG } from "@/lib/mock-ops";
+import { clearOnboardedFlag } from "@/lib/legacy-compat";
 
 import { BillingSection } from "./_components/billing";
 import { BrandSection } from "./_components/brand";
@@ -52,7 +52,7 @@ export default function SettingsPage() {
 
   const rerunOnboarding = () => {
     try {
-      window.localStorage.removeItem(ONBOARDED_FLAG);
+      clearOnboardedFlag(window.localStorage);
     } catch {
       /* localStorage unavailable (Safari private, quota) — proceed anyway */
     }

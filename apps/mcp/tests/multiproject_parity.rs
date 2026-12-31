@@ -29,7 +29,7 @@
 //!   - selecting B yields B-scoped data on all three surfaces, identically;
 //!   - switching A→B flips the result the same way on every surface;
 //!   - CLI resolution via `--project` flag matches the header and MCP selector;
-//!   - CLI resolution via the `.opengeo/selected-project` marker also matches;
+//!   - CLI resolution via the `.anseo/selected-project` marker also matches;
 //!   - an unknown project is rejected consistently on all three surfaces.
 //!
 //! NO source under `apps/api` is touched — the test consumes only the public
@@ -113,7 +113,7 @@ async fn boot() -> Option<Harness> {
     // owns project A but every `/v1` call selects its project via the header).
     let key = gen_key();
     ApiKeyRepo::new(&pool)
-        .insert(id_a, "parity", &key.sha256_hash, "ogeo_tst")
+        .insert(id_a, "parity", &key.sha256_hash, "anseotst")
         .await
         .expect("seed key");
 
@@ -191,16 +191,16 @@ async fn via_cli_flag(h: &Harness, project: &str) -> ProjectId {
         .unwrap_or_else(|e| panic!("CLI flag resolve failed for '{project}': {e}"))
 }
 
-/// Surface 3b — CLI resolver with the `.opengeo/selected-project` marker.
+/// Surface 3b — CLI resolver with the `.anseo/selected-project` marker.
 ///
-/// This exercises the ambient working-dir tier of ADR-004: `ogeo project use`
+/// This exercises the ambient working-dir tier of ADR-004: `anseo project use`
 /// writes the marker, and subsequent commands pick it up without a flag.
 /// We write the marker directly (same byte format as `run_use`) to drive the
 /// resolver without spawning the binary.
 async fn via_cli_marker(h: &Harness, project_id: ProjectId) -> ProjectId {
     let dir = TempDir::new().expect("tempdir");
     // Write the marker in the same format `run_use` does.
-    let marker_dir = dir.path().join(".opengeo");
+    let marker_dir = dir.path().join(".anseo");
     std::fs::create_dir_all(&marker_dir).expect("create marker dir");
     std::fs::write(
         marker_dir.join("selected-project"),

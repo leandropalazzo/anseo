@@ -84,7 +84,7 @@ export function AuditRunner({
           </button>
         </form>
         <p className="mt-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-          CLI parity: ogeo audit &lt;url&gt; · MCP: audit tool
+          CLI parity: anseo audit &lt;url&gt; · MCP: audit tool
         </p>
         {error && (
           <p className="mt-[8px] text-[length:var(--font-size-sm)] text-[color:var(--danger)]">

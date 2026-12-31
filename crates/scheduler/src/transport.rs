@@ -9,13 +9,13 @@
 //!   (later) the webhook dispatcher and notification channels.
 //!
 //! A `tokio::sync::broadcast` channel cannot span processes, so the worker
-//! publishes via Postgres `pg_notify('opengeo_events', <json>)` and the API
+//! publishes via Postgres `pg_notify('anseo_events', <json>)` and the API
 //! runs a long-lived `PgListener` task that forwards each NOTIFY into the
 //! API-process broadcast channel. SSE / webhook / notification subscribers
 //! then read from that broadcast as before.
 //!
 //! The architectural contract:
-//! - Channel name `opengeo_events` is stable for the lifetime of Phase 2.
+//! - Channel name `anseo_events` is stable for the lifetime of Phase 2.
 //! - Payload is `LifecycleEvent` serialized as JSON (the same wire shape
 //!   that SSE consumers see).
 //! - Postgres caps the NOTIFY payload at 8000 bytes; Phase 2 events fit
@@ -27,7 +27,7 @@ use sqlx::postgres::{PgListener, PgPool};
 use tokio::sync::broadcast;
 
 /// Postgres NOTIFY channel name carrying ARCH-17 lifecycle events.
-pub const EVENTS_CHANNEL: &str = "opengeo_events";
+pub const EVENTS_CHANNEL: &str = "anseo_events";
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransportError {
@@ -113,7 +113,7 @@ mod tests {
     fn channel_name_is_stable_wire_constant() {
         // Story 10.2 architectural contract: changing this string would
         // de-sync deployed worker + api binaries at runtime.
-        assert_eq!(EVENTS_CHANNEL, "opengeo_events");
+        assert_eq!(EVENTS_CHANNEL, "anseo_events");
     }
 
     #[test]

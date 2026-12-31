@@ -3,7 +3,7 @@
 The dashboard (Next.js 16 App Router, `apps/web/app`) is the human surface — **read** analytics + **control** operations + **trust/evidence** views. It mirrors the CLI/MCP over the same `/v1` API.
 
 **Cross-cutting behaviors**
-- **Demo-data contract:** live data renders if present; if empty and `OGEO_DEMO=1`, mock data renders behind a visible **demo badge**; otherwise an **empty state** that usually points at the `anseo …` command to produce the data.
+- **Demo-data contract:** live data renders if present; if empty and `ANSEO_DEMO=1`, mock data renders behind a visible **demo badge**; otherwise an **empty state** that usually points at the `anseo …` command to produce the data.
 - **CLI parity:** empty states and "copy as command" affordances surface the equivalent `anseo` command throughout. Some actions are intentionally **CLI-only** (e.g. plugin install, bulk recommendation actions) and shown as disabled affordances, not hidden.
 - **Graceful degradation:** a failed fetch yields an empty state, not a 500.
 

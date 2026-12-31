@@ -1,4 +1,4 @@
-//! OpenGEO API surface — read-only endpoints powering the local Dashboard
+//! Anseo API surface — read-only endpoints powering the local Dashboard
 //! (FR-17..FR-20). Phase 1 keeps the API tightly scoped to what `apps/web`
 //! consumes; the public REST surface (Phase 2) builds on these handlers.
 
@@ -135,7 +135,7 @@ pub struct AppState {
     /// requests. The map is intentionally process-local — the install flow
     /// is operator-driven, not multi-instance.
     pub setup_install_state: Arc<RwLock<HashMap<Ulid, InstallState>>>,
-    /// Story 37.1 — supervisor metadata injected by `ogeo serve` when running
+    /// Story 37.1 — supervisor metadata injected by `anseo serve` when running
     /// the API and worker in the same process. `None` when the API binary is
     /// used standalone (the `/v1/serve/status` endpoint returns `mode:
     /// "standalone"` in that case).
@@ -419,7 +419,7 @@ pub fn router_with(
     // - **Root paths** `/api/runs`, `/api/citations`, `/api/visibility`,
     //   `/healthz`. The Phase 1 dashboard at `apps/web` consumes these.
     //   Now auth-gated (Decision 3 of the Story 12.1 review): the
-    //   dashboard will need to forward an `X-OpenGEO-API-Key` header.
+    //   dashboard will need to forward an `X-Anseo-API-Key` header.
     // - **`/v1/*`** — Phase 2 public REST surface. Same handlers,
     //   path-stripped of the legacy `/api/` segment, plus the SSE events
     //   route at `/v1/projects/:project_id/events`. Same auth gate.
@@ -894,7 +894,7 @@ pub fn check_bind_acceptable(
     if active_keys_for_project == 0 {
         return Err(format!(
             "ANSEO_API_BIND=`{bind_addr}` is non-loopback but no active API keys exist \
-             for this project. Generate one with `ogeo api key create --name <slug>` \
+             for this project. Generate one with `anseo api key create --name <slug>` \
              before binding to a public interface, set ANSEO_BOOTSTRAP_API_KEY for \
              trusted private-network stacks, or bind to 127.0.0.1 / ::1 for local-only \
              access."
@@ -909,26 +909,27 @@ pub fn check_bind_acceptable(
 /// The boot path (`apps/api/src/main.rs`) seeds this key when a project has
 /// zero active keys, so a trusted private-network deployment — the Docker
 /// Compose stack, where the api binds `0.0.0.0` so the sibling `web`
-/// container can reach it but no operator has run `ogeo api key create` —
+/// container can reach it but no operator has run `anseo api key create` —
 /// satisfies [`check_bind_acceptable`] without hand-seeding the database.
 ///
 /// Returns `Err` when the plaintext doesn't match the canonical
-/// `ogeo_<32 base62>` wire shape that the auth middleware's `looks_like_key`
-/// gate requires; seeding a malformed value would persist a key that can
+/// `anseo_<32 base62>` wire shape (or its pre-rename form) that the
+/// auth middleware's `looks_like_key` gate requires; seeding a malformed value would persist a key that can
 /// never authenticate a request, so we fail loudly at boot instead. Keeping
 /// the derivation pure (no DB) mirrors `check_bind_acceptable` so the policy
 /// is unit-testable without a live Postgres.
 pub fn bootstrap_key_material(plaintext: &str) -> Result<(String, String), String> {
-    use anseo_core::api_key::{looks_like_key, sha256_hex, DISPLAY_PREFIX_LEN, KEY_PREFIX};
-    if !looks_like_key(plaintext) {
+    use anseo_core::api_key::{looks_like_key, sha256_hex, DISPLAY_PREFIX_LEN};
+    let random = anseo_core::legacy_compat::strip_key_prefix(plaintext)
+        .filter(|_| looks_like_key(plaintext));
+    let Some(random) = random else {
         return Err(
-            "ANSEO_BOOTSTRAP_API_KEY does not match the required `ogeo_<32 base62>` \
-             shape; generate a valid value with `ogeo api key create` (or omit the env \
+            "ANSEO_BOOTSTRAP_API_KEY does not match the required `anseo_<32 base62>` \
+             shape; generate a valid value with `anseo api key create` (or omit the env \
              var to keep the keyless-bind refusal)."
                 .to_string(),
         );
-    }
-    let random = &plaintext[KEY_PREFIX.len()..];
+    };
     let display_prefix: String = random.chars().take(DISPLAY_PREFIX_LEN).collect();
     Ok((sha256_hex(plaintext), display_prefix))
 }

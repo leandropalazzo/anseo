@@ -23,7 +23,7 @@ export function RawPanel({ run }: RawPanelProps) {
         <div className="flex flex-col gap-[10px]">
           <CodeBlock
             lang="bash"
-            code={`ogeo prompt run --prompt ${run.prompt_name} --provider ${run.provider} --replay ${run.id}`}
+            code={`anseo prompt run --prompt ${run.prompt_name} --provider ${run.provider} --replay ${run.id}`}
           />
           <CodeBlock
             lang="bash"
