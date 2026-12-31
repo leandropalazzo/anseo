@@ -14,7 +14,7 @@ import type { SetupStatusWorker } from './setupStatusWorker';
  * Story 15.1 — best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: "unknown"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).
  */
 export interface SetupStatus {
-  /** Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: no successful prompt run yet. activated: at least one successful prompt run. */
+  /** Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: a provider API key is configured, but no live prompt run has succeeded yet. activated: at least one successful live prompt run, meaning a run answered by a real provider call. Mock runs (synthetic responses, stored with source `mock`) are excluded: they never move the state to activated, however many succeed. */
   activation_state: SetupStatusActivationState;
   api_keys: SetupStatusApiKeysItem[];
   clickhouse: SetupStatusClickhouse;

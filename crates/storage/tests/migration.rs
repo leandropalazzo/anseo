@@ -81,6 +81,7 @@ fn prompt_run_columns() -> Vec<ColumnExpectation> {
         ("schedule_tick_id", "uuid", "YES", ""),
         ("provider_identity", "text", "YES", ""),
         ("org_id", "uuid", "NO", "default_org_id()"),
+        ("source", "text", "NO", "'live'::text"),
     ]
 }
 
@@ -220,6 +221,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         request_parameters: json!({"model": "gpt-4o-2026-05-01", "temperature": 0.2}),
         status: "ok".into(),
         error_kind: None,
+        source: anseo_storage::models::PromptRunSource::Live,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 5, 25, 12, 0, 2).unwrap(),
@@ -245,6 +247,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
     assert_eq!(fetched_ok.request_parameters, ok_run.request_parameters);
     assert_eq!(fetched_ok.status, ok_run.status);
     assert_eq!(fetched_ok.error_kind, ok_run.error_kind);
+    assert_eq!(fetched_ok.source, ok_run.source);
     assert_eq!(fetched_ok.organization_id, ok_run.organization_id);
     assert_eq!(fetched_ok.tenant_id, ok_run.tenant_id);
     assert_eq!(fetched_ok.created_at, ok_run.created_at);
@@ -262,6 +265,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         request_parameters: json!({"model": "claude-opus-4-7-2026-05-01"}),
         status: "failed".into(),
         error_kind: Some("provider_rate_limited".into()),
+        source: anseo_storage::models::PromptRunSource::Live,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 5, 25, 12, 1, 0).unwrap(),
@@ -335,6 +339,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         request_parameters: json!({}),
         status: "ok".into(),
         error_kind: None,
+        source: anseo_storage::models::PromptRunSource::Live,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 5, 25, 12, 2, 0).unwrap(),

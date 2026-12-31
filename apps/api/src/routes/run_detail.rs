@@ -284,6 +284,7 @@ mod tests {
                 request_parameters: serde_json::json!({}),
                 status: "ok".into(),
                 error_kind: None,
+                source: anseo_storage::models::PromptRunSource::Live,
                 organization_id: None,
                 tenant_id: None,
                 created_at: now,

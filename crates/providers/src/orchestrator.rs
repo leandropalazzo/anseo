@@ -32,6 +32,8 @@ use anseo_core::{
 
 use crate::{Provider, ProviderError, ProviderRequest, ProviderResponse};
 
+pub use anseo_storage::models::PromptRunSource;
+
 /// One row of the matrix output. Shape mirrors the FR-2 `prompt_runs`
 /// column manifest so Story 3.1 can persist with one mapping per field.
 #[derive(Debug, Clone)]
@@ -52,6 +54,20 @@ pub struct PromptRunRecord {
     pub error_kind: Option<ProviderErrorKind>,
     pub error_message: Option<String>,
     pub request_id: RequestId,
+    /// Provenance, persisted as `prompt_runs.source` (Story 37.15). `Mock`
+    /// when the provider that handled this cell reports
+    /// [`Provider::is_mock`]; `Live` otherwise, including the synthesised
+    /// "no client registered" failure where no provider was involved.
+    pub source: PromptRunSource,
+}
+
+/// Provenance of everything `provider` produces.
+fn source_of(provider: &dyn Provider) -> PromptRunSource {
+    if provider.is_mock() {
+        PromptRunSource::Mock
+    } else {
+        PromptRunSource::Live
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,7 +187,7 @@ impl Orchestrator {
                         // (e.g. missing API key). Synthesise a failed record per
                         // (prompt, provider, model) so the output covers the full
                         // matrix.
-                        handles.push(tokio::spawn({
+                        let handle = tokio::spawn({
                             let prompt_name = prompt.name.clone();
                             let provider_name = provider_cfg.name.clone();
                             async move {
@@ -183,7 +199,8 @@ impl Orchestrator {
                                     model,
                                 )
                             }
-                        }));
+                        });
+                        handles.push((handle, PromptRunSource::Live));
                         continue;
                     };
 
@@ -192,8 +209,11 @@ impl Orchestrator {
                     let provider_name = provider_cfg.name.clone();
                     let timeout = Duration::from_secs(provider_cfg.timeout_seconds.max(1));
                     let semaphore = semaphore.clone();
+                    // Read before the provider moves into the task so a
+                    // panicking cell still reports where it came from.
+                    let source = source_of(provider.as_ref());
 
-                    handles.push(tokio::spawn(async move {
+                    let handle = tokio::spawn(async move {
                         let _permit = semaphore
                             .acquire_owned()
                             .await
@@ -207,22 +227,24 @@ impl Orchestrator {
                             model,
                             prompt_text,
                             timeout,
+                            source,
                         )
                         .await
-                    }));
+                    });
+                    handles.push((handle, source));
                 }
             }
         }
 
         let mut out = Vec::with_capacity(handles.len());
-        for h in handles {
+        for (h, source) in handles {
             match h.await {
                 Ok(record) => out.push(record),
                 Err(join_err) => {
                     // A panic inside a worker future. We surface it as an
                     // internal failure record so the matrix output is still
                     // complete (NFR-4 failure isolation).
-                    out.push(panic_record(join_err));
+                    out.push(panic_record(join_err, source));
                 }
             }
         }
@@ -243,6 +265,7 @@ async fn execute_single(
     model: String,
     prompt_text: String,
     timeout: Duration,
+    source: PromptRunSource,
 ) -> PromptRunRecord {
     let request_id = RequestId::new();
     let started_at = Utc::now();
@@ -261,6 +284,7 @@ async fn execute_single(
                 started_at,
                 err,
                 request_id,
+                source,
             );
         }
     };
@@ -283,6 +307,7 @@ async fn execute_single(
             finished_at,
             request_parameters,
             request_id,
+            source,
         ),
         Err(err) => PromptRunRecord {
             id: run_id,
@@ -301,6 +326,7 @@ async fn execute_single(
             error_kind: Some(err.kind),
             error_message: Some(err.message),
             request_id,
+            source,
         },
     }
 }
@@ -317,6 +343,7 @@ fn success_record(
     finished_at: Option<DateTime<Utc>>,
     request_parameters: serde_json::Value,
     request_id: RequestId,
+    source: PromptRunSource,
 ) -> PromptRunRecord {
     PromptRunRecord {
         id,
@@ -335,6 +362,7 @@ fn success_record(
         error_kind: None,
         error_message: None,
         request_id,
+        source,
     }
 }
 
@@ -349,6 +377,7 @@ fn failure_record(
     started_at: DateTime<Utc>,
     err: ProviderError,
     request_id: RequestId,
+    source: PromptRunSource,
 ) -> PromptRunRecord {
     PromptRunRecord {
         id,
@@ -367,6 +396,7 @@ fn failure_record(
         error_kind: Some(err.kind),
         error_message: Some(err.message),
         request_id,
+        source,
     }
 }
 
@@ -397,10 +427,12 @@ fn unregistered_record(
             "no client registered for `{provider_name}`; run `ogeo login {provider_name}`"
         )),
         request_id: RequestId::new(),
+        // No provider handled this cell, so nothing synthetic was produced.
+        source: PromptRunSource::Live,
     }
 }
 
-fn panic_record(err: tokio::task::JoinError) -> PromptRunRecord {
+fn panic_record(err: tokio::task::JoinError, source: PromptRunSource) -> PromptRunRecord {
     let now = Utc::now();
     PromptRunRecord {
         id: PromptRunId::new(),
@@ -419,6 +451,7 @@ fn panic_record(err: tokio::task::JoinError) -> PromptRunRecord {
         error_kind: Some(ProviderErrorKind::NetworkError),
         error_message: Some(format!("worker task panicked: {err}")),
         request_id: RequestId::new(),
+        source,
     }
 }
 
@@ -565,6 +598,168 @@ providers:
             failed.error_kind,
             Some(ProviderErrorKind::ProviderRateLimited)
         );
+    }
+
+    /// A provider that is not a mock: it inherits the trait's default
+    /// `is_mock() == false`, the way every real adapter does, without making
+    /// a network call.
+    struct CannedLiveProvider {
+        fail: bool,
+        panic: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for CannedLiveProvider {
+        fn name(&self) -> ProviderName {
+            ProviderName::Anthropic
+        }
+
+        fn validate_model(&self, model: &str) -> Result<String, ProviderError> {
+            Ok(model.to_string())
+        }
+
+        async fn run(&self, request: ProviderRequest) -> Result<ProviderResponse, ProviderError> {
+            if self.panic {
+                panic!("canned live provider panic");
+            }
+            if self.fail {
+                return Err(ProviderError::five_xx("upstream down"));
+            }
+            Ok(ProviderResponse {
+                provider: ProviderName::Anthropic,
+                model: request.model,
+                region: None,
+                raw_response: serde_json::json!({"text": "real answer"}),
+                message_text: "real answer".into(),
+            })
+        }
+    }
+
+    fn mixed_registry(live: CannedLiveProvider, mock: MockProvider) -> ProviderRegistry {
+        let mut registry: ProviderRegistry = HashMap::new();
+        registry.insert(ProviderName::Openai, Arc::new(mock));
+        registry.insert(ProviderName::Anthropic, Arc::new(live));
+        registry
+    }
+
+    fn sources_by_provider(records: &[PromptRunRecord]) -> HashMap<ProviderName, PromptRunSource> {
+        let mut out = HashMap::new();
+        for r in records {
+            let previous = out.insert(r.provider.clone(), r.source);
+            assert!(
+                previous.is_none() || previous == Some(r.source),
+                "one provider produced mixed sources: {records:?}"
+            );
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn records_carry_the_source_of_the_provider_that_produced_them() {
+        let cfg = Config::from_yaml_str(YAML).unwrap();
+        let mock = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("a")
+            .queue_response("b");
+        let live = CannedLiveProvider {
+            fail: false,
+            panic: false,
+        };
+        let records = Orchestrator::new(cfg, mixed_registry(live, mock))
+            .run_all(OrchestratorFilter::default())
+            .await;
+        assert_eq!(records.len(), 4);
+        assert!(records.iter().all(|r| r.status == PromptRunStatus::Ok));
+        let sources = sources_by_provider(&records);
+        assert_eq!(sources[&ProviderName::Openai], PromptRunSource::Mock);
+        assert_eq!(sources[&ProviderName::Anthropic], PromptRunSource::Live);
+    }
+
+    #[tokio::test]
+    async fn failed_records_keep_their_providers_source() {
+        let cfg = Config::from_yaml_str(YAML).unwrap();
+        // One queued failure for two prompts: the second mock call fails on
+        // the empty queue, so every cell in the matrix fails.
+        let mock = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_failure(ProviderError::rate_limited("429"));
+        let live = CannedLiveProvider {
+            fail: true,
+            panic: false,
+        };
+        let records = Orchestrator::new(cfg, mixed_registry(live, mock))
+            .run_all(OrchestratorFilter::default())
+            .await;
+        assert_eq!(records.len(), 4);
+        assert!(records.iter().all(|r| r.status == PromptRunStatus::Failed));
+        let sources = sources_by_provider(&records);
+        assert_eq!(sources[&ProviderName::Openai], PromptRunSource::Mock);
+        assert_eq!(sources[&ProviderName::Anthropic], PromptRunSource::Live);
+    }
+
+    #[tokio::test]
+    async fn model_rejection_keeps_the_providers_source() {
+        const REJECTED_MODEL_YAML: &str = r#"
+schema_version: '0.1'
+brand:
+  name: Acme
+prompts:
+  - name: p1
+    text: "first prompt"
+providers:
+  - name: openai
+    model: not-accepted-by-the-mock
+"#;
+        let cfg = Config::from_yaml_str(REJECTED_MODEL_YAML).unwrap();
+        let mut registry: ProviderRegistry = HashMap::new();
+        registry.insert(
+            ProviderName::Openai,
+            Arc::new(MockProvider::new(ProviderName::Openai)),
+        );
+        let records = Orchestrator::new(cfg, registry)
+            .run_all(OrchestratorFilter::default())
+            .await;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status, PromptRunStatus::Failed);
+        assert_eq!(records[0].source, PromptRunSource::Mock);
+    }
+
+    #[tokio::test]
+    async fn panicking_cell_keeps_its_providers_source() {
+        let cfg = Config::from_yaml_str(YAML).unwrap();
+        let mock = MockProvider::new(ProviderName::Openai)
+            .accept_model("mock-model")
+            .queue_response("a")
+            .queue_response("b");
+        let live = CannedLiveProvider {
+            fail: false,
+            panic: true,
+        };
+        let records = Orchestrator::new(cfg, mixed_registry(live, mock))
+            .run_all(OrchestratorFilter::default())
+            .await;
+        let panicked: Vec<_> = records
+            .iter()
+            .filter(|r| r.prompt_name == "<panic>")
+            .collect();
+        assert_eq!(panicked.len(), 2, "{records:?}");
+        assert!(panicked.iter().all(|r| r.source == PromptRunSource::Live));
+        assert!(records
+            .iter()
+            .filter(|r| r.prompt_name != "<panic>")
+            .all(|r| r.source == PromptRunSource::Mock));
+    }
+
+    #[tokio::test]
+    async fn unregistered_provider_record_is_live() {
+        let cfg = Config::from_yaml_str(YAML).unwrap();
+        let records = Orchestrator::new(cfg, HashMap::new())
+            .run_all(OrchestratorFilter::default())
+            .await;
+        assert_eq!(records.len(), 4);
+        assert!(records
+            .iter()
+            .all(|r| r.status == PromptRunStatus::Failed && r.source == PromptRunSource::Live));
     }
 
     #[tokio::test]

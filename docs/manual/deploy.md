@@ -136,3 +136,25 @@ Versioned snapshots are served too (e.g. `https://anseo.ai/compose/0.5.0.yml`) s
 - **Scheduling & alerts.** Declared in `anseo.yaml` and executed by the worker — in-process on Tier 1, the worker container on Tier 2. See the [CLI manual](./cli.md) (`anseo schedule`, `anseo webhook`).
 - **Health.** Tier 1: the API answers on its bind address. Tier 2: `docker compose ps` reports every service healthy.
 - **Moving up a tier.** Point a higher tier at the same `DATABASE_URL` and it picks up your existing projects and history — the config and data model don't change between tiers.
+
+### Activation state
+
+`GET /v1/setup/status` returns `activation_state`, derived on every request (first match wins):
+
+| State | Meaning |
+|---|---|
+| `needs_setup` | No instance sentinel row yet, or the database could not be queried. |
+| `needs_onboarding` | No provider API key is configured. |
+| `onboarding_complete` | A key is configured, but no live prompt run has succeeded. |
+| `activated` | At least one prompt run from a real provider call has succeeded. |
+
+Each prompt run records its provenance in `prompt_runs.source`: `live` for a real provider call, `mock` for a synthetic one (`anseo prompt run --use-mock-provider`, `POST /v1/prompt-runs` with `"provider": "mock"`, test seeding). **Mock runs never activate an instance**, however many succeed.
+
+**Upgrading an instance that already has mock runs.** The `source` column was added by migration `20261230120000_prompt_runs_source`. Earlier versions did not record provenance, so every run stored before that migration is marked `live`, including any mock runs. An instance that only ever ran mock prompts before upgrading can therefore still report `activated`. To correct it, reclassify the old rows once after migrating:
+
+```sql
+-- Runs created through the API's mock provider are identifiable by name.
+UPDATE prompt_runs SET source = 'mock' WHERE provider = 'mock';
+```
+
+Runs from `--use-mock-provider` and test seeding were stored under a real provider name (`openai`, `anthropic`, …) and cannot be identified by a column. If they matter, reclassify them by id or by the time window in which they were created (`WHERE started_at < '…'`), or delete them. Runs created after the migration need no action.

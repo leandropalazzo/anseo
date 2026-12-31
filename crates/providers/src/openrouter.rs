@@ -95,6 +95,10 @@ impl Provider for RoutedOpenRouterProvider {
         response.provider = self.target.clone();
         Ok(response)
     }
+
+    fn is_mock(&self) -> bool {
+        self.inner.is_mock()
+    }
 }
 
 #[async_trait]

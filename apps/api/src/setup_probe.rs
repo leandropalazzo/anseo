@@ -62,9 +62,10 @@ pub enum ActivationState {
     NeedsSetup,
     /// Sentinel present, but no provider API key is configured.
     NeedsOnboarding,
-    /// A provider key is configured, but no prompt run has succeeded.
+    /// A provider key is configured, but no live prompt run has succeeded.
+    /// Successful mock runs (`prompt_runs.source = 'mock'`) do not count.
     OnboardingComplete,
-    /// At least one prompt run has succeeded.
+    /// At least one live prompt run has succeeded.
     Activated,
 }
 
@@ -155,6 +156,7 @@ pub async fn probe_all(state: &AppState) -> SetupStatus {
 #[derive(Debug, Clone, Copy, Default)]
 struct ActivationFacts {
     has_sentinel: bool,
+    /// A `status = 'ok'` run with `source = 'live'` exists.
     has_successful_run: bool,
 }
 
@@ -172,9 +174,12 @@ async fn probe_activation_facts(state: &AppState) -> ActivationFacts {
         if !has_sentinel {
             return Ok(ActivationFacts::default());
         }
-        // TODO(37.15): filter out source='mock' once the column lands
+        // Only a real provider answer activates the instance; a mock run
+        // succeeds by construction and proves nothing about the setup.
         let has_successful_run: bool = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM prompt_runs WHERE status = 'ok')",
+            "SELECT EXISTS (\
+                 SELECT 1 FROM prompt_runs WHERE status = 'ok' AND source = 'live'\
+             )",
         )
         .fetch_one(pool)
         .await?;
@@ -592,7 +597,18 @@ mod activation_tests {
             .expect("seed sentinel row");
     }
 
+    /// A run from a real provider: `seed_run_with_source` writes `'live'`
+    /// explicitly when no source is given. The column default itself is
+    /// covered by `crates/storage/tests/prompt_runs_source.rs`.
     async fn seed_run(pool: &PgPool, status: &str) {
+        seed_run_with_source(pool, status, None).await;
+    }
+
+    async fn seed_mock_run(pool: &PgPool, status: &str) {
+        seed_run_with_source(pool, status, Some("mock")).await;
+    }
+
+    async fn seed_run_with_source(pool: &PgPool, status: &str, source: Option<&str>) {
         let project_id = uuid::Uuid::new_v4();
         let prompt_id = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO projects (id, name) VALUES ($1, $2)")
@@ -609,12 +625,13 @@ mod activation_tests {
             .expect("seed prompt");
         sqlx::query(
             "INSERT INTO prompt_runs \
-                 (id, prompt_id, provider, provider_model_version, started_at, status) \
-             VALUES ($1, $2, 'openai', 'test-model', now(), $3)",
+                 (id, prompt_id, provider, provider_model_version, started_at, status, source) \
+             VALUES ($1, $2, 'openai', 'test-model', now(), $3, COALESCE($4, 'live'))",
         )
         .bind(uuid::Uuid::new_v4())
         .bind(prompt_id)
         .bind(status)
+        .bind(source)
         .execute(pool)
         .await
         .expect("seed prompt run");
@@ -701,6 +718,63 @@ mod activation_tests {
         seed_run(&pool, "failed").await;
         seed_run(&pool, "ok").await;
         assert_eq!(derived(&pool, true).await, ActivationState::Activated);
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn onboarding_complete_when_only_mock_runs_succeeded(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        seed_mock_run(&pool, "ok").await;
+        seed_mock_run(&pool, "ok").await;
+        assert_eq!(
+            derived(&pool, true).await,
+            ActivationState::OnboardingComplete
+        );
+        // A failed live run is not a successful one either.
+        seed_run(&pool, "failed").await;
+        assert_eq!(
+            derived(&pool, true).await,
+            ActivationState::OnboardingComplete
+        );
+    }
+
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn activated_by_one_live_run_among_mock_runs(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        seed_mock_run(&pool, "ok").await;
+        assert_eq!(
+            derived(&pool, true).await,
+            ActivationState::OnboardingComplete
+        );
+        seed_run_with_source(&pool, "ok", Some("live")).await;
+        assert_eq!(derived(&pool, true).await, ActivationState::Activated);
+    }
+
+    /// Mock runs hold the state back but never push it below what the key
+    /// inventory and sentinel already established.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn mock_runs_do_not_skip_earlier_funnel_steps(pool: PgPool) {
+        seed_mock_run(&pool, "ok").await;
+        assert_eq!(derived(&pool, true).await, ActivationState::NeedsSetup);
+        seed_sentinel(&pool).await;
+        assert_eq!(
+            derived(&pool, false).await,
+            ActivationState::NeedsOnboarding
+        );
+    }
+
+    /// End to end through `probe_all`, against the machine's real secret
+    /// chain: with only mock runs the state can never be `activated`.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn probe_all_never_activates_on_mock_runs(pool: PgPool) {
+        seed_sentinel(&pool).await;
+        seed_mock_run(&pool, "ok").await;
+        let status = probe_all(&state_for(pool)).await;
+        let expected = if status.api_keys.iter().any(|k| k.configured) {
+            ActivationState::OnboardingComplete
+        } else {
+            ActivationState::NeedsOnboarding
+        };
+        assert_eq!(status.activation_state, expected);
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]

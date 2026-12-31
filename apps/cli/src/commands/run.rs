@@ -198,3 +198,62 @@ fn emit_summary(summary: &RunSummary) {
         summary.succeeded, summary.total, summary.failed
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anseo_providers::PromptRunSource;
+    use sqlx::PgPool;
+
+    const YAML: &str = r#"
+schema_version: '0.2'
+brand:
+  name: Acme
+prompts:
+  - name: p1
+    text: "first prompt"
+  - name: p2
+    text: "second prompt"
+providers:
+  - name: openai
+  - name: anthropic
+    model: some-model
+  - name: openrouter
+    models: [openai/gpt-4o, anthropic/claude-3.5-sonnet]
+"#;
+
+    /// Story 37.15: everything `--use-mock-provider` registers is a mock.
+    #[test]
+    fn mock_registry_contains_only_mock_providers() {
+        let config = Config::from_yaml_str(YAML).unwrap();
+        let registry = build_mock_registry(&config);
+        assert_eq!(registry.len(), 3);
+        assert!(registry.values().all(|p| p.is_mock()));
+    }
+
+    /// Story 37.15 AC2: the `prompt run --use-mock-provider` pipeline (mock
+    /// registry → orchestrator → `persist_records`) stores every row as
+    /// `source = 'mock'`.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn use_mock_provider_persists_source_mock(pool: PgPool) {
+        let config = Config::from_yaml_str(YAML).unwrap();
+        let records = Orchestrator::new(config.clone(), build_mock_registry(&config))
+            .run_all(OrchestratorFilter::default())
+            .await;
+        // 2 prompts × (openai + anthropic + 2 openrouter upstreams).
+        assert_eq!(records.len(), 8);
+        assert!(records.iter().all(|r| r.status == PromptRunStatus::Ok));
+        assert!(records.iter().all(|r| r.source == PromptRunSource::Mock));
+
+        let storage = Storage::from_pool(pool.clone());
+        persist_records(&storage, &config, &records).await.unwrap();
+
+        let by_source: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT source, COUNT(*) FROM prompt_runs GROUP BY source ORDER BY source",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(by_source, vec![("mock".to_string(), 8)]);
+    }
+}

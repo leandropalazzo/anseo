@@ -11,6 +11,7 @@
 //!   AC-3: Provider keys are absent from the bundle format by construction.
 
 use anseo_core::access::{caps, CallerContext};
+use anseo_storage::models::PromptRunSource;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::StatusCode;
@@ -65,9 +66,28 @@ struct BundleRun {
     provider: String,
     provider_model_version: String,
     status: String,
+    /// `prompt_runs.source`. Absent in bundles exported before the column
+    /// existed; those runs predate the discriminator and import as `live`,
+    /// the same value the migration backfilled onto existing rows.
+    #[serde(default)]
+    source: Option<String>,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
+}
+
+/// Resolve a bundle run's provenance. An unknown value is rejected rather
+/// than coerced, so a mock run can never be imported as a live one.
+fn bundle_run_source(run: &BundleRun) -> Result<PromptRunSource, String> {
+    match run.source.as_deref() {
+        None => Ok(PromptRunSource::Live),
+        Some(raw) => PromptRunSource::parse(raw).ok_or_else(|| {
+            format!(
+                "invalid source `{raw}` for run {}: expected `live` or `mock`",
+                run.id
+            )
+        }),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -123,6 +143,22 @@ async fn import_bundle(
         ));
     }
 
+    // Validate every run's provenance before the first write: the import is
+    // not one transaction, so a bad value must not leave a partial import.
+    for run in bundle
+        .projects
+        .iter()
+        .flat_map(|proj| &proj.prompts)
+        .flat_map(|prompt| &prompt.runs)
+    {
+        bundle_run_source(run).map_err(|message| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({"error": message})),
+            )
+        })?;
+    }
+
     let pool = state.storage.pool();
     let mut projects_imported = 0usize;
     let mut prompts_imported = 0usize;
@@ -172,7 +208,6 @@ async fn import_bundle(
                 )
             })?;
 
-            let tags_json = serde_json::to_value(&prompt.tags).unwrap_or_default();
             let p_inserted = sqlx::query(
                 r#"
                 INSERT INTO prompts (id, project_id, name, text, tags, organization_id, created_at)
@@ -184,7 +219,8 @@ async fn import_bundle(
             .bind(proj_uuid)
             .bind(&prompt.name)
             .bind(&prompt.text)
-            .bind(&tags_json)
+            // `prompts.tags` is TEXT[]; binding JSON here fails every import.
+            .bind(&prompt.tags)
             .bind(org_id)
             .bind(prompt.created_at)
             .execute(pool)
@@ -210,14 +246,21 @@ async fn import_bundle(
                     )
                 })?;
 
+                let source = bundle_run_source(run).map_err(|message| {
+                    (
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        Json(serde_json::json!({"error": message})),
+                    )
+                })?;
+
                 let r_inserted = sqlx::query(
                     r#"
                     INSERT INTO prompt_runs
                         (id, prompt_id, provider, provider_model_version,
-                         status, started_at, finished_at,
+                         status, source, started_at, finished_at,
                          raw_response, request_parameters,
                          organization_id, created_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, '{}', '{}', $8, $9)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '{}', '{}', $9, $10)
                     ON CONFLICT (id) DO NOTHING
                     "#,
                 )
@@ -226,6 +269,7 @@ async fn import_bundle(
                 .bind(&run.provider)
                 .bind(&run.provider_model_version)
                 .bind(&run.status)
+                .bind(source.as_wire_str())
                 .bind(run.started_at)
                 .bind(run.finished_at)
                 .bind(org_id)
@@ -258,4 +302,184 @@ async fn import_bundle(
             skipped_duplicate_ids: skipped,
         }),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+    use std::sync::Arc;
+
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use sqlx::PgPool;
+
+    use super::*;
+
+    fn bundle_run(source: Option<&str>) -> BundleRun {
+        BundleRun {
+            id: Uuid::new_v4().to_string(),
+            provider: "openai".into(),
+            provider_model_version: "m".into(),
+            status: "ok".into(),
+            source: source.map(str::to_string),
+            started_at: Utc::now(),
+            finished_at: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn run_source_defaults_to_live_and_rejects_unknown_values() {
+        assert_eq!(
+            bundle_run_source(&bundle_run(None)),
+            Ok(PromptRunSource::Live)
+        );
+        assert_eq!(
+            bundle_run_source(&bundle_run(Some("live"))),
+            Ok(PromptRunSource::Live)
+        );
+        assert_eq!(
+            bundle_run_source(&bundle_run(Some("mock"))),
+            Ok(PromptRunSource::Mock)
+        );
+        for bad in ["", "MOCK", "synthetic"] {
+            let err = bundle_run_source(&bundle_run(Some(bad))).unwrap_err();
+            assert!(err.contains("expected `live` or `mock`"), "{err}");
+        }
+    }
+
+    #[test]
+    fn run_without_source_field_still_deserializes() {
+        let run: BundleRun = serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4().to_string(),
+            "provider": "openai",
+            "provider_model_version": "m",
+            "status": "ok",
+            "started_at": "2026-06-01T00:00:00Z",
+            "finished_at": null,
+            "created_at": "2026-06-01T00:00:00Z",
+        }))
+        .expect("a bundle written before `source` existed must still parse");
+        assert_eq!(run.source, None);
+    }
+
+    fn state_for(pool: PgPool) -> AppState {
+        let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
+        let (events, _rx) = anseo_scheduler::worker::event_channel();
+        anseo_core::forbid_keyring();
+        AppState::new(
+            storage,
+            anseo_core::ProjectId::new(),
+            events,
+            Arc::new("default".to_string()),
+        )
+    }
+
+    /// One project, one prompt, and one run per entry of `runs`
+    /// (`(run id, source field or None to omit it)`).
+    fn gz_bundle(runs: &[(Uuid, Option<&str>)]) -> Bytes {
+        let runs: Vec<serde_json::Value> = runs
+            .iter()
+            .map(|(id, source)| {
+                let mut run = serde_json::json!({
+                    "id": id.to_string(),
+                    "provider": "openai",
+                    "provider_model_version": "m",
+                    "status": "ok",
+                    "started_at": "2026-06-01T00:00:00Z",
+                    "finished_at": "2026-06-01T00:00:01Z",
+                    "created_at": "2026-06-01T00:00:00Z",
+                });
+                if let Some(source) = source {
+                    run["source"] = serde_json::json!(source);
+                }
+                run
+            })
+            .collect();
+        let bundle = serde_json::json!({
+            "bundle_version": "1.0",
+            "exported_at": "2026-06-02T00:00:00Z",
+            "projects": [{
+                "id": Uuid::new_v4().to_string(),
+                "name": format!("bundle-{}", Uuid::new_v4()),
+                "created_at": "2026-06-01T00:00:00Z",
+                "prompts": [{
+                    "id": Uuid::new_v4().to_string(),
+                    "name": "p",
+                    "text": "t",
+                    "tags": [],
+                    "created_at": "2026-06-01T00:00:00Z",
+                    "runs": runs,
+                }],
+            }],
+        });
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+        Bytes::from(gz.finish().unwrap())
+    }
+
+    async fn stored_source(pool: &PgPool, id: Uuid) -> Option<String> {
+        sqlx::query_scalar::<_, String>("SELECT source FROM prompt_runs WHERE id = $1")
+            .bind(id)
+            .fetch_optional(pool)
+            .await
+            .unwrap()
+    }
+
+    /// Story 37.15: the importer stores the `source` a bundle run declares
+    /// (`mock` stays `mock`), and a run without the field imports as `live`.
+    ///
+    /// Scope: this drives the importer with a hand-built bundle whose ids are
+    /// UUID strings (`gz_bundle`). It is not an export → import round trip:
+    /// `anseo export bundle` writes ids in ULID form, which this endpoint's
+    /// UUID parsing rejects before any run is read. That mismatch predates
+    /// this story and is not exercised here.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn import_stores_declared_run_source_from_uuid_id_bundle(pool: PgPool) {
+        let (mock, live, legacy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let body = gz_bundle(&[(mock, Some("mock")), (live, Some("live")), (legacy, None)]);
+
+        let (status, Json(summary)) = import_bundle(
+            Path(Uuid::new_v4()),
+            State(state_for(pool.clone())),
+            None,
+            body,
+        )
+        .await
+        .expect("import should succeed");
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(summary.runs_imported, 3);
+
+        assert_eq!(stored_source(&pool, mock).await.as_deref(), Some("mock"));
+        assert_eq!(stored_source(&pool, live).await.as_deref(), Some("live"));
+        assert_eq!(stored_source(&pool, legacy).await.as_deref(), Some("live"));
+    }
+
+    /// An unknown provenance value is refused before anything is written.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn import_rejects_unknown_run_source_without_writing(pool: PgPool) {
+        let (good, bad) = (Uuid::new_v4(), Uuid::new_v4());
+        let body = gz_bundle(&[(good, Some("mock")), (bad, Some("synthetic"))]);
+
+        let (status, Json(error)) = import_bundle(
+            Path(Uuid::new_v4()),
+            State(state_for(pool.clone())),
+            None,
+            body,
+        )
+        .await
+        .expect_err("unknown source must be rejected");
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            error["error"].as_str().unwrap().contains("synthetic"),
+            "{error}"
+        );
+
+        assert_eq!(stored_source(&pool, good).await, None);
+        let projects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(projects, 0, "a rejected bundle must not be partly imported");
+    }
 }

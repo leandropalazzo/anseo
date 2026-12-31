@@ -914,4 +914,116 @@ prompts:
             "[20.13] SET LOCAL must reset after COMMIT, got: {after:?}"
         );
     }
+
+    /// Story 37.15: `(status, source)` of every scheduled run a project owns.
+    async fn scheduled_run_sources(pool: &PgPool, project: Uuid) -> Vec<(String, String)> {
+        sqlx::query_as::<_, (String, String)>(
+            r#"SELECT r.status, r.source
+               FROM prompt_runs r
+               JOIN prompts p ON p.id = r.prompt_id
+               WHERE p.project_id = $1 AND r.schedule_tick_id IS NOT NULL
+               ORDER BY r.started_at, r.id"#,
+        )
+        .bind(project)
+        .fetch_all(pool)
+        .await
+        .unwrap()
+    }
+
+    /// A provider that is not a mock (inherits `is_mock() == false`) and
+    /// answers without a network call.
+    struct CannedLiveProvider;
+
+    #[async_trait::async_trait]
+    impl anseo_providers::Provider for CannedLiveProvider {
+        fn name(&self) -> ProviderName {
+            ProviderName::Openai
+        }
+
+        fn validate_model(&self, model: &str) -> Result<String, anseo_providers::ProviderError> {
+            Ok(model.to_string())
+        }
+
+        async fn run(
+            &self,
+            request: anseo_providers::ProviderRequest,
+        ) -> Result<anseo_providers::ProviderResponse, anseo_providers::ProviderError> {
+            Ok(anseo_providers::ProviderResponse {
+                provider: ProviderName::Openai,
+                model: request.model,
+                region: None,
+                raw_response: serde_json::json!({"text": "a real answer"}),
+                message_text: "a real answer".into(),
+            })
+        }
+    }
+
+    async fn dispatch_once(pool: &PgPool, registry: &ProviderRegistry) {
+        let storage = Storage::from_pool(pool.clone());
+        let report = fan_out_dispatch(
+            &storage,
+            &test_config(),
+            registry,
+            "test-worker",
+            Utc::now(),
+            DEFAULT_MAX_PROJECT_CONCURRENCY,
+            Arc::new(Unlimited),
+        )
+        .await
+        .expect("fan-out should not error");
+        assert_eq!(report.failed_projects, 0);
+        assert_eq!(report.ok_projects, 1);
+    }
+
+    /// Story 37.15 AC2: a scheduled tick served by a MockProvider persists
+    /// `source = 'mock'` on the scheduler's own INSERT path.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn scheduled_mock_runs_persist_source_mock(pool: PgPool) {
+        let project = seed_project_with_due_schedule(&pool, "mock-src").await;
+
+        let mut registry: ProviderRegistry = std::collections::HashMap::new();
+        registry.insert(
+            ProviderName::Openai,
+            Arc::new(
+                MockProvider::new(ProviderName::Openai)
+                    .accept_model(ProviderName::Openai.default_model())
+                    .queue_response("mock answer"),
+            ),
+        );
+        dispatch_once(&pool, &registry).await;
+
+        assert_eq!(
+            scheduled_run_sources(&pool, project).await,
+            vec![("ok".to_string(), "mock".to_string())]
+        );
+    }
+
+    /// Story 37.15 AC2: a failing mock run is still a mock run. The shared
+    /// `mock_registry()` rejects the default model, so the cell fails.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn scheduled_failed_mock_runs_persist_source_mock(pool: PgPool) {
+        let project = seed_project_with_due_schedule(&pool, "mock-fail-src").await;
+        dispatch_once(&pool, &mock_registry()).await;
+
+        assert_eq!(
+            scheduled_run_sources(&pool, project).await,
+            vec![("failed".to_string(), "mock".to_string())]
+        );
+    }
+
+    /// Story 37.15 AC3: a scheduled tick served by a non-mock provider
+    /// persists `source = 'live'`.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn scheduled_live_runs_persist_source_live(pool: PgPool) {
+        let project = seed_project_with_due_schedule(&pool, "live-src").await;
+
+        let mut registry: ProviderRegistry = std::collections::HashMap::new();
+        registry.insert(ProviderName::Openai, Arc::new(CannedLiveProvider));
+        dispatch_once(&pool, &registry).await;
+
+        assert_eq!(
+            scheduled_run_sources(&pool, project).await,
+            vec![("ok".to_string(), "live".to_string())]
+        );
+    }
 }

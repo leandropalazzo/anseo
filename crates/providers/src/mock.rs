@@ -76,6 +76,10 @@ impl Provider for MockProvider {
         }
         q.remove(0)
     }
+
+    fn is_mock(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -101,5 +105,15 @@ mod tests {
         let req = ProviderRequest::new("x", "claude-3-5-sonnet-20241022");
         let err = p.run(req).await.unwrap_err();
         assert_eq!(err.kind, anseo_core::ProviderErrorKind::ProviderRateLimited);
+    }
+
+    #[test]
+    fn mock_reports_itself_as_mock_under_any_identity() {
+        for identity in [ProviderName::Openai, ProviderName::Openrouter] {
+            let p = MockProvider::new(identity);
+            assert!(p.is_mock());
+            let dynamic: std::sync::Arc<dyn Provider> = std::sync::Arc::new(p);
+            assert!(dynamic.is_mock());
+        }
     }
 }

@@ -245,9 +245,19 @@ fn run_compose_up(compose_path: &Path) -> Result<(), OpenGeoError> {
 ///   If already listening, print "already running" and skip.
 /// - **Tier 2**: Resolve compose file and run `docker compose up -d`.
 pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), OpenGeoError> {
+    bring_up_tier_with(tier, dir, std::env::var("DATABASE_URL").is_ok())
+}
+
+/// [`bring_up_tier`] with the one environment fact it depends on passed in.
+///
+/// Tests call this instead of setting or removing `DATABASE_URL`: the
+/// environment is shared by every test thread in the binary, and
+/// `#[sqlx::test]` reads `DATABASE_URL` before a test body runs, so a test
+/// that mutates it makes unrelated database tests fail at random.
+fn bring_up_tier_with(tier: u8, dir: &Path, database_url_set: bool) -> Result<(), OpenGeoError> {
     match tier {
         0 => {
-            if std::env::var("DATABASE_URL").is_err() {
+            if !database_url_set {
                 eprintln!(
                     "  Tip: set DATABASE_URL=postgres://user:pass@localhost/dbname before \
                      running anseo commands."
@@ -531,20 +541,27 @@ mod tests {
     #[test]
     fn tier_0_bring_up_prints_hint_when_no_database_url() {
         let dir = tempfile::TempDir::new().unwrap();
-        // Remove DATABASE_URL from the test environment if present.
-        std::env::remove_var("DATABASE_URL");
+        // The "no DATABASE_URL" case is passed in rather than produced by
+        // removing the variable: see `bring_up_tier_with`.
         // Should not error; DATABASE_URL hint is printed to stderr (not testable
         // directly here, but the function must return Ok).
-        bring_up_tier(0, dir.path()).unwrap();
+        bring_up_tier_with(0, dir.path(), false).unwrap();
     }
 
     #[test]
     fn tier_0_bring_up_no_error_when_database_url_set() {
         let dir = tempfile::TempDir::new().unwrap();
-        std::env::set_var("DATABASE_URL", "postgres://localhost/test");
-        let result = bring_up_tier(0, dir.path());
-        std::env::remove_var("DATABASE_URL");
-        result.unwrap();
+        bring_up_tier_with(0, dir.path(), true).unwrap();
+    }
+
+    /// The public entry point reads the real environment (whatever it holds)
+    /// and must agree with the injected form for Tier 0: always `Ok`.
+    #[test]
+    fn tier_0_bring_up_reads_environment_without_mutating_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let before = std::env::var("DATABASE_URL").ok();
+        bring_up_tier(0, dir.path()).unwrap();
+        assert_eq!(std::env::var("DATABASE_URL").ok(), before);
     }
 
     #[test]

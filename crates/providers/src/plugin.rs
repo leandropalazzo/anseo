@@ -93,6 +93,14 @@ impl Provider for PluginProvider {
         }
         q.remove(0)
     }
+
+    /// The in-process passthrough answers only from responses queued at
+    /// construction; no model is called. Those runs are synthetic, so they are
+    /// persisted as `source = 'mock'`. Once the SDK host invokes real plugins
+    /// this must report what the plugin actually did.
+    fn is_mock(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]
@@ -104,6 +112,11 @@ mod tests {
         let p = PluginProvider::new("test.mock-provider");
         assert_eq!(p.name(), ProviderName::Plugin("test.mock-provider".into()));
         assert_eq!(p.name().as_wire_str(), "plugin:test.mock-provider");
+    }
+
+    #[test]
+    fn canned_passthrough_reports_itself_as_mock() {
+        assert!(PluginProvider::new("test.mock-provider").is_mock());
     }
 
     #[tokio::test]

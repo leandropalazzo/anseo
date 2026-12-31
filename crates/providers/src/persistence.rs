@@ -87,6 +87,7 @@ pub async fn persist_records(
             request_parameters: record.request_parameters.clone(),
             status: record.status.as_wire_str().to_string(),
             error_kind: record.error_kind.map(|k| k.as_wire_str().to_string()),
+            source: record.source,
             organization_id: None,
             tenant_id: None,
             created_at: Utc::now(),
@@ -194,13 +195,62 @@ async fn upsert_project(storage: &Storage, row: &ProjectRow) -> Result<(), anseo
     Ok(())
 }
 
+/// Insert the prompt, or refresh its text when it already exists.
+///
+/// `prompts` has two unique indexes: the primary key and
+/// `prompts_project_name_unique (project_id, name)`. Prompt ids are derived
+/// from `(brand, name)`, so two writers persisting the same `anseo.yaml`
+/// collide on both at once. `ON CONFLICT (id) DO UPDATE` arbitrates on the
+/// primary key only: Postgres checks every other unique index the ordinary
+/// way, so the writer that loses the race waits for the winner to commit and
+/// then fails with a `prompts_project_name_unique` violation instead of taking
+/// the update branch. `ON CONFLICT DO NOTHING` without a target arbitrates on
+/// every unique index, which makes the insert safe under concurrency; the text
+/// refresh is then a plain `UPDATE` by id.
 async fn upsert_prompt(storage: &Storage, row: &PromptRow) -> Result<(), anseo_storage::Error> {
     use anseo_core::{ProjectId, PromptId};
+    let inserted = sqlx::query!(
+        r#"
+        INSERT INTO prompts (id, project_id, name, text, organization_id, tenant_id, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT DO NOTHING
+        "#,
+        row.id as PromptId,
+        row.project_id as ProjectId,
+        row.name,
+        row.text,
+        row.organization_id,
+        row.tenant_id,
+        row.created_at,
+    )
+    .execute(storage.pool())
+    .await?
+    .rows_affected();
+    if inserted > 0 {
+        return Ok(());
+    }
+
+    let updated = sqlx::query!(
+        "UPDATE prompts SET text = $2 WHERE id = $1",
+        row.id as PromptId,
+        row.text,
+    )
+    .execute(storage.pool())
+    .await?
+    .rows_affected();
+    if updated > 0 {
+        return Ok(());
+    }
+
+    // Nothing inserted and no row with this id: `(project_id, name)` is held
+    // by a prompt with a different id (one created outside `anseo.yaml`). That
+    // has always been an error here, because the runs about to be written
+    // reference `row.id`. A plain insert reports it as the same database
+    // error as before, naming the constraint and the key.
     sqlx::query!(
         r#"
         INSERT INTO prompts (id, project_id, name, text, organization_id, tenant_id, created_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT (id) DO UPDATE SET text = EXCLUDED.text
         "#,
         row.id as PromptId,
         row.project_id as ProjectId,

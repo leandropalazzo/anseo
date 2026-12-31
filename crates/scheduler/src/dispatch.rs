@@ -21,7 +21,9 @@
 //! the registry). The base config still supplies brand identity + concurrency.
 
 use anseo_core::{Config, ProjectId, PromptConfig, ProviderConfig, ProviderName};
-use anseo_providers::{Orchestrator, OrchestratorFilter, PromptRunStatus, ProviderRegistry};
+use anseo_providers::{
+    Orchestrator, OrchestratorFilter, PromptRunSource, PromptRunStatus, ProviderRegistry,
+};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
@@ -417,6 +419,7 @@ async fn run_tick(
             &params,
             record.status.as_wire_str(),
             error_kind.as_deref(),
+            record.source,
             tick_id,
             now,
         )
@@ -451,6 +454,9 @@ async fn run_tick(
 /// INSERT one scheduled `prompt_runs` row with its `schedule_tick_id` set.
 /// Runtime query (not the compile-time macro) so the offline `.sqlx/` cache
 /// stays untouched — matching the repo conventions in `crates/storage`.
+///
+/// `source` is the orchestrator record's provenance (Story 37.15) and is always
+/// written explicitly rather than left to the column default.
 #[allow(clippy::too_many_arguments)]
 async fn insert_scheduled_run(
     pool: &PgPool,
@@ -465,6 +471,7 @@ async fn insert_scheduled_run(
     request_parameters: &serde_json::Value,
     status: &str,
     error_kind: Option<&str>,
+    source: PromptRunSource,
     schedule_tick_id: Uuid,
     created_at: DateTime<Utc>,
 ) -> Result<(), WorkerError> {
@@ -473,9 +480,9 @@ async fn insert_scheduled_run(
         INSERT INTO prompt_runs (
             id, prompt_id, provider, provider_model_version, provider_region,
             started_at, finished_at, raw_response, request_parameters,
-            status, error_kind, schedule_tick_id, created_at
+            status, error_kind, source, schedule_tick_id, created_at
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
         "#,
     )
     .bind(run_id)
@@ -489,6 +496,7 @@ async fn insert_scheduled_run(
     .bind(request_parameters)
     .bind(status)
     .bind(error_kind)
+    .bind(source.as_wire_str())
     .bind(schedule_tick_id)
     .bind(created_at)
     .execute(pool)
