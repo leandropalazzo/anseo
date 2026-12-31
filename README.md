@@ -3,7 +3,7 @@
 Anseo is the self-hostable observability stack for AI search visibility — track how your brand ranks in LLM responses, against your competitors, over time. Fully open source (MIT); runs entirely in your own deployment.
 
 ```bash
-anseo init                                  # scaffold anseo.yaml
+anseo init                                  # scaffold anseo.yaml; on Tier 0 also ask for a provider key and run a first benchmark
 anseo login openai                          # store a provider key (OS keychain / age file / env)
 anseo login anthropic
 anseo prompt run                            # run declared prompts × providers, extract + persist
@@ -30,9 +30,11 @@ One multi-project core, three ways to run it — pick by how much you want runni
 
 ```bash
 export DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo
-anseo init && anseo login openai
-anseo prompt run
+anseo init          # scaffold, ask for a provider key, run the first benchmark, print the verdict
+anseo prompt run    # run it again whenever you want
 ```
+
+Without a terminal (CI), give the key in the environment (`OPENAI_API_KEY=… anseo init --yes`) or scaffold only (`anseo init --yes --skip-benchmark`); `--json` prints the verdict as one JSON object. See the [CLI manual](docs/manual/cli.md#anseo-init).
 
 **Tier 1 — single binary (`anseo serve`).** One process runs the REST API + the worker in-process. With no `DATABASE_URL` it provisions and supervises a **managed child Postgres** (nothing else to install); set `DATABASE_URL` to use your own. Binds `127.0.0.1:8080` by default.
 

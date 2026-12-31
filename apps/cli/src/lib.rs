@@ -11,6 +11,8 @@ pub mod handoff;
 pub mod output;
 pub mod preflight;
 pub mod scaffold;
+pub mod t0_benchmark;
+pub mod verdict;
 
 use clap::{Parser, Subcommand};
 

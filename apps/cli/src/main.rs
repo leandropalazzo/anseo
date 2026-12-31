@@ -6,16 +6,28 @@ use anseo_cli::{
     McpSub, PluginSub, ProjectSub, PromptSub, RecommendSub, ReportSub, ScheduleSub, SuiteSub,
     WebhookSub, WorkerSub,
 };
-use anseo_core::{telemetry::init_tracing, ExitCode, OpenGeoError};
+use anseo_core::{
+    telemetry::{init_tracing, init_tracing_stderr},
+    ExitCode, OpenGeoError,
+};
 use clap::Parser;
 
 fn main() {
-    if let Err(e) = init_tracing("anseo-cli") {
+    let cli = Cli::parse();
+
+    // `anseo init` owns stdout for its verdict (exactly one JSON object under
+    // `--json`), so its log lines go to stderr. Every other verb keeps the
+    // default.
+    let tracing = if matches!(cli.command, Command::Init(_)) {
+        init_tracing_stderr("anseo-cli")
+    } else {
+        init_tracing("anseo-cli")
+    };
+    if let Err(e) = tracing {
         eprintln!("failed to initialize tracing: {e}");
         std::process::exit(ExitCode::InternalError.into());
     }
 
-    let cli = Cli::parse();
     // The global `--project` flag is threaded into the verbs that resolve a
     // project (ADR-004 precedence: it overrides the working-dir selector).
     let project_override = cli.project;

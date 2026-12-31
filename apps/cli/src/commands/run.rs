@@ -58,8 +58,7 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
         build_real_registry(&config)?
     };
 
-    let orchestrator = Orchestrator::new(config.clone(), registry);
-    let records = orchestrator.run_all(filter).await;
+    let records = run_matrix(&config, registry, filter).await;
     let summary = RunSummary::from_records(&records);
 
     emit_records(&records);
@@ -69,17 +68,8 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
     // forget — useful for `--use-mock-provider` smoke tests in CI and dry-run
     // shell pipelines.
     if let Ok(database_url) = std::env::var("DATABASE_URL") {
-        let storage = Storage::connect(&database_url).await.map_err(|e| {
-            OpenGeoError::Internal(anyhow::anyhow!("connecting to {database_url}: {e}"))
-        })?;
-        storage
-            .migrate()
-            .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("migrate: {e}")))?;
-        persist_records(&storage, &config, &records)
-            .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("persist: {e}")))?;
-        eprintln!("Persisted {} runs to the database.", records.len());
+        let persisted = persist_to_database(&database_url, &config, &records).await?;
+        eprintln!("Persisted {persisted} runs to the database.");
     }
 
     // Exit code mapping (FR-2):
@@ -139,7 +129,45 @@ fn build_filter(
     })
 }
 
-fn build_real_registry(config: &Config) -> Result<ProviderRegistry, OpenGeoError> {
+/// Run the (prompt × provider × model) matrix of `config` through the
+/// orchestrator. One record per cell, success or failure.
+///
+/// This is the single run path of the CLI: `anseo prompt run` and the Tier 0
+/// first benchmark of `anseo init` (Story 37.13) both call it, so a record's
+/// `source` is decided in one place, by the provider that answered
+/// (Story 37.15).
+pub(crate) async fn run_matrix(
+    config: &Config,
+    registry: ProviderRegistry,
+    filter: OrchestratorFilter,
+) -> Vec<PromptRunRecord> {
+    Orchestrator::new(config.clone(), registry)
+        .run_all(filter)
+        .await
+}
+
+/// Connect to `database_url`, apply pending migrations and store `records`
+/// through [`persist_records`], which writes each record's own `source`.
+/// Returns the number of runs stored.
+pub(crate) async fn persist_to_database(
+    database_url: &str,
+    config: &Config,
+    records: &[PromptRunRecord],
+) -> Result<usize, OpenGeoError> {
+    let storage = Storage::connect(database_url).await.map_err(|e| {
+        OpenGeoError::Internal(anyhow::anyhow!("connecting to {database_url}: {e}"))
+    })?;
+    storage
+        .migrate()
+        .await
+        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("migrate: {e}")))?;
+    let persisted = persist_records(&storage, config, records)
+        .await
+        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("persist: {e}")))?;
+    Ok(persisted.len())
+}
+
+pub(crate) fn build_real_registry(config: &Config) -> Result<ProviderRegistry, OpenGeoError> {
     // Shared with the API path; see `crates/providers/src/registry.rs`.
     // Missing-secret providers are omitted from the registry; the
     // orchestrator synthesises a `failed` record for them on dispatch.

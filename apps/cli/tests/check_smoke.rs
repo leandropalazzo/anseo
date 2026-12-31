@@ -15,6 +15,8 @@
 //!
 //! trace: P0-009 (FR-15)
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
@@ -24,8 +26,8 @@ fn anseo() -> Command {
 }
 
 fn init_project(dir: &TempDir) {
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();

@@ -37,14 +37,22 @@ No long-running services. You point `anseo` at a Postgres and invoke it when you
 
 ```bash
 export DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo
-anseo init                                  # scaffold anseo.yaml
-anseo login openai                          # store a provider key
+anseo init                                  # scaffold anseo.yaml, ask for a provider key, run the first benchmark
 anseo prompt run                            # run prompts × providers, extract + persist
 anseo report generate --format markdown
 anseo check visibility --expect-rank-lte 3  # exit-code gate for CI
 ```
 
 Everything is one-shot. Nothing listens on a port; nothing runs between invocations. This is also the tier CI uses.
+
+On Tier 0, `anseo init` ends with a first benchmark: it runs every prompt on every provider declared in `anseo.yaml` (if it declares none, on every provider that has a key) and prints a verdict (brand, visibility, win or loss, blind spot, top rival, and how many cells ran and failed). On a terminal it asks for a provider key if none is configured. Without a terminal, or with `--yes`, a key must already be configured or the command exits non-zero and names the variable to set:
+
+```bash
+anseo init --yes --skip-benchmark            # scaffold only: no key needed, no provider call
+OPENAI_API_KEY=sk-... anseo init --yes --json   # scaffold + benchmark, verdict as one JSON object
+```
+
+The scaffold's `anseo.yaml` holds a placeholder brand and prompt. Edit it and run `anseo init` again (it resumes from the existing file) to get a verdict about your own brand. Without `DATABASE_URL` the benchmark still runs but nothing is stored. Flags, the JSON shape, the verdict rules and exit codes: [CLI manual, `anseo init`](cli.md#anseo-init).
 
 ---
 

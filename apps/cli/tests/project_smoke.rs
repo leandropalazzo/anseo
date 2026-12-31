@@ -11,6 +11,8 @@
 //! `apps/cli/src/commands/project.rs` (marker round-trip, name/id matching);
 //! these binary-level tests prove the verbs and the global flag are reachable.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
@@ -21,8 +23,8 @@ fn anseo() -> Command {
 
 fn scaffold() -> TempDir {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();

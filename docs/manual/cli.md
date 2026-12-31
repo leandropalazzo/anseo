@@ -12,9 +12,89 @@ The `anseo` binary is the primary control plane: bootstrap a project, run prompt
 ## 1. Project setup
 
 ### `anseo init`
-Scaffold a new project — writes `anseo.yaml`, `.gitignore`, `README.md`.
-- `--dir <DIR>` target (default cwd) · `--force` overwrite without prompting · `--no-overwrite` refuse overwrite & exit non-zero if any file exists (CI-safe).
-- **Use case:** start a project; `--no-overwrite` for non-interactive provisioning.
+Scaffold a new project — writes `anseo.yaml`, `.gitignore`, `README.md` — then bring the chosen tier up. On an interactive terminal it recommends a tier and asks; with `--yes` or without a terminal it uses Tier 0. If `anseo.yaml` already exists (and `--force` is not given) it keeps the files and resumes from the tier in that file.
+
+| Flag | Effect |
+|---|---|
+| `--dir <DIR>` | Target directory (default cwd). |
+| `--force` | Overwrite existing files without prompting. |
+| `--no-overwrite` | Refuse to overwrite; exit non-zero if any scaffold file exists. |
+| `--yes` | Non-interactive: no tier prompt (Tier 0), no key prompt. |
+| `--adopt-instance` / `--reinit` | Resolve a sentinel mismatch with the database (adopt the database's identity / start a fresh one). |
+| `--no-open`, `--timeout-secs <N>` | Tier 1 and 2: do not open the browser / how long to wait for the backend (default 30). |
+| `--skip-benchmark` | Tier 0: stop after the scaffold. No key prompt, no provider call. |
+| `--json` | Print exactly one JSON object on stdout and no human text (see below). |
+
+**Tier 1 and 2** start the backend, wait for it and print the setup URL and first-run code; the first result is produced in the web onboarding. `--skip-benchmark` has no effect there.
+
+**Tier 0 — first benchmark.** Tier 0 has no web onboarding, so `anseo init` itself runs the first benchmark and prints a verdict:
+
+1. **Key.** If no provider key is configured:
+   - on an interactive terminal, it asks which provider to use and then for the API key (hidden input), and stores the key in the same secret store as `anseo login`, for this project. An empty key is refused (three attempts). The key must reach a durable backend (OS keychain or the encrypted file); if none is available init stops and names the environment variable to use instead. The key is never printed or logged.
+   - with `--yes` or without a terminal, it exits with code 66 and a message on stderr naming the environment variable(s) to set (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `PERPLEXITY_API_KEY`, `GROK_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` — only those of the providers declared in `anseo.yaml`, when it declares any) and `anseo login <provider>`. The scaffolded files are kept, so running `anseo init` again after setting the key resumes.
+2. **Run.** Every prompt in `anseo.yaml` is sent to every provider declared under `providers:`, through the same run path as `anseo prompt run`. If `anseo.yaml` declares no provider (the scaffold does not), every provider that has a key of its own is used, with its default model; add the provider to `anseo.yaml` to make `anseo prompt run` use it too. A project without prompts, or with only plugin providers, is refused with code 64.
+3. **Store.** With `DATABASE_URL` set, the runs are stored in `prompt_runs` exactly as `anseo prompt run` stores them (`source = 'live'` for real providers). Without it the benchmark still runs and the verdict says the result was not saved.
+4. **Verdict** on stdout; progress, warnings and next steps on stderr.
+
+The scaffold's placeholder brand ("Your Brand") can be benchmarked, but the result describes the placeholder: init says so. Edit `anseo.yaml` and run `anseo init` again, or pass `--skip-benchmark` on the first run.
+
+**How the verdict is computed.** A *cell* is one call: one prompt on one provider with one model. A failed cell is a missing measurement and is left out of every percentage. The brand or a competitor is *visible* in a cell when the answer mentions its `name` or one of its `variants` (case-insensitive, the same matching the stored mention data uses).
+
+| Value | Definition |
+|---|---|
+| **brand** | `brand.name`. |
+| **visibility** | Succeeded cells in which the brand is visible, as a percentage of succeeded cells. No value (not 0 %) when no cell succeeded. |
+| **win / loss** | Compares the brand's visible-cell count with the highest count of any entry in `competitors:`. **Win**: the brand is visible at least once and strictly ahead of every competitor. **Tie**: visible and level with the best competitor. **Loss**: behind a competitor, or not visible at all (even if no competitor is visible either). **Not rated** when `competitors:` is empty. |
+| **blind spot** | The prompt with the lowest brand visibility, among prompts that got at least one answer and are below 100 %. Ties: the prompt with more answers, then the one declared first. None when the brand is in every answer. Lists the providers whose answers to that prompt left the brand out. |
+| **top rival** | The competitor visible in the most succeeded cells (at least one). Ties: the one listed first in `competitors:`. None when there is no competitor or none was mentioned. |
+| **cells** | How many cells ran, succeeded and failed. When some failed, the verdict is marked partial and the percentages cover only the cells that answered. |
+
+**`--json`.** Stdout holds one JSON object on one line, whatever happens; stderr keeps the messages for people. Three shapes, told apart by `status`:
+
+```jsonc
+// The benchmark ran: "ok" (at least one cell succeeded) or "failed" (none did)
+{
+  "status": "ok",
+  "tier": 0,
+  "source": "live",              // "live" | "mock" | "mixed": who answered the cells
+  "brand": "Acme",
+  "visibility": 50.0,            // percent, one decimal; null when no cell succeeded
+  "win": false,                  // true only for a win; null when not rated or no cell succeeded
+  "outcome": "loss",             // "win" | "tie" | "loss" | "no_competitors" | null
+  "blind_spot": {                // or null
+    "prompt": "pricing", "visibility": 0.0,
+    "visible_cells": 0, "succeeded_cells": 2, "providers": ["openai", "anthropic"]
+  },
+  "top_rival": { "name": "Beta", "visibility": 75.0, "visible_cells": 3 },   // or null
+  "cells": { "total": 4, "succeeded": 4, "failed": 0, "visible": 2 },
+  "partial": false,              // true when some, but not all, cells failed
+  "failures": [],                // one {prompt, provider, model, error_kind} per failed cell
+  "storage": { "status": "stored", "runs": 4 }   // "stored" | "not_configured" | "failed"
+}
+
+// No benchmark by design: --skip-benchmark, or Tier 1/2
+{ "status": "skipped", "tier": 0, "reason": "skip_benchmark",   // or "tier_has_web_onboarding"
+  "next_steps": ["anseo login <provider>", "anseo prompt run"] }
+
+// Any error before a verdict exists (scaffold refused, sentinel mismatch, no key, …)
+{ "status": "error",
+  "error": { "kind": "no_provider_key", "exit_code": 66, "message": "…",
+             "env_vars": ["OPENAI_API_KEY"], "providers": ["openai"] } }
+```
+
+`error.kind` is `no_provider_key` (the only kind with `env_vars` and `providers`), `no_prompts`, or the error class: `config`, `auth`, `provider`, `data`, `internal`. Failed cells carry the error kind only, never the provider's message, which can echo part of a key.
+
+**Exit codes.**
+
+| Code | Meaning |
+|---|---|
+| 0 | Verdict produced (at least one cell succeeded, runs stored if `DATABASE_URL` is set); or the benchmark was skipped; or Tier 1/2 handed off. |
+| 2 | The benchmark ran and no cell succeeded. The verdict (with the counts, without percentages) is still printed. |
+| 64 | Configuration: refused overwrite, invalid `anseo.yaml`, no prompts, only plugin providers, sentinel mismatch, backend not healthy in time. |
+| 66 | No provider key and no way to ask for one; an empty key; or the key could not be stored. |
+| 70 | The verdict was produced but storing the runs failed (`storage.status` is `failed`). |
+
+- **Use cases:** start a project and see a first result (`anseo init` on a terminal); provision in CI with a key in the environment (`OPENAI_API_KEY=… anseo init --yes --json`); scaffold only (`anseo init --yes --skip-benchmark`, add `--no-overwrite` to protect existing files).
 
 ### `anseo login <provider>`
 Capture & persist a provider API key into the secret store.

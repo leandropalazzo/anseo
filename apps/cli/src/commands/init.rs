@@ -10,6 +10,13 @@
 //! 3. Scaffold `anseo.yaml`, `.gitignore`, `README.md`.
 //! 4. Bring up the tier backend (no-op for T0, spawn serve for T1, compose-up for T2).
 //! 5. Call `run_preflight()` (stub in 37.8, real identity probe in 37.9).
+//! 6. Tier 1/2: wait for health and hand off to the web onboarding (37.10).
+//!    Tier 0: run the first benchmark and show its verdict (37.13, see
+//!    [`crate::t0_benchmark`]), unless `--skip-benchmark` is given.
+//!
+//! **Output streams:** everything a person reads while init works goes to
+//! stderr. Stdout carries only the Tier 0 verdict, or, with `--json`, exactly
+//! one JSON object whatever the outcome (verdict, skip or error).
 //!
 //! **Dirty-init recovery** (prior crash after scaffold but before bring-up):
 //! If `anseo.yaml` already exists and `--force` is NOT set, read the tier from
@@ -31,6 +38,7 @@ use clap::Args;
 
 use crate::preflight::{run_preflight, PreflightOpts};
 use crate::scaffold::{anseo_yaml, GITIGNORE, README};
+use crate::t0_benchmark::{self, BenchmarkOptions, Failure};
 
 /// Default port `anseo serve` binds on (mirrors `DEFAULT_PORT` in serve.rs).
 const SERVE_PORT: u16 = 8080;
@@ -75,6 +83,18 @@ pub struct InitArgs {
     /// Seconds to wait for the backend to become healthy before giving up.
     #[arg(long, default_value_t = 30)]
     pub timeout_secs: u64,
+
+    /// Print exactly one JSON object on stdout and no human text: the Tier 0
+    /// benchmark verdict, or a `skipped` / `error` object. Progress and
+    /// warnings stay on stderr.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Tier 0: finish after the scaffold without asking for a provider key
+    /// and without calling a provider. No effect on Tier 1 and 2, which have
+    /// no inline benchmark.
+    #[arg(long)]
+    pub skip_benchmark: bool,
 }
 
 /// Each scaffolded file as a `(path, contents)` pair.
@@ -292,6 +312,28 @@ fn bring_up_tier_with(tier: u8, dir: &Path, database_url_set: bool) -> Result<()
 // ─── Main command ─────────────────────────────────────────────────────────────
 
 pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
+    let json = args.json;
+    match run_inner(args) {
+        Ok(doc) => {
+            if json {
+                println!("{doc}");
+            }
+            Ok(())
+        }
+        Err(failure) => {
+            // The human message is printed on stderr by `main` from the error.
+            if json {
+                println!("{}", failure.json);
+            }
+            Err(failure.error)
+        }
+    }
+}
+
+/// `anseo init`, returning the JSON object `--json` prints: on success the
+/// Tier 0 verdict or a `skipped` object, on failure the object carried by
+/// [`Failure`].
+fn run_inner(args: InitArgs) -> Result<serde_json::Value, Failure> {
     let dir = args
         .dir
         .clone()
@@ -347,7 +389,8 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
             return Err(OpenGeoError::Config(format!(
                 "refusing to overwrite existing file(s): {}",
                 preexisting.join(", ")
-            )));
+            ))
+            .into());
         }
 
         // Decide per file whether to write.
@@ -366,7 +409,8 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
                 // FR-10: "on decline, exits non-zero without partial overwrite".
                 return Err(OpenGeoError::Config(format!(
                     "init declined: existing `{name}` would have been overwritten"
-                )));
+                ))
+                .into());
             }
         }
 
@@ -395,7 +439,7 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
         reinit: args.reinit,
     })?;
 
-    // ── Handoff (T1/T2) or completion message (T0) ──────────────────────────
+    // ── Handoff (T1/T2) or first benchmark (T0) ─────────────────────────────
     if tier >= 1 {
         // Health-wait must precede the register call (the API must be up).
         crate::handoff::wait_for_health(SERVE_PORT, Duration::from_secs(args.timeout_secs))?;
@@ -405,14 +449,40 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
             crate::handoff::open_browser(&setup_url);
         }
         crate::handoff::print_handoff(&setup_url, &code);
-    } else {
-        eprintln!("✓ Tier 0 (solo CLI): no server to start.");
-        if std::env::var("DATABASE_URL").is_err() {
-            eprintln!("  Set DATABASE_URL=postgres://... before running anseo commands.");
-        }
-        eprintln!("Next: run `anseo login openai` (or anthropic) to store a provider key.");
+        // Tier 1 and 2 reach their first result through the web onboarding.
+        return Ok(t0_benchmark::skipped_json(tier, "tier_has_web_onboarding"));
     }
-    Ok(())
+
+    eprintln!("✓ Tier 0 (solo CLI): no server to start.");
+    let database_url = std::env::var("DATABASE_URL").ok();
+    if database_url.is_none() {
+        eprintln!("  Set DATABASE_URL=postgres://... before running anseo commands.");
+    }
+
+    if args.skip_benchmark {
+        eprintln!(
+            "Benchmark skipped (--skip-benchmark). Next: run `anseo login <provider>` to store \
+             a provider key, then `anseo prompt run`."
+        );
+        return Ok(t0_benchmark::skipped_json(0, "skip_benchmark"));
+    }
+
+    let config =
+        anseo_core::Config::from_path(dir.join("anseo.yaml")).map_err(OpenGeoError::from)?;
+    t0_benchmark::run_blocking(
+        &config,
+        BenchmarkOptions {
+            json: args.json,
+            interactive: key_prompt_allowed(args.yes, std::io::stdin().is_terminal()),
+            database_url: database_url.as_deref(),
+        },
+    )
+}
+
+/// Whether Tier 0 may ask for a provider key: only when a person is at the
+/// terminal and did not pass `--yes`. Otherwise a missing key is an error.
+fn key_prompt_allowed(yes: bool, stdin_is_terminal: bool) -> bool {
+    stdin_is_terminal && !yes
 }
 
 fn write_file(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
@@ -562,6 +632,16 @@ mod tests {
         let before = std::env::var("DATABASE_URL").ok();
         bring_up_tier(0, dir.path()).unwrap();
         assert_eq!(std::env::var("DATABASE_URL").ok(), before);
+    }
+
+    // ── 37.13 unit tests ──────────────────────────────────────────────────────
+
+    #[test]
+    fn key_prompt_needs_a_terminal_and_no_yes_flag() {
+        assert!(key_prompt_allowed(false, true));
+        assert!(!key_prompt_allowed(true, true), "--yes never prompts");
+        assert!(!key_prompt_allowed(false, false), "no terminal, no prompt");
+        assert!(!key_prompt_allowed(true, false));
     }
 
     #[test]

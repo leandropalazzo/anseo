@@ -6,6 +6,8 @@
 //! surface a clean ConfigError (exit 64), proving the command is wired and the
 //! guard fires before any network use.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
@@ -16,8 +18,8 @@ fn anseo() -> Command {
 
 fn scaffold() -> TempDir {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();

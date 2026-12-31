@@ -288,6 +288,7 @@ dependencies = [
  "anseo-benchmark",
  "anseo-core",
  "anseo-crawler-ingest",
+ "anseo-extractors",
  "anseo-plugin-host",
  "anseo-plugin-manifest",
  "anseo-providers",
@@ -323,6 +324,7 @@ dependencies = [
  "tracing-subscriber",
  "ulid",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
