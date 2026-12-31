@@ -69,7 +69,7 @@ async fn seed_project_and_key(pool: &sqlx::PgPool) -> (anseo_core::ProjectId, St
             project_id,
             &project_name,
             &anseo_core::api_key::sha256_hex(api_key),
-            &api_key[5..13],
+            &api_key[6..14],
         )
         .await
         .expect("seed api key");
@@ -475,7 +475,7 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
             project_id,
             &project_name,
             &anseo_core::api_key::sha256_hex(api_key),
-            &api_key[5..13],
+            &api_key[6..14],
         )
         .await
         .expect("seed key");

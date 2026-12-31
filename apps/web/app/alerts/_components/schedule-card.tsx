@@ -100,8 +100,8 @@ export function ScheduleCard({ schedule }: { schedule: ScheduleSummary }) {
       data-testid={`schedule-card-${schedule.name}`}
       className="space-y-3 border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-4"
     >
-      <header className="flex items-start justify-between gap-3">
-        <div>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <h2 className="text-base font-semibold tracking-tight text-[color:var(--text)]">
             {schedule.name}
           </h2>
@@ -126,7 +126,7 @@ export function ScheduleCard({ schedule }: { schedule: ScheduleSummary }) {
       </header>
 
       <dl className="grid grid-cols-1 gap-x-6 gap-y-2 text-[length:var(--font-size-sm)] sm:grid-cols-2">
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <dt className="label-eyebrow text-[color:var(--text-faint)]">
             Prompts ({schedule.prompts.length})
           </dt>
@@ -138,7 +138,7 @@ export function ScheduleCard({ schedule }: { schedule: ScheduleSummary }) {
             )}
           </dd>
         </div>
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <dt className="label-eyebrow text-[color:var(--text-faint)]">
             Providers ({schedule.providers.length})
           </dt>
@@ -150,7 +150,7 @@ export function ScheduleCard({ schedule }: { schedule: ScheduleSummary }) {
             )}
           </dd>
         </div>
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <dt className="label-eyebrow text-[color:var(--text-faint)]">
             Created
           </dt>
@@ -162,7 +162,7 @@ export function ScheduleCard({ schedule }: { schedule: ScheduleSummary }) {
             )}
           </dd>
         </div>
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <dt className="label-eyebrow text-[color:var(--text-faint)]">
             Last tick
           </dt>
@@ -201,7 +201,7 @@ export function ScheduleCard({ schedule }: { schedule: ScheduleSummary }) {
         </p>
       ) : null}
 
-      <div className="flex justify-end gap-2 border-t border-[color:var(--hairline)] pt-3">
+      <div className="flex flex-wrap justify-end gap-2 border-t border-[color:var(--hairline)] pt-3">
         <Button
           variant="primary"
           size="sm"

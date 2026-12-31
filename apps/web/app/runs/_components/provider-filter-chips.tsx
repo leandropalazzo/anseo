@@ -19,7 +19,7 @@ export function ProviderFilterChips({
 }: ProviderFilterChipsProps) {
   const allActive = selected.size === 0;
   return (
-    <div className="flex items-center gap-[6px] border-b border-[color:var(--hairline)] px-[14px] py-[8px]">
+    <div className="flex flex-wrap items-center gap-[6px] border-b border-[color:var(--hairline)] px-[14px] py-[8px]">
       <span className="mr-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
         provider:
       </span>

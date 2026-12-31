@@ -81,7 +81,7 @@ export function ScheduleGrid({
         >
           No schedules declared yet. Add one above or with{" "}
           <code className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)]">
-            ogeo schedule add &lt;name&gt; --cron &quot;0 9 * * 1-5&quot;
+            anseo schedule add &lt;name&gt; --cron &quot;0 9 * * 1-5&quot;
           </code>
           .
         </div>

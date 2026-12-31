@@ -35,7 +35,7 @@ _INGEST_PATH = "/v1/ingest/run"
 _DEFAULT_TIMEOUT = 30.0
 
 # Canonical auth + project headers (post-rename). The API also accepts the
-# legacy ``x-opengeo-*`` spellings, but new clients send the canonical names.
+# pre-rename spellings, but new clients send the canonical names.
 _API_KEY_HEADER = "x-anseo-api-key"
 _PROJECT_HEADER = "x-anseo-project"
 
@@ -63,10 +63,6 @@ class AnseoApiError(Exception):
         self.status = status
         self.code = code
         self.message = message
-
-
-# Backwards-compatible alias for the pre-40.2 name.
-OpenGeoApiError = AnseoApiError
 
 
 @dataclass(frozen=True)

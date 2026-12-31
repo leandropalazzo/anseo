@@ -72,7 +72,7 @@ export default async function RecommendationsPage() {
           >
             No active recommendations. Run{" "}
             <code className="font-[family-name:var(--font-mono)]">
-              ogeo recommend generate
+              anseo recommend generate
             </code>{" "}
             to produce them.
           </div>
@@ -85,15 +85,15 @@ export default async function RecommendationsPage() {
           {items.map((rec) => (
             <li key={rec.id}>
               <Card>
-                <div className="flex items-start justify-between gap-[12px]">
+                <div className="flex flex-wrap items-start justify-between gap-[12px]">
                   <Link
                     href={`/recommendations/${encodeURIComponent(rec.id)}`}
                     data-testid="rec-row"
                     data-rec-id={rec.id}
-                    className="block min-w-0 flex-1"
+                    className="block min-w-0 flex-1 basis-[220px] [overflow-wrap:anywhere]"
                   >
                     <div className="min-w-0 flex flex-col gap-[4px]">
-                      <div className="flex items-center gap-[8px]">
+                      <div className="flex flex-wrap items-center gap-[8px]">
                         <PriorityLabel severity={rec.severity} />
                         <NdpMarkerFor rec={rec} />
                       </div>
@@ -134,8 +134,10 @@ function IntelligencePanel({ rows }: { rows: KindAdoption[] }) {
     >
       <div className="flex flex-col gap-[8px]">
         {rows.map((r) => (
-          <div key={r.kind} className="flex items-center gap-[10px]">
-            <div className="w-[160px] shrink-0 truncate font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text)]">
+          <div key={r.kind} className="flex flex-wrap items-center gap-[10px]">
+            <div
+              title={r.kind}
+              className="w-[160px] shrink-0 truncate font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text)]">
               {r.kind}
             </div>
             <Bar
@@ -143,9 +145,9 @@ function IntelligencePanel({ rows }: { rows: KindAdoption[] }) {
               max={Math.max(1, r.surfaced)}
               color="var(--ok)"
               ariaLabel={`${r.kind} adoption`}
-              className="flex-1"
+              className="min-w-[60px] flex-1"
             />
-            <div className="w-[150px] shrink-0 text-right font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+            <div className="ml-auto w-[150px] shrink-0 text-right font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
               {r.acted} acted · {r.dismissed} dismissed
             </div>
           </div>

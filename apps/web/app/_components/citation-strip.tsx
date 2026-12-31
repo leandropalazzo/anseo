@@ -17,13 +17,15 @@ export function CitationStrip({ rows }: CitationStripProps) {
   if (top.length === 0) return null;
   const max = top[0].frequency || 1;
   return (
-    <div className="flex flex-col gap-[8px]">
+    <div className="@container flex flex-col gap-[8px]">
       {top.map((c) => (
         <div
           key={c.domain}
-          className="grid grid-cols-[180px_1fr_60px] items-center gap-[12px]"
+          className="grid grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)_auto] items-center gap-[12px] @min-[448px]:grid-cols-[180px_1fr_60px]"
         >
-          <span className="overflow-hidden text-ellipsis whitespace-nowrap font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
+          <span
+            title={c.domain}
+            className="overflow-hidden text-ellipsis whitespace-nowrap font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
             {c.domain}
           </span>
           <Bar value={c.frequency} max={max} color="var(--accent)" height={4} />

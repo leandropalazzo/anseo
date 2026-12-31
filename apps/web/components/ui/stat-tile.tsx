@@ -45,7 +45,7 @@ export function StatTile({
   return (
     <div
       className={[
-        "relative overflow-hidden",
+        "relative min-w-0 overflow-hidden",
         "border border-[color:var(--border)] bg-[color:var(--bg-elev)]",
         "p-[14px]",
         className,
@@ -53,11 +53,11 @@ export function StatTile({
         .filter(Boolean)
         .join(" ")}
     >
-      <div className="label-eyebrow flex items-center justify-between text-[color:var(--text-faint)]">
-        <span>{label}</span>
+      <div className="label-eyebrow flex flex-wrap items-center justify-between gap-x-[8px] gap-y-[2px] text-[color:var(--text-faint)]">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
         {delta != null && (
           <span
-            className="font-[family-name:var(--font-mono)]"
+            className="min-w-0 font-[family-name:var(--font-mono)] [overflow-wrap:anywhere]"
             style={{ color: DELTA_COLOR[deltaTone] }}
           >
             {delta}

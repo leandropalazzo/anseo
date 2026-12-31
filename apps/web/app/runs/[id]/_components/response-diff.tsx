@@ -24,7 +24,7 @@ export interface ResponseDiffProps {
   responses: ReadonlyArray<RunResponseEntry>;
   /** Live mentions for this run, used to show the extracted rank list. */
   mentions: ReadonlyArray<RunMentionEntry>;
-  /** True when the data is demo data shown under `OGEO_DEMO=1`. */
+  /** True when the data is demo data shown under `ANSEO_DEMO=1`. */
   isDemo?: boolean;
 }
 
@@ -95,7 +95,7 @@ export function ResponseDiff({
           return (
             <div key={r.provider} className="flex flex-col">
               <div
-                className="flex items-center gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[8px]"
+                className="flex flex-wrap items-center gap-[8px] border-b border-[color:var(--hairline)] px-[12px] py-[8px]"
                 style={{
                   background: `color-mix(in oklch, ${identity.cssVar} 8%, transparent)`,
                 }}

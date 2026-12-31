@@ -2,7 +2,7 @@
 //!
 //! Per AD-Phase3-MCP-Process-Model (architecture-phase3-mcp-server.md §5) the
 //! MCP server never bypasses the API to the storage layer. Every call hits
-//! `/v1` over loopback HTTP and forwards both `X-OpenGEO-API-Key: <key>`
+//! `/v1` over loopback HTTP and forwards both `X-Anseo-API-Key: <key>`
 //! (the header the API's `require_api_key` middleware reads) and
 //! `X-Anseo-Project: <project>` (L2 of the Phase 3 kickoff decisions).
 //!

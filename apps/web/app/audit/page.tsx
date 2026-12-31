@@ -33,6 +33,7 @@ export default async function AuditPage() {
 
       {history.length > 0 && (
         <Card eyebrow="history" title="Past audits">
+          <div className="overflow-x-auto">
           <table className="w-full border-collapse text-[length:var(--font-size-sm)]">
             <thead>
               <tr className="border-b border-[color:var(--hairline)] text-left text-[color:var(--text-faint)]">
@@ -56,7 +57,7 @@ export default async function AuditPage() {
                   <td className="px-[8px] py-[6px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
                     {new Date(h.created_at).toLocaleString()}
                   </td>
-                  <td className="px-[8px] py-[6px] font-[family-name:var(--font-mono)] text-[color:var(--text)]">
+                  <td className="px-[8px] py-[6px] font-[family-name:var(--font-mono)] text-[color:var(--text)] [overflow-wrap:anywhere]">
                     {h.target}
                   </td>
                   <td className="px-[8px] py-[6px] text-right tabular-nums text-[color:var(--text-muted)]">
@@ -69,6 +70,7 @@ export default async function AuditPage() {
               ))}
             </tbody>
           </table>
+          </div>
         </Card>
       )}
     </section>

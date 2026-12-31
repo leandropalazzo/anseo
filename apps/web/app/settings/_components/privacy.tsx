@@ -39,7 +39,7 @@ function PostureLine({ ok, label, detail }: PostureLineProps) {
 // Story 44.1 AC5 — the identified-tier toggle. Disabled with a "terms in
 // review" notice until Epic 39.7 finalizes the brand-visibility terms; enabled
 // once `NEXT_PUBLIC_ANSEO_BENCHMARK_TERMS_FINALIZED=1`. The actual opt-in is
-// driven by the OSS client (`ogeo benchmark optin --brand-visibility`); this
+// driven by the OSS client (`anseo benchmark optin --brand-visibility`); this
 // surface reflects + gates the state. APPEARING ≠ CLAIMING.
 function BrandVisibilityToggle() {
   const termsFinalized = isBenchmarkTermsFinalized();
@@ -90,7 +90,7 @@ export function PrivacySection() {
         eyebrow="phase-1 default"
         title="Localhost-first · zero telemetry"
       >
-        <div className="grid grid-cols-2 gap-[12px]">
+        <div className="grid grid-cols-1 gap-[12px] lg:grid-cols-2">
           <PostureLine
             ok
             label="Keys stay on this machine"
@@ -99,7 +99,7 @@ export function PrivacySection() {
           <PostureLine
             ok
             label="Raw responses stay in your DB"
-            detail="postgres://localhost:5432/opengeo. Never leaves."
+            detail="postgres://localhost:5432/anseo. Never leaves."
           />
           <PostureLine
             ok

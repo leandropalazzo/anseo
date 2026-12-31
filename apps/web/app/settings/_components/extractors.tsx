@@ -45,12 +45,12 @@ export function ExtractorsSection() {
         {EXTRACTORS.map((x) => (
           <div
             key={x.name}
-            className="grid items-center gap-[10px] border-b border-[color:var(--hairline)] py-[8px] [grid-template-columns:200px_1fr_80px]"
+            className="grid items-center gap-[10px] border-b border-[color:var(--hairline)] py-[8px] grid-cols-[minmax(0,1fr)_auto] lg:[grid-template-columns:200px_1fr_80px]"
           >
             <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
               {x.name}
             </span>
-            <span className="text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
+            <span className="order-last col-span-2 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] lg:order-none lg:col-span-1">
               {x.detail}
             </span>
             <Toggle on={x.enabled} ariaLabel={`toggle ${x.name}`} />

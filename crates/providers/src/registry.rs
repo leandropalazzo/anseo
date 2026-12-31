@@ -13,7 +13,7 @@
 //! configured, `build_real_registry` simply **skips** registering a client
 //! for it. The orchestrator's `unregistered_record` path then synthesises a
 //! `failed` `PromptRunRecord` with `ProviderUnauthorized` and the
-//! `"run \`ogeo login <provider>\`"` hint — see
+//! `"run \`anseo login <provider>\`"` hint — see
 //! `crates/providers/src/orchestrator.rs::unregistered_record`.
 //!
 //! This is the behaviour the API surface wants: a `POST /v1/prompt-runs`

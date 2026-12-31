@@ -23,7 +23,7 @@ export function DomainsByType({ rows }: DomainsByTypeProps) {
   const max = Math.max(1, ...rows.map((r) => r.frequency));
 
   return (
-    <div className="grid gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid grid-cols-1 gap-[12px] sm:grid-cols-2 lg:grid-cols-3">
       {entries.map(([source, group]) => (
         <Card key={source} eyebrow={source} title={`${group.length} domains`} accent>
           {group.map((c) => (
@@ -32,7 +32,9 @@ export function DomainsByType({ rows }: DomainsByTypeProps) {
               className="grid items-center gap-[8px] py-[4px]"
               style={{ gridTemplateColumns: "1fr 60px 30px" }}
             >
-              <span className="truncate font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
+              <span
+                title={c.domain}
+                className="truncate font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]">
                 {c.domain}
               </span>
               <Bar

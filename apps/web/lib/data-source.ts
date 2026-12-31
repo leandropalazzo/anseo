@@ -2,12 +2,14 @@
 //
 // `IS_DEMO` is the single switch that turns mock fall-through on. When the live
 // API returns no rows, surfaces should render an EmptyState — UNLESS the
-// operator launched in demo mode (`OGEO_DEMO=1`), in which case mock data is
+// operator launched in demo mode (`ANSEO_DEMO=1`), in which case mock data is
 // shown alongside a visible <DemoBadge/>. The guard test in `lib/api.test.ts`
 // enforces that mock imports under `app/**` only happen behind `IS_DEMO`.
 
-/** True when the dashboard is launched in demo mode (`OGEO_DEMO=1`). */
-export const IS_DEMO = process.env.OGEO_DEMO === "1";
+import { demoFlag } from "./legacy-compat";
+
+/** True when the dashboard is launched in demo mode (`ANSEO_DEMO=1`). */
+export const IS_DEMO = demoFlag() === "1";
 
 export interface DemoOrEmptyResult<T> {
   data: T[];

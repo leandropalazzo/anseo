@@ -130,7 +130,7 @@ async fn create_prompt_run(
 
     // Look up the prompt by name within the authenticated project. The
     // API requires the operator to have already declared the prompt via
-    // `ogeo prompt add` or YAML — undeclared names get a 404 with a
+    // `anseo prompt add` or YAML — undeclared names get a 404 with a
     // pointer rather than auto-creating a row.
     let prompt = anseo_storage::repositories::prompts::PromptRepo::new(state.storage.tenant_pool())
         .find_by_name(project_id, &request.prompt_name)
@@ -151,7 +151,7 @@ async fn create_prompt_run(
             Json(serde_json::json!({
                 "error": "prompt_not_found",
                 "message": format!(
-                    "prompt `{}` is not declared in this project — add it with `ogeo prompt add` first",
+                    "prompt `{}` is not declared in this project — add it with `anseo prompt add` first",
                     request.prompt_name
                 ),
             })),

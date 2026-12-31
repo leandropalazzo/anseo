@@ -71,7 +71,7 @@ export function AuditRunner({
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             placeholder="https://example.com or sitemap URL"
-            className="flex-1 border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[10px] py-[7px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)] outline-none focus:border-[color:var(--border-strong)]"
+            className="min-w-0 flex-1 border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[10px] py-[7px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)] outline-none focus:border-[color:var(--border-strong)]"
             data-testid="audit-target-input"
           />
           <button
@@ -84,7 +84,7 @@ export function AuditRunner({
           </button>
         </form>
         <p className="mt-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-          CLI parity: ogeo audit &lt;url&gt; · MCP: audit tool
+          CLI parity: anseo audit &lt;url&gt; · MCP: audit tool
         </p>
         {error && (
           <p className="mt-[8px] text-[length:var(--font-size-sm)] text-[color:var(--danger)]">
@@ -171,7 +171,7 @@ function FindingRow({ finding }: { finding: AuditFinding }) {
         style={{ background: SEVERITY_COLOR[finding.severity] ?? "var(--text-faint)" }}
         aria-hidden
       />
-      <div>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
         <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
           [{finding.category}/{finding.severity}] {finding.rule_id}
         </span>

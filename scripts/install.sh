@@ -10,7 +10,6 @@
 #   2. Fetches the latest release tag from the GitHub API
 #   3. Downloads anseo-{version}-{target}.tar.gz from GitHub Releases
 #   4. Extracts the anseo binary to /usr/local/bin/anseo
-#   5. Creates an ogeo symlink for backward compatibility
 #
 # To inspect before running:
 #   curl -fsSL https://raw.githubusercontent.com/leandropalazzo/anseo/main/scripts/install.sh | less
@@ -127,10 +126,7 @@ download_and_install() {
   install -d "$INSTALL_DIR"
   install -m 755 "${tmpdir}/anseo" "${INSTALL_DIR}/anseo"
 
-  ln -sf "${INSTALL_DIR}/anseo" "${INSTALL_DIR}/ogeo"
-
   printf '\nInstalled anseo %s → %s/anseo\n' "$version" "$INSTALL_DIR"
-  printf 'Symlink: %s/ogeo → anseo\n' "$INSTALL_DIR"
 }
 
 # ---------------------------------------------------------------------------

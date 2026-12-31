@@ -42,7 +42,7 @@ export interface CitationsViewProps {
   score: CitationScore | null;
   /** Per-domain hourly frequency series (7d) keyed by domain. */
   trend?: Record<string, CitationTrendPoint[]>;
-  /** True when `rows`/`graph` are mock data shown under `OGEO_DEMO=1`. */
+  /** True when `rows`/`graph` are mock data shown under `ANSEO_DEMO=1`. */
   isDemo: boolean;
   /** True when there is no live data and the dashboard is not in demo mode. */
   isEmpty: boolean;
@@ -88,7 +88,7 @@ export function CitationsView({ rows, graph, score, trend = {}, isDemo, isEmpty 
             placeholder="Filter by domain..."
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="min-w-[260px] appearance-none border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)] outline-none"
+            className="w-full min-w-0 appearance-none sm:w-auto sm:min-w-[260px] border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)] outline-none"
           />
           <Pill>{unified.length} domains</Pill>
           <Pill>
@@ -110,6 +110,7 @@ export function CitationsView({ rows, graph, score, trend = {}, isDemo, isEmpty 
 
       {tab === "table" && (
         <Card padding={false}>
+          <div className="overflow-x-auto">
           <table className="w-full border-collapse">
             <thead>
               <tr className="bg-[color:var(--bg-sunken)]">
@@ -181,6 +182,7 @@ export function CitationsView({ rows, graph, score, trend = {}, isDemo, isEmpty 
               })}
             </tbody>
           </table>
+          </div>
         </Card>
       )}
 

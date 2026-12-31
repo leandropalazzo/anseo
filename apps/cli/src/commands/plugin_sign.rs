@@ -24,7 +24,7 @@
 
 use std::path::PathBuf;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use anseo_plugin_host::signing::{sign_namespace_claim, sign_plugin, Keypair, NamespaceClaim};
 use clap::Args;
 
@@ -40,7 +40,7 @@ pub struct KeygenArgs {
     pub out: Option<PathBuf>,
 }
 
-pub fn run_keygen(args: KeygenArgs) -> Result<(), OpenGeoError> {
+pub fn run_keygen(args: KeygenArgs) -> Result<(), AnseoError> {
     let kp = Keypair::generate();
     println!("public  (pin as ANSEO_ROOT_PUBKEY): {}", kp.public_hex());
     match args.out {
@@ -91,7 +91,7 @@ pub struct SignArgs {
     pub key_file: Option<PathBuf>,
 }
 
-pub fn run_sign(args: SignArgs) -> Result<(), OpenGeoError> {
+pub fn run_sign(args: SignArgs) -> Result<(), AnseoError> {
     let root = load_root_key(&args)?;
     let author = match load_author_seed(&args)? {
         Some(seed) => Keypair::from_secret_bytes(seed),
@@ -101,9 +101,9 @@ pub fn run_sign(args: SignArgs) -> Result<(), OpenGeoError> {
     let manifest_path = args.dir.join("manifest.yaml");
     let entry_path = args.dir.join("entrypoint.wasm");
     let manifest_bytes = std::fs::read(&manifest_path)
-        .map_err(|e| OpenGeoError::Config(format!("read {}: {e}", manifest_path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("read {}: {e}", manifest_path.display())))?;
     let entrypoint_bytes = std::fs::read(&entry_path)
-        .map_err(|e| OpenGeoError::Config(format!("read {}: {e}", entry_path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("read {}: {e}", entry_path.display())))?;
 
     // Author signs the bundle digest; root signs the namespace claim.
     let plugin_sig = sign_plugin(&author, &manifest_bytes, &entrypoint_bytes);
@@ -119,7 +119,7 @@ pub fn run_sign(args: SignArgs) -> Result<(), OpenGeoError> {
     // signature.bin = raw 64-byte detached author signature.
     let sig_path = args.dir.join("signature.bin");
     std::fs::write(&sig_path, plugin_sig)
-        .map_err(|e| OpenGeoError::Config(format!("write {}: {e}", sig_path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("write {}: {e}", sig_path.display())))?;
 
     // claim.toml = the ClaimFile shape FsRegistry parses (all hex).
     let claim_toml = format!(
@@ -131,7 +131,7 @@ pub fn run_sign(args: SignArgs) -> Result<(), OpenGeoError> {
     );
     let claim_path = args.dir.join("claim.toml");
     std::fs::write(&claim_path, claim_toml)
-        .map_err(|e| OpenGeoError::Config(format!("write {}: {e}", claim_path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("write {}: {e}", claim_path.display())))?;
 
     println!(
         "signed {} ({} bytes wasm)",
@@ -153,10 +153,10 @@ const AUTHOR_KEY_ENV: &str = "ANSEO_PLUGIN_AUTHOR_KEY";
 /// Resolve the AUTHOR seed without ever reading secret material from argv.
 /// Precedence: `--author-key-file` (a 0600 file) > `ANSEO_PLUGIN_AUTHOR_KEY`
 /// env var. Returns `None` when neither is set (single-key model: author == root).
-fn load_author_seed(args: &SignArgs) -> Result<Option<[u8; 32]>, OpenGeoError> {
+fn load_author_seed(args: &SignArgs) -> Result<Option<[u8; 32]>, AnseoError> {
     if let Some(path) = &args.author_key_file {
         let hex = std::fs::read_to_string(path).map_err(|e| {
-            OpenGeoError::Config(format!("read author key file {}: {e}", path.display()))
+            AnseoError::Config(format!("read author key file {}: {e}", path.display()))
         })?;
         return Ok(Some(decode_seed(hex.trim())?));
     }
@@ -166,12 +166,12 @@ fn load_author_seed(args: &SignArgs) -> Result<Option<[u8; 32]>, OpenGeoError> {
     }
 }
 
-fn load_root_key(args: &SignArgs) -> Result<Keypair, OpenGeoError> {
+fn load_root_key(args: &SignArgs) -> Result<Keypair, AnseoError> {
     let hex = match &args.key_file {
         Some(path) => std::fs::read_to_string(path)
-            .map_err(|e| OpenGeoError::Config(format!("read key file {}: {e}", path.display())))?,
+            .map_err(|e| AnseoError::Config(format!("read key file {}: {e}", path.display())))?,
         None => std::env::var(SIGNING_KEY_ENV).map_err(|_| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "no signing key: set ${SIGNING_KEY_ENV} or pass --key-file <path>"
             ))
         })?,
@@ -179,20 +179,20 @@ fn load_root_key(args: &SignArgs) -> Result<Keypair, OpenGeoError> {
     Ok(Keypair::from_secret_bytes(decode_seed(hex.trim())?))
 }
 
-fn decode_seed(hex_str: &str) -> Result<[u8; 32], OpenGeoError> {
+fn decode_seed(hex_str: &str) -> Result<[u8; 32], AnseoError> {
     let bytes = hex::decode(hex_str.trim())
-        .map_err(|e| OpenGeoError::Config(format!("invalid hex key: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("invalid hex key: {e}")))?;
     <[u8; 32]>::try_from(bytes.as_slice())
-        .map_err(|_| OpenGeoError::Config("signing key must be a 32-byte hex seed".into()))
+        .map_err(|_| AnseoError::Config("signing key must be a 32-byte hex seed".into()))
 }
 
-fn write_secret(path: &std::path::Path, hex: &str) -> Result<(), OpenGeoError> {
+fn write_secret(path: &std::path::Path, hex: &str) -> Result<(), AnseoError> {
     use std::io::Write;
 
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
-                .map_err(|e| OpenGeoError::Config(format!("mkdir {}: {e}", parent.display())))?;
+                .map_err(|e| AnseoError::Config(format!("mkdir {}: {e}", parent.display())))?;
         }
     }
 
@@ -208,7 +208,7 @@ fn write_secret(path: &std::path::Path, hex: &str) -> Result<(), OpenGeoError> {
             .mode(0o600)
             .open(path)
             .map_err(|e| {
-                OpenGeoError::Config(format!("create {} (mode 0600): {e}", path.display()))
+                AnseoError::Config(format!("create {} (mode 0600): {e}", path.display()))
             })?
     };
 
@@ -217,10 +217,10 @@ fn write_secret(path: &std::path::Path, hex: &str) -> Result<(), OpenGeoError> {
         .write(true)
         .create_new(true)
         .open(path)
-        .map_err(|e| OpenGeoError::Config(format!("create {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("create {}: {e}", path.display())))?;
 
     file.write_all(format!("{hex}\n").as_bytes())
-        .map_err(|e| OpenGeoError::Config(format!("write {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("write {}: {e}", path.display())))?;
 
     // Verify the on-disk permissions are actually restrictive (e.g. a
     // pre-existing umask or fs that ignored the create mode) and fail loudly
@@ -230,21 +230,21 @@ fn write_secret(path: &std::path::Path, hex: &str) -> Result<(), OpenGeoError> {
         use std::os::unix::fs::PermissionsExt;
         let mode = file
             .metadata()
-            .map_err(|e| OpenGeoError::Config(format!("stat {}: {e}", path.display())))?
+            .map_err(|e| AnseoError::Config(format!("stat {}: {e}", path.display())))?
             .permissions()
             .mode()
             & 0o777;
         if mode & 0o077 != 0 {
             // Try once to tighten it, then re-check.
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
-                .map_err(|e| OpenGeoError::Config(format!("chmod 0600 {}: {e}", path.display())))?;
+                .map_err(|e| AnseoError::Config(format!("chmod 0600 {}: {e}", path.display())))?;
             let mode = std::fs::metadata(path)
-                .map_err(|e| OpenGeoError::Config(format!("stat {}: {e}", path.display())))?
+                .map_err(|e| AnseoError::Config(format!("stat {}: {e}", path.display())))?
                 .permissions()
                 .mode()
                 & 0o777;
             if mode & 0o077 != 0 {
-                return Err(OpenGeoError::Config(format!(
+                return Err(AnseoError::Config(format!(
                     "refusing to leave secret {} with permissions {:o} (group/other readable)",
                     path.display(),
                     mode

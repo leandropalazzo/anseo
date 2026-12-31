@@ -1,8 +1,8 @@
-//! `ogeo worker status` placeholder until Story 10.2 lands worker lifecycle.
+//! `anseo worker status` placeholder until Story 10.2 lands worker lifecycle.
 
 use std::path::PathBuf;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::Args;
 
 #[derive(Debug, Args)]
@@ -12,7 +12,7 @@ pub struct StatusArgs {
     pub config: Option<PathBuf>,
 }
 
-pub fn run_status(_args: StatusArgs) -> Result<(), OpenGeoError> {
+pub fn run_status(_args: StatusArgs) -> Result<(), AnseoError> {
     println!("status: not-running");
     println!("queue_depth: unavailable");
     println!("last_tick: unavailable");

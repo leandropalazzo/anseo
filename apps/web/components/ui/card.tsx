@@ -47,8 +47,8 @@ export function Card({
         />
       )}
       {hasHeader && (
-        <header className="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]">
-          <div className="flex min-w-0 flex-col gap-[3px]">
+        <header className="flex flex-wrap items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]">
+          <div className="flex min-w-0 flex-1 basis-[140px] flex-col gap-[3px] [overflow-wrap:anywhere]">
             {eyebrow && (
               <div className="label-eyebrow text-[color:var(--text-faint)]">
                 {eyebrow}
@@ -61,7 +61,7 @@ export function Card({
             )}
           </div>
           {action && (
-            <div className="flex flex-wrap items-center justify-end gap-[6px]">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center justify-end gap-[6px]">
               {action}
             </div>
           )}

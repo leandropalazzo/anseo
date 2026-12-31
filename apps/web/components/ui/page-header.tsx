@@ -27,13 +27,13 @@ export function PageHeader({ title, description, actions, className }: PageHeade
   return (
     <header
       className={[
-        hasActions ? "flex items-baseline justify-between gap-[12px]" : undefined,
+        hasActions ? "flex flex-wrap items-baseline justify-between gap-[12px]" : undefined,
         className,
       ]
         .filter(Boolean)
         .join(" ")}
     >
-      <div>
+      <div className={hasActions ? "min-w-0 flex-1 basis-[180px]" : undefined}>
         <h1 className="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]">
           {title}
         </h1>

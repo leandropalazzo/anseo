@@ -66,7 +66,7 @@ export function HeroStrip({
         className="absolute inset-y-0 left-0 w-[3px]"
         style={{ background: `var(--${tone})` }}
       />
-      <div>
+      <div className="min-w-0 [overflow-wrap:anywhere]">
         <div
           className="label-eyebrow inline-flex items-center gap-[6px]"
           style={{ color: `var(--${tone})` }}

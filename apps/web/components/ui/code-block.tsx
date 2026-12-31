@@ -68,7 +68,7 @@ export function CodeBlock({
           </button>
         )}
       </div>
-      <pre className="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]">
+      <pre className="m-0 whitespace-pre-wrap break-words px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]">
         {code}
       </pre>
     </div>

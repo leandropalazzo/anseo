@@ -188,8 +188,8 @@ async fn ingest_handler(
     let privacy_mode = parse_privacy_mode(req.privacy_mode.as_deref());
     // Per-deployment salt; only meaningful in hashed mode. Stable across calls
     // so the same IP hashes identically.
-    let salt =
-        std::env::var("ANSEO_CRAWLER_PRIVACY_SALT").unwrap_or_else(|_| "opengeo-crawler".into());
+    let salt = std::env::var("ANSEO_CRAWLER_PRIVACY_SALT")
+        .unwrap_or_else(|_| anseo_core::legacy_compat::DEFAULT_CRAWLER_PRIVACY_SALT.into());
     let verifier = BotRangeVerifier::default();
 
     let mut events = Vec::new();

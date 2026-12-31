@@ -45,7 +45,7 @@ export function AlertRules({ rules }: AlertRulesProps) {
 
   return (
     <div>
-      <div className="flex items-center justify-between border-b border-[color:var(--hairline)] px-[14px] py-[10px]">
+      <div className="flex flex-wrap items-center justify-between gap-[6px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]">
         <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
           defined in alerts.yaml
         </span>
@@ -90,6 +90,7 @@ export function AlertRules({ rules }: AlertRulesProps) {
           />
         </div>
       ) : (
+        <div className="overflow-x-auto">
         <table className="w-full border-collapse">
           <thead>
             <tr style={{ background: "var(--bg-sunken)" }}>
@@ -172,6 +173,7 @@ export function AlertRules({ rules }: AlertRulesProps) {
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </div>
   );

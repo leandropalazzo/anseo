@@ -8,7 +8,7 @@ import type { LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ICON_DEFAULTS } from "@/lib/icons";
-import { ONBOARDED_FLAG } from "@/lib/mock-ops";
+import { clearOnboardedFlag } from "@/lib/legacy-compat";
 
 import { BillingSection } from "./_components/billing";
 import { BrandSection } from "./_components/brand";
@@ -52,7 +52,7 @@ export default function SettingsPage() {
 
   const rerunOnboarding = () => {
     try {
-      window.localStorage.removeItem(ONBOARDED_FLAG);
+      clearOnboardedFlag(window.localStorage);
     } catch {
       /* localStorage unavailable (Safari private, quota) — proceed anyway */
     }
@@ -62,7 +62,7 @@ export default function SettingsPage() {
   return (
     <section
       data-testid="settings-page"
-      className="grid gap-[12px] [grid-template-columns:200px_1fr]"
+      className="grid grid-cols-1 gap-[12px] md:[grid-template-columns:200px_1fr]"
     >
       <div className="flex flex-col gap-[12px]">
         <Card padding={false} title="Settings">
@@ -118,7 +118,7 @@ export default function SettingsPage() {
           </div>
         </Card>
       </div>
-      <div>
+      <div className="min-w-0">
         {section === "projects" && <ProjectsSection />}
         {section === "providers" && <ProvidersSection />}
         {section === "brand" && <BrandSection />}
