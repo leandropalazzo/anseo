@@ -223,8 +223,9 @@ pub trait SecretStore: Send + Sync {
     /// [`SecretStoreError::NotFound`].
     fn remove(&self, provider: &str) -> Result<(), SecretStoreError>;
     /// Like [`Self::get`], for callers that must not mistake an unreadable
-    /// backend for an absent secret. A single backend has nothing to mask, so
-    /// by default this is `get`.
+    /// backend for an absent secret. By default this is `get`; a backend whose
+    /// `get` can report an unreadable store as [`SecretStoreError::NotFound`]
+    /// must override it.
     fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
         self.get(provider)
     }
