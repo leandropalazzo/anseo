@@ -29,7 +29,11 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const APP_ROLE: &str = "rls_workos_webhook_app";
 const SECRET: &str = "whsec_test_SECRET";
 const API_KEY: &str = "sk_test_APIKEY";
-const CODE: &str = "918273";
+// Not six digits like a real code: plain digits can appear by chance in
+// captured log text (a timestamp, a duration), and the leak check below
+// would then report a leak that is not one. The receiver treats the code
+// as text.
+const CODE: &str = "CODE-FOR-TEST-918273";
 const RESET_URL: &str = "https://auth.example.test/reset?token=RESETTOKEN";
 const INVITE_URL: &str = "https://auth.example.test/invite?token=INVITETOKEN";
 const SECRETS: &[&str] = &[SECRET, API_KEY, CODE, "RESETTOKEN", "INVITETOKEN"];
@@ -294,11 +298,14 @@ fn logs() -> &'static Logs {
             // The mock server dumps the requests it receives, headers and
             // all; those are the test's own lines, not the application's.
             .with_env_filter("trace,wiremock=off")
-            // No timestamps: the microseconds of a log line can by chance
-            // spell the six-digit fake verification code, and the leak check
-            // would then report a leak that is not one (seen once, on a line
-            // of another test: `...55.918273Z DEBUG sqlx::query`).
+            // No timestamps: no test reads a time, and digits that change on
+            // every run make text searches less exact (a six-digit fake code
+            // once matched the microseconds of another test's line).
             .without_time()
+            // No colour codes: the assertions search for plain `name=value`
+            // text. Without this the output depends on `NO_COLOR` in the
+            // environment of the test run.
+            .with_ansi(false)
             .with_writer(move || sink.clone())
             .init();
         logs
@@ -1222,8 +1229,8 @@ fn assert_unknown_role_warning(logs: &Logs, event_id: &str, run: &str, slug: &st
 
 /// Audit round 8, D1 — an unknown role slug is logged when the member is not
 /// mapped yet, in both delivery orders around a known role, although the
-/// stored row never holds the slug. Once the member is mapped, the last known
-/// role is granted.
+/// final stored row does not hold the slug. Once the member is mapped, the
+/// last known role is granted.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn an_unknown_role_is_logged_before_the_member_is_mapped(admin: PgPool) {
     const SLUG: &str = "unmapped_warned_slug";

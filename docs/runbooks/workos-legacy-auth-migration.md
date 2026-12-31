@@ -146,8 +146,8 @@ places:
   repeat delivery of an event that was already processed is answered as
   `duplicate` and logs nothing more. A delivery that failed and is retried
   logs the line again. This is the only complete record of unknown slugs: a
-  slug that arrives before or after a known role for the same membership is
-  never stored.
+  slug that arrives after a known role for the same membership is not stored,
+  and a slug that arrives before one is replaced by it.
 - `email.membership_unknown_role`, in the worker log, when the sweep applies a
   member whose stored memberships include one with such a slug. That is the
   case only while nothing else is known about that membership. The line has
