@@ -206,7 +206,7 @@ async fn connect_storage() -> Result<Storage, AnseoError> {
         .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo webhook`".into()))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| crate::redact::database_connect_error(&e, &url))?;
     storage
         .migrate()
         .await

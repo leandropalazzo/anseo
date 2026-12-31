@@ -26,6 +26,8 @@ use anseo_providers::{
 use anseo_storage::Storage;
 use clap::Args;
 
+use crate::redact::{redact_database_error, redact_database_url};
+
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// Run only the named prompt. Repeatable.
@@ -72,8 +74,14 @@ pub async fn run(args: RunArgs) -> Result<(), AnseoError> {
     // forget — useful for `--use-mock-provider` smoke tests in CI and dry-run
     // shell pipelines.
     if let Ok(database_url) = std::env::var("DATABASE_URL") {
+        // The URL carries the password: only its redacted form is shown, and
+        // the driver's error text goes through the same filter.
         let storage = Storage::connect(&database_url).await.map_err(|e| {
-            AnseoError::Internal(anyhow::anyhow!("connecting to {database_url}: {e}"))
+            AnseoError::Internal(anyhow::anyhow!(
+                "connecting to {}: {}",
+                redact_database_url(&database_url),
+                redact_database_error(&e, &database_url)
+            ))
         })?;
         storage
             .migrate()

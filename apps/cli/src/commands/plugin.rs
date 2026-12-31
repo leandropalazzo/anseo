@@ -97,9 +97,12 @@ fn plugin_home() -> Result<PathBuf, AnseoError> {
 async fn open_pool() -> Result<Storage, AnseoError> {
     let url = std::env::var("DATABASE_URL")
         .map_err(|_| AnseoError::Config("DATABASE_URL must be set for plugin install".into()))?;
-    Storage::connect(&url)
-        .await
-        .map_err(|e| AnseoError::Config(format!("failed to connect to Postgres: {e}")))
+    Storage::connect(&url).await.map_err(|e| {
+        AnseoError::Config(format!(
+            "failed to connect to Postgres: {}",
+            crate::redact::redact_database_error(&e, &url)
+        ))
+    })
 }
 
 /// Parse `namespace/name@version` (version optional → `latest`).

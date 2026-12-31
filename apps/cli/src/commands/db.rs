@@ -3,11 +3,19 @@
 //! Thin wrappers around `pg_dump` / `psql`. The CLI does not embed Postgres
 //! itself; it expects the binaries to be on `$PATH`. `DATABASE_URL` is read
 //! from the environment or from `--database-url`.
+//!
+//! The connection string carries the database password. `pg_dump` and `psql`
+//! quote it in their error output when they cannot use it, so that output is
+//! not passed through as it is: it goes through [`forward_tool_errors`], which
+//! masks the password.
 
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 
 use anseo_core::AnseoError;
 use clap::{Args, Subcommand};
+
+use crate::redact::{scrub_tool_output, DatabaseUrl};
 
 #[derive(Debug, Subcommand)]
 pub enum DbSub {
@@ -26,7 +34,7 @@ pub struct BackupArgs {
 
     /// Override `DATABASE_URL`.
     #[arg(long, value_name = "URL")]
-    pub database_url: Option<String>,
+    pub database_url: Option<DatabaseUrl>,
 }
 
 #[derive(Debug, Args)]
@@ -36,7 +44,7 @@ pub struct RestoreArgs {
 
     /// Override `DATABASE_URL`.
     #[arg(long, value_name = "URL")]
-    pub database_url: Option<String>,
+    pub database_url: Option<DatabaseUrl>,
 }
 
 pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
@@ -56,16 +64,18 @@ pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
 
     // pg_dump | gzip > output  (shell pipeline kept inside Rust so we can
     // detect both halves' exit status).
-    let pg_dump = std::process::Command::new("pg_dump")
+    let mut pg_dump = std::process::Command::new("pg_dump")
         .arg("--format=plain")
         .arg("--no-owner")
         .arg("--no-acl")
-        .arg(&database_url)
+        .arg(database_url.expose())
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| AnseoError::Data(format!("pg_dump not on PATH or failed to start: {e}")))?;
 
-    let pg_stdout = pg_dump.stdout.expect("piped stdout");
+    let pg_errors = spawn_error_forwarder("pg_dump", pg_dump.stderr.take(), &database_url);
+    let pg_stdout = pg_dump.stdout.take().expect("piped stdout");
     let mut gzip = std::process::Command::new("gzip")
         .arg("-c")
         .stdin(std::process::Stdio::from(pg_stdout))
@@ -83,6 +93,9 @@ pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
     let status = gzip
         .wait()
         .map_err(|e| AnseoError::Internal(anyhow::anyhow!("waiting on gzip failed: {e}")))?;
+    // gzip ends when pg_dump closes its output. Show all of pg_dump's error
+    // output before the result line.
+    let _ = pg_errors.join();
     if !status.success() {
         return Err(AnseoError::Data(format!(
             "backup failed (gzip exit {})",
@@ -109,13 +122,16 @@ pub fn run_restore(args: RestoreArgs) -> Result<(), AnseoError> {
         .map_err(|e| AnseoError::Data(format!("gunzip not on PATH or failed: {e}")))?;
     let psql_stdin = gunzip.stdout.expect("piped");
     let mut psql = std::process::Command::new("psql")
-        .arg(&database_url)
+        .arg(database_url.expose())
         .stdin(std::process::Stdio::from(psql_stdin))
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| AnseoError::Data(format!("psql not on PATH or failed: {e}")))?;
+    let psql_errors = spawn_error_forwarder("psql", psql.stderr.take(), &database_url);
     let status = psql
         .wait()
         .map_err(|e| AnseoError::Internal(anyhow::anyhow!("waiting on psql failed: {e}")))?;
+    let _ = psql_errors.join();
     if !status.success() {
         return Err(AnseoError::Data(format!(
             "restore failed (psql exit {})",
@@ -126,18 +142,157 @@ pub fn run_restore(args: RestoreArgs) -> Result<(), AnseoError> {
     Ok(())
 }
 
-fn resolve_database_url(arg: Option<String>) -> Result<String, AnseoError> {
+fn resolve_database_url(arg: Option<DatabaseUrl>) -> Result<DatabaseUrl, AnseoError> {
     if let Some(u) = arg {
         return Ok(u);
     }
-    std::env::var("DATABASE_URL").map_err(|_| {
-        AnseoError::Config(
-            "DATABASE_URL not set; pass --database-url or export DATABASE_URL".into(),
-        )
-    })
+    std::env::var("DATABASE_URL")
+        .map(DatabaseUrl::from)
+        .map_err(|_| {
+            AnseoError::Config(
+                "DATABASE_URL not set; pass --database-url or export DATABASE_URL".into(),
+            )
+        })
 }
 
 fn default_output_path() -> PathBuf {
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     PathBuf::from(format!("anseo-backup-{stamp}.sql.gz"))
+}
+
+/// Forward the error output of a database tool to our stderr on a thread, so
+/// the tool never blocks on a full pipe. See [`forward_tool_errors`].
+fn spawn_error_forwarder(
+    tool: &'static str,
+    stderr: Option<std::process::ChildStderr>,
+    database_url: &DatabaseUrl,
+) -> std::thread::JoinHandle<()> {
+    let database_url = database_url.clone();
+    std::thread::spawn(move || {
+        if let Some(stderr) = stderr {
+            forward_tool_errors(
+                tool,
+                std::io::BufReader::new(stderr),
+                &mut std::io::stderr(),
+                &database_url,
+            );
+        }
+    })
+}
+
+/// Copy the error output of `tool` line by line to `out`, with the password
+/// and the other secrets of `database_url` masked.
+///
+/// When the connection string cannot be parsed, its secrets are not known and
+/// no line can be made safe. Then one fixed line is written in place of all of
+/// the tool's output.
+fn forward_tool_errors(
+    tool: &str,
+    mut from: impl BufRead,
+    out: &mut impl Write,
+    database_url: &DatabaseUrl,
+) {
+    let mut hidden = false;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match from.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let text = String::from_utf8_lossy(&line);
+        match scrub_tool_output(&text, database_url.expose()) {
+            Some(safe) => {
+                let _ = out.write_all(safe.as_bytes());
+            }
+            None if !hidden => {
+                hidden = true;
+                let _ = writeln!(
+                    out,
+                    "{tool}: error output hidden: the database connection string could not \
+                     be parsed, so its password cannot be masked in the output"
+                );
+            }
+            None => {}
+        }
+    }
+    let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A made-up password.
+    const MARKER: &str = "S3CRET-MARKER-db";
+
+    fn forwarded(tool_output: &str, database_url: &str) -> String {
+        let mut out = Vec::new();
+        forward_tool_errors(
+            "pg_dump",
+            tool_output.as_bytes(),
+            &mut out,
+            &DatabaseUrl::new(database_url),
+        );
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn tool_errors_keep_their_text_and_lose_the_password() {
+        let url = format!("postgres://anseo:{MARKER}%zz@127.0.0.1:1/none");
+        // What libpq prints for this URL, then a line without any secret, then
+        // a last line without a line end.
+        let output = format!(
+            "pg_dump: error: invalid percent-encoded token: \"{MARKER}%zz\"\n\
+             pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
+             pg_dump: detail: {url}"
+        );
+        assert_eq!(
+            forwarded(&output, &url),
+            "pg_dump: error: invalid percent-encoded token: \"***\"\n\
+             pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
+             pg_dump: detail: postgres://anseo:***@127.0.0.1:1/none"
+        );
+    }
+
+    #[test]
+    fn tool_errors_are_replaced_by_one_line_when_the_url_cannot_be_parsed() {
+        for url in [
+            format!("postgres://anseo:{MARKER}@[::1/none"),
+            format!("postgres://anseo:a@{MARKER}@127.0.0.1/none"),
+            format!("host=127.0.0.1 password='{MARKER}"),
+        ] {
+            let output = format!("pg_dump: error: bad \"{url}\"\npg_dump: {MARKER}\n");
+            assert_eq!(
+                forwarded(&output, &url),
+                "pg_dump: error output hidden: the database connection string could not be \
+                 parsed, so its password cannot be masked in the output\n"
+            );
+        }
+    }
+
+    #[test]
+    fn no_tool_output_means_no_line_at_all() {
+        assert_eq!(forwarded("", "not a url"), "");
+    }
+
+    #[test]
+    fn the_debug_text_of_the_arguments_has_no_password() {
+        let url = format!("postgres://anseo:{MARKER}@127.0.0.1:1/none");
+        let backup = BackupArgs {
+            output: None,
+            database_url: Some(DatabaseUrl::new(url.clone())),
+        };
+        let restore = RestoreArgs {
+            input: PathBuf::from("backup.sql.gz"),
+            database_url: Some(DatabaseUrl::new(url)),
+        };
+        for shown in [format!("{backup:?}"), format!("{restore:?}")] {
+            assert!(!shown.contains(MARKER), "{shown}");
+            assert!(
+                shown.contains("postgres://anseo:***@127.0.0.1:1/none"),
+                "{shown}"
+            );
+        }
+    }
 }

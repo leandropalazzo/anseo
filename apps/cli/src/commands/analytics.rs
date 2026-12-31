@@ -53,9 +53,12 @@ pub async fn run_migrate(args: MigrateArgs) -> Result<(), AnseoError> {
         ));
     }
 
-    let storage = Storage::connect(&database_url)
-        .await
-        .map_err(|e| AnseoError::Config(format!("failed to connect to Postgres: {e}")))?;
+    let storage = Storage::connect(&database_url).await.map_err(|e| {
+        AnseoError::Config(format!(
+            "failed to connect to Postgres: {}",
+            crate::redact::redact_database_error(&e, &database_url)
+        ))
+    })?;
 
     #[cfg(feature = "clickhouse")]
     {

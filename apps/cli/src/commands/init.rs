@@ -379,7 +379,7 @@ pub fn run(args: InitArgs) -> Result<(), AnseoError> {
 
     // ── Preflight: DB connectivity + sentinel identity check (Story 37.9) ───
     run_preflight(PreflightOpts {
-        database_url: std::env::var("DATABASE_URL").ok(),
+        database_url: std::env::var("DATABASE_URL").ok().map(Into::into),
         adopt_instance: args.adopt_instance,
         reinit: args.reinit,
     })?;

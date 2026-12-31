@@ -39,7 +39,9 @@ pub async fn run(args: CrawlerArgs) -> Result<(), AnseoError> {
     })?;
     let database_url = std::env::var("DATABASE_URL")
         .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo crawlers`".into()))?;
-    let storage = Storage::connect(&database_url).await?;
+    let storage = Storage::connect(&database_url)
+        .await
+        .map_err(|e| crate::redact::database_connect_error(&e, &database_url))?;
     storage.migrate().await?;
     let store = MetricsStore::from_storage(&storage);
     let project_id =

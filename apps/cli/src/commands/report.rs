@@ -137,7 +137,7 @@ async fn load_sentiment(args: &ReportArgs, days: i32) -> Result<Vec<SentimentPoi
         .map_err(|e| AnseoError::Config(format!("could not parse {}: {e}", path.display())))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| crate::redact::database_connect_error(&e, &url))?;
     anseo_analytics::sentiment::sentiment_points(&storage, cfg.project_id(), days)
         .await
         .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))
