@@ -4721,7 +4721,7 @@
                 }
               }
             },
-            "description": "Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed."
+            "description": "Recipe time limit exceeded, recipe_row_limit when a result that must be complete exceeds the row limit, or service_unavailable when a capability, brand or caller check could not be completed."
           }
         },
         "summary": "Run a governed recipe. No LLM call, no Run Credits."

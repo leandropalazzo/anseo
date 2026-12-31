@@ -68,6 +68,9 @@ pub enum RecipeError {
     NotFound(&'static str),
     #[error("recipe exceeded the statement timeout")]
     Timeout,
+    /// A recipe whose result is only correct when complete met the row cap.
+    #[error("recipe result exceeded the row limit")]
+    RowLimit,
     #[error(transparent)]
     Catalog(#[from] CatalogError),
     #[error("recipe execution failed: {0}")]
@@ -127,6 +130,7 @@ struct Binds {
     to: DateTime<Utc>,
     providers: Option<Vec<String>>,
     domain: Option<String>,
+    audited_hosts: Vec<String>,
 }
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>;
@@ -142,6 +146,7 @@ impl Binds {
                 Bind::To => query.bind(self.to),
                 Bind::Providers => query.bind(self.providers.clone()),
                 Bind::Domain => query.bind(self.domain.clone()),
+                Bind::AuditedHosts => query.bind(self.audited_hosts.clone()),
             };
         }
         query
@@ -156,13 +161,17 @@ async fn parity_owns_domain(
     domain: &str,
 ) -> Result<bool, RecipeError> {
     let targets = sqlx::query(
-        "SELECT to_jsonb(t) AS row FROM (SELECT a.target FROM audit_runs a          JOIN projects pj ON pj.id = a.project_id          WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1 AND a.org_id = $1) AS t",
+        "SELECT to_jsonb(t) AS row FROM (SELECT a.target FROM audit_runs a \
+         JOIN projects pj ON pj.id = a.project_id \
+         WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1 AND a.org_id = $1) AS t",
     )
     .bind(org_id)
     .fetch_all(&mut **tx)
     .await?;
     let site_urls = sqlx::query(
-        "SELECT to_jsonb(p) AS row FROM (SELECT pj.site_url FROM projects pj          WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1          AND pj.site_url IS NOT NULL) AS p",
+        "SELECT to_jsonb(p) AS row FROM (SELECT pj.site_url FROM projects pj \
+         WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1 \
+         AND pj.site_url IS NOT NULL) AS p",
     )
     .bind(org_id)
     .fetch_all(&mut **tx)
@@ -301,7 +310,7 @@ async fn execute(
     let brand_id = recipe
         .brand_scoped
         .then(|| validated.brand_id.unwrap_or(ctx.default_brand));
-    let binds = Binds {
+    let mut binds = Binds {
         org_id: ctx.org_id,
         project_id: brand_id.unwrap_or(ctx.default_brand),
         previous_from: validated.previous_from(),
@@ -309,6 +318,7 @@ async fn execute(
         to: validated.to(),
         providers: validated.providers.clone(),
         domain: validated.domain.clone(),
+        audited_hosts: Vec::new(),
     };
 
     let unavailable = missing_sources(tx, &recipe.sources).await?;
@@ -343,7 +353,7 @@ async fn execute(
             // stored target as text. It then checks the organization's audit
             // targets and site URLs with the recipe's own host parsing.
             let owned = shared_owned
-                || (recipe.recipe_id == "apex_www_parity_evidence"
+                || (recipe.recipe_id == shape::PARITY
                     && parity_owns_domain(tx, ctx.org_id, domain).await?);
             if !owned {
                 return Err(RecipeError::NotFound("domain"));
@@ -352,6 +362,17 @@ async fn execute(
         for t in &recipe.templates {
             let sql = template(catalog, &format!("{}.{}", recipe.recipe_id, t.id))?;
             let (rows, cut) = fetch_capped(tx, sql, &binds, &t.binds, config.row_cap).await?;
+            if recipe.recipe_id == shape::PARITY {
+                // A parity status is derived from all the evidence of a
+                // domain, so a cut result could state a wrong status or count.
+                if cut {
+                    return Err(RecipeError::RowLimit);
+                }
+                if t.id == "audits" {
+                    binds.audited_hosts =
+                        shape::parity_cited_hosts(&rows, validated.domain.as_deref());
+                }
+            }
             hashes.push(hex(&Sha256::digest(sql.as_bytes())));
             row_count += rows.len() as u64;
             truncated |= cut;

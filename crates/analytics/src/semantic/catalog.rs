@@ -142,6 +142,9 @@ pub enum Bind {
     To,
     Providers,
     Domain,
+    /// Host spellings of the audited domains, derived by the engine from the
+    /// rows of an earlier template of the same recipe. Never a caller value.
+    AuditedHosts,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -713,5 +716,33 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A declared bind must restrict the rows. A condition that is true for
+    /// every value would only make the bind appear in the SQL for the lint.
+    #[test]
+    fn no_template_mentions_a_bind_in_an_always_true_condition() {
+        let c = catalog().unwrap();
+        for (name, sql) in c.templates() {
+            let flat = sql
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            for n in 1..=9 {
+                let always = format!("${n}::text is null or ${n}::text is not null");
+                assert!(!flat.contains(&always), "{name}");
+            }
+        }
+        let parity = c.recipe("apex_www_parity_evidence").unwrap();
+        let binds = |id: &str| {
+            let template = parity.templates.iter().find(|t| t.id == id).unwrap();
+            template.binds.clone()
+        };
+        // The caller's domain filters the audits; the citations are limited to
+        // the hosts of the audits that passed it.
+        assert_eq!(binds("audits").last(), Some(&Bind::Domain));
+        assert_eq!(binds("citations").last(), Some(&Bind::AuditedHosts));
+        assert!(!binds("citations").contains(&Bind::Domain));
     }
 }

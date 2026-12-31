@@ -710,6 +710,48 @@ async fn another_organizations_brand_and_domain_are_404(pool: PgPool) {
     assert_eq!(projects, 2);
 }
 
+/// The apex / www parity recipe refuses a result over the row limit instead of
+/// returning a cut one; the `domain` parameter narrows it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_parity_result_over_the_row_limit_is_refused_not_cut(pool: PgPool) {
+    let org = seed(&pool).await;
+    for target in ["https://first.example", "https://second.example"] {
+        sqlx::query(
+            "INSERT INTO audit_runs (id, project_id, target, overall_score, pages_crawled, \
+             report, created_at, org_id) VALUES ($1, $2, $3, 50, 1, '{}'::jsonb, now(), $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(brand_uuid())
+        .bind(target)
+        .bind(org)
+        .execute(&pool)
+        .await
+        .expect("audit");
+    }
+    let mut config = AnalyticsAgentConfig::default();
+    config.engine.row_cap = 1;
+    let app = app(pool.clone(), org, config);
+    let run = "/v1/analytics/recipes/apex_www_parity_evidence/run";
+
+    let (status, _, body) = call(&app, "POST", run, Some(json!({"parameters": {}}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "recipe_row_limit", "{body}");
+    assert!(body.get("table").is_none(), "{body}");
+
+    let (status, _, body) = call(
+        &app,
+        "POST",
+        run,
+        Some(json!({"parameters": {"domain": "second.example"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["provenance"]["truncated"], false, "{body}");
+    let rows = body["table"]["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{body}");
+    assert_eq!(rows[0][0], "second.example", "{body}");
+}
+
 // ---------------------------------------------------------------------------
 // BYOK: failure paths, isolation, Enterprise and zero egress
 // ---------------------------------------------------------------------------

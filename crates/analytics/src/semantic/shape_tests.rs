@@ -4,7 +4,7 @@
 use chrono::NaiveDate;
 use serde_json::{json, Value};
 
-use super::{pearson, shape, Rows, Shaped};
+use super::{parity_cited_hosts, parity_owns_domain, pearson, shape, Rows, Shaped};
 use crate::semantic::catalog::{catalog, Recipe};
 use crate::semantic::params::validate;
 use crate::semantic::widget::{
@@ -246,4 +246,50 @@ fn no_rows_means_empty_for_every_recipe() {
             r.recipe_id
         );
     }
+}
+
+/// The citations query is limited to these spellings of the audited hosts.
+#[test]
+fn parity_cited_hosts_are_the_audited_hosts_in_ascii_and_unicode() {
+    let audits = vec![
+        json!({"target": "https://WWW.Acme.example:8443/pricing?x=1"}),
+        json!({"target": "https://münchen.example"}),
+        json!({"target": "/tmp/page.html"}),
+        json!({"target": "page.html"}),
+        json!({"target": "file:///tmp/page.html"}),
+        json!({"target": "ftp://files.example/"}),
+    ];
+    assert_eq!(
+        parity_cited_hosts(&audits, None),
+        [
+            "acme.example",
+            "münchen.example",
+            "www.acme.example",
+            "www.münchen.example",
+            "www.xn--mnchen-3ya.example",
+            "xn--mnchen-3ya.example",
+        ]
+    );
+    assert_eq!(
+        parity_cited_hosts(&audits, Some("acme.example")),
+        ["acme.example", "www.acme.example"]
+    );
+    assert!(parity_cited_hosts(&audits, Some("other.example")).is_empty());
+}
+
+/// A local file audit gives no domain, so nobody owns one through it.
+#[test]
+fn a_local_file_audit_target_is_not_an_owned_domain() {
+    let targets = vec![
+        json!({"target": "/tmp/page.html"}),
+        json!({"target": "page.html"}),
+        json!({"target": "https://real.example/a"}),
+    ];
+    assert!(parity_owns_domain("real.example", &targets, &[]));
+    for domain in ["tmp", "page.html"] {
+        assert!(!parity_owns_domain(domain, &targets, &[]), "{domain}");
+    }
+    // A project site URL may be stored without a scheme.
+    let sites = vec![json!({"site_url": "www.site.example"})];
+    assert!(parity_owns_domain("site.example", &[], &sites));
 }

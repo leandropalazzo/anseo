@@ -1455,7 +1455,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
                     "401": unauthorized,
                     "404": error("Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."),
-                    "503": error("Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed.")
+                    "503": error("Recipe time limit exceeded, recipe_row_limit when a result that must be complete exceeds the row limit, or service_unavailable when a capability, brand or caller check could not be completed.")
                 }
             } },
             "/v1/analytics/metrics": { "get": {

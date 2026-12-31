@@ -271,8 +271,15 @@ recipes:
       behaves as one host. Uses the latest audit of each target host in the
       window: the hosts its pages ended on after redirects, whether each page
       declared a canonical URL, and the citations of the apex and www hosts in
-      successful runs. Redirect chains and canonical targets are not stored and
-      are not shown. The parity status is the first that applies. redirected:
+      successful runs. Only audits of an http or https target count; an audit
+      of a local file is not a domain. A citation counts for a domain when its
+      host (the host of an http or https cited URL, otherwise the stored
+      domain), lowercased and without a trailing dot, is the apex or the www
+      host in ASCII (punycode) or Unicode form. The domain parameter restricts
+      both the audits and the citations. A result that would exceed the row
+      limit is refused and never cut. Redirect chains and canonical targets are
+      not stored and are not shown. The parity status is the first that
+      applies. redirected:
       an audited page ended on a host other than its audit's target host.
       split_variants: the final page hosts and cited hosts together include both
       the apex and the www host. insufficient_evidence: no final page host is
@@ -309,5 +316,5 @@ recipes:
       - prompts.project_id
     templates:
       - {id: audits, binds: [org_id, project_id, from, to, domain]}
-      - {id: citations, binds: [org_id, project_id, from, to, domain]}
+      - {id: citations, binds: [org_id, project_id, from, to, audited_hosts]}
     freshness: {template: audit_freshness, binds: [org_id, project_id], rule: last audit and last completed run}
