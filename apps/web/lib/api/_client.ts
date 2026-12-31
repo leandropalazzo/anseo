@@ -1,4 +1,4 @@
-// Shared fetch-client internals for the OpenGEO API (apps/api). Server
+// Shared fetch-client internals for the Anseo API (apps/api). Server
 // components call the per-feature fetchers (re-exported from `@/lib/api`)
 // directly during render; the API runs at ANSEO_API_BASE_URL (defaults to the
 // compose service name `api` or http://127.0.0.1:8080 outside compose).

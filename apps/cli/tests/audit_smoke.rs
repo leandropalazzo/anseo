@@ -1,4 +1,4 @@
-//! Epic 32 — `ogeo audit` CLI smoke tests.
+//! Epic 32 — `anseo audit` CLI smoke tests.
 
 use assert_cmd::Command;
 use predicates::str::contains;

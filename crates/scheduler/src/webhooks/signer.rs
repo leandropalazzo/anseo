@@ -40,9 +40,10 @@ pub const DEFAULT_REPLAY_WINDOW_SECONDS: i64 = 300;
 pub const SIGNATURE_HEADER: &str = "X-Anseo-Signature";
 
 /// Deprecated pre-rename header name. Accepted for one release for back-compat
-/// with consumers that still verify the old `X-OpenGEO-Signature` envelope.
+/// with consumers that still verify the old header.
 #[deprecated(since = "0.7.0", note = "use X-Anseo-Signature instead")]
-pub const SIGNATURE_HEADER_LEGACY: &str = "X-OpenGEO-Signature";
+pub const SIGNATURE_HEADER_LEGACY: &str =
+    anseo_core::legacy_compat::LEGACY_WEBHOOK_SIGNATURE_HEADER;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum VerifyError {

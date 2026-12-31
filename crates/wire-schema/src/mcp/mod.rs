@@ -34,7 +34,7 @@ pub mod json_schema;
 pub use envelope::{McpError, McpErrorKind, McpToolCall, McpToolResponse};
 pub use tools::*;
 
-/// Identifier for an OpenGEO project, carried in MCP tool inputs and forwarded
+/// Identifier for an Anseo project, carried in MCP tool inputs and forwarded
 /// as the `X-Anseo-Project` header to `/v1` (Story 0.11 wires the header).
 ///
 /// In Phase 3 single-project deployments the server default-resolves this

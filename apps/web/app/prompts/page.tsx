@@ -545,7 +545,7 @@ export default function PromptsPage() {
 
             {!isDraft && text.trim() && (
               <Card eyebrow="run from CLI" title="Copy as command">
-                <CodeBlock lang="bash" code={`ogeo run --prompt "${text}"`} />
+                <CodeBlock lang="bash" code={`anseo run --prompt "${text}"`} />
               </Card>
             )}
           </>

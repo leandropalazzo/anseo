@@ -24,7 +24,7 @@ function pickDays(raw: string | undefined): 1 | 7 | 30 {
 }
 
 /** Demo-only prompt list + trend generator. Imported lazily so the mock
- *  module never reaches the bundle/render path unless `OGEO_DEMO=1`. */
+ *  module never reaches the bundle/render path unless `ANSEO_DEMO=1`. */
 async function demoVisibility(
   promptName: string,
   days: 1 | 7 | 30,

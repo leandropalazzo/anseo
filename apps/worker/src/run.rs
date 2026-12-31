@@ -2,10 +2,10 @@
 //!
 //! The worker binary (`src/main.rs`) is a thin wrapper that wires telemetry +
 //! signal handling and then calls [`run_poll_loop`]. The same loop is reused
-//! **in-process** by `ogeo serve` (Story 37.1), which boots the HTTP API and
+//! **in-process** by `anseo serve` (Story 37.1), which boots the HTTP API and
 //! the worker in a single binary and drives the loop as a supervised tokio
 //! task. Hoisting the loop into the library is what lets both the standalone
-//! `anseo-worker` binary and the folded `ogeo serve` supervisor share one
+//! `anseo-worker` binary and the folded `anseo serve` supervisor share one
 //! implementation instead of duplicating the dispatch/reaper/webhook/ETL sweep.
 
 use std::future::Future;
@@ -77,7 +77,7 @@ pub fn hosted_from_auth_provider(value: Option<&str>) -> bool {
 /// individually error-contained so one failing subsystem never wedges the rest
 /// or the loop. Returns once `shutdown` fires (graceful) — the caller is
 /// responsible for installing the signal source (the standalone binary uses
-/// SIGINT/SIGTERM; `ogeo serve` shares one shutdown broadcast across the API
+/// SIGINT/SIGTERM; `anseo serve` shares one shutdown broadcast across the API
 /// and worker).
 pub async fn run_poll_loop(
     storage: &Storage,
@@ -845,7 +845,7 @@ pub async fn maybe_run_pending_refund_reconciliation(
 /// Build the [`DispatchContext`] from the deployment's `anseo.yaml`, the live
 /// provider registry, and the supplied `run_quota`. Returns `None` when the
 /// config is unreadable or the registry can't be built (degraded mode: reaper +
-/// webhooks + ETL still run). Shared so `ogeo serve` reuses the same wiring.
+/// webhooks + ETL still run). Shared so `anseo serve` reuses the same wiring.
 ///
 /// `run_quota` is typically `Arc::new(PlanRunQuota::new(storage.clone()))` from
 /// the caller; story 57.14 will pass `Arc::new(Unlimited)` instead.

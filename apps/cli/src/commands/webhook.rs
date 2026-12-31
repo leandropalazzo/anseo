@@ -1,4 +1,4 @@
-//! `ogeo webhook …` — Phase 2 Story 12.4 webhook management.
+//! `anseo webhook …` — Phase 2 Story 12.4 webhook management.
 //!
 //! Subcommands:
 //! - `add --name <slug> --target-url <url> --event-kinds <list>` —
@@ -11,7 +11,7 @@
 //! - `reenable --name <slug>` — flip `disabled` back to false. The
 //!   auto-disable path runs in the dispatcher; this is the only way back.
 
-use anseo_core::{Config, OpenGeoError};
+use anseo_core::{AnseoError, Config};
 use anseo_storage::Storage;
 use clap::Args;
 
@@ -58,7 +58,7 @@ pub struct ReenableArgs {
     pub config: std::path::PathBuf,
 }
 
-pub async fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
+pub async fn run_add(args: AddArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
 
@@ -85,7 +85,7 @@ pub async fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
             &event_kinds_json,
         )
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     println!("Created webhook `{}`.", args.name);
     println!();
@@ -95,18 +95,18 @@ pub async fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
     println!();
     println!("The secret will not be shown again. Share it with the consumer that");
     println!("verifies the X-Anseo-Signature header (architecture §5.2). Rotate");
-    println!("with `ogeo webhook rotate-secret --name {}`.", args.name);
+    println!("with `anseo webhook rotate-secret --name {}`.", args.name);
     Ok(())
 }
 
-pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub async fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let rows = storage
         .webhooks()
         .list_for_project(project_id)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     if rows.is_empty() {
         println!("(no webhooks for this project)");
@@ -143,7 +143,7 @@ pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-pub async fn run_rotate_secret(args: RotateSecretArgs) -> Result<(), OpenGeoError> {
+pub async fn run_rotate_secret(args: RotateSecretArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
 
@@ -154,10 +154,10 @@ pub async fn run_rotate_secret(args: RotateSecretArgs) -> Result<(), OpenGeoErro
         .webhooks()
         .rotate_secret(project_id, &args.name, &secret_b64)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     if !updated {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "no webhook named `{}` exists for this project",
             args.name
         )));
@@ -173,14 +173,14 @@ pub async fn run_rotate_secret(args: RotateSecretArgs) -> Result<(), OpenGeoErro
     Ok(())
 }
 
-pub async fn run_reenable(args: ReenableArgs) -> Result<(), OpenGeoError> {
+pub async fn run_reenable(args: ReenableArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let flipped = storage
         .webhooks()
         .reenable(project_id, &args.name)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     if flipped {
         println!("Re-enabled webhook `{}`.", args.name);
@@ -193,24 +193,24 @@ pub async fn run_reenable(args: ReenableArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-fn project_id_from_config(path: &std::path::Path) -> Result<anseo_core::ProjectId, OpenGeoError> {
+fn project_id_from_config(path: &std::path::Path) -> Result<anseo_core::ProjectId, AnseoError> {
     let yaml = std::fs::read_to_string(path)
-        .map_err(|e| OpenGeoError::Config(format!("could not read {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not read {}: {e}", path.display())))?;
     let cfg = Config::from_yaml_str(&yaml)
-        .map_err(|e| OpenGeoError::Config(format!("could not parse {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not parse {}: {e}", path.display())))?;
     Ok(cfg.project_id())
 }
 
-async fn connect_storage() -> Result<Storage, OpenGeoError> {
+async fn connect_storage() -> Result<Storage, AnseoError> {
     let url = std::env::var("DATABASE_URL")
-        .map_err(|_| OpenGeoError::Config("DATABASE_URL is required for `ogeo webhook`".into()))?;
+        .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo webhook`".into()))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     storage
         .migrate()
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     Ok(storage)
 }
 
@@ -224,20 +224,20 @@ const SUPPORTED_EVENT_KINDS: &[&str] = &[
     "citation.anomaly",
 ];
 
-fn parse_event_kinds(raw: &str) -> Result<Vec<String>, OpenGeoError> {
+fn parse_event_kinds(raw: &str) -> Result<Vec<String>, AnseoError> {
     let kinds: Vec<String> = raw
         .split(',')
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .collect();
     if kinds.is_empty() {
-        return Err(OpenGeoError::Config(
+        return Err(AnseoError::Config(
             "--event-kinds must include at least one wire-stable event kind".into(),
         ));
     }
     for k in &kinds {
         if !SUPPORTED_EVENT_KINDS.contains(&k.as_str()) {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "unknown event kind `{k}` (supported: {})",
                 SUPPORTED_EVENT_KINDS.join(", ")
             )));
@@ -246,10 +246,10 @@ fn parse_event_kinds(raw: &str) -> Result<Vec<String>, OpenGeoError> {
     Ok(kinds)
 }
 
-fn validate_target_url(url: &str) -> Result<(), OpenGeoError> {
+fn validate_target_url(url: &str) -> Result<(), AnseoError> {
     anseo_scheduler::webhooks::ssrf::validate_webhook_declaration_url(url)
         .map(|_| ())
-        .map_err(|e| OpenGeoError::Config(format!("--target-url `{url}` rejected: {e}")))
+        .map_err(|e| AnseoError::Config(format!("--target-url `{url}` rejected: {e}")))
 }
 
 /// Generate a 32-byte random secret. Uses `/dev/urandom` on Unix; the
@@ -315,7 +315,7 @@ mod tests {
     fn parse_event_kinds_rejects_unknown() {
         let err = parse_event_kinds("bogus.event").unwrap_err();
         match err {
-            OpenGeoError::Config(msg) => assert!(msg.contains("unknown event kind")),
+            AnseoError::Config(msg) => assert!(msg.contains("unknown event kind")),
             other => panic!("expected Config error, got {other:?}"),
         }
     }
@@ -324,7 +324,7 @@ mod tests {
     fn parse_event_kinds_rejects_empty() {
         let err = parse_event_kinds("").unwrap_err();
         match err {
-            OpenGeoError::Config(msg) => assert!(msg.contains("at least one")),
+            AnseoError::Config(msg) => assert!(msg.contains("at least one")),
             other => panic!("expected Config error, got {other:?}"),
         }
     }
@@ -344,7 +344,7 @@ mod tests {
     fn validate_target_url_rejects_plaintext_external() {
         let err = validate_target_url("http://example.com/webhook").unwrap_err();
         match err {
-            OpenGeoError::Config(msg) => assert!(msg.contains("must use https"), "{msg}"),
+            AnseoError::Config(msg) => assert!(msg.contains("must use https"), "{msg}"),
             other => panic!("expected Config error, got {other:?}"),
         }
     }
@@ -358,7 +358,7 @@ mod tests {
         ] {
             let err = validate_target_url(url).unwrap_err();
             match err {
-                OpenGeoError::Config(msg) => assert!(msg.contains("egress policy"), "{msg}"),
+                AnseoError::Config(msg) => assert!(msg.contains("egress policy"), "{msg}"),
                 other => panic!("expected Config error, got {other:?}"),
             }
         }

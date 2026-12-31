@@ -83,7 +83,7 @@ services:
       # so an UNSET secret resolves to the dev default here too and is caught —
       # otherwise an empty value would pass preflight while the real api/worker/
       # postgres silently fall back to the known default.
-      ANSEO_BOOTSTRAP_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-ogeo_DevComposeBootstrapKeyDoNotUse01}
+      ANSEO_BOOTSTRAP_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-anseo_DevComposeBootstrapKeyDoNotUse01}
       ANSEO_KEYRING_PASSPHRASE: ${ANSEO_KEYRING_PASSPHRASE:-dev-compose-secrets-passphrase}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-anseo}
     command:
@@ -94,8 +94,8 @@ services:
           ""|127.0.0.1|localhost|::1|"[::1]") echo "preflight: localhost-only bind — OK"; exit 0 ;;
         esac
         fail=0
-        if [ -z "$$ANSEO_BOOTSTRAP_API_KEY" ] || [ "$$ANSEO_BOOTSTRAP_API_KEY" = "ogeo_DevComposeBootstrapKeyDoNotUse01" ]; then
-          echo "REFUSING: ANSEO_BIND_HOST=$$ANSEO_BIND_HOST exposes the API, but ANSEO_BOOTSTRAP_API_KEY is unset or the well-known dev default." >&2; fail=1
+        if [ -z "$$ANSEO_BOOTSTRAP_API_KEY" ] || [ "$$ANSEO_BOOTSTRAP_API_KEY" = "anseo_DevComposeBootstrapKeyDoNotUse01" ] || [ "$$ANSEO_BOOTSTRAP_API_KEY" = "ogeo_DevComposeBootstrapKeyDoNotUse01" ]; then
+          echo "REFUSING: ANSEO_BIND_HOST=$$ANSEO_BIND_HOST exposes the API, but ANSEO_BOOTSTRAP_API_KEY is unset or a well-known dev default." >&2; fail=1
         fi
         if [ "$$ANSEO_KEYRING_PASSPHRASE" = "dev-compose-secrets-passphrase" ]; then
           echo "REFUSING: public bind but ANSEO_KEYRING_PASSPHRASE is the dev default." >&2; fail=1
@@ -134,7 +134,7 @@ services:
       # can reach it at api:8080 over the private compose bridge (host ports stay
       # 127.0.0.1 only). A non-loopback bind requires ≥1 active API key, so the
       # stack seeds this bootstrap key on first boot. CHANGE THIS before exposing.
-      ANSEO_BOOTSTRAP_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-ogeo_DevComposeBootstrapKeyDoNotUse01}
+      ANSEO_BOOTSTRAP_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-anseo_DevComposeBootstrapKeyDoNotUse01}
       RUST_LOG: ${RUST_LOG:-info}
       # Path to the canonical project YAML inside the container. The API derives
       # its project_id from this file's brand.name; the bind mount below must
@@ -216,7 +216,7 @@ services:
       ANSEO_API_BASE_URL: http://api:8080
       # SSR fetches authenticate to the api with the same bootstrap key. Override
       # both via ANSEO_BOOTSTRAP_API_KEY to keep them in lockstep.
-      ANSEO_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-ogeo_DevComposeBootstrapKeyDoNotUse01}
+      ANSEO_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-anseo_DevComposeBootstrapKeyDoNotUse01}
     ports:
       - "${ANSEO_BIND_HOST:-127.0.0.1}:${ANSEO_WEB_PORT:-5173}:5173"
     depends_on:

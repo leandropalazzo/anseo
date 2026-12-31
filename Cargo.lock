@@ -471,6 +471,7 @@ dependencies = [
 name = "anseo-plugin-host"
 version = "0.6.0"
 dependencies = [
+ "anseo-core",
  "anseo-plugin-manifest",
  "ed25519-dalek",
  "hex",

@@ -71,7 +71,7 @@ export default async function PluginDetailPage({
               <div className="text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
                 Or from the CLI:{" "}
                 <code className="font-[family-name:var(--font-mono)]">
-                  ogeo plugin install {plugin.slug}@{plugin.version}
+                  anseo plugin install {plugin.slug}@{plugin.version}
                 </code>
               </div>
             </div>

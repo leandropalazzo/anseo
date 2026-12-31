@@ -78,7 +78,7 @@ fn macos_sandbox_denies_writes_outside_scratch() {
     assert!(inside.exists(), "scratch write should succeed");
 
     // A write OUTSIDE scratch is denied by the profile (non-zero exit, file absent).
-    let outside = std::env::temp_dir().join(format!("opengeo_sbx_escape_{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("anseo_sbx_escape_{}", std::process::id()));
     let _ = std::fs::remove_file(&outside);
     let out = run(
         Platform::MacOs,

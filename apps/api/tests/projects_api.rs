@@ -105,7 +105,7 @@ async fn live_app() -> Option<(axum::Router, String)> {
         .expect("seed home project");
     let key = gen_key();
     ApiKeyRepo::new(&pool)
-        .insert(home, "test", &key.sha256_hash, "ogeo_tst")
+        .insert(home, "test", &key.sha256_hash, "anseotst")
         .await
         .expect("seed key");
 

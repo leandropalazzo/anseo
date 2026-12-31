@@ -26,7 +26,7 @@ YAML config -> CLI prompt runs -> provider calls -> mention/citation extraction 
 
 One multi-project core, three ways to run it — pick by how much you want running.
 
-**Tier 0 — solo CLI.** Just `anseo` against a Postgres you point it at; no long-running services. (`ogeo` remains a deprecated alias for the `anseo` CLI.)
+**Tier 0 — solo CLI.** Just `anseo` against a Postgres you point it at; no long-running services.
 
 ```bash
 export DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo
@@ -55,6 +55,15 @@ Every published port binds to `127.0.0.1` by default; override with `ANSEO_BIND_
 
 A single operator runs **multiple projects** (brands) per deployment; the CLI, web dashboard, and MCP server all thread the selected project through every call.
 
+## Upgrade notes
+
+- **Call `anseo` everywhere.** The temporary alias under the previous CLI name is removed. Scripts, cron jobs and CI steps must call `anseo`. The installer and the upgrade delete nothing on your machine: a symlink left by an earlier install still points at `anseo`, and you can remove it yourself.
+- **Existing Docker Compose dev stacks.** The well-known dev bootstrap key changed. The API seeds a bootstrap key only when the project has no active key, so an existing database still holds the previous well-known dev default, and the two keys are not interchangeable. Do one of these:
+  - keep your own key: set `ANSEO_BOOTSTRAP_API_KEY` in `.env` to the key your stack already uses. The shipped compose files pass the same value to the web container as `ANSEO_API_KEY`; set `ANSEO_API_KEY` too if you run the dashboard separately; or
+  - reset the dev database volume, which **deletes its data**, so the new default is seeded: `docker compose -f infra/docker/compose.yml down -v`, then `up -d`.
+- **API keys.** New keys start with `anseo_`. Keys you already issued keep working.
+- **Local files.** Plugins, the managed Postgres data and the selected-project marker now default to `anseo` paths. Data already stored under the previous paths is used in place and is not moved.
+
 ## Exposing Anseo safely (security baseline)
 
 **Do not expose Anseo to a public network without a reverse proxy, TLS, and auth in front of it.** The OSS stack has no built-in authentication for the web dashboard or MCP surfaces; only the `/v1` REST API enforces per-project API keys. `anseo serve` binds `127.0.0.1` by default; if you override that to a public interface it prints a non-blocking warning reminding you to put a proxy in front.
@@ -74,7 +83,7 @@ This public `anseo` repo is the **canonical OSS source of truth** — make OSS c
 apps/
   api/      Axum REST `/v1` API binary
   worker/   background worker (scheduled runs, alert/webhook delivery)
-  cli/      `anseo` CLI binary (ships `ogeo` as a deprecated alias)
+  cli/      `anseo` CLI binary
   mcp/      MCP server binary
   web/      Next.js dashboard (the canonical Anseo dashboard)
 crates/

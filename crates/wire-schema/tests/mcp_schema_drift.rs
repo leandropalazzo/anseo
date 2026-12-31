@@ -4,8 +4,8 @@
 //!
 //! Failure mode: "wire shape changed without committing the schema regen."
 //!
-//! Regenerating: set `ANSEO_WIRE_SCHEMA_UPDATE=1` (or the deprecated
-//! `OPENGEO_WIRE_SCHEMA_UPDATE=1`) to overwrite the on-disk snapshots.
+//! Regenerating: set `ANSEO_WIRE_SCHEMA_UPDATE=1` (or its
+//! pre-rename alias) to overwrite the on-disk snapshots.
 //! The CI lint then re-runs and asserts they match.
 
 use std::fs;
@@ -20,8 +20,11 @@ fn schemas_dir() -> PathBuf {
 #[test]
 fn mcp_schemas_match_committed_snapshots() {
     let dir = schemas_dir();
-    let update = std::env::var("ANSEO_WIRE_SCHEMA_UPDATE").is_ok()
-        || std::env::var("OPENGEO_WIRE_SCHEMA_UPDATE").is_ok(); // deprecated alias
+    let update = anseo_core::legacy_compat::env_with_fallback(
+        "ANSEO_WIRE_SCHEMA_UPDATE",
+        anseo_core::legacy_compat::LEGACY_WIRE_SCHEMA_UPDATE_ENV,
+    )
+    .is_some();
 
     if update {
         fs::create_dir_all(&dir).expect("create schemas dir");
