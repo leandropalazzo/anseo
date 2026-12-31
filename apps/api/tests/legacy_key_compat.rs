@@ -1,7 +1,14 @@
 //! Story 71.1 — API keys and dev stacks from before the rename keep working,
 //! and the two published dev bootstrap keys are never interchangeable.
+//!
+//! Requests are authenticated on two paths, self-host and hosted, so the key
+//! and header tests cover both, for a project outside the default organization.
+
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
 
 use anseo_api::boot::{build_api, ApiBootConfig};
+use anseo_api::AuthProvider;
 use anseo_core::api_key::{generate, sha256_hex, API_KEY_HEADER};
 use anseo_core::legacy_compat::{
     strip_key_prefix, DEV_BOOTSTRAP_DEFAULT, LEGACY_API_KEY_HEADER, LEGACY_DEV_BOOTSTRAP_DEFAULT,
@@ -31,14 +38,21 @@ async fn status(app: &Router, header: &str, key: &str) -> StatusCode {
     get(app, "/v1/projects", &[(header, key)]).await
 }
 
+/// A project in an organization of its own.
 async fn project(pool: &PgPool, name: &str) -> ProjectId {
-    Storage::from_pool(pool.clone())
-        .projects()
-        .create_project(&BrandConfig {
-            name: name.into(),
-            variants: Vec::new(),
-            site_url: None,
-        })
+    let org: uuid::Uuid =
+        sqlx::query_scalar("INSERT INTO organizations (slug, name) VALUES ($1, $1) RETURNING id")
+            .bind(format!("org-{}", name.to_lowercase()))
+            .fetch_one(pool)
+            .await
+            .expect("create organization");
+    let storage = Storage::from_pool(pool.clone());
+    let brand = BrandConfig {
+        name: name.into(),
+        variants: Vec::new(),
+        site_url: None,
+    };
+    anseo_storage::tenant::with_org(org, storage.projects().create_project(&brand))
         .await
         .expect("create project")
 }
@@ -52,15 +66,20 @@ async fn insert_key(pool: &PgPool, project: ProjectId, name: &str, key: &str) {
         .expect("insert key");
 }
 
-fn app(pool: &PgPool, project: ProjectId, name: &str) -> Router {
-    let (events, _rx) = anseo_scheduler::worker::event_channel();
+/// The API in self-host mode and in hosted mode.
+fn apps(pool: &PgPool, project: ProjectId, name: &str) -> [(AuthProvider, Router); 2] {
     anseo_core::forbid_keyring();
-    anseo_api::router(anseo_api::AppState::new(
-        std::sync::Arc::new(Storage::from_pool(pool.clone())),
-        project,
-        events,
-        std::sync::Arc::new(name.to_string()),
-    ))
+    [AuthProvider::Legacy, AuthProvider::Workos].map(|provider| {
+        let (events, _rx) = anseo_scheduler::worker::event_channel();
+        let state = anseo_api::AppState::new(
+            std::sync::Arc::new(restricted::app_storage(pool)),
+            project,
+            events,
+            std::sync::Arc::new(name.to_string()),
+        );
+        let app = anseo_api::router(state.with_auth_provider(provider));
+        (provider, app)
+    })
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -71,30 +90,41 @@ async fn legacy_and_new_keys_authenticate_until_revoked(pool: PgPool) {
     assert!(new.starts_with("anseo_"));
     insert_key(&pool, acme, "legacy", &legacy).await;
     insert_key(&pool, acme, "new", &new).await;
-    let app = app(&pool, acme, "Acme");
+    let apps = apps(&pool, acme, "Acme");
 
-    for header in [API_KEY_HEADER, LEGACY_API_KEY_HEADER] {
-        assert_eq!(status(&app, header, &legacy).await, StatusCode::OK);
-        assert_eq!(status(&app, header, &new).await, StatusCode::OK);
-    }
     // Same random part under the other prefix is not the same key.
     let renamed = format!("anseo_{}", "L".repeat(32));
-    assert_eq!(
-        status(&app, API_KEY_HEADER, &renamed).await,
-        StatusCode::UNAUTHORIZED
-    );
+    for (mode, app) in &apps {
+        for header in [API_KEY_HEADER, LEGACY_API_KEY_HEADER] {
+            for (key, expected) in [
+                (&legacy, StatusCode::OK),
+                (&new, StatusCode::OK),
+                (&renamed, StatusCode::UNAUTHORIZED),
+            ] {
+                assert_eq!(
+                    status(app, header, key).await,
+                    expected,
+                    "{mode:?} {header} {key}"
+                );
+            }
+        }
+    }
 
     assert!(Storage::from_pool(pool.clone())
         .api_keys()
         .revoke(acme, "legacy", None)
         .await
         .unwrap());
-    for header in [API_KEY_HEADER, LEGACY_API_KEY_HEADER] {
-        assert_eq!(
-            status(&app, header, &legacy).await,
-            StatusCode::UNAUTHORIZED
-        );
-        assert_eq!(status(&app, header, &new).await, StatusCode::OK);
+    for (mode, app) in &apps {
+        for header in [API_KEY_HEADER, LEGACY_API_KEY_HEADER] {
+            for (key, expected) in [(&legacy, StatusCode::UNAUTHORIZED), (&new, StatusCode::OK)] {
+                assert_eq!(
+                    status(app, header, key).await,
+                    expected,
+                    "{mode:?} {header} {key}"
+                );
+            }
+        }
     }
 }
 
@@ -103,48 +133,39 @@ async fn legacy_project_header_selects_the_project(pool: PgPool) {
     let acme = project(&pool, "Acme").await;
     let key = generate().plaintext;
     insert_key(&pool, acme, "key", &key).await;
-    let app = app(&pool, acme, "Acme");
-    let runs = |headers: Vec<(&'static str, &'static str)>| {
-        let (app, key) = (app.clone(), key.clone());
-        async move {
+
+    for (mode, app) in &apps(&pool, acme, "Acme") {
+        for (headers, expected) in [
+            (vec![(LEGACY_PROJECT_HEADER, "Acme")], StatusCode::OK),
+            (
+                vec![(LEGACY_PROJECT_HEADER, "Nobody")],
+                StatusCode::NOT_FOUND,
+            ),
+            // The canonical header wins when both are sent.
+            (
+                vec![
+                    ("X-Anseo-Project", "Acme"),
+                    (LEGACY_PROJECT_HEADER, "Nobody"),
+                ],
+                StatusCode::OK,
+            ),
+        ] {
             let mut all = vec![(API_KEY_HEADER, key.as_str())];
-            all.extend(headers);
-            get(&app, "/v1/runs", &all).await
+            all.extend(&headers);
+            assert_eq!(
+                get(app, "/v1/runs", &all).await,
+                expected,
+                "{mode:?} {headers:?}"
+            );
         }
-    };
-
-    assert_eq!(
-        runs(vec![(LEGACY_PROJECT_HEADER, "Acme")]).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        runs(vec![(LEGACY_PROJECT_HEADER, "Nobody")]).await,
-        StatusCode::NOT_FOUND
-    );
-    // The canonical header wins when both are sent.
-    assert_eq!(
-        runs(vec![
-            ("X-Anseo-Project", "Acme"),
-            (LEGACY_PROJECT_HEADER, "Nobody")
-        ])
-        .await,
-        StatusCode::OK
-    );
-}
-
-fn database_url(pool: &PgPool) -> String {
-    let base = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-    let mut url = reqwest::Url::parse(&base).expect("database url");
-    let options = pool.connect_options();
-    url.set_path(&format!("/{}", options.get_database().expect("name")));
-    url.into()
+    }
 }
 
 /// Boot the real server wiring with `bootstrap` in the environment.
 async fn boot(pool: &PgPool, config: &std::path::Path, bootstrap: &str) -> Router {
     std::env::set_var("ANSEO_BOOTSTRAP_API_KEY", bootstrap);
     let booted = build_api(ApiBootConfig {
-        database_url: database_url(pool),
+        database_url: restricted::app_url(&restricted::database_url(pool)),
         bind_addr: "127.0.0.1:0".into(),
         config_path: config.to_str().unwrap().into(),
         serve_info: None,
