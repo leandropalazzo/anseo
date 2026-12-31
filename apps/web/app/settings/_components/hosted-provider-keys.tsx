@@ -350,7 +350,8 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
                     {removal && (
                       <>
                         <span
-                          className="text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+                          // A long project name without spaces wraps instead of running off a narrow screen.
+                          className="min-w-0 text-[length:var(--font-size-sm)] text-[color:var(--text)] [overflow-wrap:anywhere]"
                           data-testid="provider-keys-confirm-text"
                         >
                           Remove the {providerLabel(removal.entry.provider)} key from{" "}

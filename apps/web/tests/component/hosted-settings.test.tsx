@@ -11,14 +11,16 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HostedAnalyticsKeysSection } from "@/app/settings/_components/hosted-analytics-keys";
-import { HostedBillingSection } from "@/app/settings/_components/hosted-billing";
+import { HostedBillingSection, LEAVING_MS } from "@/app/settings/_components/hosted-billing";
 import { HostedProviderKeysSection } from "@/app/settings/_components/hosted-provider-keys";
 import SettingsPage from "@/app/settings/page";
 import { HostedProvider } from "@/components/auth/hosted-context";
 import { accessFor, NO_ACCESS, ROLES, type Role } from "@/lib/settings/access";
 import { explain, redirectTarget } from "@/lib/settings/client";
 
-import { createSettingsState, handleSettings, projectIdOf } from "../support/fake-settings.mjs";
+import { providerKeysPath } from "@/lib/settings/bff";
+
+import { createSettingsState, handleSettings, projectIdOf, projectUuidOf } from "../support/fake-settings.mjs";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/settings",
@@ -46,6 +48,8 @@ interface Call {
   method: string;
   path: string;
   body: string;
+  /** The API path this app's route calls for it, when it calls one. */
+  upstream?: string;
 }
 
 interface Control {
@@ -84,6 +88,11 @@ function api({ role, plan = "agency" }: { role: Role | null; plan?: Plan }) {
     received.push(text);
     return new Response(status === 204 ? null : text, { status });
   };
+  /** The API's plain-text answers, relayed as they are. */
+  const plain = (status: number, text: string) => {
+    received.push(text);
+    return new Response(text, { status });
+  };
 
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
     const url = new URL(String(input), "http://app.test");
@@ -113,12 +122,21 @@ function api({ role, plan = "agency" }: { role: Role | null; plan?: Plan }) {
             cancel_url: "https://app.test/settings?section=billing&checkout=cancelled",
           })
         : call.body;
+    // The provider-key route rewrites the project id, with the route's own
+    // function; every other route calls the API path of the same name.
+    const keysOfProject = /^\/api\/projects\/([^/]+)\/providers\/byo-key$/.exec(url.pathname);
+    const upstream = keysOfProject
+      ? providerKeysPath(decodeURIComponent(keysOfProject[1]))
+      : url.pathname.replace(/^\/api\//, "/v1/");
+    if (upstream === null) return answer(404, { error: "project_not_found", message: "Project not found." });
+    call.upstream = upstream;
     const settled = handleSettings(
-      { method: call.method, path: url.pathname.replace(/^\/api\//, "/v1/"), search: url.search, body: upstreamBody },
+      { method: call.method, path: upstream, search: url.search, body: upstreamBody },
       { org_id: ORG, role: role ?? undefined },
       PROJECTS,
       state,
     );
+    if (settled?.text !== undefined) return plain(settled.status, settled.text);
     return settled ? answer(settled.status, settled.body) : answer(200, {});
   });
 
@@ -137,7 +155,7 @@ function seed(state: ReturnType<typeof createSettingsState>, path: string, body:
 }
 
 const seedProviderKey = (state: ReturnType<typeof createSettingsState>, project = "alpha-second") =>
-  seed(state, `/v1/projects/${projectIdOf(project)}/providers/byo-key`, { provider: "anthropic", api_key: SECRET });
+  seed(state, `/v1/projects/${projectUuidOf(project)}/providers/byo-key`, { provider: "anthropic", api_key: SECRET });
 
 const seedAnalytics = (state: ReturnType<typeof createSettingsState>) =>
   seed(state, "/v1/analytics/byok", { base_url: "https://llm.example.test/v1", model: "model-a", api_key: SECRET });
@@ -511,6 +529,88 @@ describe("billing screen", () => {
       await waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
       expect(posts(calls)).toHaveLength(2);
     });
+
+    // Round 2 audit: the user stops the page load after the redirect started.
+    // No event reports that, so the buttons come back after a bounded wait.
+    describe("when the browser does not leave after all", () => {
+      const showFor = (leavingMs: number | undefined, navigate = vi.fn()) => {
+        render(<HostedBillingSection access={accessFor("owner")} navigate={navigate} leavingMs={leavingMs} />);
+        return navigate;
+      };
+      const wait = (ms: number) => act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+      it("waits long enough for an ordinary page load", () => {
+        expect(LEAVING_MS).toBeGreaterThanOrEqual(10_000);
+        expect(LEAVING_MS).toBeLessThanOrEqual(60_000);
+      });
+
+      it("keeps the buttons off while the browser is leaving, then lets them work again", async () => {
+        const { calls } = api({ role: "owner" });
+        const navigate = showFor(300);
+        fireEvent.click(await screen.findByTestId("billing-buy-growth_2400"));
+        await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+        // Still leaving: a click now starts nothing.
+        await wait(60);
+        for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+        fireEvent.click(screen.getByTestId("billing-portal"));
+        act(() => screen.getByTestId("billing-portal").click());
+        expect(posts(calls)).toHaveLength(1);
+
+        // The page is still here after the wait: the load was stopped.
+        await waitFor(() => expect(screen.getByTestId("billing-portal")).toBeEnabled());
+        for (const button of screen.getAllByRole("button")) expect(button).toBeEnabled();
+        expect(screen.queryByTestId("billing-action-error")).toBeNull();
+        fireEvent.click(screen.getByTestId("billing-portal"));
+        await waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+        expect(posts(calls).map((c) => c.path)).toEqual(["/api/billing/credit-packs/checkout", "/api/billing/portal"]);
+        // One request at a time still holds for the second try.
+        for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+      });
+
+      it("keeps the buttons off for the whole default wait", async () => {
+        api({ role: "owner" });
+        const navigate = showFor(undefined);
+        fireEvent.click(await screen.findByTestId("billing-portal"));
+        await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+        await wait(400);
+        for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+      });
+
+      it("does not free a later request when the page came back first", async () => {
+        const { control, calls } = api({ role: "owner" });
+        const navigate = showFor(250);
+        fireEvent.click(await screen.findByTestId("billing-portal"));
+        await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+        // Back from the payment page at once, and a new request that is slow.
+        act(() => {
+          window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+        });
+        const release = hold(control, (c) => c.method === "POST");
+        fireEvent.click(screen.getByTestId("billing-buy-boost_750"));
+        // The first wait would have ended by now; it was cancelled.
+        await wait(400);
+        for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+        act(() => screen.getByTestId("billing-portal").click());
+        expect(posts(calls)).toHaveLength(2);
+        release();
+        await waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+      });
+
+      it("does nothing once billing was left", async () => {
+        api({ role: "owner" });
+        const navigate = vi.fn();
+        const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+        const { unmount } = render(
+          <HostedBillingSection access={accessFor("owner")} navigate={navigate} leavingMs={50} />,
+        );
+        fireEvent.click(await screen.findByTestId("billing-portal"));
+        await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+        unmount();
+        await wait(150);
+        expect(errors).not.toHaveBeenCalled();
+        errors.mockRestore();
+      });
+    });
   });
 
   it("is read-only for an Admin: figures, no checkout and no portal", async () => {
@@ -578,6 +678,13 @@ describe("project provider keys screen", () => {
     const saved = calls.find((c) => c.method === "POST");
     expect(saved?.path).toBe(keysOf("alpha-second"));
     expect(JSON.parse(saved?.body ?? "{}")).toEqual({ provider: "openai", api_key: SECRET });
+    // The screen sends the id as the list gave it (a ULID); the route's own
+    // conversion makes it the UUID the API path reads, for every verb.
+    const keyCalls = () => calls.filter((c) => c.path.includes("/providers/byo-key"));
+    expect(projectIdOf("alpha-second")).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
+    expect(new Set(keyCalls().map((c) => c.upstream))).toEqual(
+      new Set([`/v1/projects/${projectUuidOf("alpha-second")}/providers/byo-key`]),
+    );
     expectSecretGone(received);
 
     // Rotate.
@@ -604,6 +711,10 @@ describe("project provider keys screen", () => {
       "Removed the OpenAI key from the project alpha-second.",
     );
     expect(calls.find((c) => c.method === "DELETE")?.path).toBe(`${keysOf("alpha-second")}?provider=openai`);
+    expect(keyCalls().map((c) => c.method)).toEqual(["GET", "POST", "GET", "POST", "GET", "DELETE", "GET"]);
+    expect(new Set(keyCalls().map((c) => c.upstream))).toEqual(
+      new Set([`/v1/projects/${projectUuidOf("alpha-second")}/providers/byo-key`]),
+    );
   });
 
   // Round 1 audit, D1: a result for a project that is no longer selected is
@@ -614,7 +725,7 @@ describe("project provider keys screen", () => {
     const readsOf = (calls: Call[], project: string) =>
       calls.filter((c) => c.method === "GET" && c.path === keysOf(project)).length;
     const seedKey = (state: ReturnType<typeof createSettingsState>, project: string, provider: string) =>
-      seed(state, `/v1/projects/${projectIdOf(project)}/providers/byo-key`, { provider, api_key: SECRET });
+      seed(state, `/v1/projects/${projectUuidOf(project)}/providers/byo-key`, { provider, api_key: SECRET });
     const startSave = async () => {
       fireEvent.change(await screen.findByTestId("provider-keys-secret"), { target: { value: SECRET } });
       fireEvent.submit(screen.getByTestId("provider-keys-form"));
@@ -758,7 +869,7 @@ describe("project provider keys screen", () => {
 
     it("names the organization when the key to remove is shared by all projects", async () => {
       const { state, calls } = api({ role: "admin" });
-      seed(state, `/v1/projects/${projectIdOf("alpha-second")}/providers/byo-key`, {
+      seed(state, `/v1/projects/${projectUuidOf("alpha-second")}/providers/byo-key`, {
         provider: "mistral",
         api_key: SECRET,
         scope: "organization",
@@ -936,7 +1047,7 @@ describe("project provider keys screen", () => {
   it("lets only a role with org.update remove an organization-wide key", async () => {
     const forRole = async (role: Role) => {
       const { state } = api({ role });
-      seed(state, `/v1/projects/${projectIdOf("alpha-second")}/providers/byo-key`, {
+      seed(state, `/v1/projects/${projectUuidOf("alpha-second")}/providers/byo-key`, {
         provider: "mistral",
         api_key: SECRET,
         scope: "organization",

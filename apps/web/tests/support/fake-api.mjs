@@ -97,6 +97,10 @@ export async function startFakeApi({ port = 0, upstream, brand, testControl = fa
       // Billing, provider keys and analytics model keys: before the blanket
       // refusal below, because a Billing member may reach the billing routes.
       const settled = handleSettings(record, claims, projects, state.settings);
+      if (settled?.text !== undefined) {
+        res.writeHead(settled.status, { "Content-Type": "text/plain; charset=utf-8" });
+        return res.end(settled.text);
+      }
       if (settled) return send(settled.status, settled.body);
       if (claims.role === "billing") return send(403, { error: "auth_forbidden" });
       const selected = req.headers["x-anseo-project"];

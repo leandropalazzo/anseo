@@ -6,7 +6,7 @@
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { projectIdOf } from "../support/fake-settings.mjs";
+import { projectIdOf, projectUuidOf } from "../support/fake-settings.mjs";
 import {
   forwardedHeaders,
   ORIGIN,
@@ -38,8 +38,12 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+// The id as the project list gives it (a ULID), which is what the screen puts
+// in this app's route, and as the API's provider-key routes read it (a UUID).
 const PROJECT = projectIdOf("alpha-brand");
+const PROJECT_UUID = projectUuidOf("alpha-brand");
 const KEYS = `/api/projects/${PROJECT}/providers/byo-key`;
+const UPSTREAM_KEYS = `/v1/projects/${PROJECT_UUID}/providers/byo-key`;
 const SECRET = "sk-test-NEVER-SHOWN-0123456789wxyz";
 
 type Handler = (request: Request, context: { params: Promise<{ id: string }> }) => Promise<Response>;
@@ -95,14 +99,14 @@ const ROUTES: Route[] = [
   {
     method: "GET",
     path: KEYS,
-    upstream: `/v1/projects/${PROJECT}/providers/byo-key`,
+    upstream: UPSTREAM_KEYS,
     user: "olivia",
     load: () => import("@/app/api/projects/[id]/providers/byo-key/route"),
   },
   {
     method: "POST",
     path: KEYS,
-    upstream: `/v1/projects/${PROJECT}/providers/byo-key`,
+    upstream: UPSTREAM_KEYS,
     body: { provider: "openai", api_key: SECRET },
     user: "olivia",
     load: () => import("@/app/api/projects/[id]/providers/byo-key/route"),
@@ -129,7 +133,7 @@ const AFTER_SAVE: Route[] = [
   {
     method: "DELETE",
     path: `${KEYS}?provider=openai`,
-    upstream: `/v1/projects/${PROJECT}/providers/byo-key`,
+    upstream: UPSTREAM_KEYS,
     user: "olivia",
     load: () => import("@/app/api/projects/[id]/providers/byo-key/route"),
   },
@@ -182,6 +186,8 @@ async function call(route: Route, headers: Record<string, string> = sameOrigin) 
 }
 
 const apiCalls = () => hosted.api.state.requests;
+/** Provider-key metadata the fake API holds, by organization. */
+const storedKeys = () => hosted.api.state.settings.providerKeys as Record<string, unknown[] | undefined>;
 /** Calls to the API other than the project list the upstream helper reads. */
 const settingsCalls = () => apiCalls().filter((c) => c.path !== "/v1/projects");
 
@@ -390,7 +396,25 @@ describe("what is sent upstream", () => {
     expect(settingsCalls()[0].search).toBe("?provider=openai&scope=project");
   });
 
-  it.each(["..", "alpha-brand", "%2e%2e", `${PROJECT}x`])(
+  it.each([
+    "..",
+    "alpha-brand",
+    "%2e%2e",
+    `${PROJECT}x`,
+    `${PROJECT_UUID}x`,
+    PROJECT.slice(0, 25),
+    // 26 characters that are not a ULID: a letter its alphabet leaves out, and
+    // a first character that would not fit in 128 bits.
+    `${PROJECT.slice(0, 25)}U`,
+    `${PROJECT.slice(0, 25)}l`,
+    `8${PROJECT.slice(1)}`,
+    `Z${PROJECT.slice(1)}`,
+    PROJECT_UUID.replaceAll("-", ""),
+    `{${PROJECT_UUID}}`,
+    `${PROJECT}/..`,
+    `${PROJECT}%2F..`,
+    `${PROJECT}?scope=organization`,
+  ])(
     "refuses the project id %s without calling the API",
     async (id) => {
       await signIn("olivia");
@@ -410,6 +434,142 @@ describe("what is sent upstream", () => {
       expect(apiCalls()).toHaveLength(0);
     },
   );
+});
+
+describe("the project id from the project list", () => {
+  const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+  const keysRoute = () => import("@/app/api/projects/[id]/providers/byo-key/route");
+  const context = (id: string) => ({ params: Promise.resolve({ id }) });
+
+  /** The signed-in user's projects, read through this app's own list route. */
+  async function listed(): Promise<Array<{ project_id: string; name: string }>> {
+    const { GET } = await import("@/app/api/projects/route");
+    const response = await GET();
+    expect(response.status).toBe(200);
+    return ((await response.json()) as { projects: Array<{ project_id: string; name: string }> }).projects;
+  }
+
+  it("is a ULID, and reaches the API as the UUID with the same bytes on GET, POST and DELETE", async () => {
+    await signIn("olivia");
+    const projects = await listed();
+    expect(projects.map((project) => project.name)).toEqual(["alpha-brand", "alpha-second"]);
+    const { GET, POST, DELETE } = await keysRoute();
+
+    for (const project of projects) {
+      const id = project.project_id;
+      expect(id).toMatch(ULID);
+      // The fake API writes both spellings from the bytes, on its own.
+      const uuid = projectUuidOf(project.name);
+      const upstream = `/v1/projects/${uuid}/providers/byo-key`;
+      const path = `/api/projects/${id}/providers/byo-key`;
+      hosted.api.state.requests.length = 0;
+
+      const saved = await POST(
+        request(path, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...sameOrigin },
+          body: JSON.stringify({ provider: "openai", api_key: SECRET }),
+        }),
+        context(id),
+      );
+      expect(saved.status).toBe(201);
+      expect(((await saved.json()) as { project_id: string }).project_id).toBe(uuid);
+
+      const read = await GET(request(path), context(id));
+      expect(read.status).toBe(200);
+      const { keys } = (await read.json()) as { keys: Array<{ provider: string; project_id: string }> };
+      expect(keys.map((key) => [key.provider, key.project_id])).toEqual([["openai", uuid]]);
+
+      const removed = await DELETE(
+        request(`${path}?provider=openai`, { method: "DELETE", headers: sameOrigin }),
+        context(id),
+      );
+      expect(removed.status).toBe(204);
+
+      const sent = settingsCalls();
+      expect(sent.map((made) => [made.method, made.path])).toEqual([
+        ["POST", upstream],
+        ["GET", upstream],
+        ["DELETE", upstream],
+      ]);
+      expect(sent[2].search).toBe("?provider=openai");
+      // The listed spelling itself never reaches the API.
+      for (const made of sent) expect(`${made.path}${made.search}`).not.toContain(id);
+    }
+    // Each project kept its own key until it was removed: nothing is left.
+    expect(storedKeys().org_test_a).toEqual([]);
+  });
+
+  it("names the same project in lower case", async () => {
+    await signIn("olivia");
+    const { GET } = await keysRoute();
+    const id = PROJECT.toLowerCase();
+    expect(id).not.toBe(PROJECT);
+    const response = await GET(request(`/api/projects/${id}/providers/byo-key`), context(id));
+    expect(response.status).toBe(200);
+    expect(settingsCalls().map((made) => made.path)).toEqual([UPSTREAM_KEYS]);
+  });
+
+  it("is still accepted as a UUID, and sent on as it is", async () => {
+    await signIn("olivia");
+    const { GET } = await keysRoute();
+    const response = await GET(request(`/api/projects/${PROJECT_UUID}/providers/byo-key`), context(PROJECT_UUID));
+    expect(response.status).toBe(200);
+    expect(settingsCalls().map((made) => made.path)).toEqual([UPSTREAM_KEYS]);
+  });
+
+  it("of another organization's project is converted, and the API answers that it is not found", async () => {
+    await signIn("olivia");
+    const { GET, POST, DELETE } = await keysRoute();
+    const id = projectIdOf("beta-brand");
+    const path = `/api/projects/${id}/providers/byo-key`;
+    const answers = [
+      await GET(request(path), context(id)),
+      await POST(
+        request(path, {
+          method: "POST",
+          headers: { "content-type": "application/json", ...sameOrigin },
+          body: JSON.stringify({ provider: "openai", api_key: SECRET }),
+        }),
+        context(id),
+      ),
+      await DELETE(request(`${path}?provider=openai`, { method: "DELETE", headers: sameOrigin }), context(id)),
+    ];
+    for (const response of answers) {
+      expect(response.status).toBe(404);
+      expect(((await response.json()) as { error: string }).error).toBe("project_not_found");
+    }
+    expect(settingsCalls().map((made) => made.path)).toEqual(
+      Array(3).fill(`/v1/projects/${projectUuidOf("beta-brand")}/providers/byo-key`),
+    );
+    expect(storedKeys().org_test_b ?? []).toEqual([]);
+  });
+
+  it("is refused by the API itself in the listed spelling: that path reads only a UUID", async () => {
+    // What would happen without the conversion. The fake answers as axum does
+    // when `Path<Uuid>` cannot read the segment: 400, in plain text.
+    const token = await signIn("olivia");
+    const ask = (id: string, method = "GET") =>
+      fetch(`${hosted.api.url}/v1/projects/${id}/providers/byo-key${method === "DELETE" ? "?provider=openai" : ""}`, {
+        method,
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: method === "POST" ? JSON.stringify({ provider: "openai", api_key: SECRET }) : undefined,
+      });
+    for (const method of ["GET", "POST", "DELETE"]) {
+      for (const id of [PROJECT, PROJECT.toLowerCase()]) {
+        const refused = await ask(id, method);
+        expect(refused.status).toBe(400);
+        expect(refused.headers.get("content-type")).toMatch(/^text\/plain/);
+        expect(await refused.text()).toMatch(/^Invalid URL: /);
+      }
+    }
+    expect(storedKeys().org_test_a ?? []).toEqual([]);
+    expect((await ask(PROJECT_UUID)).status).toBe(200);
+    // Neither spelling, and another organization's project: not found.
+    expect((await ask("alpha-brand")).status).toBe(404);
+    expect((await ask(projectIdOf("beta-brand"))).status).toBe(404);
+    expect((await ask(projectUuidOf("beta-brand"))).status).toBe(404);
+  });
 });
 
 describe("a saved secret", () => {

@@ -8,6 +8,8 @@
 import { isHostedMode } from "@/lib/auth/mode";
 import { apiFetch, type ApiRequest } from "@/lib/auth/upstream";
 
+import { projectUuid } from "./project-id";
+
 const noStore = { "Cache-Control": "no-store" };
 
 export function refusal(status: number, error: string, message: string): Response {
@@ -42,7 +44,15 @@ export async function relay(path: string, request: ApiRequest = {}): Promise<Res
   });
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-/** A project id is placed in the upstream path, so only a UUID is accepted. */
-export const isProjectId = (value: string): boolean => UUID.test(value);
+/**
+ * The API path for a project's provider keys, or `null` when `id` is not a
+ * project id.
+ *
+ * The project list gives each id as a ULID and this API route reads only a
+ * UUID, so the id is rewritten as the UUID with the same bytes. Only that UUID
+ * is ever placed in the path: nothing else the browser sent gets there.
+ */
+export function providerKeysPath(id: string): string | null {
+  const uuid = projectUuid(id);
+  return uuid === null ? null : `/v1/projects/${uuid}/providers/byo-key`;
+}

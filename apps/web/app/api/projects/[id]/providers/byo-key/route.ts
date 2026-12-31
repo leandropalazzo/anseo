@@ -6,15 +6,18 @@
 // Next.js allows one parameter name per path position.
 
 import { refuseCrossOrigin } from "@/lib/auth/same-origin";
-import { isProjectId, refusal, refuseWithoutUserSession, relay } from "@/lib/settings/bff";
+import { providerKeysPath, refusal, refuseWithoutUserSession, relay } from "@/lib/settings/bff";
 
 type Context = { params: Promise<{ id: string }> };
 
-/** The upstream path, or the refusal for an id that is not a project id. */
+/**
+ * The upstream path, or the refusal for an id that is not a project id. The id
+ * arrives as the project list gives it (a ULID) and leaves as the UUID the API
+ * route reads.
+ */
 async function target({ params }: Context): Promise<string | Response> {
   const { id } = await params;
-  if (!isProjectId(id)) return refusal(404, "project_not_found", "Project not found.");
-  return `/v1/projects/${id}/providers/byo-key`;
+  return providerKeysPath(id) ?? refusal(404, "project_not_found", "Project not found.");
 }
 
 export async function GET(request: Request, context: Context) {

@@ -36,11 +36,39 @@ const BALANCES = {
   enterprise: [200_000, 0],
 };
 
-/** A stable UUID for a project name. */
-export function projectIdOf(name) {
-  const hex = createHash("sha256").update(`project:${name}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+// A project id is 16 bytes with two spellings, as in the API. The project list
+// writes it as a ULID (`ProjectView.project_id`, apps/api/src/routes/projects.rs).
+// The provider-key routes read it from the path as a UUID only (`Path<Uuid>`,
+// apps/api/src/routes/providers.rs). The two functions below are written apart
+// from the dashboard's own conversion (lib/settings/project-id.ts) on purpose.
+
+/** The 16 bytes of a project's id, as 32 hex digits. Stable for a name. */
+function projectHex(name) {
+  // The leading bytes are a 2026 timestamp, as in an id the API would mint.
+  return `019a${createHash("sha256").update(`project:${name}`).digest("hex").slice(4, 32)}`;
 }
+
+/** The id as `/v1/projects/:project_id/providers/byo-key` reads it: a UUID. */
+export function projectUuidOf(name) {
+  const hex = projectHex(name);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/** The id as `GET /v1/projects` lists it: a ULID, 26 characters. */
+export function projectIdOf(name) {
+  // 128 bits, with two zero bits in front to fill 26 groups of five.
+  let bits = "00";
+  for (const digit of projectHex(name)) bits += Number.parseInt(digit, 16).toString(2).padStart(4, "0");
+  let text = "";
+  for (let at = 0; at < bits.length; at += 5) text += CROCKFORD[Number.parseInt(bits.slice(at, at + 5), 2)];
+  return text;
+}
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** What the `ulid` crate reads: 26 characters of its alphabet, either case. */
+const ULID_TEXT = /^[0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{26}$/;
 
 export function createSettingsState() {
   return {
@@ -81,7 +109,8 @@ const validSecret = (value) => typeof value === "string" && /^[\x21-\x7e]{8,4096
  * @param {{org_id: string, role?: string}} claims
  * @param {string[]} projects the organization's project names
  * @param {ReturnType<typeof createSettingsState>} state
- * @returns {{status: number, body?: unknown} | null} `null` when the route is not one of these
+ * @returns {{status: number, body?: unknown, text?: string} | null} `null` when the route is not one of
+ *   these; `text` is a plain-text body, where the API does not answer in JSON
  */
 export function handleSettings(request, claims, projects, state) {
   const { method, path } = request;
@@ -156,11 +185,26 @@ export function handleSettings(request, claims, projects, state) {
   if (byoKey && ["GET", "POST", "DELETE"].includes(method)) {
     const capability = { GET: "key.list", POST: "key.create", DELETE: "key.revoke" }[method];
     if (!can(capability)) return forbidden();
-    if (!BYOK_PLANS.has(plan)) return byokPlan();
-    const projectId = byoKey[1];
-    if (!projects.some((name) => projectIdOf(name) === projectId)) {
-      return refuse(404, "project_not_found", "project not found or does not belong to this org");
+    // The API's order. Its sign-in layer reads the path id in either spelling
+    // (`parse_project`, apps/api/src/middleware/workos_auth.rs) and answers 404
+    // for an id that is neither, or is not this organization's.
+    const raw = byoKey[1];
+    const named = projects.find(
+      (name) => projectUuidOf(name) === raw.toLowerCase() || projectIdOf(name) === raw.toUpperCase(),
+    );
+    if ((!UUID_TEXT.test(raw) && !ULID_TEXT.test(raw)) || named === undefined) {
+      return refuse(404, "project_not_found", "no project resolved for this request");
     }
+    // Then the handler reads the path as `Path<Uuid>`. A ULID fails there, and
+    // axum 0.7 answers 400 in plain text (`FailedToDeserializePathParams`),
+    // before the handler body runs. The status and the content type are the
+    // API's; the wording after "Invalid URL:" is not copied from it.
+    if (!UUID_TEXT.test(raw)) {
+      return { status: 400, text: `Invalid URL: \`${raw}\` is not a UUID` };
+    }
+    if (!BYOK_PLANS.has(plan)) return byokPlan();
+    // Stored and returned as the API writes a `Uuid`: lower case, hyphenated.
+    const projectId = projectUuidOf(named);
     const stored = (state.providerKeys[org] ??= []);
     const scoped = (scope) => {
       if (scope === undefined || scope === null || scope === "project") return { projectId };

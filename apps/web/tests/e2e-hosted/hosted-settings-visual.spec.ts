@@ -7,7 +7,7 @@
 //   HOSTED_SETTINGS_CAPTURE=1 pnpm test:e2e:hosted hosted-settings-visual
 //
 // Files go to OUTPUT_DIR, or test-results/hosted-settings/ by default, named
-// <screen>-<role>-<plan>-<viewport>-<theme>.png.
+// <screen>-<role>-<plan>[-with-keys][-confirm-removal]-<viewport>-<theme>.png.
 
 import path from "node:path";
 
@@ -42,6 +42,8 @@ interface Shot {
   seeded?: boolean;
   /** Visible once the screen has settled. */
   ready: string;
+  /** Ask to remove the stored key, and capture the question before answering it. */
+  confirmRemoval?: boolean;
 }
 
 const SHOTS: ReadonlyArray<Shot> = [
@@ -57,6 +59,15 @@ const SHOTS: ReadonlyArray<Shot> = [
   // Project provider keys: each role on a plan with its own keys, then each plan without.
   { screen: "provider-keys", role: "owner", plan: "agency", seeded: true, ready: "provider-keys-list" },
   { screen: "provider-keys", role: "owner", plan: "agency", ready: "provider-keys-none" },
+  // The removal question, which names the key and the project (round 2 audit).
+  {
+    screen: "provider-keys",
+    role: "owner",
+    plan: "agency",
+    seeded: true,
+    ready: "provider-keys-list",
+    confirmRemoval: true,
+  },
   { screen: "provider-keys", role: "owner", plan: "enterprise", seeded: true, ready: "provider-keys-list" },
   { screen: "provider-keys", role: "admin", plan: "agency", seeded: true, ready: "provider-keys-list" },
   { screen: "provider-keys", role: "operator", plan: "agency", seeded: true, ready: "provider-keys-list" },
@@ -89,6 +100,7 @@ test.describe("hosted settings screenshots", () => {
           shot.role === "freeOwner" ? "owner" : shot.role,
           shot.plan,
           ...(shot.seeded ? ["with-keys"] : []),
+          ...(shot.confirmRemoval ? ["confirm-removal"] : []),
           viewportName,
           theme,
         ].join("-");
@@ -112,6 +124,18 @@ test.describe("hosted settings screenshots", () => {
           await openSettings(page, USERS[shot.role], shot.screen);
           await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
           await page.getByTestId(shot.ready).waitFor({ state: "visible" });
+          if (shot.confirmRemoval) {
+            await page.getByRole("button", { name: "Remove the Anthropic key" }).click();
+            await expect(page.getByTestId("provider-keys-confirm-text")).toHaveText(
+              /^Remove the Anthropic key from the project alpha-(brand|second)\?$/,
+            );
+            await expect(page.getByRole("button", { name: /^Confirm removal of the Anthropic key/ })).toBeVisible();
+            // Nothing may run off the side of the page at this width.
+            const overflow = await page.evaluate(
+              () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+            );
+            expect(overflow).toBeLessThanOrEqual(0);
+          }
           // The `next dev` indicator floats over the page and is not part of it.
           await page.addStyleTag({ content: "nextjs-portal { display: none !important; }" });
           // Let fonts finish painting.

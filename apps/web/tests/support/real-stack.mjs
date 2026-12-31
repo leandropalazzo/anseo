@@ -16,8 +16,13 @@ import { run, stopOnExit } from "./process-group.mjs";
 import { PROJECTS, promptName, REAL_USERS } from "./real-fixtures.mjs";
 
 const APP_PORT = Number(process.env.REAL_APP_PORT ?? 3200);
-const WORKOS_PORT = APP_PORT + 1;
-const API_PORT = APP_PORT + 2;
+// The mock WorkOS server and the API follow the dashboard's port unless a
+// checkout that shares the machine names its own.
+const WORKOS_PORT = Number(process.env.REAL_WORKOS_PORT ?? APP_PORT + 1);
+const API_PORT = Number(process.env.REAL_API_PORT ?? APP_PORT + 2);
+for (const [name, port] of Object.entries({ REAL_APP_PORT: APP_PORT, REAL_WORKOS_PORT: WORKOS_PORT, REAL_API_PORT: API_PORT })) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`${name} is not a port`);
+}
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL must name a migrated, disposable database");
@@ -72,6 +77,12 @@ function seed() {
       );
     }
   }
+  // Story 66.7: Org A is on the Agency plan, which may read provider keys.
+  // Org B has no entitlement row, which the API reads as the Free plan.
+  sql.push(
+    `INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES (${orgId("org_real_a")}, 'agency', 5) ` +
+      `ON CONFLICT (org_id) DO UPDATE SET plan = 'agency';`,
+  );
   for (const user of Object.values(REAL_USERS)) {
     if (user.unmapped) continue;
     sql.push(`INSERT INTO operators (login, workos_user_id) VALUES ('${user.id}', '${user.id}');`);

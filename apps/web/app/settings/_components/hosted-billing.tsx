@@ -4,7 +4,7 @@
 // the billing portal. Every figure comes from GET /v1/billing/credits. No
 // price is shown: the API returns none, and Stripe shows it before payment.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -64,12 +64,22 @@ export interface HostedBillingProps {
   returned?: "success" | "cancelled" | null;
   /** Where the browser is sent. Replaced in tests. */
   navigate?: (url: string) => void;
+  /** How long the buttons wait for the browser to leave. Shortened in tests. */
+  leavingMs?: number;
 }
+
+/**
+ * How long the buttons stay off after the browser was sent to the payment
+ * page. A browser reports nothing when the user stops that page load, so a
+ * page that is still here after this long is taken as not leaving.
+ */
+export const LEAVING_MS = 20_000;
 
 export function HostedBillingSection({
   access,
   returned = null,
   navigate = (url) => window.location.assign(url),
+  leavingMs = LEAVING_MS,
 }: HostedBillingProps) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [plan, setPlan] = useState<(typeof PLANS)[number]>("starter");
@@ -77,17 +87,28 @@ export function HostedBillingSection({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const guard = useWriteGuard();
+  // Set while the browser is on its way to the payment page.
+  const leaving = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // A browser can bring this page back as it was left (the Back button on the
-  // payment page). The request that left it is over, so the buttons work again.
   useEffect(() => {
-    const restored = (event: PageTransitionEvent) => {
-      if (!event.persisted) return;
+    /** The request that sent the browser away is over: the buttons work again. */
+    const release = () => {
+      if (leaving.current !== null) clearTimeout(leaving.current);
+      leaving.current = null;
       guard.end();
       setBusy(null);
     };
+    // A browser can bring this page back as it was left (the Back button on
+    // the payment page).
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) release();
+    };
     window.addEventListener("pageshow", restored);
-    return () => window.removeEventListener("pageshow", restored);
+    return () => {
+      window.removeEventListener("pageshow", restored);
+      if (leaving.current !== null) clearTimeout(leaving.current);
+      leaving.current = null;
+    };
   }, [guard]);
 
   useEffect(() => {
@@ -129,6 +150,15 @@ export function HostedBillingSection({
     }
     // The slot is kept: the browser is leaving for the payment page.
     navigate(url);
+    // Unless it does not. The user can stop the page load (Esc, or the stop
+    // button), and no event says so. If this page is still shown after a
+    // while, the buttons work again instead of staying off until a reload.
+    leaving.current = setTimeout(() => {
+      leaving.current = null;
+      if (!guard.shown()) return;
+      guard.end();
+      setBusy(null);
+    }, leavingMs);
   }
 
   if (load.kind === "loading") {

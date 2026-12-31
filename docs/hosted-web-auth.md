@@ -142,6 +142,15 @@ has none of their routes.
   `/api/analytics/byok[/use-managed-default]` forward the signed-in user's access
   token. A request that presents an API key or an `Authorization` header is
   refused with 403 `api_key_not_accepted`. Writes need proof of same origin.
+- **Project ids.** The API lists a project id as a ULID and reads the
+  provider-key path only as a UUID. They are the same 16 bytes.
+  `/api/projects/:id/providers/byo-key` takes either form, converts a ULID
+  (`lib/settings/project-id.ts`) and puts only the UUID in the API path. Anything
+  else is answered 404 without a call to the API.
+- **A stopped redirect.** After a checkout or portal redirect starts, the
+  billing buttons stay off so that nothing is started twice. A browser reports
+  nothing when the user stops that page load, so if the page is still shown 20
+  seconds later the buttons work again.
 - **Stripe.** The browser is sent only to the checkout or portal address the API
   returns. The checkout return addresses are set by the server from the public
   origin, which must be listed in the API's `BILLING_REDIRECT_ALLOWED_ORIGINS`.
@@ -193,4 +202,6 @@ three follow the dashboard's port.
 
 `test:e2e:real-api` needs `DATABASE_URL` (a migrated, disposable database),
 `psql`, and `ANSEO_API_BIN` pointing at an `anseo-api` built with
-`--features workos`.
+`--features workos`. It listens on 3200 to 3202; set `REAL_APP_PORT`
+(dashboard), `REAL_WORKOS_PORT` (mock WorkOS) and `REAL_API_PORT` (API) to move
+it. The seed is not repeatable: use a fresh database for each run.

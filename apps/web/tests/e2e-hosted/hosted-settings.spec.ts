@@ -125,9 +125,21 @@ test("an Operator sets, rotates and removes a provider key, and the secret is ke
     bodies.push(await response.text().catch(() => ""));
   });
 
+  /** Every call the screen makes for provider keys: verb and path. */
+  const keyCalls: string[] = [];
+  page.on("request", (request) => {
+    const { pathname } = new URL(request.url());
+    if (pathname.endsWith("/providers/byo-key")) keyCalls.push(`${request.method()} ${pathname}`);
+  });
+
   await openSettings(page, USERS.operator, "provider-keys");
   await expect(page.getByTestId("provider-keys-none")).toBeVisible();
   await axe('[data-testid="settings-page"]');
+  // The project is named by the id the project list gives: a ULID. The fake
+  // API, like the real one, reads only a UUID on the key path, so each step
+  // below works only if this app's route converts it.
+  const projectId = await page.getByTestId("provider-keys-project").inputValue();
+  expect(projectId).toMatch(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/);
 
   await page.getByTestId("provider-keys-provider").selectOption("openai");
   await page.getByTestId("provider-keys-secret").fill(SECRET);
@@ -154,6 +166,11 @@ test("an Operator sets, rotates and removes a provider key, and the secret is ke
   await page.getByRole("button", { name: "Remove the OpenAI key" }).click();
   await page.getByRole("button", { name: "Confirm removal of the OpenAI key" }).click();
   await expect(page.getByTestId("provider-keys-none")).toBeVisible();
+
+  const path = `/api/projects/${projectId}/providers/byo-key`;
+  expect(new Set(keyCalls)).toEqual(new Set([`GET ${path}`, `POST ${path}`, `DELETE ${path}`]));
+  expect(keyCalls.filter((made) => made.startsWith("POST"))).toHaveLength(2);
+  expect(keyCalls.filter((made) => made.startsWith("DELETE"))).toHaveLength(1);
 });
 
 test("a Viewer reads provider-key metadata and cannot write", async ({ page, browser, baseURL }) => {

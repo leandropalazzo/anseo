@@ -133,6 +133,49 @@ test("roles apply to dashboards, billing widgets and share links", async ({ brow
   expect((await anonymous.request.get(`/api/shared/dashboards/${token}`)).status()).toBe(404);
 });
 
+// Story 66.7, audit defect D2. The API lists a project id as a ULID and reads
+// the provider-key path only as a UUID; the dashboard's route converts it.
+test("provider keys are read for a project named by the id the project list gives", async ({ browser }) => {
+  const ULID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+  const keysOf = (id: string) => `/api/projects/${id}/providers/byo-key`;
+  const listed = async (page: Page) => {
+    const { status, text } = await call(page, "GET", "/api/projects");
+    expect(status, text).toBe(200);
+    return JSON.parse(text).projects as Array<{ project_id: string; name: string }>;
+  };
+
+  // Org A is on the Agency plan: the list is readable, and empty.
+  const admin = await signedIn(browser, "admin");
+  const mine = await listed(admin);
+  expect(mine.map((project) => project.name).sort()).toEqual(["alpha-brand", "alpha-second"]);
+  for (const project of mine) {
+    expect(project.project_id).toMatch(ULID);
+    const read = await call(admin, "GET", keysOf(project.project_id));
+    expect(read.status, read.text).toBe(200);
+    expect(JSON.parse(read.text)).toEqual({ keys: [] });
+    // A removal reaches the handler too: there is no such key to remove.
+    const removed = await call(admin, "DELETE", `${keysOf(project.project_id)}?provider=openai`);
+    expect(removed.status, removed.text).toBe(404);
+    expect(JSON.parse(removed.text).error).toBe("key_not_found");
+  }
+
+  // Org B is on the Free plan. The plan refusal comes from the handler, after
+  // it has read the id from the path.
+  const viewer = await signedIn(browser, "viewer");
+  const [theirs] = await listed(viewer);
+  expect(theirs.name).toBe("beta-brand");
+  expect(theirs.project_id).toMatch(ULID);
+  const gated = await call(viewer, "GET", keysOf(theirs.project_id));
+  expect(gated.status, gated.text).toBe(403);
+  expect(JSON.parse(gated.text).error).toBe("byok_requires_agency_or_enterprise");
+
+  // Another organization's project is not found, and no id that is not one is passed on.
+  const foreign = await call(admin, "GET", keysOf(theirs.project_id));
+  expect(foreign.status, foreign.text).toBe(404);
+  expect(JSON.parse(foreign.text).error).toBe("project_not_found");
+  expect((await call(admin, "GET", keysOf("alpha-brand"))).status).toBe(404);
+});
+
 test("a billing member gets no project and no project data", async ({ browser }) => {
   const biller = await signedIn(browser, "biller");
   expect((await call(biller, "GET", "/api/projects")).status).toBe(403);
