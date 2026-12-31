@@ -6,7 +6,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { isHostedMode, sharedApiKey } from "@/lib/auth/mode";
-import { projectCookieOptions } from "@/lib/auth/project-cookie";
+import { expiredProjectCookieOptions, projectCookieOptions } from "@/lib/auth/project-cookie";
 import { refuseCrossOrigin } from "@/lib/auth/same-origin";
 import { apiFetch, relayRefusal } from "@/lib/auth/upstream";
 import { PROJECT_COOKIE } from "@/lib/projects";
@@ -96,7 +96,7 @@ function selected(req: NextRequest, name: string) {
   return res;
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   const { getSelectedProject } = await import("@/lib/projects");
   const name = (await getSelectedProject()) ?? null;
   if (name && isHostedMode()) {
@@ -104,7 +104,7 @@ export async function GET() {
     if (known instanceof Response) return known;
     if (!known.includes(name)) {
       const res = NextResponse.json({ name: null });
-      res.cookies.delete(PROJECT_COOKIE);
+      res.cookies.set(PROJECT_COOKIE, "", expiredProjectCookieOptions(req));
       return res;
     }
   }

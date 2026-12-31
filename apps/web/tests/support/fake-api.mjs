@@ -4,12 +4,26 @@
 
 import { createServer } from "node:http";
 
+import { createSettingsState, handleSettings, projectIdOf, resetSettingsState } from "./fake-settings.mjs";
+
 export const ORG_PROJECTS = {
   org_test_a: ["alpha-brand", "alpha-second"],
   org_test_b: ["beta-brand"],
+  org_test_c: ["gamma-brand"],
 };
 
-const KNOWN_USERS = new Set(["user_test_alice", "user_test_bob", "user_test_multi", "user_test_brief"]);
+const KNOWN_USERS = new Set([
+  "user_test_alice",
+  "user_test_bob",
+  "user_test_multi",
+  "user_test_brief",
+  // Story 66.7: one user per role, and an owner on the Free plan.
+  "user_test_olivia",
+  "user_test_adam",
+  "user_test_bill",
+  "user_test_vera",
+  "user_test_pat",
+]);
 
 export function claimsOf(authorization) {
   const token = /^Bearer (.+)$/.exec(authorization ?? "")?.[1];
@@ -28,14 +42,18 @@ export function claimsOf(authorization) {
 
 /**
  * `brand` replaces the data mock's legacy brand name in what it serves, so the
- * hosted screens and screenshots carry a neutral one.
+ * hosted screens and screenshots carry a neutral one. `testControl` adds
+ * `POST /__test/settings`, so a browser test in another process can set an
+ * organization's plan (`{"plans": {...}}`) or start over (`{"reset": true}`).
  */
-export async function startFakeApi({ port = 0, upstream, brand } = {}) {
+export async function startFakeApi({ port = 0, upstream, brand, testControl = false } = {}) {
   const state = {
     /** @type {Recorded[]} */
     requests: [],
     /** @type {null | ((request: Recorded) => Override | null)} */
     override: null,
+    /** Plans and stored key metadata for the settings routes (Story 66.7). */
+    settings: createSettingsState(),
   };
 
   const server = createServer(async (req, res) => {
@@ -46,11 +64,21 @@ export async function startFakeApi({ port = 0, upstream, brand } = {}) {
     const record = { method: req.method, path: url.pathname, search: url.search, headers: req.headers, body };
 
     const send = (status, payload, headers = {}) => {
+      if (status === 204) {
+        res.writeHead(204, headers);
+        return res.end();
+      }
       res.writeHead(status, { "Content-Type": "application/json", ...headers });
       res.end(JSON.stringify(payload));
     };
 
     if (url.pathname === "/healthz") return send(200, { ok: true });
+    if (testControl && url.pathname === "/__test/settings" && req.method === "POST") {
+      const asked = JSON.parse(body || "{}");
+      if (asked.reset) resetSettingsState(state.settings);
+      Object.assign(state.settings.plans, asked.plans ?? {});
+      return send(200, { plans: state.settings.plans });
+    }
     state.requests.push(record);
 
     const overridden = state.override?.(record);
@@ -65,13 +93,23 @@ export async function startFakeApi({ port = 0, upstream, brand } = {}) {
       if (!claims.org_id) return send(409, { error: "organization_selection_required" });
       const projects = ORG_PROJECTS[claims.org_id];
       if (!projects) return send(401, { error: "identity_unmapped" });
+      // Billing, provider keys and analytics model keys: before the blanket
+      // refusal below, because a Billing member may reach the billing routes.
+      const settled = handleSettings(record, claims, projects, state.settings);
+      if (settled) return send(settled.status, settled.body);
       if (claims.role === "billing") return send(403, { error: "auth_forbidden" });
       const selected = req.headers["x-anseo-project"];
       if (selected && !projects.includes(decodeURIComponent(selected))) {
         return send(403, { error: "auth_forbidden" });
       }
       if (url.pathname === "/v1/projects" && req.method === "GET") {
-        return send(200, { projects: projects.map((name) => ({ name })) });
+        return send(200, {
+          projects: projects.map((name) => ({
+            project_id: projectIdOf(name),
+            name,
+            created_at: "2026-11-02T09:00:00Z",
+          })),
+        });
       }
     }
 

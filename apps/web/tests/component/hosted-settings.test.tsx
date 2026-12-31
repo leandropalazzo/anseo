@@ -1,0 +1,790 @@
+// Story 66.7: the hosted settings screens for billing, project provider keys
+// and analytics model keys, by role and by plan, and self-host left as it was.
+//
+// The browser's `fetch` is answered by the same fake the route tests use
+// (tests/support/fake-settings.mjs), so the screens meet the API's own order of
+// refusals: role first, then plan, then input.
+
+import { readFileSync } from "node:fs";
+
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { HostedAnalyticsKeysSection } from "@/app/settings/_components/hosted-analytics-keys";
+import { HostedBillingSection } from "@/app/settings/_components/hosted-billing";
+import { HostedProviderKeysSection } from "@/app/settings/_components/hosted-provider-keys";
+import SettingsPage from "@/app/settings/page";
+import { HostedProvider } from "@/components/auth/hosted-context";
+import { accessFor, NO_ACCESS, ROLES, type Role } from "@/lib/settings/access";
+import { explain, redirectTarget } from "@/lib/settings/client";
+
+import { createSettingsState, handleSettings, projectIdOf } from "../support/fake-settings.mjs";
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => "/settings",
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn(), replace: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  window.localStorage.clear();
+  window.sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
+});
+
+const ORG = "org_test_a";
+const PROJECTS = ["alpha-brand", "alpha-second"];
+const SECRET = "sk-test-NEVER-SHOWN-0123456789wxyz";
+const NEXT_SECRET = "sk-test-NEVER-SHOWN-9876543210abcd";
+
+type Plan = "free" | "starter" | "pro" | "agency" | "enterprise";
+type Answer = { status: number; body?: unknown } | null;
+
+interface Call {
+  method: string;
+  path: string;
+  body: string;
+}
+
+/** The app's own routes, answered as the API would for this role and plan. */
+function api({ role, plan = "agency" }: { role: Role | null; plan?: Plan }) {
+  const state = createSettingsState();
+  state.plans.org_test_a = plan;
+  const calls: Call[] = [];
+  /** Everything the browser was sent back. */
+  const received: string[] = [];
+  const control: { override: ((call: Call) => Answer) | null } = { override: null };
+
+  const answer = (status: number, body?: unknown) => {
+    const text = body === undefined ? "" : JSON.stringify(body);
+    received.push(text);
+    return new Response(status === 204 ? null : text, { status });
+  };
+
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const url = new URL(String(input), "http://app.test");
+    const call: Call = {
+      method: init.method ?? "GET",
+      path: `${url.pathname}${url.search}`,
+      body: typeof init.body === "string" ? init.body : "",
+    };
+    calls.push(call);
+    const overridden = control.override?.(call);
+    if (overridden) return answer(overridden.status, overridden.body);
+    if (url.pathname === "/api/settings/access") return answer(200, { role });
+    if (url.pathname === "/api/setup/status") return answer(200, { api_keys: [] });
+    if (url.pathname === "/api/projects/select") return answer(200, { name: "alpha-second" });
+    if (url.pathname === "/api/projects") {
+      // A Billing member cannot list projects.
+      if (role === "billing") return answer(403, { error: "auth_forbidden" });
+      return answer(200, { projects: PROJECTS.map((name) => ({ project_id: projectIdOf(name), name })) });
+    }
+    // The checkout route adds the return addresses itself (tests/unit/settings-bff.test.ts).
+    const upstreamBody =
+      url.pathname === "/api/billing/checkout"
+        ? JSON.stringify({
+            ...JSON.parse(call.body || "{}"),
+            success_url: "https://app.test/settings?section=billing&checkout=success",
+            cancel_url: "https://app.test/settings?section=billing&checkout=cancelled",
+          })
+        : call.body;
+    const settled = handleSettings(
+      { method: call.method, path: url.pathname.replace(/^\/api\//, "/v1/"), search: url.search, body: upstreamBody },
+      { org_id: ORG, role: role ?? undefined },
+      PROJECTS,
+      state,
+    );
+    return settled ? answer(settled.status, settled.body) : answer(200, {});
+  });
+
+  return { calls, received, state, control };
+}
+
+/** Store something as an Owner would, before the screen under test loads. */
+function seed(state: ReturnType<typeof createSettingsState>, path: string, body: unknown) {
+  const done = handleSettings(
+    { method: "POST", path, search: "", body: JSON.stringify(body) },
+    { org_id: ORG, role: "owner" },
+    PROJECTS,
+    state,
+  );
+  expect(done?.status).toBeLessThan(300);
+}
+
+const seedProviderKey = (state: ReturnType<typeof createSettingsState>, project = "alpha-second") =>
+  seed(state, `/v1/projects/${projectIdOf(project)}/providers/byo-key`, { provider: "anthropic", api_key: SECRET });
+
+const seedAnalytics = (state: ReturnType<typeof createSettingsState>) =>
+  seed(state, "/v1/analytics/byok", { base_url: "https://llm.example.test/v1", model: "model-a", api_key: SECRET });
+
+/** The secret is nowhere a later reader could find it. */
+function expectSecretGone(received: string[], secret = SECRET) {
+  expect(document.body.textContent).not.toContain(secret);
+  expect(document.body.innerHTML).not.toContain(secret);
+  for (const input of Array.from(document.querySelectorAll("input"))) {
+    expect(input.value).not.toContain(secret);
+  }
+  expect(received.join("\n")).not.toContain(secret);
+  expect(JSON.stringify({ ...window.localStorage })).not.toContain(secret);
+  expect(JSON.stringify({ ...window.sessionStorage })).not.toContain(secret);
+  expect(document.cookie).not.toContain(secret);
+}
+
+const buttons = (name: RegExp) => screen.queryAllByRole("button", { name });
+const PRICE = /[$€£]\s?\d|\d\s?(USD|EUR|GBP)\b|\bper (month|year)\b/i;
+
+// ───────────────────────────────── roles ─────────────────────────────────
+
+describe("the role matrix the screens follow", () => {
+  it("matches the API's capability rows", () => {
+    expect(accessFor("owner")).toEqual({
+      billingRead: true,
+      billingUpdate: true,
+      billingPortal: true,
+      keyList: true,
+      keyCreate: true,
+      keyRevoke: true,
+      orgUpdate: true,
+    });
+    // Admin: billing read-only.
+    expect(accessFor("admin")).toMatchObject({ billingRead: true, billingUpdate: false, billingPortal: false });
+    expect(accessFor("admin")).toMatchObject({ keyList: true, keyCreate: true, keyRevoke: true, orgUpdate: true });
+    // Billing: billing only.
+    expect(accessFor("billing")).toEqual({ ...NO_ACCESS, billingRead: true, billingUpdate: true, billingPortal: true });
+    // Operator: keys, no billing, no organization-wide change.
+    expect(accessFor("operator")).toEqual({ ...NO_ACCESS, keyList: true, keyCreate: true, keyRevoke: true });
+    // Viewer: key metadata only.
+    expect(accessFor("viewer")).toEqual({ ...NO_ACCESS, keyList: true });
+  });
+
+  it.each([undefined, null, "", "superuser", "OWNER", 7, {}])("offers nothing for the role %j", (role) => {
+    expect(accessFor(role)).toEqual(NO_ACCESS);
+  });
+});
+
+describe("settings navigation when hosted", () => {
+  const BASE = ["projects", "providers", "brand"];
+  const sections = () =>
+    screen.getAllByTestId(/^settings-section-/).map((node) => node.dataset.testid?.replace("settings-section-", ""));
+  const open = () =>
+    render(
+      <HostedProvider hosted>
+        <SettingsPage />
+      </HostedProvider>,
+    );
+
+  it.each<[Role, string[]]>([
+    ["owner", [...BASE, "provider-keys", "analytics-keys", "billing"]],
+    ["admin", [...BASE, "provider-keys", "analytics-keys", "billing"]],
+    ["billing", [...BASE, "billing"]],
+    ["operator", [...BASE, "provider-keys", "analytics-keys"]],
+    ["viewer", [...BASE, "provider-keys", "analytics-keys"]],
+  ])("offers a %s exactly the screens the role can read", async (role, expected) => {
+    api({ role });
+    open();
+    await waitFor(() => expect(sections()).toEqual(expected));
+  });
+
+  it("offers nothing more while the role is unknown", async () => {
+    const { calls } = api({ role: null });
+    open();
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/settings/access")).toBe(true));
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/projects")).toBe(true));
+    expect(sections()).toEqual(BASE);
+  });
+
+  it("opens a Billing member on billing, with actions and no key screens", async () => {
+    api({ role: "billing" });
+    open();
+    expect(await screen.findByTestId("hosted-billing")).toBeInTheDocument();
+    expect(screen.getByTestId("billing-portal")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-section-provider-keys")).toBeNull();
+    expect(screen.queryByTestId("settings-section-analytics-keys")).toBeNull();
+  });
+
+  it("shows an Operator the key screens and no billing", async () => {
+    const { calls } = api({ role: "operator" });
+    window.history.replaceState(null, "", "/settings?section=billing");
+    open();
+    fireEvent.click(await screen.findByTestId("settings-section-provider-keys"));
+    expect(await screen.findByTestId("provider-keys-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-section-billing")).toBeNull();
+    expect(screen.queryByTestId("hosted-billing")).toBeNull();
+    expect(calls.some((c) => c.path.startsWith("/api/billing"))).toBe(false);
+  });
+
+  it("opens billing after a return from checkout", async () => {
+    api({ role: "owner" });
+    window.history.replaceState(null, "", "/settings?section=billing&checkout=success");
+    open();
+    expect(await screen.findByTestId("billing-returned")).toHaveTextContent("back from checkout");
+  });
+
+  it("replaces the self-host billing text", async () => {
+    api({ role: "owner" });
+    open();
+    fireEvent.click(await screen.findByTestId("settings-section-billing"));
+    expect(await screen.findByTestId("hosted-billing")).toBeInTheDocument();
+    expect(screen.queryByText(/No billing in local mode/)).toBeNull();
+    expect(screen.queryByText(/self-hosted/i)).toBeNull();
+  });
+});
+
+// ─────────────────────────────── self-host ───────────────────────────────
+
+describe("self-host settings", () => {
+  const open = () =>
+    render(
+      <HostedProvider hosted={false}>
+        <SettingsPage />
+      </HostedProvider>,
+    );
+
+  it("keeps its eight sections and the same billing and providers sections", async () => {
+    const { calls } = api({ role: "owner" });
+    open();
+    expect(screen.getAllByTestId(/^settings-section-/).map((node) => node.textContent)).toEqual([
+      "Projects",
+      "Providers & keys",
+      "Brand & competitors",
+      "Privacy posture",
+      "Deployment",
+      "Extractors",
+      "Team & roles",
+      "Billing",
+    ]);
+    expect(screen.getByTestId("settings-page").className).toBe("grid gap-[12px] [grid-template-columns:200px_1fr]");
+
+    fireEvent.click(screen.getByTestId("settings-section-billing"));
+    expect(screen.getByText("Anseo is free, self-hosted, MIT-licensed.")).toBeInTheDocument();
+    expect(screen.getByText(/No billing in local mode/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("settings-section-providers"));
+    expect(await screen.findByTestId("settings-providers")).toBeInTheDocument();
+    expect(await screen.findByText(/No providers configured yet\. Add a key above/)).toBeInTheDocument();
+
+    for (const hostedOnly of ["hosted-billing", "hosted-provider-keys", "hosted-analytics-keys"]) {
+      expect(screen.queryByTestId(hostedOnly)).toBeNull();
+    }
+    expect(screen.queryByTestId("settings-section-provider-keys")).toBeNull();
+    expect(screen.queryByTestId("settings-section-analytics-keys")).toBeNull();
+    // The hosted routes are never asked.
+    expect(calls.filter((c) => /\/api\/(settings|billing|analytics\/byok)|byo-key/.test(c.path))).toEqual([]);
+  });
+});
+
+// ──────────────────────────────── billing ────────────────────────────────
+
+describe("billing screen", () => {
+  const show = (role: Role, navigate = vi.fn()) => {
+    render(<HostedBillingSection access={accessFor(role)} navigate={navigate} />);
+    return navigate;
+  };
+
+  it("shows the plan and the Run Credit balance from the API, and no price", async () => {
+    api({ role: "owner", plan: "agency" });
+    show("owner");
+    expect(screen.getByTestId("billing-loading")).toBeInTheDocument();
+    expect(await screen.findByTestId("billing-plan")).toHaveTextContent("Agency");
+    expect(screen.getByTestId("billing-monthly")).toHaveTextContent("12,000");
+    expect(screen.getByTestId("billing-topup")).toHaveTextContent("2,400");
+    expect(screen.getByTestId("billing-total")).toHaveTextContent("14,400");
+    expect(screen.getByText("Jan 15, 2027")).toBeInTheDocument();
+    expect(screen.getByTestId("hosted-billing").textContent).not.toMatch(PRICE);
+  });
+
+  it("converts quarter-credits when the API reports only those", async () => {
+    const { control } = api({ role: "owner" });
+    control.override = (call) =>
+      call.path === "/api/billing/credits"
+        ? { status: 200, body: { plan: "starter", monthly_remaining_qcr: 3210, topup_remaining_qcr: 0, total_remaining_qcr: 3210 } }
+        : null;
+    show("owner");
+    expect(await screen.findByTestId("billing-monthly")).toHaveTextContent("802.5");
+    expect(screen.getByTestId("billing-total")).toHaveTextContent("802.5");
+  });
+
+  it.each<[Role]>([["owner"], ["billing"]])("lets a %s buy a credit pack at the address the API returns", async (role) => {
+    const { calls } = api({ role });
+    const navigate = show(role);
+    fireEvent.click(await screen.findByTestId("billing-buy-growth_2400"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+    expect(navigate).toHaveBeenCalledWith("https://checkout.stripe.test/c/pay/cs_test_pack_growth_2400");
+    const sent = calls.find((c) => c.path === "/api/billing/credit-packs/checkout");
+    expect(sent?.method).toBe("POST");
+    expect(JSON.parse(sent?.body ?? "{}")).toEqual({ pack_sku: "growth_2400" });
+  });
+
+  it.each<[Role]>([["owner"], ["billing"]])("lets a %s open the billing portal at the address the API returns", async (role) => {
+    api({ role });
+    const navigate = show(role);
+    fireEvent.click(await screen.findByTestId("billing-portal"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(`https://billing.stripe.test/p/session/test_${ORG}`));
+  });
+
+  it("starts a plan checkout on the Free plan, and sends no address of its own", async () => {
+    const { calls } = api({ role: "owner", plan: "free" });
+    const navigate = show("owner");
+    fireEvent.change(await screen.findByTestId("billing-plan-choice"), { target: { value: "pro" } });
+    fireEvent.click(screen.getByTestId("billing-plan-checkout"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("https://checkout.stripe.test/c/pay/cs_test_plan_pro_month"));
+    const sent = calls.find((c) => c.path === "/api/billing/checkout");
+    expect(JSON.parse(sent?.body ?? "{}")).toEqual({ plan: "pro", interval: "month" });
+  });
+
+  it("sends a subscribed organization to the portal instead of a second checkout", async () => {
+    api({ role: "owner", plan: "pro" });
+    show("owner");
+    await screen.findByTestId("billing-portal");
+    expect(screen.queryByTestId("billing-plan-checkout")).toBeNull();
+  });
+
+  it("explains a refused checkout and goes nowhere", async () => {
+    api({ role: "owner", plan: "free" });
+    const navigate = show("owner");
+    fireEvent.change(await screen.findByTestId("billing-interval-choice"), { target: { value: "year" } });
+    fireEvent.click(screen.getByTestId("billing-plan-checkout"));
+    expect(await screen.findByTestId("billing-action-error")).toHaveTextContent("Annual billing is not available");
+    fireEvent.click(screen.getByTestId("billing-portal"));
+    await waitFor(() =>
+      expect(screen.getByTestId("billing-action-error")).toHaveTextContent("Complete a checkout first"),
+    );
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["no address", {}],
+    ["a script address", { checkout_url: "javascript:alert(1)" }],
+    ["a plain-http address", { checkout_url: "http://checkout.example/pay" }],
+    ["an address with credentials", { checkout_url: "https://user:pw@checkout.example/pay" }],
+    ["a relative path", { checkout_url: "/pay" }],
+    ["a non-string", { checkout_url: 7 }],
+  ])("does not leave the page when the API returns %s", async (_, body) => {
+    const { control } = api({ role: "owner" });
+    control.override = (call) => (call.path === "/api/billing/credit-packs/checkout" ? { status: 200, body } : null);
+    const navigate = show("owner");
+    fireEvent.click(await screen.findByTestId("billing-buy-boost_750"));
+    expect(await screen.findByTestId("billing-action-error")).toHaveTextContent("did not return a page");
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("goes only to the returned address, unchanged", async () => {
+    const returned = "https://checkout.stripe.test/c/pay/cs_test_1?prefilled=a%20b#frag";
+    const { control } = api({ role: "owner" });
+    control.override = (call) =>
+      call.path === "/api/billing/portal" ? { status: 200, body: { portal_url: returned } } : null;
+    const navigate = show("owner");
+    fireEvent.click(await screen.findByTestId("billing-portal"));
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith(returned));
+    expect(redirectTarget(returned)).toBe(returned);
+  });
+
+  it("is read-only for an Admin: figures, no checkout and no portal", async () => {
+    const { calls } = api({ role: "admin" });
+    show("admin");
+    expect(await screen.findByTestId("billing-plan")).toHaveTextContent("Agency");
+    expect(screen.getByTestId("billing-total")).toHaveTextContent("14,400");
+    expect(screen.getByTestId("billing-read-only")).toHaveTextContent("view billing but not change it");
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByTestId("billing-portal")).toBeNull();
+    expect(screen.queryByTestId("billing-plan-checkout")).toBeNull();
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it.each<[Role]>([["operator"], ["viewer"]])("shows a %s no figures when the API refuses the read", async (role) => {
+    api({ role });
+    show(role);
+    expect(await screen.findByTestId("billing-forbidden")).toBeInTheDocument();
+    expect(screen.queryByTestId("billing-plan")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("says so when billing cannot be loaded", async () => {
+    const { control } = api({ role: "owner" });
+    control.override = (call) =>
+      call.path === "/api/billing/credits" ? { status: 500, body: { error: "internal_error", message: "db down" } } : null;
+    show("owner");
+    const error = await screen.findByTestId("billing-error");
+    expect(error).toHaveTextContent("Billing could not be loaded");
+    expect(error).not.toHaveTextContent("db down");
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+});
+
+// ─────────────────────────── project provider keys ───────────────────────────
+
+describe("project provider keys screen", () => {
+  const show = (role: Role) => render(<HostedProviderKeysSection access={accessFor(role)} />);
+  const keysOf = (project: string) => `/api/projects/${projectIdOf(project)}/providers/byo-key`;
+
+  it("starts on the selected project and lists metadata only", async () => {
+    const { state, received } = api({ role: "owner" });
+    seedProviderKey(state);
+    show("owner");
+    const row = await screen.findByTestId("provider-key-anthropic");
+    expect(screen.getByTestId("provider-keys-project")).toHaveValue(projectIdOf("alpha-second"));
+    expect(row).toHaveTextContent("Anthropic");
+    expect(row).toHaveTextContent("••••wxyz");
+    expectSecretGone(received);
+  });
+
+  it.each<[Role]>([["owner"], ["admin"], ["operator"]])("lets a %s set, rotate and remove a key", async (role) => {
+    const { calls, received } = api({ role });
+    show(role);
+    expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+
+    // Set.
+    expect(screen.getByTestId("provider-keys-save")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("provider-keys-secret"), { target: { value: SECRET } });
+    fireEvent.submit(screen.getByTestId("provider-keys-form"));
+    const row = await screen.findByTestId("provider-key-openai");
+    expect(row).toHaveTextContent("••••wxyz");
+    expect(screen.getByTestId("provider-keys-saved")).toHaveTextContent("••••wxyz");
+    expect(screen.getByTestId("provider-keys-secret")).toHaveValue("");
+    const saved = calls.find((c) => c.method === "POST");
+    expect(saved?.path).toBe(keysOf("alpha-second"));
+    expect(JSON.parse(saved?.body ?? "{}")).toEqual({ provider: "openai", api_key: SECRET });
+    expectSecretGone(received);
+
+    // Rotate.
+    fireEvent.click(screen.getByRole("button", { name: "Rotate the OpenAI key" }));
+    expect(screen.getByTestId("provider-keys-secret")).toHaveFocus();
+    expect(screen.getByTestId("provider-keys-save")).toHaveTextContent("Replace key");
+    fireEvent.change(screen.getByTestId("provider-keys-secret"), { target: { value: NEXT_SECRET } });
+    fireEvent.submit(screen.getByTestId("provider-keys-form"));
+    await waitFor(() => expect(screen.getByTestId("provider-key-openai")).toHaveTextContent("••••abcd"));
+    expect(screen.getAllByTestId(/^provider-key-/)).toHaveLength(1);
+    expectSecretGone(received, NEXT_SECRET);
+
+    // Remove, after confirming.
+    fireEvent.click(screen.getByRole("button", { name: "Remove the OpenAI key" }));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm removal of the OpenAI key" }));
+    expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "DELETE")?.path).toBe(`${keysOf("alpha-second")}?provider=openai`);
+  });
+
+  it("shows a Viewer the metadata and no way to change it", async () => {
+    const { state, calls, received } = api({ role: "viewer" });
+    seedProviderKey(state);
+    show("viewer");
+    expect(await screen.findByTestId("provider-key-anthropic")).toHaveTextContent("••••wxyz");
+    expect(screen.getByTestId("provider-keys-read-only")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-keys-form")).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(buttons(/Rotate|Remove|Save|Replace/)).toEqual([]);
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+    expectSecretGone(received);
+  });
+
+  it("loads another project's keys when it is chosen", async () => {
+    const { state } = api({ role: "owner" });
+    seedProviderKey(state, "alpha-brand");
+    show("owner");
+    expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+    fireEvent.change(screen.getByTestId("provider-keys-project"), { target: { value: projectIdOf("alpha-brand") } });
+    expect(await screen.findByTestId("provider-key-anthropic")).toBeInTheDocument();
+  });
+
+  it.each<[Plan]>([["agency"], ["enterprise"]])("offers the key form on the %s plan", async (plan) => {
+    api({ role: "owner", plan });
+    show("owner");
+    expect(await screen.findByTestId("provider-keys-form")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-keys-managed")).toBeNull();
+  });
+
+  it.each<[Plan, Role]>([
+    ["free", "owner"],
+    ["starter", "owner"],
+    ["pro", "owner"],
+    ["starter", "operator"],
+    ["pro", "viewer"],
+  ])("explains managed credits on the %s plan and offers a %s no key form", async (plan, role) => {
+    const { calls } = api({ role, plan });
+    show(role);
+    const managed = await screen.findByTestId("provider-keys-managed");
+    expect(managed).toHaveTextContent("managed credits");
+    expect(managed).toHaveTextContent("Agency and Enterprise");
+    expect(screen.queryByTestId("provider-keys-form")).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    expect(buttons(/Save|Rotate|Remove|Replace/)).toEqual([]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  it("explains a write the API refuses for the plan, and keeps nothing", async () => {
+    const { state, received } = api({ role: "owner", plan: "agency" });
+    show("owner");
+    fireEvent.change(await screen.findByTestId("provider-keys-secret"), { target: { value: SECRET } });
+    // The plan changed after the screen loaded.
+    state.plans.org_test_a = "pro";
+    fireEvent.submit(screen.getByTestId("provider-keys-form"));
+    const error = await screen.findByTestId("provider-keys-action-error");
+    expect(error).toHaveAttribute("role", "alert");
+    expect(error).toHaveTextContent("Agency and Enterprise");
+    expect(error).toHaveTextContent("nothing was saved");
+    expect(error).not.toHaveTextContent("byok_requires_agency_or_enterprise");
+    expect(screen.getByTestId("provider-keys-secret")).toHaveValue("");
+    expect(screen.queryByTestId("provider-keys-saved")).toBeNull();
+    expect(JSON.stringify(state.providerKeys)).not.toContain("openai");
+    expectSecretGone(received);
+  });
+
+  it("explains a key the API does not accept", async () => {
+    api({ role: "operator" });
+    show("operator");
+    fireEvent.change(await screen.findByTestId("provider-keys-secret"), { target: { value: "short" } });
+    fireEvent.submit(screen.getByTestId("provider-keys-form"));
+    expect(await screen.findByTestId("provider-keys-action-error")).toHaveTextContent("8–4096 printable ASCII");
+    expect(screen.getByTestId("provider-keys-secret")).toHaveValue("");
+  });
+
+  it("lets only a role with org.update remove an organization-wide key", async () => {
+    const forRole = async (role: Role) => {
+      const { state } = api({ role });
+      seed(state, `/v1/projects/${projectIdOf("alpha-second")}/providers/byo-key`, {
+        provider: "mistral",
+        api_key: SECRET,
+        scope: "organization",
+      });
+      show(role);
+      expect(await screen.findByTestId("provider-key-mistral")).toHaveTextContent("all projects in this organization");
+      const offered = buttons(/Remove the Mistral key/).length;
+      cleanup();
+      return offered;
+    };
+    expect(await forRole("admin")).toBe(1);
+    expect(await forRole("operator")).toBe(0);
+  });
+
+  it("tells a role that cannot list projects so", async () => {
+    api({ role: "billing" });
+    show("billing");
+    expect(await screen.findByTestId("provider-keys-forbidden")).toBeInTheDocument();
+    expect(screen.queryByTestId("provider-keys-form")).toBeNull();
+  });
+
+  it("says so when the keys cannot be loaded", async () => {
+    const { control } = api({ role: "owner" });
+    control.override = (call) => (call.path.includes("byo-key") ? { status: 503, body: { error: "vault_unavailable" } } : null);
+    show("owner");
+    expect(await screen.findByTestId("provider-keys-error")).toHaveTextContent("Keys could not be loaded");
+    expect(screen.queryByTestId("provider-keys-form")).toBeNull();
+  });
+});
+
+// ─────────────────────────── analytics model keys ───────────────────────────
+
+describe("analytics model keys screen", () => {
+  const show = (role: Role) => render(<HostedAnalyticsKeysSection access={accessFor(role)} />);
+  const fill = (secret: string, model = "model-a") => {
+    fireEvent.change(screen.getByTestId("analytics-keys-base-url"), { target: { value: "https://llm.example.test/v1" } });
+    fireEvent.change(screen.getByTestId("analytics-keys-model"), { target: { value: model } });
+    fireEvent.change(screen.getByTestId("analytics-keys-secret"), { target: { value: secret } });
+  };
+
+  it.each<[Role]>([["owner"], ["admin"]])("lets a %s set, rotate, switch to the default and remove", async (role) => {
+    const { calls, received } = api({ role });
+    show(role);
+    expect(await screen.findByTestId("analytics-keys-none")).toBeInTheDocument();
+    expect(screen.getByText("Managed default in use")).toBeInTheDocument();
+    expect(screen.queryByTestId("analytics-keys-use-default")).toBeNull();
+
+    // Set.
+    expect(screen.getByTestId("analytics-keys-save")).toBeDisabled();
+    fill(SECRET);
+    fireEvent.submit(screen.getByTestId("analytics-keys-form"));
+    const metadata = await screen.findByTestId("analytics-keys-metadata");
+    expect(metadata).toHaveTextContent("https://llm.example.test/v1");
+    expect(metadata).toHaveTextContent("model-a");
+    expect(screen.getByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
+    expect(screen.getByText("Your endpoint is in use")).toBeInTheDocument();
+    expect(screen.getByTestId("analytics-keys-secret")).toHaveValue("");
+    expect(JSON.parse(calls.find((c) => c.method === "POST")?.body ?? "{}")).toEqual({
+      base_url: "https://llm.example.test/v1",
+      model: "model-a",
+      api_key: SECRET,
+    });
+    expectSecretGone(received);
+
+    // Rotate: the endpoint and model are kept, the key is asked for again.
+    expect(screen.getByTestId("analytics-keys-base-url")).toHaveValue("https://llm.example.test/v1");
+    expect(screen.getByTestId("analytics-keys-save")).toBeDisabled();
+    fill(NEXT_SECRET, "model-b");
+    fireEvent.submit(screen.getByTestId("analytics-keys-form"));
+    await waitFor(() => expect(screen.getByTestId("analytics-keys-hint")).toHaveTextContent("••••abcd"));
+    expect(screen.getByTestId("analytics-keys-metadata")).toHaveTextContent("model-b");
+    expectSecretGone(received, NEXT_SECRET);
+
+    // Managed default.
+    fireEvent.click(screen.getByTestId("analytics-keys-use-default"));
+    expect(await screen.findByText("Managed default in use")).toBeInTheDocument();
+    expect(calls.some((c) => c.path === "/api/analytics/byok/use-managed-default" && c.method === "POST")).toBe(true);
+    expect(screen.queryByTestId("analytics-keys-use-default")).toBeNull();
+
+    // Remove, after confirming.
+    fireEvent.click(screen.getByTestId("analytics-keys-remove"));
+    expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+    fireEvent.click(screen.getByTestId("analytics-keys-confirm-remove"));
+    expect(await screen.findByTestId("analytics-keys-none")).toBeInTheDocument();
+    expect(screen.queryByTestId("analytics-keys-metadata")).toBeNull();
+  });
+
+  it("shows stored metadata on load and never the key", async () => {
+    const { state, received } = api({ role: "admin" });
+    seedAnalytics(state);
+    show("admin");
+    expect(await screen.findByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
+    expect(screen.getByTestId("analytics-keys-secret")).toHaveValue("");
+    expectSecretGone(received);
+  });
+
+  // The API asks for `org.update` on every analytics key route, so today it
+  // refuses Operators and Viewers the read as well. The screen says so.
+  it.each<[Role]>([["operator"], ["viewer"]])("tells a %s the API refuses the read", async (role) => {
+    const { state, calls } = api({ role });
+    seedAnalytics(state);
+    show(role);
+    expect(await screen.findByTestId("analytics-keys-forbidden")).toHaveTextContent("Ask an Owner or an Admin");
+    expect(screen.queryByTestId("analytics-keys-form")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+  });
+
+  describe("when the API allows the read", () => {
+    const CONFIGURED = {
+      configured: true,
+      base_url: "https://llm.example.test/v1",
+      model: "model-a",
+      key_hint: "wxyz",
+      use_managed_default: false,
+      updated_at: "2026-12-01T10:00:00Z",
+    };
+    const allowRead = (role: Role) => {
+      const { control, calls } = api({ role });
+      control.override = (call) =>
+        call.path === "/api/analytics/byok" && call.method === "GET" ? { status: 200, body: CONFIGURED } : null;
+      return calls;
+    };
+
+    it("shows a Viewer the metadata and no controls", async () => {
+      const calls = allowRead("viewer");
+      show("viewer");
+      expect(await screen.findByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
+      expect(screen.getByTestId("analytics-keys-read-only")).toBeInTheDocument();
+      expect(screen.queryByTestId("analytics-keys-form")).toBeNull();
+      expect(screen.queryAllByRole("button")).toEqual([]);
+      expect(calls.every((c) => c.method === "GET")).toBe(true);
+    });
+
+    it("offers the managed default only to roles with org.update", async () => {
+      allowRead("operator");
+      show("operator");
+      await screen.findByTestId("analytics-keys-hint");
+      // An Operator holds the key capabilities, not org.update.
+      expect(screen.getByTestId("analytics-keys-form")).toBeInTheDocument();
+      expect(screen.getByTestId("analytics-keys-remove")).toBeInTheDocument();
+      expect(screen.queryByTestId("analytics-keys-use-default")).toBeNull();
+      cleanup();
+
+      for (const role of ["owner", "admin"] as const) {
+        allowRead(role);
+        show(role);
+        expect(await screen.findByTestId("analytics-keys-use-default")).toBeInTheDocument();
+        cleanup();
+      }
+    });
+  });
+
+  it.each<[Plan]>([["free"], ["starter"], ["pro"]])("explains the managed default on the %s plan, with no key form", async (plan) => {
+    api({ role: "owner", plan });
+    show("owner");
+    const managed = await screen.findByTestId("analytics-keys-managed");
+    expect(managed).toHaveTextContent("managed default model");
+    expect(managed).toHaveTextContent("Agency and Enterprise");
+    expect(screen.queryByTestId("analytics-keys-form")).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+    // Not plan-gated by the API: a downgraded organization can switch back.
+    fireEvent.click(screen.getByTestId("analytics-keys-use-default"));
+    expect(await screen.findByTestId("analytics-keys-action-error")).toHaveTextContent(
+      "No analytics model endpoint is configured",
+    );
+  });
+
+  it("explains a write the API refuses for the plan, and keeps nothing", async () => {
+    const { state, received } = api({ role: "owner" });
+    show("owner");
+    await screen.findByTestId("analytics-keys-form");
+    fill(SECRET);
+    state.plans.org_test_a = "starter";
+    fireEvent.submit(screen.getByTestId("analytics-keys-form"));
+    const error = await screen.findByTestId("analytics-keys-action-error");
+    expect(error).toHaveTextContent("Agency and Enterprise");
+    expect(error).toHaveTextContent("nothing was saved");
+    expect(screen.getByTestId("analytics-keys-secret")).toHaveValue("");
+    expect(JSON.stringify(state.analytics)).toBe("{}");
+    expectSecretGone(received);
+  });
+
+  it("explains an endpoint the API does not accept", async () => {
+    api({ role: "owner" });
+    show("owner");
+    await screen.findByTestId("analytics-keys-form");
+    fireEvent.change(screen.getByTestId("analytics-keys-base-url"), { target: { value: "https://llm.example.test/api" } });
+    fireEvent.change(screen.getByTestId("analytics-keys-model"), { target: { value: "model-a" } });
+    fireEvent.change(screen.getByTestId("analytics-keys-secret"), { target: { value: SECRET } });
+    fireEvent.submit(screen.getByTestId("analytics-keys-form"));
+    expect(await screen.findByTestId("analytics-keys-action-error")).toHaveTextContent("https URL ending in /v1");
+  });
+});
+
+// ─────────────────────────────── wording ───────────────────────────────
+
+describe("wording", () => {
+  it("explains every refusal the screens can meet without showing a bare code", () => {
+    const result = (code: string, status = 403) => ({ ok: false, status, data: null, code, message: null });
+    for (const code of [
+      "byok_requires_agency_or_enterprise",
+      "auth_forbidden",
+      "cross_origin_forbidden",
+      "api_key_not_accepted",
+      "subscription_exists",
+      "stripe_customer_not_found",
+      "annual_checkout_disabled",
+      "billing_not_configured",
+      "vault_unavailable",
+      "key_not_found",
+      "byok_not_configured",
+      "upstream_unavailable",
+      "network_error",
+    ]) {
+      expect(explain(result(code)), code).not.toContain(code);
+    }
+    expect(explain(result("byok_requires_agency_or_enterprise"))).toMatch(/Agency and Enterprise.*managed credits/);
+    expect(explain(result("internal_error", 500))).not.toContain("internal_error");
+    expect(explain({ ok: false, status: 500, data: null, code: "internal_error", message: "pool timed out" })).not.toContain(
+      "pool timed out",
+    );
+  });
+
+  it("uses the product's names and no legacy ones", () => {
+    const files = [
+      "app/settings/_components/hosted-billing.tsx",
+      "app/settings/_components/hosted-provider-keys.tsx",
+      "app/settings/_components/hosted-analytics-keys.tsx",
+      "app/settings/_components/hosted-shared.tsx",
+      "lib/settings/access.ts",
+      "lib/settings/bff.ts",
+      "lib/settings/client.ts",
+    ];
+    for (const file of files) {
+      const source = readFileSync(file, "utf8");
+      expect(source, file).not.toMatch(/isAgentic|open\s?geo|\bogeo\b|agentic/i);
+      expect(source, file).not.toMatch(PRICE);
+    }
+    expect(readFileSync(files[0], "utf8")).toContain("Citation Intelligence");
+    expect(ROLES).toEqual(["owner", "admin", "billing", "operator", "viewer"]);
+  });
+});

@@ -200,7 +200,7 @@ describe("renaming the selected project", () => {
 
 describe("organization selection required", () => {
   it.each([
-    ["the project selector", async () => (await import("@/app/api/projects/select/route")).GET()],
+    ["the project selector", async () => (await import("@/app/api/projects/select/route")).GET(request("/api/projects/select"))],
     [
       "the notification count",
       async () =>
@@ -292,7 +292,7 @@ describe("isolation between users and projects", () => {
     headers.set("cookie", `${headers.get("cookie")?.replace(/anseo_project=[^;]*(; )?/, "")}; anseo_project=alpha-brand`);
     serve(headers);
     const { GET } = await import("@/app/api/projects/select/route");
-    expect(await (await GET()).json()).toEqual({ name: null });
+    expect(await (await GET(request("/api/projects/select"))).json()).toEqual({ name: null });
   });
 });
 

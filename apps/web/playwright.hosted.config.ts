@@ -2,7 +2,7 @@
 
 import { defineConfig, devices } from "@playwright/test";
 
-const APP_PORT = Number(process.env.HOSTED_APP_PORT ?? 3100);
+import { APP_PORT } from "./tests/support/hosted-ports.mjs";
 
 export default defineConfig({
   testDir: "./tests/e2e-hosted",
