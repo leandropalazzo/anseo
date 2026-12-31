@@ -17,11 +17,15 @@
 //!
 //! To create a workspace the request first creates a WorkOS organization and
 //! an owner membership there, and no database transaction spans those calls.
-//! A request that created the organization and ends without a workspace
-//! either deletes it (the caller is deleted, deactivated or unknown to WorkOS)
-//! or keeps it for a later request and names it in the warning
-//! `provisioning.workos_organization_left`. [`leave_organization`] and
-//! [`report_kept_organization`] have the rules.
+//! So a request can end while WorkOS has an organization that no workspace is
+//! bound to. Everything from the first look for that organization to the
+//! answer runs inside [`OwnWorkspace::attempt`], and [`own_workspace`] hands
+//! every result of it, an answer or a refusal, to [`OwnWorkspace::settle`].
+//! That one function deletes the organization, names it in the warning
+//! `provisioning.workos_organization_left`, or does nothing; its doc has the
+//! rules. Both run in a task of their own, so a caller who closes the
+//! connection does not cut them off. One case is out of reach: when the API
+//! process stops during a request, or the attempt panics, nothing is logged.
 //!
 //! The membership state read from WorkOS is stored with a time from the API
 //! clock, and membership events carry a time from the WorkOS clock. The API
@@ -30,6 +34,7 @@
 //! margin is applied.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
@@ -40,6 +45,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use tracing::Instrument;
 use uuid::Uuid;
 
 use anseo_storage::repositories::identity::LinkedOperator;
@@ -54,6 +60,7 @@ use crate::middleware::workos_auth::{
 };
 use crate::provisioning::turnstile::Challenge;
 use crate::provisioning::workos_api::{Membership, Unavailable, User, WorkosApi};
+use crate::provisioning::Enabled;
 use crate::AppState;
 
 const MAX_BODY_BYTES: usize = 8 * 1024;
@@ -188,7 +195,7 @@ async fn authenticate(state: &AppState, token: &str) -> Result<AccessClaims, Ref
 async fn provision(state: AppState, request: Request<Body>) -> Result<Response, Refusal> {
     let token = access_token(&request)?;
     let claims = authenticate(&state, &token).await?;
-    let Some(enabled) = state.provisioning.get() else {
+    let Some(enabled) = state.provisioning.shared() else {
         return Err(forbidden(
             "provisioning_disabled",
             "self-serve workspace creation is not open",
@@ -342,81 +349,68 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
     }
 
     let name = requested_name.unwrap_or_else(|| default_name(&user));
-    let provisioning = state.storage.workspace_provisioning();
-    let own = own_organization(&enabled.workos, &claims, &name).await?;
-    // Whether the fate of the WorkOS organization was dealt with on the way:
-    // it was deleted, or a warning names it.
-    let mut settled = false;
-    let answer = async {
-        let owned = owner_membership(&state, &enabled.workos, &claims, &own.id, &memberships).await;
-        let owner_membership_id = match owned {
-            Ok(Own::Ready(owner_membership_id)) => owner_membership_id,
-            // Nothing to create: answer from what is there, read under the
-            // user lock.
-            Ok(Own::Bound) => {
-                let outcome = provisioning
-                    .standing(&claims.sub)
-                    .await
-                    .map_err(storage_failed)?;
-                return finish(&state, outcome, StatusCode::OK, &claims).await;
-            }
-            // The request stops before the locked write. Find out whether
-            // the caller can ever come back for the organization.
-            Err(stop) => {
-                let no_owner = matches!(stop, NotOwner::NoOwnerMembership);
-                let refusal = stop.into_refusal();
-                let gone = match provisioning.standing(&claims.sub).await {
-                    // Deleted or deactivated meanwhile, read under the user
-                    // lock: every later request is refused.
-                    Ok(ProvisionOutcome::Deactivated) => account_deactivated(),
-                    // WorkOS gave no owner membership. Ask it for the user
-                    // again. Only its own "no such user" counts: the user was
-                    // deleted there and the `user.deleted` event has not
-                    // arrived yet. The answer is the one a caller WorkOS does
-                    // not know gets at the user lookup, which is also what
-                    // the next request of this caller gets until the event
-                    // arrives. An outage is not "gone".
-                    Ok(_) if no_owner => match enabled.workos.user(&claims.sub).await {
-                        Ok(None) => unauthenticated(),
-                        Ok(Some(_)) | Err(Unavailable) => return Err(refusal),
-                    },
-                    // Another refusal, or the standing could not be read:
-                    // nothing is deleted without a clear answer.
-                    Ok(_) | Err(_) => return Err(refusal),
-                };
-                settled = true;
-                leave_organization(&state, &enabled.workos, &own, &claims).await;
-                return Err(gone);
-            }
-        };
-        let outcome = provisioning
-            .create_workspace(
-                person,
-                NewWorkspace {
-                    slug: &slugify(&name),
-                    name: &name,
-                    workos_org_id: &own.id,
-                    owner_membership_id: &owner_membership_id,
-                    seen_at,
-                    trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
-                },
-            )
-            .await
-            .map_err(storage_failed)?;
-        if outcome == ProvisionOutcome::Deactivated {
-            settled = true;
-            leave_organization(&state, &enabled.workos, &own, &claims).await;
-        }
-        finish(&state, outcome, StatusCode::CREATED, &claims).await
+    let request = OwnWorkspace {
+        enabled,
+        email: person.email.to_owned(),
+        display_name,
+        state,
+        claims,
+        name,
+        memberships,
+        seen_at,
+    };
+    // In a task of its own: axum drops this handler when the caller closes
+    // the connection, and the WorkOS organization must be settled even then.
+    match tokio::spawn(own_workspace(request).in_current_span()).await {
+        Ok(answer) => answer,
+        Err(stopped) => match stopped.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // The runtime is shutting down.
+            Err(_) => Err(unavailable()),
+        },
     }
-    .await;
-    // WorkOS got the organization during this request, the request ends with
-    // a refusal, and it neither tried to delete the organization nor named it
-    // in a warning yet: name it now, unless a workspace is bound to it.
-    if answer.is_err() && own.origin != Origin::Found && !settled {
-        report_kept_organization(&state, &own, &claims).await;
-    }
+}
+
+/// Create the caller's own workspace, then settle what became of the WorkOS
+/// organization. Nothing leaves the attempt without passing through
+/// [`OwnWorkspace::settle`]: a `?` inside the attempt ends the attempt, not
+/// this function.
+async fn own_workspace(request: OwnWorkspace) -> Result<Response, Refusal> {
+    let workos = &request.enabled.workos;
+    let mut trail = Trail::default();
+    let answer = request.attempt(workos, &mut trail).await;
+    request.settle(workos, &trail, answer.is_ok()).await;
     answer
+}
+
+/// A request that creates the caller's own workspace. It owns what it needs,
+/// so that it can run in a task of its own.
+struct OwnWorkspace {
+    state: AppState,
+    enabled: Arc<Enabled>,
+    claims: AccessClaims,
+    /// The verified email address of the WorkOS user.
+    email: String,
+    display_name: Option<String>,
+    name: String,
+    /// What WorkOS listed for the user at the start of the request.
+    memberships: Vec<Membership>,
+    seen_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// What an attempt left behind in WorkOS, as far as the request knows. The
+/// attempt fills it in as it goes; [`OwnWorkspace::settle`] reads it.
+#[derive(Default)]
+struct Trail {
+    /// WorkOS had no organization for the caller and the attempt went on to
+    /// the creation call.
+    creation_tried: bool,
+    /// The organization, once a WorkOS answer showed it.
+    own: Option<OwnOrganization>,
+    /// The caller cannot come back for the organization: a tombstone or a
+    /// deactivated operator was read under the user lock, or WorkOS answered
+    /// that it does not know the user any more.
+    caller_gone: bool,
 }
 
 /// The WorkOS organization of the caller's self-created workspace.
@@ -439,100 +433,222 @@ enum Origin {
     Appeared,
 }
 
-/// The one warning that names a WorkOS organization for a self-created
-/// workspace which this request leaves in WorkOS without knowing of a
-/// workspace bound to it. `reason` is:
-/// - `request_failed`: this request created it and was refused;
-/// - `creation_unconfirmed`: it appeared during this request
-///   ([`Origin::Appeared`]) and the request was refused;
-/// - `not_created_by_request`: the caller is gone, and the organization is
-///   not known to be created by this request, so it was not deleted;
-/// - `binding_unknown`: the database could not say whether a workspace is
-///   bound to it.
-fn warn_organization_left(claims: &AccessClaims, own: &OwnOrganization, reason: &'static str) {
-    tracing::warn!(
-        event = "provisioning.workos_organization_left",
-        workos_user_id = %claims.sub,
-        workos_org_id = %own.id,
-        created_by_request = own.origin == Origin::Created,
-        reason,
-        "a WorkOS organization for a self-serve workspace was left without a known workspace; see docs/hosted-web-auth.md"
-    );
+impl OwnWorkspace {
+    /// The external id of the caller's WorkOS organization. It is derived
+    /// from the user id, so a later request of the same user finds the
+    /// organization again.
+    fn external_id(&self) -> String {
+        format!("anseo-selfserve:{}", self.claims.sub)
+    }
+
+    /// Find or create the WorkOS organization, make the caller its owner and
+    /// write the workspace. Every step that changes what
+    /// [`Self::settle`] must do is recorded in `trail` before the next step.
+    async fn attempt(&self, workos: &WorkosApi, trail: &mut Trail) -> Result<Response, Refusal> {
+        let external_id = self.external_id();
+        let found = workos.organization_by_external_id(&external_id).await?;
+        let (organization, origin) = match found {
+            Some(organization) => (organization, Origin::Found),
+            None => {
+                trail.creation_tried = true;
+                match workos.create_organization(&self.name, &external_id).await? {
+                    (organization, true) => (organization, Origin::Created),
+                    (organization, false) => (organization, Origin::Appeared),
+                }
+            }
+        };
+        let workos_org_id = organization.id;
+        trail.own = Some(OwnOrganization {
+            id: workos_org_id.clone(),
+            origin,
+        });
+
+        let provisioning = self.state.storage.workspace_provisioning();
+        let owned = owner_membership(
+            &self.state,
+            workos,
+            &self.claims,
+            &workos_org_id,
+            &self.memberships,
+        )
+        .await;
+        let owner_membership_id = match owned {
+            Ok(Own::Ready(owner_membership_id)) => owner_membership_id,
+            // Nothing to create: answer from what is there, read under the
+            // user lock.
+            Ok(Own::Bound) => {
+                let outcome = provisioning
+                    .standing(&self.claims.sub)
+                    .await
+                    .map_err(storage_failed)?;
+                return finish(&self.state, outcome, StatusCode::OK, &self.claims).await;
+            }
+            // The request stops before the locked write. Find out whether
+            // the caller can ever come back for the organization.
+            Err(stop) => {
+                let no_owner = matches!(stop, NotOwner::NoOwnerMembership);
+                let refusal = stop.into_refusal();
+                let gone = match provisioning.standing(&self.claims.sub).await {
+                    // Deleted or deactivated meanwhile, read under the user
+                    // lock: every later request is refused.
+                    Ok(ProvisionOutcome::Deactivated) => account_deactivated(),
+                    // WorkOS gave no owner membership. Ask it for the user
+                    // again. Only its own "no such user" counts: the user was
+                    // deleted there and the `user.deleted` event has not
+                    // arrived yet. The answer is the one a caller WorkOS does
+                    // not know gets at the user lookup, which is also what
+                    // the next request of this caller gets until the event
+                    // arrives. An outage is not "gone".
+                    Ok(_) if no_owner => match workos.user(&self.claims.sub).await {
+                        Ok(None) => unauthenticated(),
+                        Ok(Some(_)) | Err(Unavailable) => return Err(refusal),
+                    },
+                    // Another refusal, or the standing could not be read:
+                    // nothing is deleted without a clear answer.
+                    Ok(_) | Err(_) => return Err(refusal),
+                };
+                trail.caller_gone = true;
+                return Err(gone);
+            }
+        };
+        let outcome = provisioning
+            .create_workspace(
+                WorkosPerson {
+                    workos_user_id: &self.claims.sub,
+                    email: &self.email,
+                    display_name: self.display_name.as_deref(),
+                },
+                NewWorkspace {
+                    slug: &slugify(&self.name),
+                    name: &self.name,
+                    workos_org_id: &workos_org_id,
+                    owner_membership_id: &owner_membership_id,
+                    seen_at: self.seen_at,
+                    trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
+                },
+            )
+            .await
+            .map_err(storage_failed)?;
+        if outcome == ProvisionOutcome::Deactivated {
+            trail.caller_gone = true;
+        }
+        finish(&self.state, outcome, StatusCode::CREATED, &self.claims).await
+    }
+
+    /// The one place that decides what becomes of the caller's WorkOS
+    /// organization when an attempt is over. `answered` says whether the
+    /// attempt ended with an answer (200 or 201) or with a refusal.
+    ///
+    /// 1. The attempt never got as far as the creation call and saw no
+    ///    organization: nothing exists because of this request. Nothing is
+    ///    done.
+    /// 2. The creation call was tried and no WorkOS answer showed an
+    ///    organization (the creation gave no usable answer, and the lookup
+    ///    after it failed or found nothing): an organization may exist. Its
+    ///    id is not known. One warning with the reason `creation_unanswered`
+    ///    carries the user id and the external id.
+    /// 3. A workspace is bound to the organization (by this request, or by a
+    ///    concurrent request of the same user): it is never touched and
+    ///    nothing is logged.
+    /// 4. The database cannot say whether a workspace is bound: the
+    ///    organization is kept, with a warning (`binding_unknown`), in every
+    ///    case in which rule 5, 6 or 7 would delete or warn.
+    /// 5. No workspace is bound and the caller is gone ([`Trail::caller_gone`]):
+    ///    the organization is deleted if this request created it
+    ///    ([`Origin::Created`]). Any other one (left by an earlier attempt,
+    ///    created by a concurrent request, or created by this request with a
+    ///    lost answer) is kept, with a warning (`not_created_by_request`). The
+    ///    deletion is best effort: a failed one leaves the organization and
+    ///    is logged as `provisioning.workos_organization_cleanup_failed`.
+    /// 6. No workspace is bound and the attempt ended with an answer: the
+    ///    caller has a workspace elsewhere (a concurrent request joined them
+    ///    to another organization) and no later request will bind this one.
+    ///    It is kept, with a warning (`workspace_elsewhere`), whatever its
+    ///    origin.
+    /// 7. No workspace is bound, the attempt ended with a refusal and
+    ///    nothing says that the caller is gone: the organization is kept for
+    ///    a later request, which finds it by its external id. When WorkOS got
+    ///    it during this request, a warning names it (`request_failed` for
+    ///    [`Origin::Created`], `creation_unconfirmed` for
+    ///    [`Origin::Appeared`]). When this request found it
+    ///    ([`Origin::Found`]), nothing is logged, so that a retry that fails
+    ///    again does not repeat the warning of the request that created it.
+    ///
+    /// At most one warning is written per request.
+    ///
+    /// Rule 5 has one limit. After a tombstone or a deactivation no workspace
+    /// can be bound to the organization afterwards, because the locked write
+    /// refuses the user. After "no such user" from WorkOS alone that is not
+    /// so: a concurrent request of the same user that already holds an owner
+    /// membership can still commit between the check for a bound workspace
+    /// and the deletion, and its workspace is then bound to an organization
+    /// that WorkOS no longer has. The user is deleted in WorkOS in that case,
+    /// so the operator is deactivated when `user.deleted` arrives.
+    async fn settle(&self, workos: &WorkosApi, trail: &Trail, answered: bool) {
+        let Some(own) = &trail.own else {
+            if trail.creation_tried {
+                tracing::warn!(
+                    event = "provisioning.workos_organization_left",
+                    workos_user_id = %self.claims.sub,
+                    external_id = %self.external_id(),
+                    created_by_request = false,
+                    reason = "creation_unanswered",
+                    "a WorkOS organization for a self-serve workspace may exist: the creation call gave no usable answer and the organization could not be read; see docs/hosted-web-auth.md"
+                );
+            }
+            return;
+        };
+        let unbound = if trail.caller_gone {
+            match own.origin {
+                Origin::Created => Unbound::Delete,
+                Origin::Found | Origin::Appeared => Unbound::Warn("not_created_by_request"),
+            }
+        } else if answered {
+            Unbound::Warn("workspace_elsewhere")
+        } else {
+            match own.origin {
+                Origin::Created => Unbound::Warn("request_failed"),
+                Origin::Appeared => Unbound::Warn("creation_unconfirmed"),
+                Origin::Found => return,
+            }
+        };
+        let reason = match (mapped_org(&self.state, &own.id).await, unbound) {
+            (Ok(Some(_)), _) => return,
+            (Err(_), _) => "binding_unknown",
+            (Ok(None), Unbound::Warn(reason)) => reason,
+            (Ok(None), Unbound::Delete) => {
+                return match workos.delete_organization(&own.id).await {
+                    Ok(()) => tracing::info!(
+                        event = "provisioning.workos_organization_discarded",
+                        workos_user_id = %self.claims.sub,
+                        workos_org_id = %own.id,
+                    ),
+                    Err(Unavailable) => tracing::warn!(
+                        event = "provisioning.workos_organization_cleanup_failed",
+                        workos_user_id = %self.claims.sub,
+                        workos_org_id = %own.id,
+                        "the WorkOS organization created for a user who is gone was not deleted; delete it in WorkOS"
+                    ),
+                };
+            }
+        };
+        tracing::warn!(
+            event = "provisioning.workos_organization_left",
+            workos_user_id = %self.claims.sub,
+            workos_org_id = %own.id,
+            created_by_request = own.origin == Origin::Created,
+            reason,
+            "a WorkOS organization for a self-serve workspace was left without a known workspace; see docs/hosted-web-auth.md"
+        );
+    }
 }
 
-/// WorkOS got the organization during this request (the request created it,
-/// or it appeared: see [`Origin`]) and the request ends with a refusal (for
-/// example: WorkOS gave no owner membership, the locked write was superseded,
-/// or storage failed), and nothing says that the user is gone. The
-/// organization is kept. A later request of the same user that gets as far
-/// finds it by its external id and goes on from there. If no such request
-/// comes, it stays in WorkOS, so it is named in a warning.
-///
-/// Nothing is logged when a workspace is bound to it: a concurrent request of
-/// the same user committed one, or this request did and failed after its
-/// commit. When that cannot be read, the warning says so.
-async fn report_kept_organization(state: &AppState, own: &OwnOrganization, claims: &AccessClaims) {
-    let reason = match mapped_org(state, &own.id).await {
-        Ok(Some(_)) => return,
-        Ok(None) if own.origin == Origin::Created => "request_failed",
-        Ok(None) => "creation_unconfirmed",
-        Err(_) => "binding_unknown",
-    };
-    warn_organization_left(claims, own, reason);
-}
-
-/// The caller cannot come back for their WorkOS organization: they were
-/// deleted or deactivated after this request passed its early check (a
-/// tombstone or a deactivated operator, read under the user lock), or WorkOS
-/// answered that it does not know the user any more. Delete the organization
-/// if this request created it; otherwise name it in a warning.
-///
-/// Rules:
-/// - An organization with a workspace bound to it is never touched: a
-///   concurrent request of the same user may have committed one.
-/// - Only an organization this request created ([`Origin::Created`]) is
-///   deleted. Any other one (left by an earlier attempt, created by a
-///   concurrent request, or created by this request with a lost answer) is
-///   kept and named in the warning `provisioning.workos_organization_left`.
-/// - Best effort: the request is refused either way. A failed delete leaves
-///   the organization and is logged as
-///   `provisioning.workos_organization_cleanup_failed`.
-///
-/// After a tombstone or a deactivation no workspace can be bound to the
-/// organization afterwards, because the locked write refuses the user. After
-/// "no such user" from WorkOS alone that is not so: a concurrent request of
-/// the same user that already holds an owner membership can still commit, and
-/// its workspace is then bound to an organization that WorkOS no longer has.
-/// The user is deleted in WorkOS in that case, so the operator is deactivated
-/// when `user.deleted` arrives.
-async fn leave_organization(
-    state: &AppState,
-    workos: &WorkosApi,
-    own: &OwnOrganization,
-    claims: &AccessClaims,
-) {
-    match mapped_org(state, &own.id).await {
-        Ok(None) => {}
-        Ok(Some(_)) => return,
-        // Not known whether a workspace is bound: keep it, and say so.
-        Err(_) => return warn_organization_left(claims, own, "binding_unknown"),
-    }
-    if own.origin != Origin::Created {
-        return warn_organization_left(claims, own, "not_created_by_request");
-    }
-    match workos.delete_organization(&own.id).await {
-        Ok(()) => tracing::info!(
-            event = "provisioning.workos_organization_discarded",
-            workos_user_id = %claims.sub,
-            workos_org_id = %own.id,
-        ),
-        Err(Unavailable) => tracing::warn!(
-            event = "provisioning.workos_organization_cleanup_failed",
-            workos_user_id = %claims.sub,
-            workos_org_id = %own.id,
-            "the WorkOS organization created for a user who is gone was not deleted; delete it in WorkOS"
-        ),
-    }
+/// What [`OwnWorkspace::settle`] does with an organization that no workspace
+/// is bound to.
+enum Unbound {
+    Delete,
+    /// Keep it and name it in the warning, with this reason.
+    Warn(&'static str),
 }
 
 /// What [`owner_membership`] found.
@@ -662,28 +778,6 @@ async fn invitations(
         }
     }
     Ok(invited)
-}
-
-/// The WorkOS organization of this user's self-created workspace, and whether
-/// this request created it. Its external id is derived from the user id, so a
-/// later request of the same user finds it again.
-async fn own_organization(
-    workos: &WorkosApi,
-    claims: &AccessClaims,
-    name: &str,
-) -> Result<OwnOrganization, Refusal> {
-    let external_id = format!("anseo-selfserve:{}", claims.sub);
-    let (organization, origin) = match workos.organization_by_external_id(&external_id).await? {
-        Some(organization) => (organization, Origin::Found),
-        None => match workos.create_organization(name, &external_id).await? {
-            (organization, true) => (organization, Origin::Created),
-            (organization, false) => (organization, Origin::Appeared),
-        },
-    };
-    Ok(OwnOrganization {
-        id: organization.id,
-        origin,
-    })
 }
 
 /// The id of the membership in `list` that is this user's membership in the

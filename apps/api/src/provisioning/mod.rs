@@ -15,7 +15,11 @@ pub(crate) mod workos_api;
 #[cfg(feature = "workos")]
 pub use client_ip::ClientIpPolicy;
 #[cfg(feature = "workos")]
-pub use settings::{Provisioning, ProvisioningConfig, DEFAULT_TURNSTILE_SITEVERIFY_URL};
+pub(crate) use settings::Enabled;
+#[cfg(feature = "workos")]
+pub use settings::{
+    Provisioning, ProvisioningConfig, DEFAULT_HTTP_TIMEOUT, DEFAULT_TURNSTILE_SITEVERIFY_URL,
+};
 
 pub const SELF_SERVE_ENV: &str = "ANSEO_SELF_SERVE_PROVISIONING";
 

@@ -26,6 +26,9 @@ const IP_REPLAYS: (u32, f64) = (300, 5.0);
 /// Buckets idle this long have refilled completely and can be dropped.
 const BUCKET_TTL: Duration = Duration::from_secs(60 * 60);
 
+/// How long a call to WorkOS or to Turnstile Siteverify may take.
+pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// What an enabled deployment supplies.
 pub struct ProvisioningConfig {
     /// `WORKOS_API_BASE_URL`.
@@ -37,6 +40,11 @@ pub struct ProvisioningConfig {
     /// `TURNSTILE_SECRET_KEY`.
     pub turnstile_secret_key: String,
     pub client_ip: ClientIpPolicy,
+    /// The time limit of each call to WorkOS and to Turnstile Siteverify.
+    /// A deployment always gets [`DEFAULT_HTTP_TIMEOUT`]: no environment
+    /// variable sets it. It is a field so that a test which holds a WorkOS
+    /// call back can set a limit above its own hold.
+    pub http_timeout: Duration,
 }
 
 struct Limiter {
@@ -126,7 +134,7 @@ impl Provisioning {
 
     pub fn enabled(config: ProvisioningConfig) -> Result<Self, String> {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
+            .timeout(config.http_timeout)
             // A redirect must not carry a secret somewhere else.
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -172,11 +180,14 @@ impl Provisioning {
                 .unwrap_or_else(|| DEFAULT_TURNSTILE_SITEVERIFY_URL.to_string()),
             turnstile_secret_key: required("TURNSTILE_SECRET_KEY")?,
             client_ip: ClientIpPolicy::from_env()?,
+            http_timeout: DEFAULT_HTTP_TIMEOUT,
         })
     }
 
-    pub(crate) fn get(&self) -> Option<&Enabled> {
-        self.0.as_deref()
+    /// The clients of an enabled deployment. Shared, so that work started
+    /// by a request can go on when its handler is dropped.
+    pub(crate) fn shared(&self) -> Option<Arc<Enabled>> {
+        self.0.clone()
     }
 }
 
