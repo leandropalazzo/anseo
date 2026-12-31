@@ -68,7 +68,9 @@ export function DeltaBadge({ kpi, variant = "badge" }: { kpi: Kpi; variant?: "ba
       className={`tabular-nums items-center gap-[4px] font-[family-name:var(--font-mono)] ${
         variant === "line"
           ? `mt-[14px] flex text-[12px] leading-none ${lineTone}`
-          : "inline-flex rounded-[var(--radius-sm)] border border-[color:var(--border)] px-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+          : // The board's change figures are 12 px mono. The 16.5 px line box is
+            // the one the badge had at 11 px, so no panel grows.
+            "inline-flex rounded-[var(--radius-sm)] border border-[color:var(--border)] px-[6px] text-[12px] leading-[16.5px] text-[color:var(--text)]"
       }`}
     >
       <span aria-hidden>{direction === "up" ? "▲" : direction === "down" ? "▼" : "■"}</span>
@@ -143,7 +145,9 @@ export function DataTable({ table, caption }: { table: WidgetTable; caption: str
 export function DataDisclosure({ table, caption }: { table: WidgetTable; caption: string }) {
   return (
     <details className="mt-[8px]">
-      <summary className="cursor-pointer text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
+      {/* The board's legend text: 12 px muted. The 16.5 px line box is the one
+          this line had at 11 px; a provider comparison panel has no height to spare. */}
+      <summary className="cursor-pointer text-[12px] leading-[16.5px] text-[color:var(--text-muted)]">
         Show data table
       </summary>
       <DataTable table={table} caption={caption} />
