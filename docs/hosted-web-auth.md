@@ -85,7 +85,9 @@ Site analytics, setup (including provider API keys and ClickHouse), the plugin
 marketplace and installer, hallucination review, the developer overview,
 per-tool MCP call logs, crawler ingest, and the source-connection panel on
 Crawlers. The navigation does not offer them. Settings shows only Projects,
-Providers and Brand, and onboarding skips the deployment step.
+Providers and Brand, and onboarding skips the deployment step. The `anseo` CLI
+drives a self-host install, so the Overview page (including its CLI card), the
+onboarding steps and the command palette show no CLI command when hosted.
 
 **Hosted customers cannot manage provider keys, analytics model keys or billing
 from the dashboard UI.** The dashboard has no screen for any of the three. The

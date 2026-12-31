@@ -61,7 +61,7 @@ export function MarketplaceBrowse({
             <span className="text-[color:var(--text-faint)]">
               Browse the registry or run{" "}
               <code className="font-[family-name:var(--font-mono)]">
-                ogeo plugin install &lt;id&gt;@&lt;version&gt;
+                anseo plugin install &lt;id&gt;@&lt;version&gt;
               </code>{" "}
               from the CLI.
             </span>

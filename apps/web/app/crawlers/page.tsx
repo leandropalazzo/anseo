@@ -168,7 +168,7 @@ export default async function CrawlersPage({
           </p>
         )}
         {!ratio || ratio.bots.length === 0 ? (
-          <EmptyState title="No crawl-to-refer data" hint="CLI parity: ogeo crawlers --ratio" />
+          <EmptyState title="No crawl-to-refer data" hint="CLI parity: anseo crawlers --ratio" />
         ) : (
           <table className="w-full border-collapse text-[length:var(--font-size-sm)]">
             <thead>

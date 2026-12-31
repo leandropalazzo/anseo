@@ -73,7 +73,7 @@ export function StepFirstRun({ onNext }: StepFirstRunProps) {
         {!hosted && (
           <CodeBlock
             lang="bash"
-            code={'ogeo prompt run --prompt "best vector database for production RAG"'}
+            code={'anseo prompt run --prompt "best vector database for production RAG"'}
           />
         )}
         <div

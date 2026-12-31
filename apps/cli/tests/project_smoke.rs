@@ -1,4 +1,4 @@
-//! Story 36.6 — `ogeo project …` CLI surface + `--project` precedence smoke
+//! Story 36.6 — `anseo project …` CLI surface + `--project` precedence smoke
 //! tests.
 //!
 //! These exercise argument parsing, subcommand wiring, the global `--project`

@@ -73,7 +73,7 @@ impl Tool for SearchBenchmarks {
     }
 
     fn description(&self) -> &'static str {
-        "Search the OpenGEO public benchmark dataset for category findings. Sends no local-deployment data — query and provider filter only."
+        "Search the Anseo public benchmark dataset for category findings. Sends no local-deployment data — query and provider filter only."
     }
 
     fn input_schema(&self) -> serde_json::Value {

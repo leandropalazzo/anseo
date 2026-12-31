@@ -1,4 +1,4 @@
-//! `ogeo project …` — Story 36.6 CLI project verbs + the shared
+//! `anseo project …` — Story 36.6 CLI project verbs + the shared
 //! project-selection precedence chain (ADR-004, CLI flavor).
 //!
 //! The CLI is a fat direct-DB tool (no HTTP client): every verb reads
@@ -8,7 +8,7 @@
 //! - `list`   — print active (non-archived) projects, oldest first.
 //! - `create <brand>` — derive a `project_id` from the brand name and insert.
 //! - `use <id|name>`  — persist a selected project for the working dir, written
-//!   to a small `.opengeo/selected-project` marker so subsequent verbs in that
+//!   to a small `.anseo/selected-project` marker so subsequent verbs in that
 //!   directory resolve to it without a flag.
 //!
 //! ## Precedence (ADR-004, CLI flavor)
@@ -17,7 +17,7 @@
 //! needs a project. Most-explicit wins:
 //!
 //! 1. explicit `--project <id|name>` flag
-//! 2. `ogeo project use` selection (`.opengeo/selected-project` marker) OR the
+//! 2. `anseo project use` selection (`.anseo/selected-project` marker) OR the
 //!    working-dir `anseo.yaml` brand — the marker, when present, wins over the
 //!    YAML; both are the "ambient working-dir" tier
 //! 3. legacy sole active project (exactly one project in the DB)
@@ -34,14 +34,13 @@ use chrono::Utc;
 use clap::Args;
 
 use anseo_benchmark::{ProjectKek, TERMS_VERSION};
-use anseo_core::{project_id_for_name, BrandConfig, Config, OpenGeoError, ProjectId};
+use anseo_core::{project_id_for_name, AnseoError, BrandConfig, Config, ProjectId};
 use anseo_storage::models::ProjectRow;
 use anseo_storage::repositories::benchmark_consent::BenchmarkConsentRepo;
 use anseo_storage::Storage;
 
-/// Marker directory written by `ogeo project use`, relative to the working dir.
-const MARKER_DIR: &str = ".opengeo";
-/// File inside [`MARKER_DIR`] holding the selected project id (ULID string).
+/// File inside the `.anseo` marker directory (written by `anseo project use`)
+/// holding the selected project id (ULID string).
 const MARKER_FILE: &str = "selected-project";
 
 // ---- args ---------------------------------------------------------------
@@ -93,21 +92,21 @@ pub struct ShredArgs {
 
 // ---- list ---------------------------------------------------------------
 
-pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub async fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     let storage = connect_storage().await?;
     let projects = storage.projects().list_projects().await.map_err(internal)?;
     if projects.is_empty() {
         if args.json {
             println!("[]");
         } else {
-            println!("No projects yet. Create one with `ogeo project create <brand>`.");
+            println!("No projects yet. Create one with `anseo project create <brand>`.");
         }
         return Ok(());
     }
 
     // Detect the currently-selected project for this working dir (marker tier).
     let cwd = std::env::current_dir()
-        .map_err(|e| OpenGeoError::Config(format!("could not read current directory: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("could not read current directory: {e}")))?;
     let selected = read_selection(&cwd).unwrap_or(None);
 
     if args.json {
@@ -137,7 +136,7 @@ pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
 
 // ---- create -------------------------------------------------------------
 
-pub async fn run_create(args: CreateArgs) -> Result<(), OpenGeoError> {
+pub async fn run_create(args: CreateArgs) -> Result<(), AnseoError> {
     let brand = BrandConfig {
         name: args.brand.clone(),
         variants: args.variants.clone(),
@@ -155,7 +154,7 @@ pub async fn run_create(args: CreateArgs) -> Result<(), OpenGeoError> {
         .map_err(internal)?
         .is_some()
     {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "a project named '{}' already exists ({derived})",
             brand.name
         )));
@@ -172,19 +171,19 @@ pub async fn run_create(args: CreateArgs) -> Result<(), OpenGeoError> {
 
 // ---- use ----------------------------------------------------------------
 
-pub async fn run_use(args: UseArgs) -> Result<(), OpenGeoError> {
+pub async fn run_use(args: UseArgs) -> Result<(), AnseoError> {
     let storage = connect_storage().await?;
     let projects = storage.projects().list_projects().await.map_err(internal)?;
     let row = match_project(&projects, &args.project).ok_or_else(|| {
-        OpenGeoError::Config(format!(
-            "no active project matches '{}' (try `ogeo project list`)",
+        AnseoError::Config(format!(
+            "no active project matches '{}' (try `anseo project list`)",
             args.project
         ))
     })?;
 
     write_selection(
         &std::env::current_dir()
-            .map_err(|e| OpenGeoError::Config(format!("could not read current directory: {e}")))?,
+            .map_err(|e| AnseoError::Config(format!("could not read current directory: {e}")))?,
         row.id,
     )?;
     println!("Selected project '{}' ({})", row.name, row.id);
@@ -193,7 +192,7 @@ pub async fn run_use(args: UseArgs) -> Result<(), OpenGeoError> {
 
 // ---- shred ---------------------------------------------------------------
 
-/// `ogeo project shred` (Story 40.4, AC-3) — crypto-shred the project's
+/// `anseo project shred` (Story 40.4, AC-3) — crypto-shred the project's
 /// benchmark KEK.
 ///
 /// This is the operator-facing "right to erasure" lever for a whole project's
@@ -201,17 +200,17 @@ pub async fn run_use(args: UseArgs) -> Result<(), OpenGeoError> {
 /// per-project KEK (Story 39.1) makes every wrapped DEK — and therefore every
 /// benchmark contribution this project ever sealed, INCLUDING those sealed from
 /// `POST /v1/ingest/run` (Story 40.4) — permanently undecryptable. It is the
-/// same `ProjectKek::destroy` mechanism `ogeo benchmark optout` uses; this verb
+/// same `ProjectKek::destroy` mechanism `anseo benchmark optout` uses; this verb
 /// exposes it directly under the project namespace so an operator can shred
 /// without first reasoning about consent tiers.
 ///
 /// Order of operations mirrors the benchmark opt-out: record the audit (opt-out)
 /// event FIRST so the intent is captured even if the key-destruction backend
 /// errors, then destroy the key across every SecretStore leg.
-pub async fn run_shred(args: ShredArgs) -> Result<(), OpenGeoError> {
+pub async fn run_shred(args: ShredArgs) -> Result<(), AnseoError> {
     let storage = connect_storage().await?;
     let cwd = std::env::current_dir()
-        .map_err(|e| OpenGeoError::Config(format!("could not read current directory: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("could not read current directory: {e}")))?;
     let project_id = resolve_project_id(&storage, &cwd, args.project.as_deref()).await?;
     let project_str = project_id.to_string();
 
@@ -231,9 +230,9 @@ pub async fn run_shred(args: ShredArgs) -> Result<(), OpenGeoError> {
         io::stdin()
             .lock()
             .read_line(&mut answer)
-            .map_err(|e| OpenGeoError::Config(format!("failed to read confirmation: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to read confirmation: {e}")))?;
         if answer.trim() != project_str {
-            return Err(OpenGeoError::Config(
+            return Err(AnseoError::Config(
                 "shred cancelled — the project id was not entered exactly. Nothing was \
                  destroyed; the benchmark key and contributions are untouched. (Re-run with \
                  `--yes` to skip this prompt.)"
@@ -257,17 +256,17 @@ pub async fn run_shred(args: ShredArgs) -> Result<(), OpenGeoError> {
             args.note.as_deref(),
         )
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to record shred audit event: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to record shred audit event: {e}")))?;
 
     // CRYPTO-SHRED: destroy the per-project KEK across every SecretStore leg.
     // Idempotent — a project that never sealed a contribution simply has no KEK,
     // and that is still a successful, complete shred.
     let store = anseo_core::default_chain();
     ProjectKek::destroy(&store, &project_str).map_err(|e| {
-        OpenGeoError::Config(format!(
+        AnseoError::Config(format!(
             "shred audit recorded (event id {id}) but crypto-shred of the benchmark key FAILED: \
              {e}. The contributions are NOT yet cryptographically erased. Resolve the \
-             secret-store backend error and re-run `ogeo project shred` to complete the erasure."
+             secret-store backend error and re-run `anseo project shred` to complete the erasure."
         ))
     })?;
 
@@ -288,25 +287,25 @@ pub async fn run_shred(args: ShredArgs) -> Result<(), OpenGeoError> {
 /// Resolve the active [`ProjectId`] for a CLI verb following ADR-004.
 ///
 /// `flag` is the value of the global `--project <id|name>` flag (if any).
-/// `working_dir` anchors the `.opengeo/selected-project` marker and the
+/// `working_dir` anchors the `.anseo/selected-project` marker and the
 /// `anseo.yaml` lookup. `storage` is needed to translate a name → id, honor
 /// the `use` selection, and fall back to a legacy sole project.
 pub async fn resolve_project_id(
     storage: &Storage,
     working_dir: &std::path::Path,
     flag: Option<&str>,
-) -> Result<ProjectId, OpenGeoError> {
+) -> Result<ProjectId, AnseoError> {
     // 1. explicit `--project` flag wins.
     if let Some(sel) = flag {
         let projects = storage.projects().list_projects().await.map_err(internal)?;
         return match_project(&projects, sel).map(|r| r.id).ok_or_else(|| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "--project '{sel}' did not match any active project"
             ))
         });
     }
 
-    // 2a. `ogeo project use` selection marker for this working dir.
+    // 2a. `anseo project use` selection marker for this working dir.
     if let Some(id) = read_selection(working_dir)? {
         // Validate the marker still points at a live project; a stale marker
         // (project archived/purged) must fail loudly rather than silently fall
@@ -320,9 +319,9 @@ pub async fn resolve_project_id(
         {
             return Ok(id);
         }
-        return Err(OpenGeoError::Config(format!(
-            "selected project {id} (.opengeo/selected-project) no longer exists; \
-             re-run `ogeo project use`"
+        return Err(AnseoError::Config(format!(
+            "selected project {id} (.anseo/selected-project) no longer exists; \
+             re-run `anseo project use`"
         )));
     }
 
@@ -330,10 +329,10 @@ pub async fn resolve_project_id(
     let yaml_path = working_dir.join("anseo.yaml");
     if yaml_path.exists() {
         let yaml = std::fs::read_to_string(&yaml_path).map_err(|e| {
-            OpenGeoError::Config(format!("could not read {}: {e}", yaml_path.display()))
+            AnseoError::Config(format!("could not read {}: {e}", yaml_path.display()))
         })?;
         let config = Config::from_yaml_str(&yaml).map_err(|e| {
-            OpenGeoError::Config(format!("could not parse {}: {e}", yaml_path.display()))
+            AnseoError::Config(format!("could not parse {}: {e}", yaml_path.display()))
         })?;
         return Ok(config.project_id());
     }
@@ -345,8 +344,8 @@ pub async fn resolve_project_id(
     }
 
     // 4. nothing resolved.
-    Err(OpenGeoError::Config(
-        "no project selected: pass --project <id|name>, run `ogeo project use`, \
+    Err(AnseoError::Config(
+        "no project selected: pass --project <id|name>, run `anseo project use`, \
          or work in a directory with an anseo.yaml"
             .into(),
     ))
@@ -356,24 +355,24 @@ pub async fn resolve_project_id(
 /// into a [`Config`], honoring the same ADR-004 chain as [`resolve_project_id`]
 /// but using the in-hand config as the working-dir tier (no second YAML read).
 ///
-/// Precedence: explicit `--project` flag > `ogeo project use` marker (current
+/// Precedence: explicit `--project` flag > `anseo project use` marker (current
 /// dir) > the loaded `config`'s brand > legacy sole active project.
 pub async fn resolve_with_config(
     storage: &Storage,
     config: &Config,
     flag: Option<&str>,
-) -> Result<ProjectId, OpenGeoError> {
+) -> Result<ProjectId, AnseoError> {
     if let Some(sel) = flag {
         let projects = storage.projects().list_projects().await.map_err(internal)?;
         return match_project(&projects, sel).map(|r| r.id).ok_or_else(|| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "--project '{sel}' did not match any active project"
             ))
         });
     }
 
     let cwd = std::env::current_dir()
-        .map_err(|e| OpenGeoError::Config(format!("could not read current directory: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("could not read current directory: {e}")))?;
     if let Some(id) = read_selection(&cwd)? {
         if storage
             .projects()
@@ -384,9 +383,9 @@ pub async fn resolve_with_config(
         {
             return Ok(id);
         }
-        return Err(OpenGeoError::Config(format!(
-            "selected project {id} (.opengeo/selected-project) no longer exists; \
-             re-run `ogeo project use`"
+        return Err(AnseoError::Config(format!(
+            "selected project {id} (.anseo/selected-project) no longer exists; \
+             re-run `anseo project use`"
         )));
     }
 
@@ -409,31 +408,32 @@ fn match_project<'a>(projects: &'a [ProjectRow], selector: &str) -> Option<&'a P
         .find(|p| p.name.eq_ignore_ascii_case(selector))
 }
 
+/// `.anseo/selected-project`, or the pre-rename marker when only that exists.
 fn marker_path(working_dir: &std::path::Path) -> std::path::PathBuf {
-    working_dir.join(MARKER_DIR).join(MARKER_FILE)
+    anseo_core::legacy_compat::marker_dir_under(working_dir, MARKER_FILE).join(MARKER_FILE)
 }
 
-fn write_selection(working_dir: &std::path::Path, id: ProjectId) -> Result<(), OpenGeoError> {
+fn write_selection(working_dir: &std::path::Path, id: ProjectId) -> Result<(), AnseoError> {
     let path = marker_path(working_dir);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            OpenGeoError::Config(format!("could not create {}: {e}", parent.display()))
+            AnseoError::Config(format!("could not create {}: {e}", parent.display()))
         })?;
     }
     std::fs::write(&path, format!("{id}\n"))
-        .map_err(|e| OpenGeoError::Config(format!("could not write {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not write {}: {e}", path.display())))?;
     Ok(())
 }
 
 /// Read the persisted selection for `working_dir`, if any. A missing marker is
 /// `Ok(None)`; a present-but-garbage marker is a clean config error.
-fn read_selection(working_dir: &std::path::Path) -> Result<Option<ProjectId>, OpenGeoError> {
+fn read_selection(working_dir: &std::path::Path) -> Result<Option<ProjectId>, AnseoError> {
     let path = marker_path(working_dir);
     match std::fs::read_to_string(&path) {
         Ok(s) => {
             let trimmed = s.trim();
             let id = trimmed.parse::<ProjectId>().map_err(|_| {
-                OpenGeoError::Config(format!(
+                AnseoError::Config(format!(
                     "{} holds an invalid project id ('{trimmed}')",
                     path.display()
                 ))
@@ -441,28 +441,28 @@ fn read_selection(working_dir: &std::path::Path) -> Result<Option<ProjectId>, Op
             Ok(Some(id))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(OpenGeoError::Config(format!(
+        Err(e) => Err(AnseoError::Config(format!(
             "could not read {}: {e}",
             path.display()
         ))),
     }
 }
 
-async fn connect_storage() -> Result<Storage, OpenGeoError> {
+async fn connect_storage() -> Result<Storage, AnseoError> {
     let url = std::env::var("DATABASE_URL")
-        .map_err(|_| OpenGeoError::Config("DATABASE_URL is required for `ogeo project`".into()))?;
+        .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo project`".into()))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     storage
         .migrate()
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     Ok(storage)
 }
 
-fn internal(e: anseo_storage::Error) -> OpenGeoError {
-    OpenGeoError::Internal(anyhow::anyhow!(e))
+fn internal(e: anseo_storage::Error) -> AnseoError {
+    AnseoError::Internal(anyhow::anyhow!(e))
 }
 
 #[cfg(test)]
@@ -509,6 +509,24 @@ mod tests {
         write_selection(dir.path(), id).unwrap();
         let read = read_selection(dir.path()).unwrap();
         assert_eq!(read, Some(id));
+    }
+
+    #[test]
+    fn pre_rename_marker_is_read_and_updated_in_place() {
+        let dir = TempDir::new().unwrap();
+        let old = dir
+            .path()
+            .join(anseo_core::legacy_compat::LEGACY_MARKER_DIR)
+            .join(MARKER_FILE);
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        let sunski = project_id_for_name("Sunski");
+        std::fs::write(&old, format!("{sunski}\n")).unwrap();
+        assert_eq!(read_selection(dir.path()).unwrap(), Some(sunski));
+
+        let acme = project_id_for_name("Acme");
+        write_selection(dir.path(), acme).unwrap();
+        assert_eq!(read_selection(dir.path()).unwrap(), Some(acme));
+        assert!(!dir.path().join(".anseo").exists());
     }
 
     #[test]

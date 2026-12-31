@@ -1,4 +1,4 @@
-//! `ogeo plugin validate <path>` — Story 17.1 SUBSTRATE ONLY.
+//! `anseo plugin validate <path>` — Story 17.1 SUBSTRATE ONLY.
 //!
 //! Loads a plugin manifest YAML from a path, runs the pure-data
 //! [`PluginManifest::validate`] pass, and prints results.
@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use anseo_plugin_host::registry::{
     HttpTransport, InMemoryTransport, RegistryClient, RegistryError, RegistryTransport,
     DEFAULT_REGISTRY_URL, REGISTRY_URL_ENV,
@@ -32,9 +32,9 @@ pub struct ValidateArgs {
     pub path: PathBuf,
 }
 
-pub fn run_validate(args: ValidateArgs) -> Result<(), OpenGeoError> {
+pub fn run_validate(args: ValidateArgs) -> Result<(), AnseoError> {
     let manifest = PluginManifest::load_from_path(&args.path)
-        .map_err(|e| OpenGeoError::Config(format!("failed to load manifest: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to load manifest: {e}")))?;
 
     match manifest.validate() {
         Ok(()) => {
@@ -57,7 +57,7 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), OpenGeoError> {
             for (i, e) in errs.iter().enumerate() {
                 eprintln!("  {}. {e}", i + 1);
             }
-            Err(OpenGeoError::Config(format!(
+            Err(AnseoError::Config(format!(
                 "manifest validation failed ({} error(s))",
                 errs.len()
             )))
@@ -73,38 +73,33 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), OpenGeoError> {
 /// `ANSEO_PLUGIN_REGISTRY`, else the local cache under the plugin home. The
 /// GitHub-backed transport syncs that cache; this story ships the resolver and
 /// install pipeline over the on-disk tree.
-fn resolve_registry(flag: Option<&std::path::Path>) -> Result<FsRegistry, OpenGeoError> {
+fn resolve_registry(flag: Option<&std::path::Path>) -> Result<FsRegistry, AnseoError> {
     if let Some(p) = flag {
         return Ok(FsRegistry::new(p));
     }
     if let Ok(p) = std::env::var("ANSEO_PLUGIN_REGISTRY") {
         return Ok(FsRegistry::new(p));
     }
-    Err(OpenGeoError::Config(
+    Err(AnseoError::Config(
         "no plugin registry configured; pass --registry <dir> or set ANSEO_PLUGIN_REGISTRY \
          (GitHub-backed registry sync lands with the transport layer)"
             .into(),
     ))
 }
 
-/// `~/.config/opengeo` (XDG), overridable via `ANSEO_PLUGIN_HOME` for tests.
-fn plugin_home() -> Result<PathBuf, OpenGeoError> {
-    if let Ok(p) = std::env::var("ANSEO_PLUGIN_HOME") {
-        return Ok(PathBuf::from(p));
-    }
-    let base = std::env::var("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map_err(|_| OpenGeoError::Config("cannot determine config home (set HOME)".into()))?;
-    Ok(base.join("opengeo"))
+/// `~/.config/anseo` (XDG), overridable via `ANSEO_PLUGIN_HOME` for tests. Same
+/// resolution as the runtime loader, including the pre-rename fallback.
+fn plugin_home() -> Result<PathBuf, AnseoError> {
+    anseo_plugin_host::loader::resolve_plugin_home()
+        .ok_or_else(|| AnseoError::Config("cannot determine config home (set HOME)".into()))
 }
 
-async fn open_pool() -> Result<Storage, OpenGeoError> {
+async fn open_pool() -> Result<Storage, AnseoError> {
     let url = std::env::var("DATABASE_URL")
-        .map_err(|_| OpenGeoError::Config("DATABASE_URL must be set for plugin install".into()))?;
+        .map_err(|_| AnseoError::Config("DATABASE_URL must be set for plugin install".into()))?;
     Storage::connect(&url)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to connect to Postgres: {e}")))
+        .map_err(|e| AnseoError::Config(format!("failed to connect to Postgres: {e}")))
 }
 
 /// Parse `namespace/name@version` (version optional → `latest`).
@@ -133,13 +128,13 @@ pub struct SearchArgs {
     pub refresh: bool,
 }
 
-pub fn run_search(args: SearchArgs) -> Result<(), OpenGeoError> {
+pub fn run_search(args: SearchArgs) -> Result<(), AnseoError> {
     // Offline / dev path: an explicit local registry dir wins.
     if let Some(dir) = args.registry.as_deref() {
         let registry = FsRegistry::new(dir);
         let hits = registry
             .search(&args.query)
-            .map_err(|e| OpenGeoError::Config(e.to_string()))?;
+            .map_err(|e| AnseoError::Config(e.to_string()))?;
         print_search_results(
             &args.query,
             hits.into_iter().map(|e| (e.id, e.version, e.description)),
@@ -152,11 +147,11 @@ pub fn run_search(args: SearchArgs) -> Result<(), OpenGeoError> {
     let hits = match client.search_lenient(&args.query) {
         Ok(hits) => hits,
         Err(RegistryError::Transport { .. } | RegistryError::NotFound { .. }) => {
-            return Err(OpenGeoError::Config(
+            return Err(AnseoError::Config(
                 "registry unreachable — try again later".into(),
             ));
         }
-        Err(e) => return Err(OpenGeoError::Config(e.to_string())),
+        Err(e) => return Err(AnseoError::Config(e.to_string())),
     };
     print_search_results(
         &args.query,
@@ -185,7 +180,7 @@ fn print_search_results(query: &str, hits: impl Iterator<Item = (String, String,
 /// [`InMemoryTransport`]; on a miss (or `refresh`) we fetch the live index and
 /// persist it. A network failure with no usable cache surfaces as a transport
 /// error so the caller can render the "registry unreachable" message.
-fn live_registry_client(refresh: bool) -> Result<RegistryClient<InMemoryTransport>, OpenGeoError> {
+fn live_registry_client(refresh: bool) -> Result<RegistryClient<InMemoryTransport>, AnseoError> {
     let base_url = resolved_registry_base_url();
     let cache_path = index_cache_path(&base_url)?;
     let fresh_cache = !refresh
@@ -202,7 +197,7 @@ fn live_registry_client(refresh: bool) -> Result<RegistryClient<InMemoryTranspor
 
     let index_bytes: Vec<u8> = if fresh_cache {
         std::fs::read(&cache_path).map_err(|e| {
-            OpenGeoError::Config(format!("read registry cache {}: {e}", cache_path.display()))
+            AnseoError::Config(format!("read registry cache {}: {e}", cache_path.display()))
         })?
     } else {
         let transport = HttpTransport::from_env();
@@ -226,13 +221,13 @@ fn live_registry_client(refresh: bool) -> Result<RegistryClient<InMemoryTranspor
                         stale
                     }
                     Err(_) => {
-                        return Err(OpenGeoError::Config(
+                        return Err(AnseoError::Config(
                             "registry unreachable — try again later".into(),
                         ))
                     }
                 }
             }
-            Err(e) => return Err(OpenGeoError::Config(e.to_string())),
+            Err(e) => return Err(AnseoError::Config(e.to_string())),
         }
     };
 
@@ -242,15 +237,17 @@ fn live_registry_client(refresh: bool) -> Result<RegistryClient<InMemoryTranspor
 }
 
 /// Resolve the registry base URL exactly as [`HttpTransport::from_env`] does:
-/// `ANSEO_PLUGIN_REGISTRY_URL`, then the deprecated `OPENGEO_PLUGIN_REGISTRY_URL`,
-/// then [`DEFAULT_REGISTRY_URL`]. The trailing slash is trimmed so that
+/// `ANSEO_PLUGIN_REGISTRY_URL`, then its pre-rename alias, then
+/// [`DEFAULT_REGISTRY_URL`]. The trailing slash is trimmed so that
 /// `https://r/` and `https://r` resolve to the same cache key.
 fn resolved_registry_base_url() -> String {
-    std::env::var(REGISTRY_URL_ENV)
-        .or_else(|_| std::env::var("OPENGEO_PLUGIN_REGISTRY_URL"))
-        .unwrap_or_else(|_| DEFAULT_REGISTRY_URL.into())
-        .trim_end_matches('/')
-        .to_string()
+    anseo_core::legacy_compat::env_with_fallback(
+        REGISTRY_URL_ENV,
+        anseo_core::legacy_compat::LEGACY_PLUGIN_REGISTRY_URL_ENV,
+    )
+    .unwrap_or_else(|| DEFAULT_REGISTRY_URL.into())
+    .trim_end_matches('/')
+    .to_string()
 }
 
 /// `<plugin_home>/cache/index-<hash(base_url)>.toml`.
@@ -261,7 +258,7 @@ fn resolved_registry_base_url() -> String {
 /// default registry keeps a stable key; each override gets its own. A non-crypto
 /// hash is sufficient — this is only a filesystem cache key, not a security
 /// boundary.
-fn index_cache_path(base_url: &str) -> Result<PathBuf, OpenGeoError> {
+fn index_cache_path(base_url: &str) -> Result<PathBuf, AnseoError> {
     let key = index_cache_key(base_url);
     Ok(plugin_home()?
         .join("cache")
@@ -287,7 +284,7 @@ pub struct InstallArgs {
     pub allow_unsigned: bool,
 }
 
-pub async fn run_install(args: InstallArgs) -> Result<(), OpenGeoError> {
+pub async fn run_install(args: InstallArgs) -> Result<(), AnseoError> {
     let registry = resolve_registry(args.registry.as_deref())?;
     let home = plugin_home()?;
     let storage = open_pool().await?;
@@ -307,7 +304,7 @@ pub async fn run_install(args: InstallArgs) -> Result<(), OpenGeoError> {
         &pinned_root_pubkeys(),
     )
     .await
-    .map_err(|e| OpenGeoError::Config(e.to_string()))?;
+    .map_err(|e| AnseoError::Config(e.to_string()))?;
     println!(
         "installed {}@{} ({}) → {}",
         outcome.id,
@@ -336,7 +333,7 @@ pub struct ListArgs {
 /// `anseo serve` boot path runs, so the CLI and the API can never disagree on
 /// which installed plugins are `loaded`, `skipped`, or in `load_error`. This is
 /// a pure read of the on-disk install state — no DB connection required.
-pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub async fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     use anseo_plugin_host::loader::{scan_and_load, LoadPolicy, LoadStatus};
 
     let home = plugin_home()?;
@@ -372,12 +369,12 @@ pub struct RemoveArgs {
     pub id: String,
 }
 
-pub async fn run_remove(args: RemoveArgs) -> Result<(), OpenGeoError> {
+pub async fn run_remove(args: RemoveArgs) -> Result<(), AnseoError> {
     let home = plugin_home()?;
     let storage = open_pool().await?;
     remove_plugin(storage.pool(), &home, &args.id)
         .await
-        .map_err(|e| OpenGeoError::Config(e.to_string()))?;
+        .map_err(|e| AnseoError::Config(e.to_string()))?;
     println!("removed {}", args.id);
     Ok(())
 }
@@ -395,7 +392,7 @@ pub struct UpgradeArgs {
     pub accept_new_capabilities: bool,
 }
 
-pub async fn run_upgrade(args: UpgradeArgs) -> Result<(), OpenGeoError> {
+pub async fn run_upgrade(args: UpgradeArgs) -> Result<(), AnseoError> {
     let registry = resolve_registry(args.registry.as_deref())?;
     let home = plugin_home()?;
     let storage = open_pool().await?;
@@ -415,7 +412,7 @@ pub async fn run_upgrade(args: UpgradeArgs) -> Result<(), OpenGeoError> {
         &pinned_root_pubkeys(),
     )
     .await
-    .map_err(|e| OpenGeoError::Config(e.to_string()))?;
+    .map_err(|e| AnseoError::Config(e.to_string()))?;
     println!("upgraded {}@{}", outcome.id, outcome.version);
     Ok(())
 }

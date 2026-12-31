@@ -1,4 +1,4 @@
-//! OpenGEO CLI library — the binary at `src/main.rs` is a thin wrapper that
+//! Anseo CLI library — the binary at `src/main.rs` is a thin wrapper that
 //! parses args via clap and dispatches into this crate.
 //!
 //! Split into a library so integration tests in `apps/cli/tests/` can drive
@@ -14,24 +14,24 @@ pub mod scaffold;
 
 use clap::{Parser, Subcommand};
 
-/// Top-level `ogeo` CLI.
+/// Top-level `anseo` CLI.
 ///
 /// `clap` derives `--help` and `--version` for free. Every subcommand also
 /// supports `--help` per the FR-10/FR-12 contract.
 #[derive(Debug, Parser)]
 #[command(
-    name = "ogeo",
+    name = "anseo",
     version,
-    about = "OpenGEO — track your brand's visibility in LLM responses.",
-    long_about = "OpenGEO sends declared Prompts to declared Providers, extracts \
+    about = "Anseo — track your brand's visibility in LLM responses.",
+    long_about = "Anseo sends declared Prompts to declared Providers, extracts \
 Mentions and Citations from the responses, and tracks how your Brand ranks against \
 Competitors over time. Configure via anseo.yaml; persist locally to PostgreSQL; \
 view in the Dashboard."
 )]
 pub struct Cli {
     /// Select the active project by id (ULID) or brand name. Overrides the
-    /// working-dir `anseo.yaml` / `ogeo project use` selection on any verb
-    /// that resolves a project (ADR-004 precedence; see `ogeo project`).
+    /// working-dir `anseo.yaml` / `anseo project use` selection on any verb
+    /// that resolves a project (ADR-004 precedence; see `anseo project`).
     #[arg(long, global = true)]
     pub project: Option<String>,
 
@@ -41,7 +41,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Scaffold a new OpenGEO project in the current directory.
+    /// Scaffold a new Anseo project in the current directory.
     Init(commands::init::InitArgs),
 
     /// Capture and persist a provider API key (FR-7, FR-8, FR-11).

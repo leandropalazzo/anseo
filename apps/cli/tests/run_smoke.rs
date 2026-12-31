@@ -1,4 +1,4 @@
-//! `ogeo prompt run` smoke tests (FR-2, FR-6).
+//! `anseo prompt run` smoke tests (FR-2, FR-6).
 //!
 //! Uses `--use-mock-provider` so we never touch the network. Verifies:
 //!  - non-empty matrix succeeds with exit 0

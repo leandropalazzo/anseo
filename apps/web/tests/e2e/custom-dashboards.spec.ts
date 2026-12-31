@@ -5,6 +5,7 @@
 import type { APIRequestContext, Locator, Page } from "@playwright/test";
 
 import { expect, test } from "./fixtures";
+import { MOCK_API_ORIGIN } from "./ports";
 
 const unique = (label: string) => `${label} ${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6)}`;
 
@@ -382,7 +383,7 @@ test.describe("AC4 and AC7 Ask Citation Intelligence", () => {
   });
 
   test("exposes no keys or SQL on success, denial, unavailability or the fair-use limit", async ({ page, request }) => {
-    const direct = await request.post("http://127.0.0.1:8787/v1/analytics/ask", { data: { question: "__leak__" } });
+    const direct = await request.post(`${MOCK_API_ORIGIN}/v1/analytics/ask`, { data: { question: "__leak__" } });
     expect(await direct.text()).toContain("sk-mockmockmockmock");
 
     const seen: Promise<string>[] = [];
@@ -783,7 +784,7 @@ test("a withheld widget on a shared dashboard has one neutral notice", async ({ 
 });
 
 test("the mock serves anomalies only under /v1, like the API", async ({ request }) => {
-  expect((await request.get("http://127.0.0.1:8787/anomalies?window=7d")).status()).toBe(404);
-  expect((await request.get("http://127.0.0.1:8787/v1/anomalies?window=7d")).status()).toBe(200);
+  expect((await request.get(`${MOCK_API_ORIGIN}/anomalies?window=7d`)).status()).toBe(404);
+  expect((await request.get(`${MOCK_API_ORIGIN}/v1/anomalies?window=7d`)).status()).toBe(200);
   expect((await request.get("/api/analytics/anomalies?window=7d")).status()).toBe(200);
 });

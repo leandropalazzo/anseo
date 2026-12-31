@@ -51,6 +51,10 @@ afterEach(() => {
 const show = (hosted: boolean, node: React.ReactNode) =>
   render(<HostedProvider hosted={hosted}>{node}</HostedProvider>);
 
+// The CLI drives a self-host install. Its name is lower case (the product name
+// is not), so this matches any command as well as the word itself.
+const CLI_COPY = /anseo|\bCLI\b/;
+
 const NOT_CONFIGURED = "No provider is configured for this workspace yet.";
 
 describe("provider hints", () => {
@@ -122,13 +126,18 @@ describe("settings and onboarding", () => {
     show(true, <OnboardingPage />);
     expect(screen.queryByTestId("step-nav-init")).toBeNull();
     expect(screen.queryByText("Choose your deployment")).toBeNull();
-    expect(screen.queryByText(/ogeo init/)).toBeNull();
+    expect(screen.getByTestId("onboarding-page")).not.toHaveTextContent(CLI_COPY);
+    expect(screen.getByText("Four steps to your first results.")).toBeInTheDocument();
     expect(screen.getByText("Connect provider access")).toBeInTheDocument();
   });
 
-  it("starts with it in self-host", () => {
+  it("starts with it in self-host, naming the CLI", () => {
     show(false, <OnboardingPage />);
     expect(screen.getByText("Choose your deployment")).toBeInTheDocument();
+    const page = screen.getByTestId("onboarding-page");
+    expect(page).toHaveTextContent("Five steps. Mirrors the CLI: anseo init.");
+    expect(page).toHaveTextContent("anseo init --local");
+    expect(page).toHaveTextContent("anseo compose up");
   });
 });
 
@@ -142,6 +151,17 @@ describe("hosted onboarding steps", () => {
     expect(await screen.findByText("step 3 · first prompt run")).toBeInTheDocument();
     show(true, <StepScheduleAlerts onComplete={() => {}} />);
     expect(await screen.findByText("step 4 · schedule & alerts")).toBeInTheDocument();
+  });
+
+  it.each([
+    ["access", <StepConnectProviders key="p" onNext={() => {}} />, "step 1 · access"],
+    ["brand", <StepBrand key="b" onNext={() => {}} />, "step 2 · brand & competitors"],
+    ["first run", <StepFirstRun key="f" onNext={() => {}} />, "step 3 · first prompt run"],
+    ["schedule", <StepScheduleAlerts key="s" onComplete={() => {}} />, "step 4 · schedule & alerts"],
+  ])("shows no CLI command on the hosted %s step", async (_, node, eyebrow) => {
+    const { container } = show(true, node);
+    expect(await screen.findByText(eyebrow)).toBeInTheDocument();
+    expect(container).not.toHaveTextContent(CLI_COPY);
   });
 
   it("keeps the self-host step numbers", async () => {
@@ -168,5 +188,12 @@ describe("hosted onboarding steps", () => {
     show(false, <StepFirstRun onNext={() => {}} />);
     expect(screen.getByTestId("first-run-log")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Run" })).toBeInTheDocument();
+  });
+
+  it("shows the self-host first-run command under the current CLI name", () => {
+    const { container } = show(false, <StepFirstRun onNext={() => {}} />);
+    expect(container).toHaveTextContent(
+      'anseo prompt run --prompt "best vector database for production RAG"',
+    );
   });
 });

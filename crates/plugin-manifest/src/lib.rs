@@ -15,7 +15,7 @@
 //!   time) — security-sensitive, lands in a later story.
 //! * Signing and the trust root (Ed25519 verification, TOFU registry,
 //!   revocation list) — security-sensitive, lands in a later story.
-//! * The `ogeo plugin install` runtime, registry resolver, and on-disk plugin
+//! * The `anseo plugin install` runtime, registry resolver, and on-disk plugin
 //!   directory layout — lands in a later story.
 //!
 //! No dependency on `wasmtime`, `wit-bindgen`, `ed25519-dalek`, `sigstore`,
