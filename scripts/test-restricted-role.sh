@@ -206,8 +206,8 @@ org_a=aaaaaaaa-0000-4000-8000-000000000001
 org_b=bbbbbbbb-0000-4000-8000-000000000001
 project_a=aaaaaaaa-0000-4000-8000-000000000002
 project_b=bbbbbbbb-0000-4000-8000-000000000002
-key_a="ogeo_$(openssl rand -hex 16)"
-key_b="ogeo_$(openssl rand -hex 16)"
+key_a="anseo_$(openssl rand -hex 16)"
+key_b="anseo_$(openssl rand -hex 16)"
 seed_tenant() { # org project brand key
   cat <<SQL
 INSERT INTO organizations (id, slug, name) VALUES ('$1', 'h-$3', '$3');

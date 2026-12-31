@@ -186,7 +186,7 @@ async fn boots_in_workos_mode_as_the_restricted_role(pool: PgPool) {
 async fn self_host_bootstrap_seeding_is_unchanged(pool: PgPool) {
     let url = restricted::database_url(&pool);
     let port = free_port();
-    let key = format!("ogeo_{}", "A".repeat(32));
+    let key = format!("anseo_{}", "A".repeat(32));
     let mut server = spawn(
         &url,
         &format!("0.0.0.0:{port}"),
@@ -225,7 +225,7 @@ async fn a_table_owner_keeps_the_self_host_boot(pool: PgPool) {
     assert!(!log.contains("service.brand_db_authoritative"), "{log}");
 
     // They do not stop the bootstrap key from being seeded either.
-    let key = format!("ogeo_{}", "B".repeat(32));
+    let key = format!("anseo_{}", "B".repeat(32));
     let bind = format!("0.0.0.0:{}", free_port());
     let port = bind.rsplit(':').next().unwrap().parse().unwrap();
     let mut server = spawn(&url, &bind, &[("ANSEO_BOOTSTRAP_API_KEY", &key)]);

@@ -398,7 +398,7 @@ pub async fn tenant(pool: &PgPool, brand: &str) -> Tenant {
         .execute(pool)
         .await
         .expect("project");
-    let key = format!("ogeo_{}", Uuid::new_v4().simple());
+    let key = format!("anseo_{}", Uuid::new_v4().simple());
     sqlx::query(
         "INSERT INTO api_keys (id, project_id, name, sha256_hash, prefix, org_id) \
          VALUES (gen_random_uuid(), $1, 'test', encode(sha256(convert_to($2, 'UTF8')), 'hex'), \
