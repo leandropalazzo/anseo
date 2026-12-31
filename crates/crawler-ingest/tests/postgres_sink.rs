@@ -53,6 +53,36 @@ async fn postgres_sink_is_idempotent_and_metrics_are_verified_only(pool: PgPool)
     );
     assert_eq!(sink.insert_events(&[event]).await.unwrap(), 0);
 
+    // Another project with the same adapter and the same event id keeps its
+    // own row: the key is per project.
+    let other_project = ProjectId::new();
+    sqlx::query("INSERT INTO projects (id, name) VALUES ($1, $2)")
+        .bind(uuid::Uuid::from_bytes(other_project.into_ulid().to_bytes()))
+        .bind("crawler-test-other")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let other_event = raw
+        .clone()
+        .normalize(other_project, PrivacyMode::Hashed, "test-salt", true)
+        .unwrap();
+    assert_eq!(
+        sink.insert_events(std::slice::from_ref(&other_event))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(sink.insert_events(&[other_event]).await.unwrap(), 0);
+    let other_metrics = MetricsStore::new(pool.clone())
+        .fetch(MetricsParams {
+            project_id: other_project,
+            days: 7,
+            include_unverified: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(other_metrics.bots[0].hits, 1);
+
     let spoofed = RawCrawlerHit {
         raw_event_id: "nginx:2".into(),
         ts: Utc::now() - Duration::minutes(30),

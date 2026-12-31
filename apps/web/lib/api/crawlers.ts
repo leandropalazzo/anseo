@@ -69,7 +69,10 @@ export async function fetchCrawlReferRatio(days = 30): Promise<CrawlReferReport>
 export interface IngestResult {
   /** Lines that parsed into a recognized crawler hit. */
   parsed: number;
-  /** Normalized events newly written (idempotent on source + raw_event_id). */
+  /**
+   * Normalized events newly written. A line this project already posted is
+   * not written again; other projects' lines never count.
+   */
   ingested: number;
   /** Lines that did not parse (malformed or non-crawler user-agents). */
   skipped: number;

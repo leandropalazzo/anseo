@@ -223,6 +223,16 @@ key, whether a project key or the operator key, answers
   and rank only the citations of the key's project. A hosted key without a
   project scope answers 403. `/v1/entities/:domain` reads the shared entity
   registry and returns no citation data.
+- `POST /v1/crawlers/ingest` writes to the key's project and stores each
+  access-log line once per project. Lines the same project already posted are
+  not stored again, and `ingested` counts only the new rows. Two equal lines in
+  one request are two hits. No other project's lines, in the same organization
+  or another, change what is stored or what `ingested` reports. Crawler
+  metrics, the ratio and the Grafana query read only the key's project. The
+  crawler tables have no row security; the project filter in the queries is
+  what separates projects. A line ingested before this rule existed is stored
+  once more if it is posted again, because its id used to be its position in
+  the request. Self-host follows the same rule.
 - Refused to every key: creating and archiving projects, BYO-key and analytics model key
   changes, dashboard share links, billing, deployment-wide settings (provider
   API keys, ClickHouse install), account sessions, MCP call logs.

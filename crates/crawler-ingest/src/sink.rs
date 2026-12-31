@@ -26,6 +26,9 @@ impl PostgresCrawlerSink {
     }
 }
 
+/// Stores each event once per `(project_id, source_adapter, raw_event_id)` and
+/// returns how many rows were new. An event id is only compared with ids of
+/// the same project, so no project's rows can hide another project's rows.
 #[async_trait]
 impl IngestSink for PostgresCrawlerSink {
     async fn insert_events(
@@ -42,7 +45,7 @@ impl IngestSink for PostgresCrawlerSink {
                     client_ip_hash, privacy_mode
                 )
                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-                ON CONFLICT (source_adapter, raw_event_id) DO NOTHING
+                ON CONFLICT (project_id, source_adapter, raw_event_id) DO NOTHING
                 "#,
             )
             .bind(project_uuid(event.project_id))
@@ -81,6 +84,12 @@ pub struct ClickHouseCrawlerSink {
 
 #[cfg(feature = "clickhouse")]
 impl ClickHouseCrawlerSink {
+    /// `ReplacingMergeTree` keeps one row per sorting key, so the key starts
+    /// with the project, like the Postgres unique key. `CREATE TABLE IF NOT
+    /// EXISTS` does not change a table that already exists, and ClickHouse
+    /// cannot put a column in front of an existing sorting key: a table made
+    /// with the earlier key `(source_adapter, raw_event_id)` has to be created
+    /// again and refilled.
     pub const SCHEMA_DDL: &'static str = r#"
         CREATE TABLE IF NOT EXISTS crawler_events (
             project_id UUID,
@@ -100,7 +109,7 @@ impl ClickHouseCrawlerSink {
             inserted_at DateTime64(3, 'UTC') DEFAULT now64(3)
         )
         ENGINE = ReplacingMergeTree(inserted_at)
-        ORDER BY (source_adapter, raw_event_id);
+        ORDER BY (project_id, source_adapter, raw_event_id);
     "#;
 
     pub fn new(base_url: String, user: String, password: String, database: String) -> Self {
@@ -163,7 +172,7 @@ impl IngestSink for ClickHouseCrawlerSink {
             if i > 0 {
                 sql.push_str(", ");
             }
-            let event_key = format!("{}:{}", event.source_adapter, event.raw_event_id);
+            let event_key = event_key(event);
             sql.push_str(&format!(
                 "('{}','{}','{}','{}',{},'{}','{}',{}, {}, {}, {}, {}, '{}','{}')",
                 project_uuid(event.project_id),
@@ -187,6 +196,17 @@ impl IngestSink for ClickHouseCrawlerSink {
     }
 }
 
+/// One text key per stored event: project, adapter and event id.
+#[cfg(feature = "clickhouse")]
+fn event_key(event: &NormalizedCrawlerEvent) -> String {
+    format!(
+        "{}:{}:{}",
+        project_uuid(event.project_id),
+        event.source_adapter,
+        event.raw_event_id
+    )
+}
+
 #[cfg(feature = "clickhouse")]
 fn esc(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "''")
@@ -197,5 +217,40 @@ fn nullable(v: Option<&str>) -> String {
     match v {
         Some(v) => format!("'{}'", esc(v)),
         None => "NULL".to_string(),
+    }
+}
+
+#[cfg(all(test, feature = "clickhouse"))]
+mod clickhouse_tests {
+    use super::*;
+    use crate::model::{PrivacyMode, StoredClientIp};
+
+    fn event(project_id: ProjectId) -> NormalizedCrawlerEvent {
+        NormalizedCrawlerEvent {
+            project_id,
+            ts: chrono::Utc::now(),
+            bot_id: "openai-gptbot".into(),
+            path: "/docs".into(),
+            status: 200,
+            source_adapter: "cloudflare_logpush".into(),
+            raw_event_id: "ray-1".into(),
+            ip_verified: false,
+            region: None,
+            client_ip: StoredClientIp::Missing,
+            privacy_mode: PrivacyMode::Hashed,
+        }
+    }
+
+    #[test]
+    fn the_sorting_key_and_event_key_start_with_the_project() {
+        assert!(ClickHouseCrawlerSink::SCHEMA_DDL
+            .contains("ORDER BY (project_id, source_adapter, raw_event_id)"));
+        let (one, two) = (ProjectId::new(), ProjectId::new());
+        assert_ne!(event_key(&event(one)), event_key(&event(two)));
+        assert_eq!(event_key(&event(one)), event_key(&event(one)));
+        assert_eq!(
+            event_key(&event(one)),
+            format!("{}:cloudflare_logpush:ray-1", project_uuid(one))
+        );
     }
 }

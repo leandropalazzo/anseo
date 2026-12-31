@@ -5590,3 +5590,398 @@ async fn no_write_route_changes_another_organization_or_sibling_project(admin: P
         println!("  {method} {route}");
     }
 }
+
+/// One caller of the crawler surface: a key, the project header it sends and
+/// the project it must land in.
+struct CrawlerCaller {
+    key: String,
+    brand: Option<String>,
+    project: ProjectId,
+    mark: String,
+}
+
+/// A combined-format access-log line for a GPTBot hit from a verified address.
+fn crawler_line(path: &str, minutes_ago: i64) -> String {
+    let ts = (chrono::Utc::now() - chrono::Duration::minutes(minutes_ago))
+        .format("%d/%b/%Y:%H:%M:%S +0000");
+    format!(
+        "20.42.10.7 - - [{ts}] \"GET {path} HTTP/1.1\" 200 512 \"-\" \
+         \"Mozilla/5.0 (compatible; GPTBot/1.0)\""
+    )
+}
+
+/// Posts `lines` as the caller; returns `(parsed, ingested, skipped)`.
+async fn crawler_post(api: &Router, caller: &CrawlerCaller, lines: &[String]) -> (u64, u64, u64) {
+    let (status, text) = call_with_key(
+        api,
+        "POST",
+        "/v1/crawlers/ingest",
+        &caller.key,
+        caller.brand.as_deref(),
+        Some(json!({ "lines": lines })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}: {text}", caller.mark);
+    let body = json_body(&text);
+    let field = |name: &str| {
+        body[name]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{name}: {text}"))
+    };
+    (field("parsed"), field("ingested"), field("skipped"))
+}
+
+/// What the caller sees on every read route of the crawler surface: the hit
+/// count of each route and the paths of the metrics route.
+async fn crawler_view(api: &Router, caller: &CrawlerCaller) -> (Vec<i64>, Vec<String>) {
+    let brand = caller.brand.as_deref();
+    let get = |uri: &'static str| async move {
+        let (status, text) = call_with_key(api, "GET", uri, &caller.key, brand, None).await;
+        assert_eq!(status, StatusCode::OK, "{uri}: {text}");
+        json_body(&text)
+    };
+    let sum = |rows: &Value, field: &str| -> i64 {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row[field].as_i64().unwrap())
+            .sum()
+    };
+    let all = get("/v1/crawlers/metrics?include_unverified=true").await;
+    let verified = get("/v1/crawlers/metrics").await;
+    let ratio = get("/v1/crawlers/ratio").await;
+    let (status, text) = call_with_key(
+        api,
+        "POST",
+        "/v1/grafana/crawlers/query",
+        &caller.key,
+        brand,
+        Some(json!({"include_unverified": true})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "grafana: {text}");
+    let grafana: i64 = json_body(&text)[0]["datapoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|point| point[0].as_i64().unwrap())
+        .sum();
+    let mut paths: Vec<String> = all["top_paths"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap().to_string())
+        .collect();
+    paths.sort();
+    let counts = vec![
+        sum(&all["bots"], "hits"),
+        sum(&all["top_paths"], "hits"),
+        sum(&all["trend"], "hits"),
+        sum(&verified["bots"], "hits"),
+        sum(&ratio["bots"], "verified_crawl_hits"),
+        grafana,
+    ];
+    (counts, paths)
+}
+
+async fn crawler_rows(admin: &PgPool, project: ProjectId) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM crawler_events WHERE project_id = $1")
+        .bind(project)
+        .fetch_one(admin)
+        .await
+        .unwrap()
+}
+
+/// Every caller posts crawler lines, one line of which is the same for all of
+/// them. Nobody loses a line to anybody else, everybody reads only their own
+/// rows, a later post with other lines is stored, and a repeated post is not
+/// stored twice. Every mismatch is collected, so one run shows them all.
+async fn crawler_ingest_scenario(api: &Router, admin: &PgPool, callers: &[CrawlerCaller]) {
+    let mut wrong: Vec<String> = Vec::new();
+    let mut check = |what: String, got: String, want: String| {
+        if got != want {
+            wrong.push(format!("{what}: got {got}, want {want}"));
+        }
+    };
+    let shared = crawler_line("/shared", 40);
+    let first_lines = |c: &CrawlerCaller| {
+        vec![
+            crawler_line(&format!("/{}/one", c.mark), 50),
+            crawler_line(&format!("/{}/two", c.mark), 49),
+            shared.clone(),
+            // The same line twice in one request is two hits.
+            shared.clone(),
+            "not an access-log line".to_string(),
+            "203.0.113.9 - - [10/Oct/2026:13:55:36 +0000] \"GET / HTTP/1.1\" 200 1 \"-\" \"curl/8\""
+                .to_string(),
+        ]
+    };
+    let first_paths = |c: &CrawlerCaller| {
+        let mut paths = vec![
+            format!("/{}/one", c.mark),
+            format!("/{}/two", c.mark),
+            "/shared".to_string(),
+        ];
+        paths.sort();
+        paths
+    };
+
+    // 1. Every caller posts. Each line of each caller is stored.
+    let mut bodies = Vec::new();
+    for caller in callers {
+        let lines = first_lines(caller);
+        let result = crawler_post(api, caller, &lines).await;
+        check(
+            format!("first post of {} (parsed, ingested, skipped)", caller.mark),
+            format!("{result:?}"),
+            "(4, 4, 2)".into(),
+        );
+        bodies.push(lines);
+    }
+    for caller in callers {
+        let (counts, paths) = crawler_view(api, caller).await;
+        check(
+            format!("reads of {} after the first posts", caller.mark),
+            format!("{counts:?} {paths:?}"),
+            format!("{:?} {:?}", vec![4; 6], first_paths(caller)),
+        );
+        check(
+            format!("stored rows of {}", caller.mark),
+            crawler_rows(admin, caller.project).await.to_string(),
+            "4".into(),
+        );
+    }
+
+    // 2. One project posts other lines. They are stored too.
+    let one = &callers[0];
+    let second = vec![
+        crawler_line(&format!("/{}/three", one.mark), 30),
+        crawler_line(&format!("/{}/four", one.mark), 29),
+    ];
+    let result = crawler_post(api, one, &second).await;
+    check(
+        format!("second post of {} with other lines", one.mark),
+        format!("{result:?}"),
+        "(2, 2, 0)".into(),
+    );
+
+    // 3. The same bodies again, also in another order: nothing is stored twice.
+    let mut reversed = bodies[0].clone();
+    reversed.reverse();
+    for (what, lines, parsed, skipped) in [
+        ("second body again", &second, 2, 0),
+        ("first body again", &bodies[0], 4, 2),
+        ("first body in reverse order", &reversed, 4, 2),
+    ] {
+        let result = crawler_post(api, one, lines).await;
+        check(
+            format!("{what} for {}", one.mark),
+            format!("{result:?}"),
+            format!("({parsed}, 0, {skipped})"),
+        );
+    }
+    // A body with one known and one new line stores only the new line.
+    let mixed = vec![second[0].clone(), crawler_line("/shared", 20)];
+    let result = crawler_post(api, one, &mixed).await;
+    check(
+        format!("known and new line for {}", one.mark),
+        format!("{result:?}"),
+        "(2, 1, 0)".into(),
+    );
+
+    for (index, caller) in callers.iter().enumerate() {
+        let want = if index == 0 { 7 } else { 4 };
+        let (counts, paths) = crawler_view(api, caller).await;
+        let mut want_paths = first_paths(caller);
+        if index == 0 {
+            want_paths.push(format!("/{}/three", caller.mark));
+            want_paths.push(format!("/{}/four", caller.mark));
+            want_paths.sort();
+        }
+        check(
+            format!("reads of {} at the end", caller.mark),
+            format!("{counts:?} {paths:?}"),
+            format!("{:?} {want_paths:?}", vec![want; 6]),
+        );
+        check(
+            format!("stored rows of {} at the end", caller.mark),
+            crawler_rows(admin, caller.project).await.to_string(),
+            want.to_string(),
+        );
+    }
+    assert!(
+        wrong.is_empty(),
+        "crawler ingest is not separate per project:\n  {}",
+        wrong.join("\n  ")
+    );
+}
+
+/// Hosted: two organizations and a sibling project each ingest crawler lines
+/// with their own key. No project's lines are dropped because of another
+/// project's lines, and each key reads only its own project's rows.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn crawler_ingest_is_separate_per_project_when_hosted(admin: PgPool) {
+    let run = Uuid::new_v4().simple().to_string();
+    let (tag_a, tag_b) = (format!("ca{}", &run[..10]), format!("cb{}", &run[..10]));
+    let a = tenant_fixture(&admin, &tag_a).await;
+    let b = tenant_fixture(&admin, &tag_b).await;
+    let sibling_name = format!("brand-cs{}", &run[..10]);
+    let sibling = Tenant {
+        org: a.org,
+        workos_org: a.workos_org.clone(),
+        brand: sibling_name.clone(),
+        prompt: a.prompt,
+        project: add_project(&admin, a.org, &sibling_name).await,
+    };
+    let mut callers = Vec::new();
+    for (tenant, mark) in [(&a, "org-a"), (&b, "org-b"), (&sibling, "sibling-of-a")] {
+        callers.push(CrawlerCaller {
+            key: api_key(&admin, tenant).await,
+            brand: None,
+            project: tenant.project,
+            mark: mark.into(),
+        });
+    }
+    let user = format!("user_{}", &run[..10]);
+    member(&admin, &user, "owner", &[&a]).await;
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+
+    crawler_ingest_scenario(&api, &admin, &callers).await;
+
+    // A signed-in owner of A reads A's project and its sibling, each on its own.
+    let bearer = token(&user, Some(&a.workos_org), Some("owner"));
+    for (brand, hits) in [(&a.brand, 7), (&sibling.brand, 4)] {
+        let uri = "/v1/crawlers/metrics?include_unverified=true";
+        let (status, text) = call(&api, "GET", uri, &bearer, Some(brand), None).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let seen: i64 = json_body(&text)["bots"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|bot| bot["hits"].as_i64().unwrap())
+            .sum();
+        assert_eq!(seen, hits, "{brand}: {text}");
+        assert!(!text.contains("org-b"), "{brand}: {text}");
+    }
+    // A key cannot ingest into, or read, a sibling or foreign project.
+    for (brand, status) in [
+        (&sibling.brand, StatusCode::FORBIDDEN),
+        (&b.brand, StatusCode::NOT_FOUND),
+    ] {
+        let body = Some(json!({"lines": [crawler_line("/refused", 5)]}));
+        let (got, text) = call_with_key(
+            &api,
+            "POST",
+            "/v1/crawlers/ingest",
+            &callers[0].key,
+            Some(brand),
+            body,
+        )
+        .await;
+        assert_eq!(got, status, "{brand}: {text}");
+        let (got, text) = call_with_key(
+            &api,
+            "GET",
+            "/v1/crawlers/metrics",
+            &callers[0].key,
+            Some(brand),
+            None,
+        )
+        .await;
+        assert_eq!(got, status, "{brand}: {text}");
+    }
+    let refused: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM crawler_events WHERE path = '/refused'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(refused, 0);
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+/// Self-host: two projects ingest, each with its own key and project header
+/// (a self-host key writes crawler lines to its own project). The projects do not take each
+/// other's lines, and a project's second post is stored.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn crawler_ingest_is_separate_per_project_on_self_host(admin: PgPool) {
+    let run = Uuid::new_v4().simple().to_string();
+    let a = tenant_fixture(&admin, &format!("sa{}", &run[..10])).await;
+    let other_name = format!("brand-sb{}", &run[..10]);
+    let other = Tenant {
+        org: a.org,
+        workos_org: a.workos_org.clone(),
+        brand: other_name.clone(),
+        prompt: a.prompt,
+        project: add_project(&admin, a.org, &other_name).await,
+    };
+    let callers = [
+        CrawlerCaller {
+            key: api_key(&admin, &a).await,
+            brand: Some(a.brand.clone()),
+            project: a.project,
+            mark: "first-project".into(),
+        },
+        CrawlerCaller {
+            key: api_key(&admin, &other).await,
+            brand: Some(other_name),
+            project: other.project,
+            mark: "second-project".into(),
+        },
+    ];
+    let api = router(legacy_state(&admin));
+    crawler_ingest_scenario(&api, &admin, &callers).await;
+}
+
+/// The adapters that are not behind a route. An id from the source system
+/// (here a CDN request id) and a record without an id are both kept apart per
+/// project, and a repeated batch stores nothing new.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn crawler_adapters_are_separate_per_project(admin: PgPool) {
+    use anseo_crawler_ingest::{
+        BotRangeVerifier, CloudflareLogpushAdapter, Ga4Adapter, IngestAdapter, PostgresCrawlerSink,
+        PrivacyMode,
+    };
+
+    let run = Uuid::new_v4().simple().to_string();
+    let a = tenant_fixture(&admin, &format!("da{}", &run[..10])).await;
+    let b = tenant_fixture(&admin, &format!("db{}", &run[..10])).await;
+    let sink = PostgresCrawlerSink::new(admin.clone());
+    let verifier = BotRangeVerifier::default();
+    let now = chrono::Utc::now().to_rfc3339();
+    let with_id = json!({"ray_id": "ray-1", "timestamp": now, "user_agent": "GPTBot",
+                         "path": "/cdn", "status": 200});
+    let without_id =
+        json!({"timestamp": now, "user_agent": "GPTBot", "path": "/cdn", "status": 200});
+    let cdn = vec![with_id, without_id.clone(), without_id.clone()];
+    let ga4 = vec![
+        json!({"event_id": "1", "timestamp": now, "user_agent": "GPTBot", "page_path": "/ga"}),
+        json!({"timestamp": now, "user_agent": "GPTBot", "page_path": "/ga"}),
+    ];
+
+    for round in 0..2 {
+        for tenant in [&a, &b] {
+            let stored = CloudflareLogpushAdapter::from_payloads(cdn.clone())
+                .ingest(&sink, tenant.project, &verifier, PrivacyMode::Hashed, "s")
+                .await
+                .unwrap();
+            let more = Ga4Adapter::from_payloads(ga4.clone())
+                .ingest(&sink, tenant.project, &verifier, PrivacyMode::Hashed, "s")
+                .await
+                .unwrap();
+            let want = if round == 0 { (3, 2) } else { (0, 0) };
+            assert_eq!((stored, more), want, "round {round} {}", tenant.brand);
+            assert_eq!(crawler_rows(&admin, tenant.project).await, 5);
+        }
+    }
+    // A later batch with one more equal record stores that record only.
+    let mut longer = cdn.clone();
+    longer.insert(0, without_id);
+    let stored = CloudflareLogpushAdapter::from_payloads(longer)
+        .ingest(&sink, a.project, &verifier, PrivacyMode::Hashed, "s")
+        .await
+        .unwrap();
+    assert_eq!(stored, 1);
+    assert_eq!(crawler_rows(&admin, a.project).await, 6);
+    assert_eq!(crawler_rows(&admin, b.project).await, 5);
+}
