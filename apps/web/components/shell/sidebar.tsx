@@ -3,10 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+import { AccountMenu } from "@/components/auth/account-menu";
+import { useHosted } from "@/components/auth/hosted-context";
 import { useDeployment } from "@/components/shell/deployment-switch";
 import { Logo } from "@/components/shell/logo";
 import { ProjectSwitcher } from "@/components/shell/project-switcher";
 import { Icon, ICON_DEFAULTS, type IconName } from "@/lib/icons";
+import { isHostedUnavailable } from "@/lib/auth/paths";
 import { isDevModeEnabled } from "@/lib/dev-mode";
 
 interface NavItem {
@@ -87,14 +90,20 @@ const DEV_GROUP: NavGroup = {
 };
 
 /** The navigation groups both the sidebar and the mobile menu show. */
-export function visibleNavGroups(): ReadonlyArray<NavGroup> {
-  return isDevModeEnabled() ? [...NAV_GROUPS, DEV_GROUP] : NAV_GROUPS;
+export function visibleNavGroups(hosted = false): ReadonlyArray<NavGroup> {
+  const groups = isDevModeEnabled() ? [...NAV_GROUPS, DEV_GROUP] : NAV_GROUPS;
+  if (!hosted) return groups;
+  // Self-host-only screens have no entry in the hosted product.
+  return groups
+    .map((g) => ({ ...g, items: g.items.filter((n) => !isHostedUnavailable(n.href)) }))
+    .filter((g) => g.items.length > 0);
 }
 
 export function Sidebar() {
   const pathname = usePathname() ?? "/";
   const deployment = useDeployment();
-  const groups = visibleNavGroups();
+  const hosted = useHosted();
+  const groups = visibleNavGroups(hosted);
   return (
     <aside
       className="sticky top-0 hidden h-screen w-[224px] flex-shrink-0 md:flex flex-col overflow-hidden border-r border-[color:var(--border)] bg-[color:var(--bg-elev)]"
@@ -181,6 +190,11 @@ export function Sidebar() {
           </div>
         ))}
       </nav>
+      {hosted && (
+        <div className="border-t border-[color:var(--hairline)]">
+          <AccountMenu />
+        </div>
+      )}
     </aside>
   );
 }

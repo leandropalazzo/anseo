@@ -10,8 +10,13 @@ import {
 import { LocalTime } from "../../_components/local-time";
 import { StatusPill } from "./status-pill";
 
+type Unreported = "mentions" | "latency_ms" | "tokens_in" | "tokens_out";
+
+/** A run row; `null` marks a value the API has not reported. */
+export type RunRow = Omit<MockRun, Unreported> & { [K in Unreported]: number | null };
+
 export interface RunsTableProps {
-  runs: ReadonlyArray<MockRun>;
+  runs: ReadonlyArray<RunRow>;
 }
 
 const HEADERS: ReadonlyArray<string> = [
@@ -82,10 +87,12 @@ export function RunsTable({ runs }: RunsTableProps) {
                   {r.provider_model_version}
                 </Td>
                 <Td mono>{r.brand_rank ?? "—"}</Td>
-                <Td mono>{r.mentions}</Td>
-                <Td mono>{(r.latency_ms / 1000).toFixed(2)}s</Td>
+                <Td mono>{r.mentions ?? "—"}</Td>
+                <Td mono>
+                  {r.latency_ms === null ? "—" : `${(r.latency_ms / 1000).toFixed(2)}s`}
+                </Td>
                 <Td mono faint>
-                  {r.tokens_in}+{r.tokens_out}
+                  {r.tokens_in === null ? "—" : `${r.tokens_in}+${r.tokens_out}`}
                 </Td>
                 <Td>
                   <StatusPill status={r.status} errorKind={r.error_kind} />

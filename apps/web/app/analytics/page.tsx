@@ -11,6 +11,8 @@
 // empty state when the rollup table is empty (AC-5) — and when ALL panels are
 // empty the page shows a single first-run zero-state.
 
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -38,6 +40,7 @@ export default async function AnalyticsPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  if (isHostedMode()) return <NotAvailable title="Site Analytics" />;
   const sp = await searchParams;
   const period = normalizePeriod(sp.period);
 

@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import {
   fetchDeclaredPrompts,
   fetchSchedules,
@@ -22,6 +23,7 @@ export default async function SchedulesPage() {
     const r = await fetchSchedules();
     schedules = r.schedules;
   } catch (e) {
+    rethrowRedirect(e);
     apiError = e instanceof Error ? e.message : String(e);
   }
   const declaredPrompts = await fetchDeclaredPrompts();
@@ -33,7 +35,8 @@ export default async function SchedulesPage() {
   try {
     const status = await fetchSetupStatus();
     configuredProviders = configuredConcreteProviderIds(status.api_keys);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     configuredProviders = [];
   }
 

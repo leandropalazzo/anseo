@@ -4,7 +4,7 @@
 //! with a live DB. Run via:
 //!
 //! ```text
-//! ANSEO_OPERATOR_API_KEY=ogeo_operator_test_key_value_0000 \
+//! ANSEO_OPERATOR_API_KEY=anseo_operator_test_key_value_0000 \
 //! DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo \
 //!   cargo test -p anseo-api --test operator_plane1_live_db -- --ignored
 //! ```
@@ -29,7 +29,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-const OPERATOR_KEY: &str = "ogeo_operator_test_key_value_0000";
+const OPERATOR_KEY: &str = "anseo_operator_test_key_value_0000";
 const OPERATOR_HEADER: &str = "X-Anseo-API-Key";
 
 async fn setup() -> (axum::Router, String, PgPool, ProjectId) {

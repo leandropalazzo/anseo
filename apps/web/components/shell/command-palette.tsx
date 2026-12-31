@@ -3,7 +3,9 @@
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { NAV_GROUPS } from "@/components/shell/sidebar";
+import { isHostedUnavailable } from "@/lib/auth/paths";
 import { KBD } from "@/components/ui/kbd";
 import { Icon, ICON_DEFAULTS } from "@/lib/icons";
 
@@ -33,6 +35,7 @@ interface CommandPaletteProps {
  */
 export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const router = useRouter();
+  const hosted = useHosted();
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -62,7 +65,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   const commands = useMemo<ReadonlyArray<Command>>(() => {
     const nav: Command[] = NAV_GROUPS.flatMap((g) =>
       g.items
-        .filter((n) => !n.disabled)
+        .filter((n) => !n.disabled && !(hosted && isHostedUnavailable(n.href)))
         .map((n) => ({
           id: `nav:${n.href}`,
           label: `Go to ${n.label}`,
@@ -74,14 +77,15 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           },
         })),
     );
-    const cli: Command[] = [
+    // The `anseo` CLI drives a self-host install; hosted users have none.
+    const cli: Command[] = hosted ? [] : [
       {
         id: "cli:run",
         label: "Run prompt",
         kind: "cli",
-        cmd: "ogeo run --prompt vector-db",
+        cmd: "anseo run --prompt vector-db",
         run: () => {
-          void navigator.clipboard?.writeText("ogeo run --prompt vector-db");
+          void navigator.clipboard?.writeText("anseo run --prompt vector-db");
           close();
         },
       },
@@ -89,9 +93,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: "cli:schedule",
         label: "List schedules",
         kind: "cli",
-        cmd: "ogeo schedule list",
+        cmd: "anseo schedule list",
         run: () => {
-          void navigator.clipboard?.writeText("ogeo schedule list");
+          void navigator.clipboard?.writeText("anseo schedule list");
           close();
         },
       },
@@ -99,9 +103,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: "cli:benchmark",
         label: "Run benchmark",
         kind: "cli",
-        cmd: "ogeo benchmark",
+        cmd: "anseo benchmark",
         run: () => {
-          void navigator.clipboard?.writeText("ogeo benchmark");
+          void navigator.clipboard?.writeText("anseo benchmark");
           close();
         },
       },
@@ -125,7 +129,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
       },
     ];
     return [...nav, ...cli, ...actions];
-  }, [router, close]);
+  }, [router, close, hosted]);
 
   const filtered = useMemo(() => {
     if (!query) return commands;
@@ -163,7 +167,7 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Type a command, prompt, or CLI snippet…"
+            placeholder={hosted ? "Type a command…" : "Type a command, prompt, or CLI snippet…"}
             className="flex-1 border-0 bg-transparent font-[family-name:var(--font-body)] text-[14px] text-[color:var(--text)] outline-0 placeholder:text-[color:var(--text-faint)]"
             data-testid="command-palette-input"
           />
@@ -219,9 +223,13 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
           <span className="opacity-50">·</span>
           <KBD>↵</KBD>
           run
-          <span className="opacity-50">·</span>
-          <KBD>⌘C</KBD>
-          copy CLI
+          {!hosted && (
+            <>
+              <span className="opacity-50">·</span>
+              <KBD>⌘C</KBD>
+              copy CLI
+            </>
+          )}
         </div>
       </div>
     </div>

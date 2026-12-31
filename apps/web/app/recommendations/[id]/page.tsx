@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
@@ -27,6 +28,7 @@ export default async function RecommendationDetailPage({
   try {
     rec = await fetchRecommendationDetail(id);
   } catch (e) {
+    rethrowRedirect(e);
     if (e instanceof Error && e.message.includes("404")) notFound();
     return (
       <section data-testid="rec-detail-error" className="space-y-2">

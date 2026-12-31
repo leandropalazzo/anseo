@@ -1,4 +1,4 @@
-//! Canonical wire DTOs for OpenGEO.
+//! Canonical wire DTOs for Anseo.
 //!
 //! The single source of truth for JSON shapes crossing REST, MCP, Webhook,
 //! and CLI-JSON boundaries (ARCH C-2).

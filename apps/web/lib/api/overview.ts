@@ -4,6 +4,7 @@
 // (runs, citations, competitors/brands). This module owns the overview-specific
 // live fetchers: the prompt run-summary KPIs and the anomaly feed.
 
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { getJson } from "./_client";
 import type { AnomalyItem } from "./anomalies";
 import { fetchVisibilityTrend, type VisibilityPoint } from "./visibility";
@@ -111,7 +112,8 @@ export async function fetchOverviewTrendSeries(
   try {
     const r = await fetchVisibilityTrend(prompt, days);
     points = Array.isArray(r.points) ? r.points : [];
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return { ranks: [], presence: [] };
   }
   return bucketSeries(points);
@@ -137,7 +139,8 @@ export async function fetchKpiTrend(hours = 168): Promise<KpiTrendPoint[]> {
       `/v1/prompts/kpi-trend?hours=${hours}`,
     );
     return Array.isArray(r.points) ? r.points : [];
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }

@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import {
   fetchCitationGraph,
   fetchCitationSummary,
@@ -15,7 +16,7 @@ import { CitationsView } from "./_components/citations-view";
 const EMPTY_GRAPH: CitationGraphData = { nodes: [], edges: [] };
 
 /** Demo-only citation rows + network graph. Imported lazily so the mock
- *  modules never reach the bundle/render path unless `OGEO_DEMO=1`. */
+ *  modules never reach the bundle/render path unless `ANSEO_DEMO=1`. */
 async function demoCitations(): Promise<{
   rows: CitationSummaryRow[];
   graph: CitationGraphData;
@@ -37,21 +38,24 @@ export default async function CitationsPage() {
     const r = await fetchCitationSummary(50);
     liveRows = r.domains;
     score = r.citation_score;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     liveRows = [];
   }
 
   let liveGraph: CitationGraphData = EMPTY_GRAPH;
   try {
     liveGraph = await fetchCitationGraph(30);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     liveGraph = EMPTY_GRAPH;
   }
 
   let trend: Record<string, CitationTrendPoint[]> = {};
   try {
     trend = await fetchCitationTrend(7 * 24, 50);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     trend = {};
   }
 

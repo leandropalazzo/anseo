@@ -1,4 +1,4 @@
-# OpenGEO Phase 1 — local Docker Compose stack
+# Anseo Phase 1 — local Docker Compose stack
 #
 # Brings up the Phase 1 services for local development and the FR-22 release-gate
 # smoke test. App images (api / worker / web) are placeholders until the
@@ -71,10 +71,10 @@ services:
       # api:8080 over the private compose bridge (host ports stay 127.0.0.1
       # only — see NFR-14). A non-loopback bind requires ≥1 active API key
       # (NFR-AuthHardenedByDefault); seed one on first boot via this key so the
-      # stack comes up without a manual `ogeo api key create`. This default is
+      # stack comes up without a manual `anseo api key create`. This default is
       # a well-known DEV credential — override ANSEO_BOOTSTRAP_API_KEY for any
-      # non-local deployment. Must match the `ogeo_<32 base62>` wire shape.
-      ANSEO_BOOTSTRAP_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-ogeo_DevComposeBootstrapKeyDoNotUse01}
+      # non-local deployment. Must match the `anseo_<32 base62>` wire shape.
+      ANSEO_BOOTSTRAP_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-anseo_DevComposeBootstrapKeyDoNotUse01}
       RUST_LOG: ${RUST_LOG:-info}
       # Path to anseo.yaml inside the container. The API derives its
       # project_id from this file's brand.name (Story 2.1's stable-ID hash),
@@ -104,7 +104,7 @@ services:
       # screenshot/demo fixture.
       - ${ANSEO_PROJECT_CONFIG:-./fixture-anseo.yaml}:/anseo.yaml:ro
       # Durable home for the age-encrypted provider-secrets file
-      # (<XDG_CONFIG_HOME>/opengeo/secrets.age).
+      # (<XDG_CONFIG_HOME>/anseo/secrets.age).
       - api-secrets:/data/config
     ports:
       - "${ANSEO_BIND_HOST:-127.0.0.1}:${ANSEO_API_PORT:-8080}:8080"
@@ -173,7 +173,7 @@ services:
       # Authenticate SSR fetches to the api with the same bootstrap key the
       # api seeds (default is the shared dev credential above; override both
       # via ANSEO_BOOTSTRAP_API_KEY to keep them in lockstep).
-      ANSEO_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-ogeo_DevComposeBootstrapKeyDoNotUse01}
+      ANSEO_API_KEY: ${ANSEO_BOOTSTRAP_API_KEY:-anseo_DevComposeBootstrapKeyDoNotUse01}
     ports:
       - "${ANSEO_BIND_HOST:-127.0.0.1}:${ANSEO_WEB_PORT:-5173}:5173"
     depends_on:

@@ -33,7 +33,6 @@ from .client import (
     AnseoConfigError,
     AnseoObserver,
     ObserveRunResult,
-    OpenGeoApiError,
     observe_run,
 )
 from .observe import observe
@@ -43,7 +42,6 @@ __all__ = [
     "AnseoApiError",
     "AnseoConfigError",
     "ObserveRunResult",
-    "OpenGeoApiError",
     "observe",
     "observe_run",
 ]

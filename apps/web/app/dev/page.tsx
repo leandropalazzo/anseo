@@ -1,3 +1,5 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import { notFound } from "next/navigation";
 
 import { Card } from "@/components/ui/card";
@@ -14,6 +16,7 @@ import { DevOverview } from "./_components/dev-overview";
 export const dynamic = "force-dynamic";
 
 export default function DevPage() {
+  if (isHostedMode()) return <NotAvailable title="Plugin Dev" />;
   // UX-DR124 — /dev refuses to render on Hosted Cloud (Phase 4 stub). The
   // refusal is explicit, not a 404, so the reason is legible.
   if (isHostedCloud()) {

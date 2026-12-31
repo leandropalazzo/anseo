@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
@@ -45,6 +46,7 @@ function mergeCompetitors(
 }
 
 export function BrandSection() {
+  const hosted = useHosted();
   const [brand, setBrand] = useState<BrandView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -148,7 +150,9 @@ export function BrandSection() {
       }
       hydrate(res);
       setSaved(true);
-      setRestartRequired(res.restart_required);
+      // Hosted customers have no API to restart.
+      setRestartRequired(!hosted && res.restart_required);
+      if (hosted) window.dispatchEvent(new CustomEvent("anseo:projects-changed"));
     });
   }
 
@@ -213,8 +217,8 @@ export function BrandSection() {
               className="m-0 text-[length:var(--font-size-xs)] text-[color:var(--warn)]"
             >
               Changing the name re-derives the project identity. This is only
-              allowed before the first run, and the API must be restarted to
-              take effect.
+              allowed before the first run
+              {hosted ? "." : ", and the API must be restarted to take effect."}
             </p>
           )}
 
@@ -318,7 +322,9 @@ export function BrandSection() {
               </>
             ) : (
               <span className="text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-                Configure a provider key to enable AI suggestions.
+                {hosted
+                  ? "No provider is configured for this workspace yet."
+                  : "Configure a provider key to enable AI suggestions."}
               </span>
             )}
             {suggestError && (

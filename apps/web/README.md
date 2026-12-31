@@ -15,7 +15,9 @@ separate [`anseo-web`](https://github.com/leandropalazzo/anseo-web) repo.
 
 ## Configuration
 
-The dashboard reads two environment variables at runtime:
+Self-host (the default) reads two environment variables at runtime. Hosted
+sign-in is configured separately: see
+[`docs/hosted-web-auth.md`](../../docs/hosted-web-auth.md).
 
 | Variable               | Default                  | Purpose                                              |
 |------------------------|--------------------------|-----------------------------------------------------|
@@ -58,12 +60,22 @@ pnpm build
 pnpm lint
 pnpm test          # vitest (unit/component)
 pnpm test:e2e      # Playwright (boots the mock API + dev server itself)
+pnpm test:e2e:hosted    # hosted sign-in, against a local mock stack
+pnpm test:e2e:real-api  # hosted sign-in, against a real `--features workos` API
+```
+
+Playwright uses port 3000 for the dashboard and 8787 for the mock API. When
+another checkout already holds those ports, move this run to its own pair so
+it never reuses a server it did not start:
+
+```bash
+PLAYWRIGHT_WEB_PORT=3310 MOCK_API_PORT=8810 CI=1 pnpm test:e2e
 ```
 
 ## Notes
 
 - YAML (`anseo.yaml`) is the source of truth for project configuration; the
   dashboard reads it through the API.
-- The dashboard has no built-in auth — never expose it on a public interface
+- In self-host mode the dashboard has no built-in auth — never expose it on a public interface
   without a reverse proxy + auth in front. See the root
   [`docs/production-deployment.md`](../../docs/production-deployment.md).

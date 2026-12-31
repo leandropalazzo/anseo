@@ -10,17 +10,11 @@ publish = false
 name = "anseo"
 path = "src/main.rs"
 
-# Back-compat shim: `ogeo` is deprecated in favour of `anseo`.
-# Ships alongside `anseo` for one release so existing scripts don't break.
-[[bin]]
-name = "ogeo"
-path = "src/main_ogeo_shim.rs"
-
 [lib]
 path = "src/lib.rs"
 
 [dependencies]
-# Story 37.1: `ogeo serve` boots the HTTP API and the background worker loop in
+# Story 37.1: `anseo serve` boots the HTTP API and the background worker loop in
 # one process by consuming these two as libraries (their public boot/run seams).
 # `anseo-worker` defaults to its `clickhouse` feature; turn it off here and let
 # the CLI's own `clickhouse` feature re-enable it so the OSS build stays lean.
