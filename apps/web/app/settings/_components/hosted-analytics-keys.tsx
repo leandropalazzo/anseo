@@ -14,7 +14,7 @@ import { Pill } from "@/components/ui/pill";
 import type { SettingsAccess } from "@/lib/settings/access";
 import { BYOK_PLAN_CODE, explain, formatDate, isRoleRefusal, settingsFetch, type ApiResult } from "@/lib/settings/client";
 
-import { bodyText, Detail, Field, fieldClass, maskedHint, Note } from "./hosted-shared";
+import { bodyText, Detail, Field, fieldClass, maskedHint, Note, useWriteGuard } from "./hosted-shared";
 
 interface Config {
   configured?: boolean;
@@ -50,6 +50,7 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
   const [confirming, setConfirming] = useState(false);
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const guard = useWriteGuard();
 
   /** Show what the API holds, and start the form from it. */
   function show(next: Load) {
@@ -76,55 +77,69 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
     };
   }, []);
 
-  function begin(action: string) {
+  /**
+   * Run one write. A second one, started before the first has finished, does
+   * nothing; and nothing is shown once the screen is gone.
+   */
+  async function write(action: string, run: () => Promise<void>) {
+    if (!guard.begin()) return;
     setBusy(action);
     setSaved(null);
     setError(null);
+    try {
+      await run();
+    } finally {
+      guard.end();
+      if (guard.shown()) setBusy(null);
+    }
   }
 
-  async function save() {
-    begin("save");
-    const result = await settingsFetch<Config>(PATH, {
-      method: "POST",
-      body: { base_url: baseUrl.trim(), model: model.trim(), api_key: secret },
+  const save = () => {
+    const body = { base_url: baseUrl.trim(), model: model.trim(), api_key: secret };
+    if (body.base_url === "" || body.model === "" || secret.trim() === "") return Promise.resolve();
+    return write("save", async () => {
+      // The secret leaves this screen as it is sent, whether or not it is accepted.
+      setSecret("");
+      const result = await settingsFetch<Config>(PATH, { method: "POST", body });
+      if (!guard.shown()) return;
+      if (result.ok) {
+        show(toLoad(result));
+        setSaved(`Saved. Analytics questions now use this endpoint with key ${maskedHint(result.data?.key_hint)}.`);
+      } else {
+        setError(explain(result));
+      }
     });
-    // The secret leaves this screen whether or not it was accepted.
-    setSecret("");
-    if (result.ok) {
-      show(toLoad(result));
-      setSaved(`Saved. Analytics questions now use this endpoint with key ${maskedHint(result.data?.key_hint)}.`);
-    } else {
-      setError(explain(result));
-    }
-    setBusy(null);
-  }
+  };
 
-  async function remove() {
-    begin("remove");
-    const result = await settingsFetch<null>(PATH, { method: "DELETE" });
-    setConfirming(false);
-    if (result.ok) {
-      show({ kind: "ready", config: { configured: false } });
-      setSaved("Removed. Analytics questions use the managed default model.");
-    } else {
-      setError(explain(result));
-    }
-    setBusy(null);
-  }
-
-  async function switchToManagedDefault() {
-    begin("default");
-    const result = await settingsFetch<{ use_managed_default?: boolean }>(`${PATH}/use-managed-default`, {
-      method: "POST",
+  const remove = () =>
+    write("remove", async () => {
+      const result = await settingsFetch<null>(PATH, { method: "DELETE" });
+      if (!guard.shown()) return;
+      setConfirming(false);
+      if (result.ok) {
+        show({ kind: "ready", config: { configured: false } });
+        setSaved("Removed. Analytics questions use the managed default model.");
+      } else {
+        setError(explain(result));
+      }
     });
-    if (result.ok) {
-      if (load.kind === "ready") setLoad({ kind: "ready", config: { ...load.config, use_managed_default: true } });
-      setSaved("Analytics questions now use the managed default model.");
-    } else {
-      setError(explain(result));
-    }
-    setBusy(null);
-  }
+
+  const switchToManagedDefault = () =>
+    write("default", async () => {
+      const result = await settingsFetch<{ use_managed_default?: boolean }>(`${PATH}/use-managed-default`, {
+        method: "POST",
+      });
+      if (!guard.shown()) return;
+      if (result.ok) {
+        // Applied to what is shown now, not to what was shown when this started.
+        setLoad((shown) =>
+          shown.kind === "ready" ? { kind: "ready", config: { ...shown.config, use_managed_default: true } } : shown,
+        );
+        setSaved("Analytics questions now use the managed default model.");
+      } else {
+        setError(explain(result));
+      }
+    });
 
   const title = "Analytics model keys";
   const feedback = (
@@ -291,6 +306,7 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
                 spellCheck={false}
                 className={fieldClass}
                 value={baseUrl}
+                readOnly={busy !== null}
                 onChange={(event) => setBaseUrl(event.target.value)}
                 data-testid="analytics-keys-base-url"
               />
@@ -303,6 +319,7 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
                   spellCheck={false}
                   className={fieldClass}
                   value={model}
+                  readOnly={busy !== null}
                   onChange={(event) => setModel(event.target.value)}
                   data-testid="analytics-keys-model"
                 />

@@ -20,7 +20,7 @@ import {
   titleCase,
 } from "@/lib/settings/client";
 
-import { bodyText, Detail, Field, fieldClass, Note } from "./hosted-shared";
+import { bodyText, Detail, Field, fieldClass, Note, useWriteGuard } from "./hosted-shared";
 
 interface Credits {
   plan?: unknown;
@@ -76,6 +76,19 @@ export function HostedBillingSection({
   const [interval, setBillingInterval] = useState<"month" | "year">("month");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const guard = useWriteGuard();
+
+  // A browser can bring this page back as it was left (the Back button on the
+  // payment page). The request that left it is over, so the buttons work again.
+  useEffect(() => {
+    const restored = (event: PageTransitionEvent) => {
+      if (!event.persisted) return;
+      guard.end();
+      setBusy(null);
+    };
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, [guard]);
 
   useEffect(() => {
     let cancelled = false;
@@ -90,22 +103,31 @@ export function HostedBillingSection({
     };
   }, []);
 
-  /** Ask the API for a Stripe page and go to exactly the address it returns. */
+  /**
+   * Ask the API for a Stripe page and go to exactly the address it returns.
+   * One request at a time: a second click, on this or any other button, does
+   * nothing until the first is refused or the browser has left.
+   */
   async function open(action: string, path: string, body: unknown, field: "checkout_url" | "portal_url") {
+    if (!guard.begin()) return;
     setBusy(action);
     setError(null);
     const result = await settingsFetch<Record<string, unknown>>(path, { method: "POST", body });
-    if (!result.ok) {
-      setBusy(null);
-      setError(explain(result));
+    // The user left billing while this was running: send them nowhere.
+    if (!guard.shown()) {
+      guard.end();
       return;
     }
-    const url = redirectTarget(result.data?.[field]);
+    const url = result.ok ? redirectTarget(result.data?.[field]) : null;
     if (!url) {
+      guard.end();
       setBusy(null);
-      setError("The billing service did not return a page to continue on. Try again.");
+      setError(
+        result.ok ? "The billing service did not return a page to continue on. Try again." : explain(result),
+      );
       return;
     }
+    // The slot is kept: the browser is leaving for the payment page.
     navigate(url);
   }
 
@@ -191,6 +213,7 @@ export function HostedBillingSection({
                 <select
                   className={fieldClass}
                   value={plan}
+                  disabled={busy !== null}
                   onChange={(event) => setPlan(event.target.value as (typeof PLANS)[number])}
                   data-testid="billing-plan-choice"
                 >
@@ -205,6 +228,7 @@ export function HostedBillingSection({
                 <select
                   className={fieldClass}
                   value={interval}
+                  disabled={busy !== null}
                   onChange={(event) => setBillingInterval(event.target.value as "month" | "year")}
                   data-testid="billing-interval-choice"
                 >

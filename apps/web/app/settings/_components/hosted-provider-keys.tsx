@@ -14,7 +14,7 @@ import { Card } from "@/components/ui/card";
 import type { SettingsAccess } from "@/lib/settings/access";
 import { BYOK_PLAN_CODE, explain, formatDate, isRoleRefusal, settingsFetch } from "@/lib/settings/client";
 
-import { bodyText, Field, fieldClass, maskedHint, Note } from "./hosted-shared";
+import { bodyText, Field, fieldClass, maskedHint, Note, useWriteGuard } from "./hosted-shared";
 
 interface Project {
   project_id: string;
@@ -58,6 +58,17 @@ const providerLabel = (id: string): string => PROVIDERS.find(([value]) => value 
 
 const keysPath = (projectId: string) => `/api/projects/${encodeURIComponent(projectId)}/providers/byo-key`;
 
+/** A removal the user was asked to confirm: one key in one project. */
+interface Removal {
+  projectId: string;
+  projectName: string;
+  entry: KeyEntry;
+}
+
+/** What a removal takes the key away from, in words. */
+const removalScope = (entry: KeyEntry, projectName: string): string =>
+  entry.project_id === null ? "all projects in this organization" : `the project ${projectName}`;
+
 async function readKeys(projectId: string): Promise<Keys> {
   const result = await settingsFetch<{ keys?: KeyEntry[] }>(keysPath(projectId));
   if (result.ok) return { kind: "ready", keys: result.data?.keys ?? [] };
@@ -73,10 +84,17 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
   const [provider, setProvider] = useState(PROVIDERS[0][0]);
   const [secret, setSecret] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
-  const [confirming, setConfirming] = useState<string | null>(null);
+  // A removal waiting for its confirmation: the exact project and key it names.
+  const [confirming, setConfirming] = useState<Removal | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const secretInput = useRef<HTMLInputElement>(null);
+  const guard = useWriteGuard();
+  // The project on screen right now. A write that is still running reads this,
+  // not the id it started with, to learn whether its result is still wanted.
+  const onScreen = useRef<string | null>(null);
+  // Counts key reads, so that only the newest one is ever shown.
+  const reads = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -93,7 +111,8 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
       setProjects({ kind: "ready", list });
       // Start on the project selected in the header, when there is one.
       const current = list.find((project) => project.name === selected.data?.name) ?? list[0];
-      setProjectId(current?.project_id ?? null);
+      onScreen.current = current?.project_id ?? null;
+      setProjectId(onScreen.current);
     });
     return () => {
       cancelled = true;
@@ -103,8 +122,9 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
   useEffect(() => {
     if (!projectId) return;
     let cancelled = false;
+    const turn = ++reads.current;
     readKeys(projectId).then((next) => {
-      if (!cancelled) setKeys(next);
+      if (!cancelled && turn === reads.current) setKeys(next);
     });
     return () => {
       cancelled = true;
@@ -112,6 +132,7 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
   }, [projectId]);
 
   function chooseProject(next: string) {
+    onScreen.current = next;
     setKeys({ kind: "loading" });
     setProjectId(next);
     setSecret("");
@@ -120,42 +141,69 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
     setConfirming(null);
   }
 
+  /** Whether a result for `target` still belongs on the screen. */
+  const stillShown = (target: string) => guard.shown() && onScreen.current === target;
+
+  /** Read the keys again after a write, unless the screen has moved on. */
+  async function refresh(target: string) {
+    const turn = ++reads.current;
+    const next = await readKeys(target);
+    if (stillShown(target) && turn === reads.current) setKeys(next);
+  }
+
   async function save() {
-    if (!projectId) return;
+    const target = projectId;
+    const chosen = provider;
+    const key = secret;
+    if (!target || key.trim() === "" || !guard.begin()) return;
     setBusy("save");
     setSaved(null);
     setError(null);
-    const result = await settingsFetch<KeyEntry>(keysPath(projectId), {
-      method: "POST",
-      body: { provider, api_key: secret },
-    });
-    // The secret leaves this screen whether or not it was accepted.
+    setConfirming(null);
+    // The secret leaves this screen as it is sent, whether or not it is accepted.
     setSecret("");
-    if (result.ok) {
-      setSaved(`Saved. ${providerLabel(provider)} key ${maskedHint(result.data?.key_hint)} is stored for this project.`);
-      setKeys(await readKeys(projectId));
-    } else {
-      setError(explain(result));
+    try {
+      const result = await settingsFetch<KeyEntry>(keysPath(target), {
+        method: "POST",
+        body: { provider: chosen, api_key: key },
+      });
+      // Another project is on screen by now: this answer is not about it.
+      if (!stillShown(target)) return;
+      if (result.ok) {
+        setSaved(`Saved. ${providerLabel(chosen)} key ${maskedHint(result.data?.key_hint)} is stored for this project.`);
+        await refresh(target);
+      } else {
+        setError(explain(result));
+      }
+    } finally {
+      guard.end();
+      if (guard.shown()) setBusy(null);
     }
-    setBusy(null);
   }
 
-  async function remove(entry: KeyEntry) {
-    if (!projectId) return;
+  /** Remove exactly the key the confirmation named, from the project it named. */
+  async function remove(removal: Removal) {
+    const { projectId: target, projectName, entry } = removal;
+    if (!guard.begin()) return;
     setBusy(entry.id);
     setSaved(null);
     setError(null);
-    const query = new URLSearchParams({ provider: entry.provider });
-    if (entry.project_id === null) query.set("scope", "organization");
-    const result = await settingsFetch<null>(`${keysPath(projectId)}?${query.toString()}`, { method: "DELETE" });
-    setConfirming(null);
-    if (result.ok) {
-      setSaved(`Removed the ${providerLabel(entry.provider)} key.`);
-      setKeys(await readKeys(projectId));
-    } else {
-      setError(explain(result));
+    try {
+      const query = new URLSearchParams({ provider: entry.provider });
+      if (entry.project_id === null) query.set("scope", "organization");
+      const result = await settingsFetch<null>(`${keysPath(target)}?${query.toString()}`, { method: "DELETE" });
+      if (!stillShown(target)) return;
+      setConfirming(null);
+      if (result.ok) {
+        setSaved(`Removed the ${providerLabel(entry.provider)} key from ${removalScope(entry, projectName)}.`);
+        await refresh(target);
+      } else {
+        setError(explain(result));
+      }
+    } finally {
+      guard.end();
+      if (guard.shown()) setBusy(null);
     }
-    setBusy(null);
   }
 
   function rotate(entry: KeyEntry) {
@@ -202,6 +250,10 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
   const replacing = stored.some((entry) => entry.provider === provider && entry.project_id !== null);
   /** An organization-wide key can only be removed with `org.update`. */
   const canRemove = (entry: KeyEntry) => access.keyRevoke && (entry.project_id !== null || access.orgUpdate);
+  const projectName = projects.list.find((project) => project.project_id === projectId)?.name ?? projectId;
+  /** The removal being confirmed, when it is for this row of the project on screen. */
+  const removalOf = (entry: KeyEntry): Removal | null =>
+    confirming && confirming.projectId === projectId && confirming.entry.id === entry.id ? confirming : null;
 
   return (
     <div className="flex flex-col gap-[16px]" data-testid="hosted-provider-keys">
@@ -212,6 +264,8 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
               <select
                 className={fieldClass}
                 value={projectId}
+                // A write is for the project it started on: it finishes first.
+                disabled={busy !== null}
                 onChange={(event) => chooseProject(event.target.value)}
                 data-testid="provider-keys-project"
               >
@@ -253,7 +307,9 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
           )}
           {keys.kind === "ready" && stored.length > 0 && (
             <ul className="m-0 flex list-none flex-col p-0" data-testid="provider-keys-list">
-              {stored.map((entry) => (
+              {stored.map((entry) => {
+                const removal = removalOf(entry);
+                return (
                 <li
                   key={entry.id}
                   className="flex flex-wrap items-center justify-between gap-[8px] border-b border-[color:var(--hairline)] py-[10px] last:border-b-0"
@@ -270,7 +326,7 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-[6px]">
-                    {access.keyCreate && entry.project_id !== null && confirming !== entry.id && (
+                    {access.keyCreate && entry.project_id !== null && !removal && (
                       <Button
                         size="sm"
                         disabled={busy !== null}
@@ -280,25 +336,32 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
                         Rotate
                       </Button>
                     )}
-                    {canRemove(entry) && confirming !== entry.id && (
+                    {canRemove(entry) && !removal && (
                       <Button
                         size="sm"
                         variant="ghost"
                         disabled={busy !== null}
-                        onClick={() => setConfirming(entry.id)}
+                        onClick={() => setConfirming({ projectId, projectName, entry })}
                         aria-label={`Remove the ${providerLabel(entry.provider)} key`}
                       >
                         Remove
                       </Button>
                     )}
-                    {confirming === entry.id && (
+                    {removal && (
                       <>
+                        <span
+                          className="text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+                          data-testid="provider-keys-confirm-text"
+                        >
+                          Remove the {providerLabel(removal.entry.provider)} key from{" "}
+                          {removalScope(removal.entry, removal.projectName)}?
+                        </span>
                         <Button
                           size="sm"
                           variant="danger"
                           disabled={busy !== null}
-                          onClick={() => remove(entry)}
-                          aria-label={`Confirm removal of the ${providerLabel(entry.provider)} key`}
+                          onClick={() => remove(removal)}
+                          aria-label={`Confirm removal of the ${providerLabel(removal.entry.provider)} key from ${removalScope(removal.entry, removal.projectName)}`}
                         >
                           {busy === entry.id ? "Removing…" : "Confirm removal"}
                         </Button>
@@ -309,7 +372,8 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
                     )}
                   </div>
                 </li>
-              ))}
+                );
+              })}
             </ul>
           )}
           {keys.kind === "ready" && !access.keyCreate && !access.keyRevoke && (

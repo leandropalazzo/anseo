@@ -1,6 +1,49 @@
+"use client";
+
 // Small pieces shared by the hosted settings screens (Story 66.7).
 
-import type { ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+
+export interface WriteGuard {
+  /**
+   * Take the screen's one write slot. `false` when a write is already running:
+   * the caller must then do nothing. The slot is taken at once, not on the
+   * next render, so two clicks in the same moment cannot both pass.
+   */
+  begin: () => boolean;
+  /** Give the slot back. */
+  end: () => void;
+  /** Whether the screen is still shown. A result that arrives later is dropped. */
+  shown: () => boolean;
+}
+
+/**
+ * One write at a time per screen, and no result applied after the screen is
+ * gone. A disabled button is not enough on its own: it only takes effect after
+ * the next render.
+ */
+export function useWriteGuard(): WriteGuard {
+  const writing = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const [guard] = useState<WriteGuard>(() => ({
+    begin: () => {
+      if (writing.current) return false;
+      writing.current = true;
+      return true;
+    },
+    end: () => {
+      writing.current = false;
+    },
+    shown: () => mounted.current,
+  }));
+  return guard;
+}
 
 /**
  * A text field or select. The strong border keeps the control's edge at 3:1

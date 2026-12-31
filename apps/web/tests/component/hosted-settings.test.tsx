@@ -7,7 +7,7 @@
 
 import { readFileSync } from "node:fs";
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { HostedAnalyticsKeysSection } from "@/app/settings/_components/hosted-analytics-keys";
@@ -48,6 +48,28 @@ interface Call {
   body: string;
 }
 
+interface Control {
+  override: ((call: Call) => Answer) | null;
+  /** A request waits for the promise this returns before it is answered. */
+  gate: ((call: Call) => Promise<void> | null) | null;
+}
+
+/**
+ * Keep the matching requests unanswered until the returned function is called.
+ * A held write has not reached the API yet: it lands when it is let go.
+ */
+function hold(control: Control, match: (call: Call) => boolean): () => void {
+  let release: () => void = () => {};
+  const opened = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  control.gate = (call) => (match(call) ? opened : null);
+  return release;
+}
+
+/** Let the answers that are no longer held back reach the screen. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+
 /** The app's own routes, answered as the API would for this role and plan. */
 function api({ role, plan = "agency" }: { role: Role | null; plan?: Plan }) {
   const state = createSettingsState();
@@ -55,7 +77,7 @@ function api({ role, plan = "agency" }: { role: Role | null; plan?: Plan }) {
   const calls: Call[] = [];
   /** Everything the browser was sent back. */
   const received: string[] = [];
-  const control: { override: ((call: Call) => Answer) | null } = { override: null };
+  const control: Control = { override: null, gate: null };
 
   const answer = (status: number, body?: unknown) => {
     const text = body === undefined ? "" : JSON.stringify(body);
@@ -71,6 +93,7 @@ function api({ role, plan = "agency" }: { role: Role | null; plan?: Plan }) {
       body: typeof init.body === "string" ? init.body : "",
     };
     calls.push(call);
+    await control.gate?.(call);
     const overridden = control.override?.(call);
     if (overridden) return answer(overridden.status, overridden.body);
     if (url.pathname === "/api/settings/access") return answer(200, { role });
@@ -381,6 +404,115 @@ describe("billing screen", () => {
     expect(redirectTarget(returned)).toBe(returned);
   });
 
+  // Round 1 audit, the D1 class: one request at a time, and no result applied
+  // after the screen it was started on is gone.
+  describe("when a checkout or the portal is already being opened", () => {
+    const posts = (calls: Call[]) => calls.filter((c) => c.method === "POST");
+
+    it("starts one checkout when a pack is clicked twice at the same moment", async () => {
+      const { control, calls } = api({ role: "owner" });
+      const navigate = show("owner");
+      const buy = await screen.findByTestId("billing-buy-growth_2400");
+      const release = hold(control, (c) => c.method === "POST");
+      // Every click arrives before the screen has drawn again.
+      act(() => {
+        buy.click();
+        buy.click();
+        screen.getByTestId("billing-buy-boost_750").click();
+        screen.getByTestId("billing-portal").click();
+      });
+      for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+      fireEvent.click(buy);
+      fireEvent.click(screen.getByTestId("billing-portal"));
+      release();
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      await settle();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(navigate).toHaveBeenCalledWith("https://checkout.stripe.test/c/pay/cs_test_pack_growth_2400");
+      expect(posts(calls).map((c) => c.path)).toEqual(["/api/billing/credit-packs/checkout"]);
+      // The browser is leaving: nothing else can be started.
+      for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+    });
+
+    it("starts one plan checkout, for the plan chosen when it was clicked", async () => {
+      const { control, calls } = api({ role: "owner", plan: "free" });
+      const navigate = show("owner");
+      fireEvent.change(await screen.findByTestId("billing-plan-choice"), { target: { value: "pro" } });
+      const release = hold(control, (c) => c.method === "POST");
+      const start = screen.getByTestId("billing-plan-checkout");
+      act(() => {
+        start.click();
+        start.click();
+      });
+      // The choice cannot be changed under a checkout that is already on its way.
+      expect(screen.getByTestId("billing-plan-choice")).toBeDisabled();
+      expect(screen.getByTestId("billing-interval-choice")).toBeDisabled();
+      release();
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      expect(navigate).toHaveBeenCalledWith("https://checkout.stripe.test/c/pay/cs_test_plan_pro_month");
+      expect(posts(calls)).toHaveLength(1);
+    });
+
+    it("opens the portal once when it is clicked twice at the same moment", async () => {
+      const { control, calls } = api({ role: "billing" });
+      const navigate = show("billing");
+      const portal = await screen.findByTestId("billing-portal");
+      const release = hold(control, (c) => c.method === "POST");
+      act(() => {
+        portal.click();
+        portal.click();
+      });
+      release();
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      await settle();
+      expect(navigate).toHaveBeenCalledTimes(1);
+      expect(posts(calls).map((c) => c.path)).toEqual(["/api/billing/portal"]);
+    });
+
+    it("allows another try after a refusal", async () => {
+      const { calls } = api({ role: "owner", plan: "free" });
+      const navigate = show("owner");
+      fireEvent.click(await screen.findByTestId("billing-portal"));
+      expect(await screen.findByTestId("billing-action-error")).toHaveTextContent("Complete a checkout first");
+      fireEvent.click(screen.getByTestId("billing-buy-boost_750"));
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      expect(posts(calls)).toHaveLength(2);
+    });
+
+    it("goes nowhere when the answer arrives after billing was left", async () => {
+      const { control, calls } = api({ role: "owner" });
+      const navigate = vi.fn();
+      const { unmount } = render(<HostedBillingSection access={accessFor("owner")} navigate={navigate} />);
+      const release = hold(control, (c) => c.method === "POST");
+      fireEvent.click(await screen.findByTestId("billing-buy-growth_2400"));
+      unmount();
+      release();
+      await settle();
+      expect(posts(calls)).toHaveLength(1);
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it("works again when the browser brings the page back from the payment page", async () => {
+      const { calls } = api({ role: "owner" });
+      const navigate = show("owner");
+      fireEvent.click(await screen.findByTestId("billing-portal"));
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(1));
+      expect(screen.getByTestId("billing-portal")).toBeDisabled();
+      // An ordinary page load changes nothing.
+      act(() => {
+        window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: false }));
+      });
+      expect(screen.getByTestId("billing-portal")).toBeDisabled();
+      act(() => {
+        window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted: true }));
+      });
+      expect(screen.getByTestId("billing-portal")).toBeEnabled();
+      fireEvent.click(screen.getByTestId("billing-portal"));
+      await waitFor(() => expect(navigate).toHaveBeenCalledTimes(2));
+      expect(posts(calls)).toHaveLength(2);
+    });
+  });
+
   it("is read-only for an Admin: figures, no checkout and no portal", async () => {
     const { calls } = api({ role: "admin" });
     show("admin");
@@ -461,9 +593,269 @@ describe("project provider keys screen", () => {
     // Remove, after confirming.
     fireEvent.click(screen.getByRole("button", { name: "Remove the OpenAI key" }));
     expect(calls.some((c) => c.method === "DELETE")).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "Confirm removal of the OpenAI key" }));
+    expect(screen.getByTestId("provider-keys-confirm-text")).toHaveTextContent(
+      "Remove the OpenAI key from the project alpha-second?",
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Confirm removal of the OpenAI key from the project alpha-second" }),
+    );
     expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+    expect(screen.getByTestId("provider-keys-saved")).toHaveTextContent(
+      "Removed the OpenAI key from the project alpha-second.",
+    );
     expect(calls.find((c) => c.method === "DELETE")?.path).toBe(`${keysOf("alpha-second")}?provider=openai`);
+  });
+
+  // Round 1 audit, D1: a result for a project that is no longer selected is
+  // never shown and never acted on.
+  describe("when the project changes while something is still running", () => {
+    const select = () => screen.getByTestId("provider-keys-project");
+    const rows = () => screen.queryAllByTestId(/^provider-key-/).map((node) => node.dataset.testid);
+    const readsOf = (calls: Call[], project: string) =>
+      calls.filter((c) => c.method === "GET" && c.path === keysOf(project)).length;
+    const seedKey = (state: ReturnType<typeof createSettingsState>, project: string, provider: string) =>
+      seed(state, `/v1/projects/${projectIdOf(project)}/providers/byo-key`, { provider, api_key: SECRET });
+    const startSave = async () => {
+      fireEvent.change(await screen.findByTestId("provider-keys-secret"), { target: { value: SECRET } });
+      fireEvent.submit(screen.getByTestId("provider-keys-form"));
+    };
+
+    it("keeps the project select disabled until a save and its refresh are done", async () => {
+      const { control } = api({ role: "owner" });
+      show("owner");
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      expect(select()).toBeEnabled();
+      const release = hold(control, (c) => c.method === "POST");
+      await startSave();
+      expect(select()).toBeDisabled();
+      expect(screen.getByTestId("provider-keys-save")).toHaveTextContent("Saving…");
+      // The write is answered; the list is being read again.
+      const releaseRead = hold(control, (c) => c.method === "GET");
+      release();
+      await waitFor(() => expect(screen.getByTestId("provider-keys-saved")).toBeInTheDocument());
+      expect(select()).toBeDisabled();
+      releaseRead();
+      expect(await screen.findByTestId("provider-key-openai")).toBeInTheDocument();
+      expect(select()).toBeEnabled();
+    });
+
+    it("keeps the project select disabled while a removal is running", async () => {
+      const { state, control } = api({ role: "owner" });
+      seedKey(state, "alpha-second", "openai");
+      show("owner");
+      fireEvent.click(await screen.findByRole("button", { name: "Remove the OpenAI key" }));
+      const release = hold(control, (c) => c.method === "DELETE");
+      fireEvent.click(screen.getByRole("button", { name: /^Confirm removal of the OpenAI key/ }));
+      expect(select()).toBeDisabled();
+      release();
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      expect(select()).toBeEnabled();
+    });
+
+    it("ignores a save that finishes after another project was chosen", async () => {
+      const { state, control, calls } = api({ role: "owner" });
+      seedKey(state, "alpha-brand", "anthropic");
+      show("owner");
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      const release = hold(control, (c) => c.method === "POST");
+      await startSave();
+      // The select is disabled; the change is forced, as a second line of defence.
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-brand") } });
+      expect(await screen.findByTestId("provider-key-anthropic")).toBeInTheDocument();
+
+      release();
+      await waitFor(() => expect(select()).toBeEnabled());
+      await settle();
+      // The list and the message are the selected project's.
+      expect(select()).toHaveValue(projectIdOf("alpha-brand"));
+      expect(rows()).toEqual(["provider-key-anthropic"]);
+      expect(screen.queryByTestId("provider-keys-saved")).toBeNull();
+      expect(screen.queryByTestId("provider-keys-action-error")).toBeNull();
+      // The other project was not read again on the late answer.
+      expect(readsOf(calls, "alpha-second")).toBe(1);
+      expectSecretGone([]);
+
+      // The write itself happened, where it was sent.
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-second") } });
+      expect(await screen.findByTestId("provider-key-openai")).toBeInTheDocument();
+      expect(rows()).toEqual(["provider-key-openai"]);
+    });
+
+    it("ignores a refused save that finishes after another project was chosen", async () => {
+      const { state, control } = api({ role: "owner" });
+      seedKey(state, "alpha-brand", "anthropic");
+      show("owner");
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      const release = hold(control, (c) => c.method === "POST");
+      fireEvent.change(screen.getByTestId("provider-keys-secret"), { target: { value: "short" } });
+      fireEvent.submit(screen.getByTestId("provider-keys-form"));
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-brand") } });
+      expect(await screen.findByTestId("provider-key-anthropic")).toBeInTheDocument();
+      release();
+      await waitFor(() => expect(select()).toBeEnabled());
+      await settle();
+      expect(screen.queryByTestId("provider-keys-action-error")).toBeNull();
+      expect(rows()).toEqual(["provider-key-anthropic"]);
+    });
+
+    it("ignores a removal that finishes after another project was chosen", async () => {
+      const { state, control, calls } = api({ role: "owner" });
+      seedKey(state, "alpha-second", "openai");
+      seedKey(state, "alpha-brand", "anthropic");
+      show("owner");
+      fireEvent.click(await screen.findByRole("button", { name: "Remove the OpenAI key" }));
+      const release = hold(control, (c) => c.method === "DELETE");
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm removal of the OpenAI key from the project alpha-second" }),
+      );
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-brand") } });
+      expect(await screen.findByTestId("provider-key-anthropic")).toBeInTheDocument();
+
+      release();
+      await waitFor(() => expect(select()).toBeEnabled());
+      await settle();
+      expect(select()).toHaveValue(projectIdOf("alpha-brand"));
+      expect(rows()).toEqual(["provider-key-anthropic"]);
+      expect(screen.queryByTestId("provider-keys-saved")).toBeNull();
+      expect(screen.queryByTestId("provider-keys-confirm-text")).toBeNull();
+      expect(readsOf(calls, "alpha-second")).toBe(1);
+      // Exactly the named key was removed, and the selected project's is intact.
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([
+        `${keysOf("alpha-second")}?provider=openai`,
+      ]);
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-second") } });
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-brand") } });
+      expect(await screen.findByTestId("provider-key-anthropic")).toBeInTheDocument();
+    });
+
+    it("drops a removal that was not confirmed before another project was chosen", async () => {
+      const { state, calls } = api({ role: "owner" });
+      // Both projects hold a key for the same provider.
+      seedKey(state, "alpha-second", "anthropic");
+      seedKey(state, "alpha-brand", "anthropic");
+      show("owner");
+      fireEvent.click(await screen.findByRole("button", { name: "Remove the Anthropic key" }));
+      expect(screen.getByTestId("provider-keys-confirm-text")).toHaveTextContent("the project alpha-second");
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-brand") } });
+      expect(await screen.findByTestId("provider-key-anthropic")).toBeInTheDocument();
+      // Nothing is waiting to be confirmed on the other project's row.
+      expect(screen.queryByTestId("provider-keys-confirm-text")).toBeNull();
+      expect(buttons(/^Confirm removal/)).toEqual([]);
+      // Asked again, the confirmation names the project now on screen, and acts on it.
+      fireEvent.click(screen.getByRole("button", { name: "Remove the Anthropic key" }));
+      expect(screen.getByTestId("provider-keys-confirm-text")).toHaveTextContent(
+        "Remove the Anthropic key from the project alpha-brand?",
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm removal of the Anthropic key from the project alpha-brand" }),
+      );
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([
+        `${keysOf("alpha-brand")}?provider=anthropic`,
+      ]);
+    });
+
+    it("names the organization when the key to remove is shared by all projects", async () => {
+      const { state, calls } = api({ role: "admin" });
+      seed(state, `/v1/projects/${projectIdOf("alpha-second")}/providers/byo-key`, {
+        provider: "mistral",
+        api_key: SECRET,
+        scope: "organization",
+      });
+      show("admin");
+      fireEvent.click(await screen.findByRole("button", { name: "Remove the Mistral key" }));
+      expect(screen.getByTestId("provider-keys-confirm-text")).toHaveTextContent(
+        "Remove the Mistral key from all projects in this organization?",
+      );
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Confirm removal of the Mistral key from all projects in this organization",
+        }),
+      );
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      expect(calls.find((c) => c.method === "DELETE")?.path).toBe(
+        `${keysOf("alpha-second")}?provider=mistral&scope=organization`,
+      );
+    });
+
+    it("shows the newest project's keys when an older read answers last", async () => {
+      const { state, control } = api({ role: "owner" });
+      seedKey(state, "alpha-brand", "anthropic");
+      seedKey(state, "alpha-second", "openai");
+      show("owner");
+      expect(await screen.findByTestId("provider-key-openai")).toBeInTheDocument();
+      const release = hold(control, (c) => c.method === "GET" && c.path === keysOf("alpha-brand"));
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-brand") } });
+      fireEvent.change(select(), { target: { value: projectIdOf("alpha-second") } });
+      expect(await screen.findByTestId("provider-key-openai")).toBeInTheDocument();
+      release();
+      await settle();
+      expect(select()).toHaveValue(projectIdOf("alpha-second"));
+      expect(rows()).toEqual(["provider-key-openai"]);
+    });
+
+    it("sends a key once when the form is submitted twice at the same moment", async () => {
+      const { control, calls } = api({ role: "owner" });
+      show("owner");
+      fireEvent.change(await screen.findByTestId("provider-keys-secret"), { target: { value: SECRET } });
+      const release = hold(control, (c) => c.method === "POST");
+      const form = screen.getByTestId("provider-keys-form");
+      // Both submits arrive before the screen has drawn again.
+      act(() => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      fireEvent.submit(form);
+      release();
+      expect(await screen.findByTestId("provider-key-openai")).toBeInTheDocument();
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+
+    it("sends a removal once when it is confirmed twice at the same moment", async () => {
+      const { state, control, calls } = api({ role: "owner" });
+      seedKey(state, "alpha-second", "openai");
+      show("owner");
+      fireEvent.click(await screen.findByRole("button", { name: "Remove the OpenAI key" }));
+      const release = hold(control, (c) => c.method === "DELETE");
+      const confirm = screen.getByRole("button", { name: /^Confirm removal of the OpenAI key/ });
+      act(() => {
+        confirm.click();
+        confirm.click();
+      });
+      release();
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      expect(calls.filter((c) => c.method === "DELETE")).toHaveLength(1);
+    });
+
+    it("does nothing with a save that finishes after the screen was left", async () => {
+      const { control, calls } = api({ role: "owner" });
+      const { unmount } = show("owner");
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      const release = hold(control, (c) => c.method === "POST");
+      await startSave();
+      unmount();
+      release();
+      await settle();
+      // No read follows the late answer.
+      expect(readsOf(calls, "alpha-second")).toBe(1);
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+
+    it("keeps a key typed for the next save while the first is still running", async () => {
+      const { control, received } = api({ role: "owner" });
+      show("owner");
+      expect(await screen.findByTestId("provider-keys-none")).toBeInTheDocument();
+      const release = hold(control, (c) => c.method === "POST");
+      await startSave();
+      // The sent key is already gone from the field.
+      expect(screen.getByTestId("provider-keys-secret")).toHaveValue("");
+      fireEvent.change(screen.getByTestId("provider-keys-secret"), { target: { value: NEXT_SECRET } });
+      release();
+      expect(await screen.findByTestId("provider-key-openai")).toHaveTextContent("••••wxyz");
+      expect(screen.getByTestId("provider-keys-secret")).toHaveValue(NEXT_SECRET);
+      expectSecretGone(received);
+    });
   });
 
   it("shows a Viewer the metadata and no way to change it", async () => {
@@ -726,6 +1118,86 @@ describe("analytics model keys screen", () => {
     expect(screen.getByTestId("analytics-keys-secret")).toHaveValue("");
     expect(JSON.stringify(state.analytics)).toBe("{}");
     expectSecretGone(received);
+  });
+
+  // Round 1 audit, the D1 class: one write at a time, and no result applied
+  // over something the user changed in the meantime.
+  describe("when a write is already running", () => {
+    it("sends a key once when the form is submitted twice at the same moment", async () => {
+      const { control, calls } = api({ role: "owner" });
+      show("owner");
+      await screen.findByTestId("analytics-keys-form");
+      fill(SECRET);
+      const release = hold(control, (c) => c.method === "POST");
+      const form = screen.getByTestId("analytics-keys-form");
+      act(() => {
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      });
+      fireEvent.submit(form);
+      release();
+      expect(await screen.findByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    });
+
+    it("locks the endpoint and model, and every other action, until the save is done", async () => {
+      const { state, control, calls, received } = api({ role: "owner" });
+      seedAnalytics(state);
+      show("owner");
+      await screen.findByTestId("analytics-keys-hint");
+      fill(NEXT_SECRET, "model-b");
+      const release = hold(control, (c) => c.method === "POST");
+      fireEvent.submit(screen.getByTestId("analytics-keys-form"));
+      expect(screen.getByTestId("analytics-keys-base-url")).toHaveAttribute("readonly");
+      expect(screen.getByTestId("analytics-keys-model")).toHaveAttribute("readonly");
+      for (const button of screen.getAllByRole("button")) expect(button).toBeDisabled();
+      // The sent key is already gone from the field; one typed now is kept.
+      expect(screen.getByTestId("analytics-keys-secret")).toHaveValue("");
+      fireEvent.change(screen.getByTestId("analytics-keys-secret"), { target: { value: SECRET } });
+      release();
+      await waitFor(() => expect(screen.getByTestId("analytics-keys-hint")).toHaveTextContent("••••abcd"));
+      expect(screen.getByTestId("analytics-keys-base-url")).not.toHaveAttribute("readonly");
+      expect(screen.getByTestId("analytics-keys-model")).toHaveValue("model-b");
+      expect(screen.getByTestId("analytics-keys-secret")).toHaveValue(SECRET);
+      expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
+      expectSecretGone(received, NEXT_SECRET);
+    });
+
+    it("sends a removal once when it is confirmed twice at the same moment", async () => {
+      const { state, control, calls } = api({ role: "owner" });
+      seedAnalytics(state);
+      show("owner");
+      fireEvent.click(await screen.findByTestId("analytics-keys-remove"));
+      const release = hold(control, (c) => c.method === "DELETE");
+      const confirm = screen.getByTestId("analytics-keys-confirm-remove");
+      act(() => {
+        confirm.click();
+        confirm.click();
+        screen.getByTestId("analytics-keys-use-default").click();
+      });
+      release();
+      expect(await screen.findByTestId("analytics-keys-none")).toBeInTheDocument();
+      expect(calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual([
+        "DELETE /api/analytics/byok",
+      ]);
+    });
+
+    it("switches to the managed default once when it is clicked twice at the same moment", async () => {
+      const { state, control, calls } = api({ role: "owner" });
+      seedAnalytics(state);
+      show("owner");
+      const button = await screen.findByTestId("analytics-keys-use-default");
+      const release = hold(control, (c) => c.method === "POST");
+      act(() => {
+        button.click();
+        button.click();
+      });
+      release();
+      expect(await screen.findByText("Managed default in use")).toBeInTheDocument();
+      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
+      // The stored endpoint is still shown: the switch changed only which one is used.
+      expect(screen.getByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
+    });
   });
 
   it("explains an endpoint the API does not accept", async () => {
