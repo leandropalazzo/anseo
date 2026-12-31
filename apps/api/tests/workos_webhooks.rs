@@ -466,6 +466,18 @@ async fn role(admin: &PgPool, operator: Uuid) -> Option<String> {
         .unwrap()
 }
 
+/// The recorded outcome of a processed event.
+async fn outcome(admin: &PgPool, event_id: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT outcome FROM workos_webhook_events \
+         WHERE event_id = $1 AND processed_at IS NOT NULL",
+    )
+    .bind(event_id)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
 fn membership(id: &str, kind: &str, role: &str, status: &str, age_secs: i64) -> Value {
     let mut event = event(
         id,
@@ -498,11 +510,13 @@ async fn memberships_follow_workos_and_removal_is_final(admin: PgPool) {
     // An older update arriving late changes nothing.
     ok(membership("e3", "updated", "owner", "active", 80)).await;
     assert_eq!(role(&admin, operator).await.as_deref(), Some("admin"));
-    // Suspended, pending and unrecognised roles grant nothing.
+    // A suspended or pending membership grants nothing.
     ok(membership("e4", "updated", "admin", "inactive", 40)).await;
     assert_eq!(role(&admin, operator).await, None);
+    // An unrecognised role grants nothing either.
     ok(membership("e5", "updated", "superadmin", "active", 30)).await;
     assert_eq!(role(&admin, operator).await, None);
+    assert_eq!(outcome(&admin, "e5").await, "membership_role_unknown");
     ok(membership("e6", "updated", "operator", "active", 20)).await;
     assert_eq!(role(&admin, operator).await.as_deref(), Some("operator"));
 
@@ -512,6 +526,104 @@ async fn memberships_follow_workos_and_removal_is_final(admin: PgPool) {
     ok(membership("e8", "created", "owner", "active", 60)).await;
     ok(membership("e9", "updated", "owner", "active", 0)).await;
     assert_eq!(role(&admin, operator).await, None);
+}
+
+/// Story 66.6 AC5a — an unknown role slug is logged and not applied, and never
+/// removes or changes the role the member already has.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_keeps_the_existing_role(admin: PgPool) {
+    let logs = logs();
+    let (_, operator) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let ok = |event: Value| {
+        let app = &app;
+        async move { assert_eq!(deliver(app, &event).await.0, StatusCode::OK) }
+    };
+    let roles = "SELECT count(*) FROM operator_org_roles";
+
+    ok(membership("k1", "created", "operator", "active", 100)).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("operator"));
+    assert_eq!(outcome(&admin, "k1").await, "membership_synced");
+
+    let unknown = membership("k2", "updated", "keeps_role_slug", "active", 80);
+    ok(unknown.clone()).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("operator"));
+    assert_eq!(count(&admin, roles).await, 1);
+    assert_eq!(outcome(&admin, "k2").await, "membership_role_unknown");
+    let text = logs.text();
+    let warning = text
+        .lines()
+        // The slug is this test's own; the log is shared by the whole binary.
+        .find(|line| line.contains("keeps_role_slug"))
+        .unwrap_or_else(|| panic!("no warning names the unknown slug"));
+    assert!(warning.contains("WARN"), "{warning}");
+    assert!(warning.contains("workos_webhook.unknown_role"), "{warning}");
+    assert!(warning.contains("user_1"), "{warning}");
+    assert!(warning.contains("org_01"), "{warning}");
+    assert!(!warning.contains("ada@acme.test"), "{warning}");
+    // The event is processed: a repeat delivery is a duplicate.
+    let (status, response) = deliver(&app, &unknown).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(response.contains("duplicate"), "{response}");
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("operator"));
+
+    // A later known role applies as usual.
+    ok(membership("k3", "updated", "admin", "active", 60)).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("admin"));
+    // Unknown again, then suspended in WorkOS: the role is removed.
+    ok(membership("k4", "updated", "keeps_role_slug", "active", 40)).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("admin"));
+    ok(membership(
+        "k5",
+        "updated",
+        "keeps_role_slug",
+        "inactive",
+        30,
+    ))
+    .await;
+    assert_eq!(role(&admin, operator).await, None);
+    assert_eq!(outcome(&admin, "k5").await, "membership_removed");
+
+    ok(membership("k6", "updated", "viewer", "active", 20)).await;
+    ok(membership("k7", "updated", "keeps_role_slug", "active", 10)).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+    // Deleted in WorkOS: the role is removed, and stays removed.
+    ok(membership("k8", "deleted", "keeps_role_slug", "active", 5)).await;
+    assert_eq!(role(&admin, operator).await, None);
+    assert_eq!(outcome(&admin, "k8").await, "membership_removed");
+    ok(membership("k9", "updated", "owner", "active", 0)).await;
+    assert_eq!(role(&admin, operator).await, None);
+    assert_eq!(count(&admin, roles).await, 0);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_creates_no_role(admin: PgPool) {
+    let (_, operator) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let roles = "SELECT count(*) FROM operator_org_roles";
+
+    for (id, kind) in [("n1", "created"), ("n2", "updated")] {
+        let event = membership(id, kind, "creates_no_role_slug", "active", 50);
+        assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        assert_eq!(role(&admin, operator).await, None);
+        assert_eq!(count(&admin, roles).await, 0);
+        assert_eq!(outcome(&admin, id).await, "membership_role_unknown");
+    }
+    // A membership with no role at all is handled the same way.
+    let mut without = membership("n3", "updated", "viewer", "active", 40);
+    without["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("role")
+        .unwrap();
+    assert_eq!(deliver(&app, &without).await.0, StatusCode::OK);
+    assert_eq!(count(&admin, roles).await, 0);
+    assert_eq!(outcome(&admin, "n3").await, "membership_role_unknown");
+
+    // A known role then applies as usual.
+    let known = membership("n4", "updated", "viewer", "active", 10);
+    assert_eq!(deliver(&app, &known).await.0, StatusCode::OK);
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

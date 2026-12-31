@@ -132,6 +132,12 @@ Point a WorkOS webhook at `https://<api host>/v1/webhooks/workos` for
 In WorkOS, create the role slugs `owner`, `admin`, `billing`, `operator` and
 `viewer`. The default `member` role is refused with 403.
 
+An active membership whose role slug is not one of those five is logged as a
+warning (`workos_webhook.unknown_role` in the API, `email.membership_unknown_role`
+in the worker sweep) and is not applied: it creates no role, and it never
+removes or changes the role the member already has. A membership that is
+deleted or no longer active in WorkOS still removes the role.
+
 ## 2. Plan (dry run)
 
 ```bash

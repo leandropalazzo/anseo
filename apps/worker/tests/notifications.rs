@@ -481,3 +481,85 @@ async fn memberships_stored_before_mapping_are_applied_later(admin: PgPool) {
     assert_eq!(role(operator).await, None);
     let _ = org;
 }
+
+/// Story 66.6 AC5a — a stored membership whose role is not an Anseo role
+/// creates no role and leaves an existing one alone; removal still applies.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_stored_membership_with_an_unknown_role_changes_nothing(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let operator: Uuid = sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id) \
+         VALUES ('ada', 'ada@acme.test', 'user_1') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO workos_memberships \
+             (membership_id, workos_user_id, workos_org_id, role_slug, active, deleted, last_event_at) \
+         VALUES ('om_1', 'user_1', 'org_01', 'superadmin', TRUE, FALSE, now())",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let role = || {
+        let admin = admin.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT role::text FROM operator_org_roles WHERE operator_id = $1",
+            )
+            .bind(operator)
+            .fetch_optional(&admin)
+            .await
+            .unwrap()
+        }
+    };
+    let newer = |change: &'static str| {
+        let admin = admin.clone();
+        async move {
+            sqlx::query(&format!(
+                "UPDATE workos_memberships SET {change}, last_event_at = now(), \
+                     received_at = now() + interval '1 second'"
+            ))
+            .execute(&admin)
+            .await
+            .unwrap();
+        }
+    };
+
+    // No role yet: none is created, and the sweep does not come back to it.
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+    assert_eq!(role().await, None);
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM workos_memberships WHERE applied_at IS NULL"
+        )
+        .await,
+        0
+    );
+
+    // A known role applies, and a later unknown one leaves it in place.
+    newer("role_slug = 'operator'").await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    assert_eq!(role().await.as_deref(), Some("operator"));
+    newer("role_slug = 'superadmin'").await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+    assert_eq!(role().await.as_deref(), Some("operator"));
+    newer("role_slug = NULL").await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+    assert_eq!(role().await.as_deref(), Some("operator"));
+
+    // Suspended in WorkOS: the role is removed.
+    newer("active = FALSE").await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    assert_eq!(role().await, None);
+    let _ = org;
+}

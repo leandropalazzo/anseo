@@ -534,7 +534,9 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
 /// was mapped. Returns how many memberships were applied.
 ///
 /// A membership is applied once both are mapped, and again only when a newer
-/// event for the same user and organization arrived after it was applied.
+/// event for the same user and organization arrived after it was applied. An
+/// active membership whose role is not an Anseo role is logged and not counted:
+/// it neither grants a role nor removes or changes the one already held.
 /// Memberships that were already mapped when their event arrived are marked
 /// applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
@@ -593,8 +595,12 @@ async fn apply_membership(
         .bind(org.to_string())
         .execute(&mut *tx)
         .await?;
-    let effective: Option<String> = sqlx::query_scalar(
-        "SELECT role_slug FROM workos_memberships \
+    // The newest active membership decides; `None` means there is none. A slug
+    // is known when it names an `org_role` value.
+    let effective: Option<(Option<String>, bool)> = sqlx::query_as(
+        "SELECT role_slug, \
+                COALESCE(role_slug = ANY (enum_range(NULL::org_role)::text[]), FALSE) \
+         FROM workos_memberships \
          WHERE workos_user_id = $1 AND workos_org_id = $2 AND active AND NOT deleted \
          ORDER BY last_event_at DESC, membership_id LIMIT 1",
     )
@@ -602,8 +608,20 @@ async fn apply_membership(
     .bind(workos_org)
     .fetch_optional(&mut *tx)
     .await?;
+    let applied = !matches!(effective, Some((_, false)));
     match effective {
-        Some(role) => {
+        // An active membership whose role is not an Anseo role grants nothing
+        // and takes nothing away: the member keeps the role they have, if any.
+        Some((role, false)) => {
+            tracing::warn!(
+                event = "email.membership_unknown_role",
+                workos_user_id = %user,
+                workos_org_id = %workos_org,
+                role_slug = role.as_deref().unwrap_or(""),
+                "membership role is not an Anseo role; the stored role is left unchanged"
+            );
+        }
+        Some((role, true)) => {
             sqlx::query(
                 "INSERT INTO operator_org_roles (operator_id, org_id, role) \
                  VALUES ($1, $2, $3::org_role) \
@@ -643,7 +661,7 @@ async fn apply_membership(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(true)
+    Ok(applied)
 }
 
 async fn provisioning_events_exist(storage: &Storage) -> Result<bool, NotifyError> {

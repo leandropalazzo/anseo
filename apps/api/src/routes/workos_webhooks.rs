@@ -527,7 +527,8 @@ async fn invitation_email(
 
 /// Record the membership's latest state, then set `operator_org_roles` from
 /// every state known for this user and organization. The result does not depend
-/// on delivery order.
+/// on delivery order, except that a role kept through an unrecognised slug is
+/// whichever role was in place when that slug arrived.
 async fn sync_membership(
     state: &AppState,
     event: &Event,
@@ -540,10 +541,9 @@ async fn sync_membership(
         .created_at
         .ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_event"))?;
     let role = event.data.pointer("/role/slug").and_then(Value::as_str);
-    // Only an active membership with a recognised role grants anything.
-    let active = !deleted
-        && event.data.get("status").and_then(Value::as_str) == Some("active")
-        && role.is_some_and(is_known_role);
+    // The slug is stored as WorkOS sent it; whether it names an Anseo role is
+    // decided when the state is applied.
+    let active = !deleted && event.data.get("status").and_then(Value::as_str) == Some("active");
 
     let mut tx = state.storage.pool().begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 663))")
@@ -605,7 +605,8 @@ async fn sync_membership(
         .bind(org.to_string())
         .execute(&mut *tx)
         .await?;
-    let effective: Option<String> = sqlx::query_scalar(
+    // The newest active membership decides; `None` means there is none.
+    let effective: Option<Option<String>> = sqlx::query_scalar(
         "SELECT role_slug FROM workos_memberships \
          WHERE workos_user_id = $1 AND workos_org_id = $2 AND active AND NOT deleted \
          ORDER BY last_event_at DESC, membership_id LIMIT 1",
@@ -615,6 +616,18 @@ async fn sync_membership(
     .fetch_optional(&mut *tx)
     .await?;
     let outcome = match effective {
+        // An active membership whose role is not an Anseo role grants nothing
+        // and takes nothing away: the member keeps the role they have, if any.
+        Some(role) if !role.as_deref().is_some_and(is_known_role) => {
+            tracing::warn!(
+                event = "workos_webhook.unknown_role",
+                workos_user_id = %user,
+                workos_org_id = %workos_org,
+                role_slug = role.as_deref().unwrap_or(""),
+                "membership role is not an Anseo role; the stored role is left unchanged"
+            );
+            "membership_role_unknown"
+        }
         Some(role) => {
             sqlx::query(
                 "INSERT INTO operator_org_roles (operator_id, org_id, role) \
