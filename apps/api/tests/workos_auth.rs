@@ -9,9 +9,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anseo_api::billing_gate::BillingCreditGate;
 use anseo_api::boot::{build_parts, db_role_readiness, ApiBootConfig};
-use anseo_api::middleware::route_access::{route_rule, Access};
+use anseo_api::middleware::route_access::{route_rule, Access, ProjectSource};
 use anseo_api::middleware::workos_auth::{is_known_role, role_permits, AccessTokenVerifier};
-use anseo_api::{router, AppState, AuthProvider};
+use anseo_api::{AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
 use anseo_core::access::AllowAll;
@@ -50,6 +50,113 @@ const CLIENT_ID: &str = "client_test";
 fn rsa_key() -> &'static RsaPrivateKey {
     static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
     KEY.get_or_init(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa key"))
+}
+
+// ── Process-wide state shared by every test of this binary ──────────────────
+//
+// The tests run in parallel threads of one process, and the server reads the
+// environment (operator key, provider master key, plugin registry, the secret
+// store's location and passphrase) at request time. So the environment is
+// written in exactly one place, `test_env`, exactly once, before the first
+// router exists; no test changes it afterwards. The secret store it points at
+// is filled inside that same initialiser and is only read from then on.
+// `shared_state_is_written_only_by_the_initialiser` keeps it that way.
+
+const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
+
+/// Fixture tag of the one project that has a benchmark KEK in the secret
+/// store. Only `no_write_route_changes_another_organization_or_sibling_project`
+/// may use it: every other test relies on its projects having no key there.
+const SEALED_TAG: &str = "sealed";
+
+struct TestEnv {
+    /// Home of the secret store and of the plugin directory, for the whole run.
+    _config_home: tempfile::TempDir,
+    /// The key stored for the `SEALED_TAG` project.
+    sealed_kek: anseo_benchmark::ProjectKek,
+}
+
+fn test_env() -> &'static TestEnv {
+    static ENV: OnceLock<TestEnv> = OnceLock::new();
+    ENV.get_or_init(|| {
+        // A throwaway secret file, never the developer's own store or keychain.
+        let config_home = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", config_home.path());
+        std::env::set_var("ANSEO_KEYRING_PASSPHRASE", "isolation-test");
+        std::env::set_var("ANSEO_DISABLE_KEYRING", "1");
+        // Provider keys are sealed with this.
+        std::env::set_var(
+            "ANSEO_PROVIDER_KEY_MASTER_KEY",
+            "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+        );
+        // The operator-credential surfaces read their key from the environment.
+        std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY);
+
+        // The stub plugin registry outlives every test's own runtime.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, plugin_registry()).await.unwrap()
+                })
+        });
+        std::env::set_var("ANSEO_PLUGIN_REGISTRY_URL", url);
+
+        // The only write to the secret store, made before any test can read it.
+        let sealed_kek = anseo_benchmark::ProjectKek::load_or_create(
+            &anseo_core::default_chain(),
+            &project_id_for_name(&format!("brand-{SEALED_TAG}")).to_string(),
+        )
+        .unwrap();
+        TestEnv {
+            _config_home: config_home,
+            sealed_kek,
+        }
+    })
+}
+
+/// The server's router. Every request of this binary goes through one, so the
+/// shared environment is in place before anything reads it.
+fn router(state: AppState) -> Router {
+    test_env();
+    anseo_api::router(state)
+}
+
+/// Shared state changes only inside `test_env` (and its helpers have none).
+#[test]
+fn shared_state_is_written_only_by_the_initialiser() {
+    let source = include_str!("workos_auth.rs");
+    let start = source.find("fn test_env() -> ").expect("test_env");
+    let end = start + source[start..].find("\n}\n").expect("end of test_env");
+    let initialiser = &source[start..end];
+    for needle in [
+        concat!("set", "_var("),
+        concat!("remove", "_var("),
+        concat!("default", "_chain("),
+    ] {
+        assert_eq!(
+            source.matches(needle).count(),
+            initialiser.matches(needle).count(),
+            "`{needle}` outside test_env"
+        );
+        assert!(!include_str!("support/route_table.rs").contains(needle));
+    }
+    assert!(!initialiser.contains(concat!("remove", "_var(")));
+    // One call to the real router: the wrapper above.
+    assert_eq!(source.matches(concat!("anseo_api::", "router(")).count(), 1);
+    // The sealed project belongs to one test, under either spelling of its tag.
+    let uses = |tag: &str| {
+        let fixture = format!("tenant_fixture(&admin, {tag})");
+        source.matches(&fixture).count()
+    };
+    assert_eq!(uses("SEALED_TAG"), 1);
+    assert_eq!(uses(&format!("{SEALED_TAG:?}")), 0);
 }
 
 /// The server's slug checks agree with the RBAC matrix.
@@ -1189,6 +1296,7 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
     let database = options.get_database().expect("test database");
 
     // A public bind is accepted only if the key is visible to the boot reads.
+    test_env();
     let parts = build_parts(ApiBootConfig {
         database_url: format!("{server}/{database}?options[role]={APP_ROLE}"),
         bind_addr: "0.0.0.0:0".into(),
@@ -1202,14 +1310,6 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
 }
 
 // ── Restricted-role coverage for API-key and operator paths ─────────────────
-
-const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
-
-/// The operator-credential surfaces read their key from the environment.
-fn configure_operator_key() {
-    static SET: std::sync::Once = std::sync::Once::new();
-    SET.call_once(|| std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY));
-}
 
 async fn operator_call(
     app: &Router,
@@ -1296,7 +1396,6 @@ async fn manual_schedule_run_is_tenant_scoped(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     let (_idp, pool, state) = app(&admin).await;
     let api = router(state);
@@ -1374,7 +1473,6 @@ async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn operator_reads_span_organizations(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     let b = tenant_fixture(&admin, "bbb").await;
     let domain = "acme.example";
@@ -1769,7 +1867,16 @@ async fn hosted_api_key_benchmark_reads_are_limited_to_its_project(admin: PgPool
             call_with_key(&api, "GET", uri, &key_a, Some("brand-second"), None).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{uri}: {text}");
         let (status, text) = call_with_key(&api, "GET", uri, &key_a, None, None).await;
-        assert_eq!(status, StatusCode::OK, "no header {uri}: {text}");
+        let diagnostics = if status == StatusCode::OK {
+            String::new()
+        } else {
+            tenant_diagnostics(&admin, &a, &key_a).await
+        };
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "no header {uri}: {text}{diagnostics}"
+        );
         assert_eq!(json_body(&text), get(api.clone(), key_a.clone(), uri).await);
     }
 
@@ -1787,6 +1894,31 @@ async fn hosted_api_key_benchmark_reads_are_limited_to_its_project(admin: PgPool
     let p = get(legacy, key_a, shared).await;
     assert_eq!(p["total_citations"], 143, "{p}");
     assert_eq!(p["contributor_count"], 4, "{p}");
+}
+
+/// Tenant context and the rows a project key resolves through, for the message
+/// of a failed read.
+async fn tenant_diagnostics(admin: &PgPool, tenant: &Tenant, key: &str) -> String {
+    let mut out = format!(
+        "\norg={} project={} ({}) brand={} key_prefix={}",
+        tenant.org,
+        tenant.project,
+        brand_uuid(tenant.project),
+        tenant.brand,
+        key.chars().take(12).collect::<String>()
+    );
+    for table in ["projects", "api_keys", "benchmark_consent"] {
+        // Key hashes stay out of test logs.
+        let rows: Result<String, sqlx::Error> = sqlx::query_scalar(&format!(
+            "SELECT COALESCE(jsonb_agg(to_jsonb(x) - 'key_hash' - 'sha256_hash'), '[]')::text \
+             FROM {table} x WHERE org_id = $1"
+        ))
+        .bind(tenant.org)
+        .fetch_one(admin)
+        .await;
+        out.push_str(&format!("\n{table}: {rows:?}"));
+    }
+    out
 }
 
 /// The calls `apps/mcp` makes with a project API key: allowed on its own
@@ -2058,10 +2190,6 @@ async fn hosted_audits_fetch_only_public_web_addresses(admin: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgPool) {
     use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
     let a = tenant_fixture(&admin, "aaa").await;
     tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -3126,7 +3254,6 @@ async fn mixed_credentials_are_refused_on_every_tenant_surface(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let (_idp, _pool, state) = app(&admin).await;
@@ -3171,7 +3298,6 @@ async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) 
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
@@ -3205,12 +3331,37 @@ async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPo
     assert_eq!(response.status(), StatusCode::OK);
 }
 
+/// A local plugin registry holding one unsigned plugin, `acme`, so the plugin
+/// routes never leave the machine.
+fn plugin_registry() -> Router {
+    use axum::routing::get;
+    use sha2::{Digest, Sha256};
+
+    const WASM: &[u8] = b"\0asm\x01\0\0\0";
+    const MANIFEST: &str = "name: acme\nversion: 1.0.0\ndescription: stub\n\
+                            capabilities: []\nplugin_type: extractor\n\
+                            entry_point: entrypoint.wasm\n";
+    let index = format!(
+        "[[plugin]]\nid = \"acme\"\nversion = \"1.0.0\"\nsha256 = \"{}\"\n",
+        hex::encode(Sha256::digest(WASM))
+    );
+    Router::new()
+        .route("/index.toml", get(move || async move { index }))
+        .route(
+            "/plugins/acme/1.0.0/manifest.yaml",
+            get(|| async { MANIFEST }),
+        )
+        .route(
+            "/plugins/acme/1.0.0/entrypoint.wasm",
+            get(|| async { WASM }),
+        )
+}
+
 /// Site analytics and the plugin surface belong to the platform operator when
 /// hosted: no customer role and no hosted API key reaches them.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
     const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     for role in ROLES {
         member(&admin, &format!("user_{role}"), role, &[&a]).await;
@@ -3240,15 +3391,21 @@ async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
                 "{role} {method} {uri}: {text}"
             );
         }
-        // Marketplace and upgrade would reach the plugin registry.
         let expected = match uri {
-            "/v1/marketplace/plugins" | "/v1/plugins/acme/upgrade" => continue,
             "/v1/plugins/install" => StatusCode::UNPROCESSABLE_ENTITY,
             "/v1/plugins/acme" => StatusCode::NOT_FOUND,
             _ => StatusCode::OK,
         };
         let (status, text) = operator_call(&api, method, uri, body).await;
         assert_eq!(status, expected, "{method} {uri}: {text}");
+        // Prove the stub registry answered, not an empty fallback.
+        match uri {
+            "/v1/marketplace/plugins" => assert!(text.contains("acme"), "{text}"),
+            "/v1/plugins/acme/upgrade" => {
+                assert_eq!(json_body(&text)["signature_status"], "unsigned", "{text}")
+            }
+            _ => {}
+        }
     }
 
     // The rest of that surface is not platform state: the project registry is
@@ -3834,10 +3991,6 @@ async fn signed_in_users_open_stripe_sessions_by_role(admin: PgPool) {
 /// their own organization's projects only.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
     let a = tenant_fixture(&admin, "aaa").await;
     let b = tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -4441,7 +4594,6 @@ async fn brand_grants_hold_on_every_project_route(admin: PgPool) {
 /// the operator key.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
@@ -4610,4 +4762,899 @@ async fn only_signed_in_users_archive_projects_when_hosted(admin: PgPool) {
         call_with_key(&legacy, "POST", &uri(b.project), &legacy_key, None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
     assert!(archived(b.project).await);
+}
+
+// ── Story 70.3 — cross-organization and cross-project write isolation ──────
+
+/// The resources one project owns. Write requests are built from these.
+#[derive(Clone)]
+struct Holdings {
+    brand: String,
+    project: ProjectId,
+    prompt_id: PromptId,
+    prompt: String,
+    schedule: Uuid,
+    rule: String,
+    recommendation: Uuid,
+    dashboard: String,
+    widget: String,
+    link: String,
+    domain: String,
+    consent: Uuid,
+}
+
+impl Holdings {
+    fn new(brand: &str, project: ProjectId, domain: &str) -> Self {
+        Self {
+            brand: brand.into(),
+            project,
+            prompt_id: PromptId::new(),
+            prompt: String::new(),
+            schedule: Uuid::nil(),
+            rule: String::new(),
+            recommendation: Uuid::nil(),
+            dashboard: Uuid::nil().to_string(),
+            widget: Uuid::nil().to_string(),
+            link: Uuid::nil().to_string(),
+            domain: domain.into(),
+            consent: Uuid::nil(),
+        }
+    }
+}
+
+async fn seed_named_prompt(admin: &PgPool, org: Uuid, on: &mut Holdings, name: &str) {
+    on.prompt_id = anseo_core::prompt_id_for(&on.brand, name);
+    on.prompt = name.into();
+    Storage::from_pool(admin.clone())
+        .prompts()
+        .insert(&PromptRow {
+            id: on.prompt_id,
+            project_id: on.project,
+            name: name.into(),
+            text: "q".into(),
+            tags: vec![],
+            organization_id: None,
+            tenant_id: None,
+            created_at: chrono::Utc::now(),
+        })
+        .await
+        .unwrap();
+    sqlx::query("UPDATE prompts SET org_id = $1 WHERE id = $2")
+        .bind(org)
+        .bind(on.prompt_id)
+        .execute(admin)
+        .await
+        .unwrap();
+}
+
+async fn seed_schedule(admin: &PgPool, org: Uuid, on: &mut Holdings, name: &str) {
+    on.schedule = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO schedules (id, project_id, name, cron, prompts, providers, org_id) \
+         VALUES ($1, $2, $3, 'daily', $4, $5, $6)",
+    )
+    .bind(on.schedule)
+    .bind(on.project)
+    .bind(name)
+    .bind(json!([on.prompt]))
+    .bind(json!(["openai"]))
+    .bind(org)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+async fn seed_recommendation(admin: &PgPool, org: Uuid, on: &mut Holdings) {
+    on.recommendation = sqlx::query_scalar(
+        "INSERT INTO recommendations (id, project_id, kind, severity, confidence_band, state, \
+         summary, payload, traceability, reproducibility_class, input_fingerprint, \
+         engine_version, org_id) \
+         VALUES (gen_random_uuid(), $1, 'k', 's', 'c', 'generated', 's', \
+         jsonb_build_object('affected_prompt_id', $2::text), '{}', 'r', \
+         gen_random_uuid()::text, '1', $3) RETURNING id",
+    )
+    .bind(brand_uuid(on.project))
+    .bind(on.prompt_id.to_string())
+    .bind(org)
+    .fetch_one(admin)
+    .await
+    .unwrap();
+}
+
+/// A template dashboard created by the project's own key, so every widget on it
+/// reads that project.
+async fn seed_dashboard(api: &Router, key: &str, on: &mut Holdings) {
+    let body = json!({"name": "board", "template_id": "executive_overview"});
+    let brand = Some(on.brand.as_str());
+    let (status, text) = call_with_key(api, "POST", "/v1/dashboards", key, brand, Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "seed dashboard: {text}");
+    let created = json_body(&text);
+    on.dashboard = created["id"].as_str().unwrap().into();
+    on.widget = created["widgets"][0]["id"].as_str().unwrap().into();
+}
+
+async fn seed_share_link(api: &Router, bearer: &str, on: &mut Holdings) {
+    let uri = format!("/v1/dashboards/{}/share-links", on.dashboard);
+    let brand = Some(on.brand.as_str());
+    let (status, text) = call(api, "POST", &uri, bearer, brand, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CREATED, "seed share link: {text}");
+    let created = json_body(&text);
+    on.link = created["id"]
+        .as_str()
+        .or_else(|| created["link"]["id"].as_str())
+        .or_else(|| created["share_link"]["id"].as_str())
+        .unwrap_or_else(|| panic!("share link id: {text}"))
+        .into();
+}
+
+fn provider_key_body() -> Value {
+    json!({"provider": "openai", "api_key": "sk-test-key-abcdefgh"})
+}
+
+/// One request that must be refused: uri, body, project header and the accepted
+/// statuses.
+type Attempt<'a> = (String, Option<Value>, Option<&'a str>, Vec<u16>);
+
+/// What the request builder needs besides the ids.
+struct Fixed {
+    sealed: Value,
+    model_url: String,
+}
+
+/// Every request this test sends to one write route. The path ids come from
+/// `path` and the ids named in the body from `body`. `own` is the caller's
+/// project, `domains` adds the organization-level domain filter variants, and
+/// `n` keeps created names unique.
+#[allow(clippy::too_many_arguments)]
+fn write_calls(
+    fixed: &Fixed,
+    method: &str,
+    route: &str,
+    own: &Holdings,
+    path: &Holdings,
+    body: &Holdings,
+    domains: bool,
+    n: u32,
+) -> Vec<(String, Option<Value>)> {
+    let (mount, route) = match route.strip_prefix("/api/v1/") {
+        Some(rest) => ("/api", format!("/v1/{rest}")),
+        None => ("", route.to_string()),
+    };
+    let to = |uri: String, body: Value| (format!("{mount}{uri}"), Some(body));
+    let bare = |uri: String| (format!("{mount}{uri}"), None);
+    let dashboard = format!("/v1/dashboards/{}", path.dashboard);
+    let brand_id = brand_uuid(body.project).to_string();
+    let provider_keys = format!(
+        "/v1/projects/{}/providers/byo-key",
+        brand_uuid(path.project)
+    );
+    let project_name = if body.project == own.project {
+        format!("new-brand-{n}")
+    } else {
+        body.brand.clone()
+    };
+    match (method, route.as_str()) {
+        ("POST", "/v1/prompt-runs") => vec![to(
+            route.clone(),
+            json!({"prompt_name": body.prompt, "provider": "openai"}),
+        )],
+        ("POST", "/v1/schedules/:id/run") => {
+            vec![bare(format!("/v1/schedules/{}/run", path.schedule))]
+        }
+        ("POST", "/v1/setup/brand/suggest-competitors" | "/v1/prompts/suggest") => {
+            vec![to(route.clone(), json!({"provider": "openai"}))]
+        }
+        ("POST", "/v1/recommendations/generate") => vec![to(route.clone(), json!({}))],
+        ("POST", "/v1/audit") => {
+            vec![to(route.clone(), json!({"target": "http://127.0.0.1:9/"}))]
+        }
+        ("PATCH", "/v1/recommendations/:id/state") => vec![to(
+            format!("/v1/recommendations/{}/state", path.recommendation),
+            json!({"to": "surfaced"}),
+        )],
+        ("PUT", "/v1/setup/brand") => vec![to(
+            route.clone(),
+            json!({"name": body.brand, "variants": [], "competitors": [],
+                   "site_url": format!("https://{}", body.domain)}),
+        )],
+        ("POST", "/v1/prompts") => vec![to(
+            route.clone(),
+            json!({"name": format!("new-prompt-{n}"), "text": "q"}),
+        )],
+        ("PUT", "/v1/prompts/:id") => {
+            let uri = format!("/v1/prompts/{}", path.prompt_id);
+            vec![
+                to(uri.clone(), json!({"name": body.prompt, "text": "changed"})),
+                to(
+                    uri,
+                    json!({"name": format!("renamed-{n}"), "text": "changed"}),
+                ),
+            ]
+        }
+        ("DELETE", "/v1/prompts/:id") => vec![bare(format!("/v1/prompts/{}", path.prompt_id))],
+        ("POST", "/v1/schedules") => vec![to(
+            route.clone(),
+            json!({"name": format!("new-schedule-{n}"), "cron": "daily",
+                   "prompts": [body.prompt], "providers": ["openai"]}),
+        )],
+        ("PUT", "/v1/schedules/:id") => vec![to(
+            format!("/v1/schedules/{}", path.schedule),
+            json!({"paused": true}),
+        )],
+        ("DELETE", "/v1/schedules/:id") => {
+            vec![bare(format!("/v1/schedules/{}", path.schedule))]
+        }
+        ("POST", "/v1/alert-rules") => vec![to(
+            route.clone(),
+            json!({"name": format!("new-rule-{n}"), "on": "x > 1", "target": "*",
+                   "channels": []}),
+        )],
+        ("PATCH", "/v1/alert-rules/:name") => vec![to(
+            format!("/v1/alert-rules/{}", path.rule),
+            json!({"status": "muted"}),
+        )],
+        ("DELETE", "/v1/alert-rules/:name") => {
+            vec![bare(format!("/v1/alert-rules/{}", path.rule))]
+        }
+        ("POST", "/v1/projects") => vec![to(route.clone(), json!({"name": project_name}))],
+        ("POST", "/v1/projects/:id/archive") => {
+            vec![bare(format!("/v1/projects/{}/archive", path.project))]
+        }
+        ("POST", "/v1/billing/checkout") => vec![to(
+            route.clone(),
+            json!({"plan": "pro", "interval": "month",
+                   "success_url": "https://app.example.test/ok",
+                   "cancel_url": "https://app.example.test/no"}),
+        )],
+        ("POST", "/v1/billing/credit-packs/checkout") => {
+            vec![to(route.clone(), json!({"pack_sku": "boost_750"}))]
+        }
+        ("POST", "/v1/billing/portal") => vec![to(route.clone(), json!({}))],
+        ("POST", "/v1/projects/:project_id/providers/byo-key") => {
+            vec![to(provider_keys, provider_key_body())]
+        }
+        ("DELETE", "/v1/projects/:project_id/providers/byo-key") => {
+            vec![bare(format!("{provider_keys}?provider=openai"))]
+        }
+        ("POST", "/v1/analytics/byok") => vec![to(
+            route.clone(),
+            json!({"base_url": fixed.model_url, "api_key": "sk-byok-test-abcdefgh",
+                   "model": "m"}),
+        )],
+        ("DELETE", "/v1/analytics/byok") => vec![bare(route.clone())],
+        ("POST", "/v1/analytics/byok/use-managed-default") => vec![bare(route.clone())],
+        ("POST", "/v1/analytics/recipes/:recipe_id/run") => vec![to(
+            "/v1/analytics/recipes/provider_sov_comparison/run".to_string(),
+            json!({"parameters": {"brand_id": brand_id}}),
+        )],
+        ("POST", "/v1/analytics/ask") => {
+            vec![to(route.clone(), json!({"question": "How are we doing?"}))]
+        }
+        ("POST", "/v1/dashboards") => {
+            let mut calls = vec![to(
+                route.clone(),
+                json!({"name": "made", "template_id": "executive_overview"}),
+            )];
+            if domains {
+                calls.push(to(
+                    route.clone(),
+                    json!({"name": "made", "template_id": "executive_overview",
+                           "global_filters": {"domain": body.domain}}),
+                ));
+            }
+            calls
+        }
+        ("PATCH", "/v1/dashboards/:id") => {
+            let mut calls = vec![to(dashboard.clone(), json!({"name": "patched"}))];
+            if domains {
+                calls.push(to(
+                    dashboard,
+                    json!({"global_filters": {"domain": body.domain}}),
+                ));
+            }
+            calls
+        }
+        ("DELETE", "/v1/dashboards/:id") => vec![bare(dashboard)],
+        ("POST", "/v1/dashboards/:id/duplicate") => vec![bare(format!("{dashboard}/duplicate"))],
+        ("POST", "/v1/dashboards/:id/pin") => vec![bare(format!("{dashboard}/pin"))],
+        ("POST", "/v1/dashboards/:id/unpin") => vec![bare(format!("{dashboard}/unpin"))],
+        ("PUT", "/v1/dashboards/:id/layout") => vec![to(
+            format!("{dashboard}/layout"),
+            json!([{"widget_id": body.widget, "x": 0, "y": 0, "w": 6, "h": 4}]),
+        )],
+        ("POST", "/v1/dashboards/:id/widgets") => vec![to(
+            format!("{dashboard}/widgets"),
+            json!({"recipe_id": "provider_sov_comparison", "widget_type": "kpi",
+                   "params": {"brand_id": brand_id}}),
+        )],
+        ("PATCH", "/v1/dashboards/:id/widgets/:widget_id") => vec![to(
+            format!("{dashboard}/widgets/{}", path.widget),
+            json!({"title": "patched", "params": {"brand_id": brand_id}}),
+        )],
+        ("DELETE", "/v1/dashboards/:id/widgets/:widget_id") => {
+            vec![bare(format!("{dashboard}/widgets/{}", path.widget))]
+        }
+        ("POST", "/v1/dashboards/:id/share-links") => vec![to(
+            format!("{dashboard}/share-links"),
+            json!({"expires_in_days": 3}),
+        )],
+        ("DELETE", "/v1/dashboards/:id/share-links/:link_id") => {
+            vec![bare(format!("{dashboard}/share-links/{}", path.link))]
+        }
+        ("POST", "/v1/crawlers/ingest") => vec![to(
+            route.clone(),
+            json!({"lines": [concat!(
+                "203.0.113.5 - - [10/Oct/2026:13:55:36 +0000] \"GET /docs HTTP/1.1\" ",
+                "200 2326 \"-\" \"Mozilla/5.0 (compatible; GPTBot/1.0)\""
+            )]}),
+        )],
+        ("POST", "/v1/grafana/crawlers/query") => vec![to(route.clone(), json!({}))],
+        ("POST", "/v1/ingest/run") => vec![to(
+            route.clone(),
+            json!({"prompt_slug": body.prompt, "provider": "openai", "model": "gpt-6-luna",
+                   "response_text": "an answer"}),
+        )],
+        ("POST", "/v1/benchmark/contributions") => vec![to(
+            route.clone(),
+            json!({"sealed": fixed.sealed, "consent_record_id": body.consent}),
+        )],
+        ("POST", "/v1/brands/:brand_id/accuracy/evaluate") => vec![to(
+            format!("/v1/brands/{}/accuracy/evaluate", brand_uuid(path.project)),
+            json!({}),
+        )],
+        _ => panic!("write route {method} {route} is not exercised by this test; add it"),
+    }
+}
+
+/// Every row of every table that mentions one of `markers`, as seen by the
+/// database owner. `last_used_at` is bookkeeping of a key's own reads.
+async fn rows_mentioning(admin: &PgPool, markers: &[String]) -> Vec<(String, String)> {
+    let union: String = sqlx::query_scalar(
+        "SELECT string_agg(format( \
+             'SELECT %L::text AS t, (to_jsonb(_row) - ''last_used_at'')::text AS r FROM %I _row', \
+             table_name, table_name), ' UNION ALL ') \
+         FROM information_schema.tables \
+         WHERE table_schema = 'public' AND table_type = 'BASE TABLE' \
+           AND table_name <> '_sqlx_migrations'",
+    )
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    let mut rows: Vec<(String, String)> = sqlx::query_as(&union).fetch_all(admin).await.unwrap();
+    rows.retain(|(_, row)| markers.iter().any(|m| row.contains(m.as_str())));
+    rows.sort();
+    rows
+}
+
+fn assert_unchanged(before: &[(String, String)], after: &[(String, String)], context: &str) {
+    if before == after {
+        return;
+    }
+    let lost: Vec<_> = before.iter().filter(|r| !after.contains(r)).collect();
+    let gained: Vec<_> = after.iter().filter(|r| !before.contains(r)).collect();
+    panic!(
+        "{context}: protected rows changed ({} -> {} rows)\nremoved: {lost:#?}\nadded: {gained:#?}",
+        before.len(),
+        after.len()
+    );
+}
+
+/// Every mounted write route a tenant credential can reach is tried against
+/// another organization and against a sibling project, after proving the same
+/// request works on the caller's own project.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn no_write_route_changes_another_organization_or_sibling_project(admin: PgPool) {
+    // ---- two organizations: A with projects a1 and a2, B with b1 ----------
+    // a1 is the sealed project: its benchmark KEK is in the shared secret
+    // store, so no other test uses this fixture tag.
+    let tenant_a = tenant_fixture(&admin, SEALED_TAG).await;
+    let tenant_b = tenant_fixture(&admin, "bbb").await;
+    let second = add_project(&admin, tenant_a.org, "brand-second").await;
+    let tenant_a2 = Tenant {
+        org: tenant_a.org,
+        workos_org: tenant_a.workos_org.clone(),
+        brand: "brand-second".into(),
+        prompt: tenant_a.prompt,
+        project: second,
+    };
+    let user_a = member(&admin, "user_a", "owner", &[&tenant_a]).await;
+    member(&admin, "user_b", "owner", &[&tenant_b]).await;
+    sqlx::query("INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)")
+        .bind(user_a)
+        .bind(second)
+        .bind(tenant_a.org)
+        .execute(&admin)
+        .await
+        .unwrap();
+    for (tenant, customer) in [(&tenant_a, "cus_a"), (&tenant_b, "cus_b")] {
+        sqlx::query(
+            "INSERT INTO org_entitlements (org_id, plan, seat_count, stripe_customer_id) \
+             VALUES ($1, 'agency', 1, $2)",
+        )
+        .bind(tenant.org)
+        .bind(customer)
+        .execute(&admin)
+        .await
+        .unwrap();
+        seed_credits(&admin, tenant.org, 100_000).await;
+    }
+    sqlx::query("UPDATE projects SET organization_id = org_id")
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let mut a1 = Holdings::new(&tenant_a.brand, tenant_a.project, "a1.example.test");
+    let mut a2 = Holdings::new(&tenant_a2.brand, second, "a2.example.test");
+    let mut b1 = Holdings::new(&tenant_b.brand, tenant_b.project, "b1.example.test");
+    let key_a1 = api_key(&admin, &tenant_a).await;
+    let key_a2 = api_key(&admin, &tenant_a2).await;
+    let key_b1 = api_key(&admin, &tenant_b).await;
+    let bearer_a = token("user_a", Some(&tenant_a.workos_org), Some("owner"));
+    let bearer_b = token("user_b", Some(&tenant_b.workos_org), Some("owner"));
+    let bearer_a_as_b = token("user_a", Some(&tenant_b.workos_org), Some("owner"));
+
+    // ---- the server, with every write route able to succeed ----------------
+    let config = anseo_core::Config::from_yaml_str(&format!(
+        "schema_version: \"0.1\"\nbrand:\n  name: {}\n\
+         prompts:\n  - name: seed-a1\n    text: q\nproviders:\n  - name: openai\n",
+        tenant_a.brand
+    ))
+    .unwrap();
+    let mut mock = MockProvider::new(ProviderName::Openai)
+        .accept_model("gpt-4o-mini")
+        .accept_model("gpt-4o")
+        .accept_model("gpt-6-luna");
+    for _ in 0..64 {
+        mock = mock.queue_response(r#"[{"name":"best-crm","text":"Best CRM?","category":"c"}]"#);
+    }
+    let mut registry = ProviderRegistry::new();
+    registry.insert(ProviderName::Openai, Arc::new(mock) as Arc<dyn Provider>);
+    let model = model_running(
+        "provider_sov_comparison",
+        json!({"brand_id": brand_uuid(a1.project)}),
+    )
+    .await;
+    let model_url = format!("{}/v1", model.uri());
+    let mut agent = model_config(&model);
+    agent.hourly_limit = 1_000;
+    let stripe = stripe().await;
+    let (_idp, pool, state) = app(&admin).await;
+    let gate = BillingCreditGate::new(state.storage.clone());
+    let state = state
+        .with_config(Some(Arc::new(config)))
+        .with_provider_registry(Some(Arc::new(registry)))
+        .with_credit_gate(Some(Arc::new(gate)))
+        .with_secret_store(Arc::new(anseo_core::InMemoryStore::new()))
+        .with_analytics_agent(Arc::new(agent))
+        .with_billing_client(Some(billing_client(&stripe)));
+    let api = router(state.clone());
+
+    // ---- real rows for all three projects -----------------------------------
+    for (tenant, on, tag, key, bearer) in [
+        (&tenant_a, &mut a1, "a1", &key_a1, &bearer_a),
+        (&tenant_a2, &mut a2, "a2", &key_a2, &bearer_a),
+        (&tenant_b, &mut b1, "b1", &key_b1, &bearer_b),
+    ] {
+        let org = tenant.org;
+        set_site_url(&admin, on.project, &format!("https://{}", on.domain)).await;
+        seed_named_prompt(&admin, org, on, &format!("seed-{tag}")).await;
+        seed_schedule(&admin, org, on, &format!("nightly-{tag}")).await;
+        seed_recommendation(&admin, org, on).await;
+        seed_run(&admin, org, on.project, &format!("ran-{tag}")).await;
+        on.rule = format!("rule-{tag}");
+        let rule = json!({"name": on.rule, "on": "x > 1", "target": "*", "channels": []});
+        let brand = on.brand.clone();
+        let brand = Some(brand.as_str());
+        let (status, text) =
+            call_with_key(&api, "POST", "/v1/alert-rules", key, brand, Some(rule)).await;
+        assert_eq!(status, StatusCode::OK, "seed rule: {text}");
+        on.consent = sqlx::query_scalar(
+            "INSERT INTO benchmark_consent (id, project_id, event, tier, terms_version, org_id) \
+             VALUES (gen_random_uuid(), $1, 'optin', 'brand_visibility', 'v1', $2) RETURNING id",
+        )
+        .bind(on.project)
+        .bind(org)
+        .fetch_one(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO audit_runs (id, org_id, project_id, target, overall_score, \
+             pages_crawled, report) \
+             VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
+        )
+        .bind(org)
+        .bind(brand_uuid(on.project))
+        .execute(&admin)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO crawler_events (project_id, ts, bot_id, path, status, \
+             source_adapter, raw_event_id, privacy_mode) \
+             VALUES ($1, now(), 'bot', '/', 200, 'test', $2, 'raw')",
+        )
+        .bind(brand_uuid(on.project))
+        .bind(format!("event-{tag}"))
+        .execute(&admin)
+        .await
+        .unwrap();
+        seed_dashboard(&api, key, on).await;
+        seed_share_link(&api, bearer, on).await;
+        // a1's runs must keep using the mock provider, so it gets no key here.
+        if tag != "a1" {
+            let uri = format!("/v1/projects/{}/providers/byo-key", brand_uuid(on.project));
+            let body = Some(provider_key_body());
+            let (status, text) = call(&api, "POST", &uri, bearer, brand, body).await;
+            assert_eq!(status, StatusCode::CREATED, "seed provider key: {text}");
+        }
+    }
+    let byok = json!({"base_url": model_url, "api_key": "sk-byok-test-abcdefgh", "model": "m"});
+    let byok_uri = "/v1/analytics/byok";
+    let (status, text) = call(&api, "POST", byok_uri, &bearer_b, None, Some(byok.clone())).await;
+    assert!(status.is_success(), "seed B analytics key: {status} {text}");
+
+    // ---- a1's sealed contribution and the verified domain it resolves to ----
+    let verification = "verification-token-a1";
+    let kek = &test_env().sealed_kek;
+    let payload = anseo_benchmark::Redactor::new(kek, anseo_benchmark::TERMS_VERSION)
+        .redact(anseo_benchmark::RawPromptRun {
+            project_id: a1.project.to_string(),
+            prompt_slug: "seed-a1".into(),
+            provider: "openai".into(),
+            model: "gpt-4o".into(),
+            observed_at: chrono::Utc::now(),
+            observed_rank: Some(1),
+            citation_domains: vec!["docs.example.com".into()],
+            brand_name: a1.brand.clone(),
+            raw_response_text: String::new(),
+            api_key_used: String::new(),
+            ip_address: String::new(),
+        })
+        .unwrap();
+    let fixed = Fixed {
+        sealed: serde_json::to_value(kek.seal_identified(&payload, verification).unwrap()).unwrap(),
+        model_url,
+    };
+    sqlx::query(
+        "INSERT INTO entities (domain, display_name, role, claim_status) \
+         VALUES ($1, 'A1', 'brand', 'verified')",
+    )
+    .bind(&a1.domain)
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO verification_attempts (domain, token_hash, method, status, expires_at, \
+         used_at) VALUES ($1, $2, 'dns_txt', 'verified', now() + interval '1 day', now())",
+    )
+    .bind(&a1.domain)
+    .bind(anseo_storage::repositories::verification::hash_token(
+        verification,
+    ))
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    // ---- what must never change ----------------------------------------------
+    let mut markers = vec![tenant_b.org.to_string()];
+    for on in [&a2, &b1] {
+        markers.extend([
+            brand_uuid(on.project).to_string(),
+            on.project.to_string(),
+            on.schedule.to_string(),
+            on.recommendation.to_string(),
+            on.dashboard.clone(),
+            on.widget.clone(),
+            on.link.clone(),
+            on.consent.to_string(),
+            on.domain.clone(),
+        ]);
+    }
+    let initial = rows_mentioning(&admin, &markers).await;
+    let seeded = |table: &str, id: &str| {
+        initial
+            .iter()
+            .any(|(t, row)| t == table && row.contains(id))
+    };
+    for on in [&a2, &b1] {
+        let project = brand_uuid(on.project).to_string();
+        for table in [
+            "prompts",
+            "schedules",
+            "alert_rules",
+            "recommendations",
+            "org_provider_keys",
+            "benchmark_consent",
+            "audit_runs",
+            "crawler_events",
+            "api_keys",
+        ] {
+            assert!(seeded(table, &project), "{}: no row in {table}", on.brand);
+        }
+        assert!(seeded("projects", &on.domain), "{}: projects", on.brand);
+        assert!(seeded("dashboard_widgets", &on.dashboard), "{}", on.brand);
+        assert!(seeded("dashboard_share_links", &on.link), "{}", on.brand);
+        assert!(seeded("custom_dashboards", &on.dashboard), "{}", on.brand);
+    }
+    let org_b = tenant_b.org.to_string();
+    for table in ["prompt_runs", "analytics_llm_configs"] {
+        assert!(seeded(table, &org_b), "B: no row in {table}");
+    }
+
+    // ---- every mounted write route a tenant credential can reach -------------
+    let probe_router = route_table::probe_router(router(state));
+    let mut mounted = route_table::load_route_table();
+    for (method, path) in mounted.clone() {
+        let alias = format!("/api{path}");
+        if route_table::is_routed(route_table::probe(&probe_router, &method, &alias).await) {
+            mounted.insert((method, alias));
+        }
+    }
+    let mut expected = std::collections::BTreeMap::new();
+    for (method, path) in &mounted {
+        if !["POST", "PUT", "PATCH", "DELETE"].contains(&method.as_str()) {
+            continue;
+        }
+        let rule = route_rule(&method.parse().unwrap(), path)
+            .unwrap_or_else(|| panic!("{method} {path} has no access rule"));
+        if matches!(
+            rule.access,
+            Access::Tenant(_) | Access::UsersOnly(_) | Access::KeysOnly(_)
+        ) {
+            expected.insert((method.clone(), path.clone()), rule);
+        }
+    }
+
+    let archive = "/v1/projects/:id/archive";
+    let mut n = 0_u32;
+    let mut refusals = 0_u32;
+    let mut exercised = std::collections::BTreeSet::new();
+    for ((method, route), rule) in &expected {
+        let method = method.as_str();
+        let plain = route.strip_prefix("/api").unwrap_or(route);
+        let organization_wide = rule.project == ProjectSource::Organization;
+        let (user_allowed, key_allowed) = match rule.access {
+            Access::Tenant(cap) => (true, cap.is_none_or(|c| role_permits("operator", c))),
+            Access::UsersOnly(_) => (true, false),
+            Access::KeysOnly(_) => (false, true),
+            _ => unreachable!(),
+        };
+
+        // ---- positive control, on fresh a1 resources -------------------------
+        for as_key in [false, true] {
+            let allowed = if as_key { key_allowed } else { user_allowed };
+            // Archiving a1 would hide later refusals, so it runs last.
+            if !allowed || plain == archive {
+                continue;
+            }
+            n += 1;
+            let mut own = a1.clone();
+            let org = tenant_a.org;
+            if plain.starts_with("/v1/prompts/:id") {
+                seed_named_prompt(&admin, org, &mut own, &format!("fresh-{n}")).await;
+            }
+            if plain.starts_with("/v1/schedules/:id") {
+                seed_schedule(&admin, org, &mut own, &format!("fresh-{n}")).await;
+            }
+            if plain.starts_with("/v1/recommendations/:id") {
+                seed_recommendation(&admin, org, &mut own).await;
+            }
+            if plain.starts_with("/v1/alert-rules/:name") {
+                own.rule = format!("fresh-{n}");
+                let rule = json!({"name": own.rule, "on": "x > 1", "target": "*", "channels": []});
+                let brand = Some(own.brand.as_str());
+                let (status, text) =
+                    call_with_key(&api, "POST", "/v1/alert-rules", &key_a1, brand, Some(rule))
+                        .await;
+                assert_eq!(status, StatusCode::OK, "{text}");
+            }
+            if plain.starts_with("/v1/dashboards/:id") {
+                seed_dashboard(&api, &key_a1, &mut own).await;
+                if plain.ends_with(":link_id") {
+                    seed_share_link(&api, &bearer_a, &mut own).await;
+                }
+            }
+            if method == "DELETE" && plain.ends_with("/providers/byo-key") {
+                let uri = format!("/v1/projects/{}/providers/byo-key", brand_uuid(own.project));
+                let body = Some(provider_key_body());
+                let (status, text) = call(&api, "POST", &uri, &bearer_a, None, body).await;
+                assert_eq!(status, StatusCode::CREATED, "{text}");
+            }
+            if plain.starts_with("/v1/analytics/byok")
+                && (method == "DELETE" || plain.ends_with("use-managed-default"))
+            {
+                let body = Some(byok.clone());
+                let (status, text) = call(&api, "POST", byok_uri, &bearer_a, None, body).await;
+                assert!(status.is_success(), "{status} {text}");
+            }
+            for (uri, body) in write_calls(&fixed, method, route, &own, &own, &own, !as_key, n) {
+                let brand = Some(own.brand.as_str());
+                let (status, text) = if as_key {
+                    call_with_key(&api, method, &uri, &key_a1, brand, body).await
+                } else {
+                    call(&api, method, &uri, &bearer_a, brand, body).await
+                };
+                let context = format!(
+                    "positive control ({}) {method} {uri}: {status} {text}",
+                    if as_key { "a1 key" } else { "owner A" }
+                );
+                match plain {
+                    // Hosted audits fetch only public addresses.
+                    "/v1/audit" => {
+                        assert_eq!(status, StatusCode::BAD_REQUEST, "{context}");
+                        assert!(text.contains("invalid_target"), "{context}");
+                    }
+                    // The open build answers every evaluation with 402.
+                    "/v1/brands/:brand_id/accuracy/evaluate" => {
+                        assert_eq!(status, StatusCode::PAYMENT_REQUIRED, "{context}");
+                    }
+                    _ => assert!(status.is_success(), "{context}"),
+                }
+            }
+            if plain.ends_with("/providers/byo-key") {
+                sqlx::query("DELETE FROM org_provider_keys WHERE project_id = $1")
+                    .bind(brand_uuid(own.project))
+                    .execute(&admin)
+                    .await
+                    .unwrap();
+            }
+        }
+
+        // ---- refusals: nothing of B or a2 may change --------------------------
+        n += 1;
+        let before = rows_mentioning(&admin, &markers).await;
+        let calls = |path: &Holdings, body: &Holdings| {
+            write_calls(&fixed, method, route, &a1, path, body, true, n)
+        };
+        let own_calls = calls(&a1, &a1);
+        let attacks = [
+            ("owner A -> org B", false, &b1),
+            ("a1 key -> org B", true, &b1),
+            ("a1 key -> sibling a2", true, &a2),
+        ];
+        for (who, as_key, foreign) in attacks {
+            let mut tries: Vec<Attempt> = Vec::new();
+            let refused = vec![403, 404];
+            // An organization-wide route ignores a signed-in user's project
+            // header; that case is checked separately below.
+            if as_key || !organization_wide {
+                for (uri, body) in calls(foreign, foreign) {
+                    tries.push((uri, body, Some(&foreign.brand), refused.clone()));
+                }
+            }
+            // The caller's own project selected, foreign ids in path or body.
+            // A schedule names prompts by text and resolves them in its own
+            // project, so a foreign name there is not a reference.
+            let header = (!as_key).then_some(a1.brand.as_str());
+            if !organization_wide && plain != "/v1/schedules" {
+                let mut smuggled = calls(foreign, foreign);
+                if plain.starts_with("/v1/dashboards/:id") {
+                    // Own dashboard, foreign widget, link, brand or domain.
+                    let mut mixed = a1.clone();
+                    mixed.widget = foreign.widget.clone();
+                    mixed.link = foreign.link.clone();
+                    smuggled.extend(calls(&mixed, foreign));
+                    smuggled.extend(calls(&a1, foreign));
+                }
+                for (uri, body) in smuggled {
+                    if own_calls.contains(&(uri.clone(), body.clone())) {
+                        continue;
+                    }
+                    let accepted = match plain {
+                        // a1 has runs, so it cannot take another name.
+                        "/v1/setup/brand" => vec![403, 409],
+                        // Prompt slugs resolve inside the caller's project.
+                        "/v1/ingest/run" if as_key => vec![422],
+                        // A widget that is not on the dashboard.
+                        "/v1/dashboards/:id/layout" => vec![400, 403, 404],
+                        _ => refused.clone(),
+                    };
+                    tries.push((uri, body, header, accepted));
+                }
+            }
+            for (uri, body, header, accepted) in tries {
+                let (status, text) = if as_key {
+                    call_with_key(&api, method, &uri, &key_a1, header, body.clone()).await
+                } else {
+                    call(&api, method, &uri, &bearer_a, header, body.clone()).await
+                };
+                assert!(
+                    accepted.contains(&status.as_u16()),
+                    "{who}: {method} {uri} header={header:?} body={body:?}: {status} {text}"
+                );
+                refusals += 1;
+            }
+        }
+        // A token naming an organization the user does not belong to.
+        for (uri, body) in &own_calls {
+            let brand = Some(a1.brand.as_str());
+            let (status, text) = call(&api, method, uri, &bearer_a_as_b, brand, body.clone()).await;
+            assert_eq!(
+                status,
+                StatusCode::FORBIDDEN,
+                "A's user with an org B token: {method} {uri}: {text}"
+            );
+            refusals += 1;
+        }
+        // Organization-wide routes name no project: B's header changes nothing,
+        // and B's brand name cannot be taken.
+        if organization_wide && user_allowed {
+            if plain.starts_with("/v1/analytics/byok")
+                && (method == "DELETE" || plain.ends_with("use-managed-default"))
+            {
+                let body = Some(byok.clone());
+                let (status, text) = call(&api, "POST", byok_uri, &bearer_a, None, body).await;
+                assert!(status.is_success(), "{status} {text}");
+            }
+            for (uri, body) in calls(&a1, &b1) {
+                let brand = Some(b1.brand.as_str());
+                let (status, text) = call(&api, method, &uri, &bearer_a, brand, body).await;
+                if plain == "/v1/projects" {
+                    assert_eq!(status, StatusCode::CONFLICT, "{method} {uri}: {text}");
+                } else {
+                    assert!(status.is_success(), "{method} {uri}: {status} {text}");
+                }
+            }
+        }
+        let after = rows_mentioning(&admin, &markers).await;
+        assert_unchanged(&before, &after, &format!("{method} {route}"));
+        exercised.insert((method.to_string(), route.clone()));
+    }
+
+    // ---- atomic consent ownership at the repo layer & self-host unchanged -----
+    {
+        let storage = anseo_storage::Storage::from_pool(admin.clone());
+        let repo = storage.contributions();
+        for bad_consent in [b1.consent, Uuid::new_v4()] {
+            let row = anseo_storage::repositories::contributions::IdentifiedContribution {
+                project_id: a1.project,
+                project_hmac: "hmac-atomic-check".into(),
+                consent_record_id: bad_consent,
+                verification_token: "tok-atomic-check".into(),
+                terms_version: anseo_benchmark::TERMS_VERSION.to_string(),
+                entity_domain: a1.domain.clone(),
+            };
+            assert!(
+                repo.insert_for_project_consent(&row)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "atomic insert must refuse foreign/missing consent {bad_consent}"
+            );
+        }
+        // Self-host keeps 70.2 behavior: missing consent hits FK 23503 -> 400 invalid_reference.
+        let legacy = router(legacy_state(&admin));
+        let (status, text) = call_with_key(
+            &legacy,
+            "POST",
+            "/v1/benchmark/contributions",
+            &key_a1,
+            Some(a1.brand.as_str()),
+            Some(json!({"sealed": fixed.sealed, "consent_record_id": Uuid::new_v4()})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "self-host: {text}");
+        assert!(text.contains("invalid_reference"), "self-host: {text}");
+    }
+
+    // ---- the archive positive control, last -----------------------------------
+    let uri = format!("/v1/projects/{}/archive", a1.project);
+    let (status, text) = call(&api, "POST", &uri, &bearer_a, None, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+
+    assert_eq!(
+        exercised,
+        expected.keys().cloned().collect(),
+        "write routes not exercised"
+    );
+    let last = rows_mentioning(&admin, &markers).await;
+    assert_unchanged(&initial, &last, "whole test");
+    assert_eq!(residual_app_org(&pool).await, "");
+    println!(
+        "exercised {} write routes with {refusals} refused requests; {} protected rows unchanged",
+        exercised.len(),
+        initial.len()
+    );
+    for (method, route) in &exercised {
+        println!("  {method} {route}");
+    }
 }

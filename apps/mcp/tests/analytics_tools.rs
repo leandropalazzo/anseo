@@ -192,7 +192,7 @@ async fn seed(pool: &PgPool) -> String {
     }
     let key = anseo_core::api_key::generate();
     anseo_storage::repositories::api_keys::ApiKeyRepo::new(pool)
-        .insert(project_id, "mcp-parity", &key.sha256_hash, "ogeo_tst")
+        .insert(project_id, "mcp-parity", &key.sha256_hash, "anseotst")
         .await
         .expect("key");
     key.plaintext

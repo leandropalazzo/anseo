@@ -1,4 +1,4 @@
-//! `ogeo mcp {serve, status, tools, install-config}` — Phase 3 Story 16.7.
+//! `anseo mcp {serve, status, tools, install-config}` — Phase 3 Story 16.7.
 //!
 //! * `serve` — delegates to the `anseo-mcp` binary.
 //! * `status` — TCP-connect probe; informational only (exits 0).
@@ -8,7 +8,7 @@
 
 use std::{net::TcpStream, path::PathBuf, time::Duration};
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::Args;
 use serde::{Deserialize, Serialize};
 
@@ -31,11 +31,13 @@ pub struct ServeArgs {
     pub allow_public: bool,
 }
 
-pub fn run_serve(args: ServeArgs) -> Result<(), OpenGeoError> {
+pub fn run_serve(args: ServeArgs) -> Result<(), AnseoError> {
     // Resolve the anseo-mcp binary path.
-    let bin = std::env::var("ANSEO_MCP_BIN")
-        .or_else(|_| std::env::var("OPENGEO_MCP_BIN")) // deprecated alias
-        .unwrap_or_else(|_| "anseo-mcp".to_string());
+    let bin = anseo_core::legacy_compat::env_with_fallback(
+        "ANSEO_MCP_BIN",
+        anseo_core::legacy_compat::LEGACY_MCP_BIN_ENV,
+    )
+    .unwrap_or_else(|| "anseo-mcp".to_string());
 
     let mut argv: Vec<String> = Vec::new();
     argv.push("--transport".into());
@@ -54,7 +56,7 @@ pub fn run_serve(args: ServeArgs) -> Result<(), OpenGeoError> {
         .args(&argv)
         .status()
         .map_err(|e| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "failed to launch {bin}: {e}. \
                  Ensure `anseo-mcp` is on your PATH or set ANSEO_MCP_BIN."
             ))
@@ -63,7 +65,7 @@ pub fn run_serve(args: ServeArgs) -> Result<(), OpenGeoError> {
     if status.success() {
         Ok(())
     } else {
-        Err(OpenGeoError::Config("anseo-mcp exited non-zero".into()))
+        Err(AnseoError::Config("anseo-mcp exited non-zero".into()))
     }
 }
 
@@ -91,7 +93,7 @@ fn parse_addr(base_url: &str) -> Option<String> {
     Some(host_port.to_string())
 }
 
-pub fn run_status(args: StatusArgs) -> Result<(), OpenGeoError> {
+pub fn run_status(args: StatusArgs) -> Result<(), AnseoError> {
     let addr = match parse_addr(&args.base_url) {
         Some(a) => a,
         None => {
@@ -141,10 +143,10 @@ struct McpToolInfo {
     id: String,
 }
 
-pub fn run_tools(args: ToolsArgs) -> Result<(), OpenGeoError> {
+pub fn run_tools(args: ToolsArgs) -> Result<(), AnseoError> {
     let client = reqwest::blocking::Client::builder()
         .build()
-        .map_err(|e| OpenGeoError::Config(format!("failed to build HTTP client: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to build HTTP client: {e}")))?;
 
     let url = format!("{}/v1/mcp/tools", args.api_url.trim_end_matches('/'));
     let mut request = client.get(url);
@@ -154,10 +156,10 @@ pub fn run_tools(args: ToolsArgs) -> Result<(), OpenGeoError> {
 
     let response = request
         .send()
-        .map_err(|e| OpenGeoError::Config(format!("failed to fetch MCP tool catalog: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to fetch MCP tool catalog: {e}")))?;
 
     if !response.status().is_success() {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "failed to fetch MCP tool catalog: upstream returned {}",
             response.status()
         )));
@@ -165,11 +167,11 @@ pub fn run_tools(args: ToolsArgs) -> Result<(), OpenGeoError> {
 
     let catalog: McpToolsResponse = response
         .json()
-        .map_err(|e| OpenGeoError::Config(format!("failed to decode MCP tool catalog: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to decode MCP tool catalog: {e}")))?;
 
     if args.json {
         let value = serde_json::to_string_pretty(&catalog.tools)
-            .map_err(|e| OpenGeoError::Config(format!("failed to encode tool catalog: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to encode tool catalog: {e}")))?;
         println!("{value}");
     } else {
         for tool in catalog.tools {
@@ -199,14 +201,14 @@ pub struct InstallConfigArgs {
     pub api_key: Option<String>,
 }
 
-fn home_dir() -> Result<PathBuf, OpenGeoError> {
+fn home_dir() -> Result<PathBuf, AnseoError> {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .map(PathBuf::from)
-        .map_err(|_| OpenGeoError::Config("cannot determine home directory".into()))
+        .map_err(|_| AnseoError::Config("cannot determine home directory".into()))
 }
 
-fn default_config_path(client: &str) -> Result<PathBuf, OpenGeoError> {
+fn default_config_path(client: &str) -> Result<PathBuf, AnseoError> {
     match client {
         "claude-desktop" => {
             #[cfg(target_os = "macos")]
@@ -217,7 +219,7 @@ fn default_config_path(client: &str) -> Result<PathBuf, OpenGeoError> {
             #[cfg(target_os = "windows")]
             {
                 let appdata = std::env::var("APPDATA")
-                    .map_err(|_| OpenGeoError::Config("%APPDATA% not set".into()))?;
+                    .map_err(|_| AnseoError::Config("%APPDATA% not set".into()))?;
                 Ok(PathBuf::from(appdata)
                     .join("Claude")
                     .join("claude_desktop_config.json"))
@@ -229,17 +231,17 @@ fn default_config_path(client: &str) -> Result<PathBuf, OpenGeoError> {
         }
         "cursor" => Ok(home_dir()?.join(".cursor/mcp.json")),
         "zed" => Ok(home_dir()?.join(".config/zed/settings.json")),
-        other => Err(OpenGeoError::Config(format!(
+        other => Err(AnseoError::Config(format!(
             "unknown client {other:?}. Supported: claude-desktop, cursor, zed"
         ))),
     }
 }
 
-pub fn run_install_config(args: InstallConfigArgs) -> Result<(), OpenGeoError> {
+pub fn run_install_config(args: InstallConfigArgs) -> Result<(), AnseoError> {
     // Validate client name regardless of whether config_path is overridden.
     let valid_clients = ["claude-desktop", "cursor", "zed"];
     if !valid_clients.contains(&args.client.as_str()) {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "unknown client {:?}. Supported: claude-desktop, cursor, zed",
             args.client
         )));
@@ -271,7 +273,7 @@ pub fn run_install_config(args: InstallConfigArgs) -> Result<(), OpenGeoError> {
 
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "failed to create config dir {}: {e}",
                 parent.display()
             ))
@@ -279,10 +281,10 @@ pub fn run_install_config(args: InstallConfigArgs) -> Result<(), OpenGeoError> {
     }
 
     let json = serde_json::to_string_pretty(&snippet)
-        .map_err(|e| OpenGeoError::Config(format!("JSON serialization error: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("JSON serialization error: {e}")))?;
 
     std::fs::write(&path, json)
-        .map_err(|e| OpenGeoError::Config(format!("failed to write {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("failed to write {}: {e}", path.display())))?;
 
     let label = match args.client.as_str() {
         "claude-desktop" => "Claude Desktop",

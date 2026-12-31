@@ -213,11 +213,11 @@ impl ProjectKek {
     /// distinguish "already shredded" from "never existed" — both leave the
     /// project with no recoverable KEK, which is the intended end state.
     ///
-    /// HONEST SCOPE: this guarantee covers only key material under OpenGEO's
+    /// HONEST SCOPE: this guarantee covers only key material under Anseo's
     /// control (the SecretStore legs). It does **not** reach operator backups,
     /// filesystem/volume snapshots, or database WAL/replication streams that
     /// may hold an earlier copy of the KEK or its sealed contributions — those
-    /// are outside OpenGEO's control and out of scope for the cryptographic
+    /// are outside Anseo's control and out of scope for the cryptographic
     /// guarantee. The opt-out CLI surfaces this explicitly to the operator.
     pub fn destroy(store: &dyn SecretStore, project_id: &str) -> Result<(), CryptoError> {
         store

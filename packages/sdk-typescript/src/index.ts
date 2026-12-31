@@ -40,7 +40,6 @@ export {
   AnseoObserver,
   AnseoApiError,
   AnseoConfigError,
-  OpenGeoApiError,
   observeRun,
   type AnseoObserverConfig,
   type ObserveRunInput,

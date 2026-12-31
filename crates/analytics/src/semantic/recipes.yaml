@@ -233,7 +233,8 @@ recipes:
       voice is defined as in provider_sov_comparison: runs mentioning the brand
       divided by the sum of runs mentioning each tracked entity (brand and
       competitors), for that provider and day. A day without successful runs, or
-      whose runs mention no tracked entity, is a gap rather than zero.
+      whose runs mention no tracked entity, is a gap rather than zero. A result
+      that would exceed the row limit is refused and never cut.
     topics: [share of voice, trends, providers]
     synonyms: [sov trend, share of voice over time, daily share of voice, visibility trend]
     output_shape: Line chart of daily share of voice with one series per provider and a table of per-provider totals.
@@ -271,8 +272,19 @@ recipes:
       behaves as one host. Uses the latest audit of each target host in the
       window: the hosts its pages ended on after redirects, whether each page
       declared a canonical URL, and the citations of the apex and www hosts in
-      successful runs. Redirect chains and canonical targets are not stored and
-      are not shown. The parity status is the first that applies. redirected:
+      successful runs. Only audits of an http or https target count; an audit
+      of a local file is not a domain. A citation counts for a domain when its
+      host is the apex or the www host. The host is read from the cited URL
+      when that is an http or https URL with a host, otherwise from the stored
+      domain. Every host (audit target, final page, citation) is read with the
+      URL standard's host parser, so letter case, a trailing dot and the
+      Unicode or punycode spelling of an internationalized host make no
+      difference, whatever the locale of the database. The domain parameter
+      restricts both the audits and the citations. A result that would exceed
+      the row limit is refused and never cut. Redirect chains and canonical
+      targets are
+      not stored and are not shown. The parity status is the first that
+      applies. redirected:
       an audited page ended on a host other than its audit's target host.
       split_variants: the final page hosts and cited hosts together include both
       the apex and the www host. insufficient_evidence: no final page host is
@@ -309,5 +321,6 @@ recipes:
       - prompts.project_id
     templates:
       - {id: audits, binds: [org_id, project_id, from, to, domain]}
-      - {id: citations, binds: [org_id, project_id, from, to, domain]}
+      - {id: cited_hosts, binds: [org_id, project_id, from, to]}
+      - {id: citations, binds: [org_id, project_id, from, to, cited_host_keys]}
     freshness: {template: audit_freshness, binds: [org_id, project_id], rule: last audit and last completed run}

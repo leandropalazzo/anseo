@@ -1,4 +1,4 @@
-// Barrel re-export for the OpenGEO API client.
+// Barrel re-export for the Anseo API client.
 //
 // The client was split into per-feature modules under `lib/api/` (Story 30-1).
 // This file re-exports them all so every existing `@/lib/api` import keeps

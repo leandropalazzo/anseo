@@ -393,6 +393,11 @@ async fn run_recipe(
             "recipe_timeout",
             "the recipe exceeded its time limit; narrow the window",
         )),
+        Err(RecipeError::RowLimit) => Err(error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "recipe_row_limit",
+            "the recipe result exceeded its row limit; narrow the parameters",
+        )),
         Err(e) => Err(internal("recipe", e)),
     }
 }

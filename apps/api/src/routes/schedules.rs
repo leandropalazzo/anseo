@@ -1,7 +1,7 @@
 #![allow(clippy::doc_overindented_list_items)]
 //! Phase 2 Story 10.4 — REST surface for declared schedules.
 //!
-//! Endpoints (all `X-OpenGEO-API-Key`-gated):
+//! Endpoints (all `X-Anseo-API-Key`-gated):
 //!
 //! - `GET    /v1/schedules`         — list schedules for the authenticated project
 //! - `GET    /v1/schedules/:id`     — fetch one schedule

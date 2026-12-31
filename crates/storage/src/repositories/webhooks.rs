@@ -154,7 +154,7 @@ impl<'a> WebhookRepo<'a> {
     }
 
     /// Re-enable a previously-disabled webhook (architecture §5.4:
-    /// `ogeo webhook reenable <name>` is the only path back to active).
+    /// `anseo webhook reenable <name>` is the only path back to active).
     /// Idempotent: returns `Ok(false)` when no disabled row existed.
     pub async fn reenable(&self, project_id: ProjectId, name: &str) -> Result<bool, Error> {
         let result = sqlx::query(
@@ -175,7 +175,7 @@ impl<'a> WebhookRepo<'a> {
     }
 
     /// Replace the encrypted secret material. Used by
-    /// `ogeo webhook rotate-secret <name>` after the CLI generates a
+    /// `anseo webhook rotate-secret <name>` after the CLI generates a
     /// fresh per-webhook secret and reencrypts.
     pub async fn rotate_secret(
         &self,

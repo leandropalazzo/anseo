@@ -33,10 +33,10 @@ docker compose down        # tear down
 ```
 
 > **Upgrading from a pre-rename stack.** The Postgres role/database default
-> changed from `opengeo`/`opengeo_test` to `anseo`/`anseo_test`. Postgres only
+> is now `anseo`/`anseo_test`. Postgres only
 > applies `POSTGRES_USER`/`POSTGRES_DB` when the data volume is first
 > initialized, so an existing `postgres-data` volume created before this change
-> still holds the old `opengeo` role and the api/worker will fail to connect.
+> still holds the old role and the api/worker will fail to connect.
 > Local dev data is disposable — recreate the volume to pick up the new
 > defaults: `docker compose down -v && docker compose up -d` (or rename the role
 > + db inside the existing volume if you need to keep the data).
@@ -54,7 +54,7 @@ The helper checks that Docker is reachable, starts OrbStack on macOS when it is
 installed but not running, fingerprints the local inputs for `api`, `worker`,
 and `web`, rebuilds only stale app images, then brings the Compose stack up and
 waits for service health checks. Its fingerprint state lives under
-`.git/opengeo-local-deploy`, so it does not add working-tree files.
+`.git/anseo-local-deploy`, so it does not add working-tree files.
 
 ## Localhost-only by default
 
@@ -86,7 +86,7 @@ The `api` and `worker` services compose their `DATABASE_URL` and `REDIS_URL` fro
 Database migrations live in `crates/storage/migrations/` and are designed to be runnable in two modes:
 
 1. **Programmatic on startup** — once `apps/api` ships its real image (Story 4.5), the API process will call `Storage::migrate()` before binding its HTTP listener. This is the default for the compose stack.
-2. **One-shot via the CLI** — `ogeo db migrate` (lands with the CLI in Epic 2) runs the same migrator against `DATABASE_URL`, suitable for CI seed jobs.
+2. **One-shot via the CLI** — `anseo db migrate` (lands with the CLI in Epic 2) runs the same migrator against `DATABASE_URL`, suitable for CI seed jobs.
 
 A throwaway migration `init` container is **not** added in Phase 1; the API container will own migration on boot. Document this in `apps/api` when the real Dockerfile is authored.
 
