@@ -436,12 +436,11 @@ pub(crate) fn parity_owns_domain(domain: &str, targets: &[Value], site_urls: &[V
             .any(|row| listed(stored_host(text(row, "site_url"))))
 }
 
-/// Every spelling under which the citations query counts a host of the
-/// audited domains in `audits` (rows of the audits query): the apex and the
-/// www host of each domain, in ASCII (punycode) and in Unicode form. The query
-/// compares them with the lowercased cited host without a trailing dot.
-/// With `domain`, only that domain's hosts.
-pub(crate) fn parity_cited_hosts(audits: &[Value], domain: Option<&str>) -> Vec<String> {
+/// The hosts whose citations the recipe counts: the apex and the www host of
+/// each audited domain in `audits` (rows of the audits query), as the URL
+/// parser serializes them (lowercase ASCII, punycode). With `domain`, only
+/// that domain's hosts.
+pub(crate) fn parity_audited_hosts(audits: &[Value], domain: Option<&str>) -> Vec<String> {
     let mut hosts = BTreeSet::new();
     for row in audits {
         let Some(target) = web_host(text(row, "target")) else {
@@ -451,14 +450,31 @@ pub(crate) fn parity_cited_hosts(audits: &[Value], domain: Option<&str>) -> Vec<
         if domain.is_some_and(|wanted| wanted != key) {
             continue;
         }
-        let (unicode, valid) = idna::domain_to_unicode(key);
-        let forms = [Some(key.to_string()), valid.is_ok().then_some(unicode)];
-        for apex in forms.into_iter().flatten() {
-            hosts.insert(format!("www.{apex}"));
-            hosts.insert(apex);
-        }
+        hosts.insert(format!("www.{key}"));
+        hosts.insert(key.to_string());
     }
     hosts.into_iter().collect()
+}
+
+/// The host keys the citations query must keep, given the audited `hosts`.
+///
+/// SQL builds one host key per citation without knowing what a host is: it
+/// folds only the ASCII letters A-Z and cuts the text of an http(s) URL down
+/// to its host part. A key made only of `a-z`, `0-9`, `.` and `-`, with no
+/// trailing dot and no numeric last label, is already the host the URL parser
+/// would return (or the parser rejects it), so SQL compares it with `hosts`
+/// directly. Every other key (`undecided`, the rows of the cited-hosts query)
+/// is read here with the URL parser, and kept when its host is in `hosts`.
+/// So no database locale or collation takes part in deciding what a host is.
+pub(crate) fn parity_cited_host_keys(hosts: &[String], undecided: &[Value]) -> Vec<String> {
+    let mut keys: BTreeSet<String> = hosts.iter().cloned().collect();
+    for row in undecided {
+        let key = text(row, "host_key");
+        if stored_host(key).is_some_and(|host| hosts.contains(&host)) {
+            keys.insert(key.to_string());
+        }
+    }
+    keys.into_iter().collect()
 }
 
 /// Stored apex / www evidence of one audited domain.
@@ -552,10 +568,10 @@ fn audited_domain(host: &str) -> &str {
 
 fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value], domain: Option<&str>) {
     let mut domains: BTreeMap<String, HostEvidence> = BTreeMap::new();
-    // The query returns the latest audit of each target host as SQL reads it,
-    // newest first. The latest audit is chosen again here after the host is
-    // read with the URL parser, so different spellings of one host (for
-    // example Unicode and punycode) share one latest audit.
+    // The query returns the latest audit of each target host key, newest
+    // first. Equal keys always mean one host; one host can have several keys
+    // (for example Unicode and punycode spellings). So the latest audit is
+    // chosen again here, after the host is read with the URL parser.
     let mut latest: BTreeMap<String, (String, String)> = BTreeMap::new();
     for row in audits {
         let Some(target) = web_host(text(row, "target")) else {
@@ -587,8 +603,9 @@ fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value], domain: Optio
         }
         let evidence = domains.entry(key).or_default();
         evidence.targets.insert(target.clone());
-        // The query reduces each final page URL to its host.
-        if let Some(host) = stored_host(text(row, "page_host")) {
+        // The query cuts each final http(s) page URL down to its host key;
+        // the URL parser reads the host from it.
+        if let Some(host) = stored_host(text(row, "page_host_key")) {
             evidence.redirected |= host != target;
             evidence.finals.insert(host);
         }
@@ -599,9 +616,10 @@ fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value], domain: Optio
         }
     }
     for row in citations {
-        // The query keeps only the audited hosts and groups by the host of an
-        // http(s) cited URL, which takes precedence over the stored domain.
-        let Some(host) = stored_host(text(row, "host")) else {
+        // The query keeps only the host keys of the audited hosts. The key is
+        // taken from an http(s) cited URL, which takes precedence over the
+        // stored domain; the URL parser reads the host from it.
+        let Some(host) = stored_host(text(row, "host_key")) else {
             continue;
         };
         let key = audited_domain(&host);

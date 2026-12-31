@@ -2269,9 +2269,10 @@ async fn parity_domain_filter_restricts_the_rows_read(pool: PgPool) {
         .expect("filtered parity runs");
     let w = serde_json::to_value(&outcome.widget).expect("serialize");
     assert!(!outcome.widget.provenance.truncated, "{w}");
-    // Audits: the wanted host and the host left to the parser. Citations: the
-    // wanted domain's apex and www host.
-    assert_eq!(outcome.widget.provenance.row_count, 4, "{w}");
+    // Audits: the wanted host and the host left to the parser. Cited hosts
+    // left to the parser: the one Unicode spelling. Citations: the wanted
+    // domain's apex and www host.
+    assert_eq!(outcome.widget.provenance.row_count, 5, "{w}");
     assert_eq!(
         w["table"]["rows"],
         json!([[
@@ -2303,7 +2304,8 @@ async fn parity_domain_filter_restricts_the_rows_read(pool: PgPool) {
     .await
     .expect("filtered parity runs");
     let w = serde_json::to_value(&outcome.widget).expect("serialize");
-    assert_eq!(outcome.widget.provenance.row_count, 2, "{w}");
+    // One audit, one cited host left to the parser, one citation row.
+    assert_eq!(outcome.widget.provenance.row_count, 3, "{w}");
     let rows = w["table"]["rows"].as_array().expect("rows");
     assert_eq!(rows.len(), 1, "{w}");
     assert_eq!(
@@ -2324,6 +2326,257 @@ async fn parity_domain_filter_restricts_the_rows_read(pool: PgPool) {
             ),
             "{domain}"
         );
+    }
+}
+
+/// Cited hosts that SQL cannot decide (here: spelled in Unicode) are read by
+/// the URL parser once per distinct host, not once per provider. Hosts that
+/// are not audited never reach the citation counts. When there are more such
+/// hosts than the row cap, the result is refused, never cut.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_undecided_cited_hosts_are_bounded_and_never_change_the_counts(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://capped.example",
+        "2026-06-20",
+        report(&[("https://capped.example/", "pass")]),
+    )
+    .await;
+    let openai = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    let anthropic = run(&pool, &a, "2026-06-22", "anthropic", "ok", &[], &[]).await;
+    for i in 0..40 {
+        let url = format!("https://ünrelated-{i:02}.example/page");
+        cite(&pool, &a, openai, "unused", Some(&url), 7).await;
+        cite(&pool, &a, anthropic, "unused", Some(&url), 7).await;
+    }
+    cite(&pool, &a, openai, "CAPPED.example", None, 3).await;
+    // Full-width letters: the URL parser maps them to `www.capped.example`.
+    cite(
+        &pool,
+        &a,
+        anthropic,
+        "unused",
+        Some("https://www.ｃａｐｐｅｄ.example/a"),
+        4,
+    )
+    .await;
+
+    let outcome = parity_capped(&pool, a.ctx(), 41, json!({}))
+        .await
+        .expect("parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // One audit row, 41 distinct cited hosts left to the parser, and one
+    // citation row for each of the two audited hosts.
+    assert_eq!(outcome.widget.provenance.row_count, 44, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([[
+            "capped.example",
+            "split_variants",
+            "capped.example",
+            "capped.example",
+            "declared",
+            1,
+            0,
+            3,
+            "openai",
+            4,
+            "anthropic"
+        ]]),
+        "{w}"
+    );
+    assert!(matches!(
+        parity_capped(&pool, a.ctx(), 40, json!({})).await,
+        Err(RecipeError::RowLimit)
+    ));
+}
+
+/// Hosts spelled in upper case, in Unicode, with a trailing dot or with a tab
+/// inside the URL, for audits, final pages and citations. Returns what the
+/// parity recipe reports, with and without the `domain` filter.
+async fn parity_of_mixed_host_spellings(pool: &PgPool) -> Value {
+    let a = org(pool, "Acme").await;
+    audit_report(
+        pool,
+        &a,
+        "https://BÜCHER.example/a",
+        "2026-06-10",
+        report(&[("https://www.xn--bcher-kva.example/", "fail")]),
+    )
+    .await;
+    // The newest audit of the same host, under another spelling.
+    audit_report(
+        pool,
+        &a,
+        "https://bücher.example./b",
+        "2026-06-20",
+        report(&[("https://BÜCHER.example/x", "pass")]),
+    )
+    .await;
+    audit_report(
+        pool,
+        &a,
+        "HTTPS://Acme.Example:443/",
+        "2026-06-18",
+        report(&[("https://ACME.example/", "pass")]),
+    )
+    .await;
+    let cited = run(pool, &a, "2026-06-25", "openai", "ok", &[], &[]).await;
+    for (domain, url, count) in [
+        (
+            "xn--bcher-kva.example",
+            Some("https://BÜCHER.example./x"),
+            5,
+        ),
+        ("WWW.BÜCHER.example", None, 2),
+        ("xn--bcher-kva.example", None, 1),
+        ("unused", Some("HTTPS://ACME.example:443/pricing"), 3),
+        ("unused", Some("https://ac\tme.example/p"), 4),
+        // Cited, but not audited.
+        ("xn--l-fga.example", Some("https://ÖL.example/"), 7),
+        ("other.example", None, 9),
+    ] {
+        cite(pool, &a, cited, domain, url, count).await;
+    }
+    let all = parity_capped(pool, a.ctx(), 100, json!({}))
+        .await
+        .expect("parity runs");
+    let one = parity_capped(
+        pool,
+        a.ctx(),
+        100,
+        json!({"domain": "xn--bcher-kva.example"}),
+    )
+    .await
+    .expect("filtered parity runs");
+    json!({
+        "rows": serde_json::to_value(&all.widget.table.rows).expect("rows"),
+        "row_count": all.widget.provenance.row_count,
+        "filtered_rows": serde_json::to_value(&one.widget.table.rows).expect("rows"),
+        "filtered_row_count": one.widget.provenance.row_count,
+    })
+}
+
+/// A migrated database with its own locale, created beside the test database
+/// and dropped again by [`drop_database`].
+async fn database_with_locale(pool: &PgPool, name: &str, locale: &str) -> PgPool {
+    // `name` and `locale` are fixed text of this file, never test input.
+    sqlx::query(&format!(
+        "CREATE DATABASE {name} TEMPLATE template0 ENCODING 'UTF8' {locale}"
+    ))
+    .execute(pool)
+    .await
+    .expect("create database");
+    let options = pool.connect_options().as_ref().clone().database(name);
+    let created = PgPool::connect_with(options).await.expect("connect");
+    sqlx::migrate!("../storage/migrations")
+        .run(&created)
+        .await
+        .expect("migrate");
+    created
+}
+
+async fn drop_database(pool: &PgPool, created: PgPool, name: &str) {
+    created.close().await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(pool)
+        .await
+        .expect("drop database");
+}
+
+/// The parity recipe reads every host with the URL parser, so its result is
+/// the same in a database whose locale folds only ASCII letters (`C`) and in
+/// one that folds all letters (ICU, or the cluster's own locale). The test
+/// creates both databases itself, so it does not depend on the cluster.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_hosts_do_not_depend_on_the_database_locale(pool: PgPool) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let folds = |database: PgPool| async move {
+        sqlx::query_scalar::<_, bool>("SELECT lower('BÜCHER') = 'bücher'")
+            .fetch_one(&database)
+            .await
+            .expect("probe")
+    };
+    let mut results = vec![(
+        "test database",
+        folds(pool.clone()).await,
+        parity_of_mixed_host_spellings(&pool).await,
+    )];
+
+    let c_name = format!("parity_c_{suffix}");
+    let c = database_with_locale(&pool, &c_name, "LC_COLLATE 'C' LC_CTYPE 'C'").await;
+    let c_result = parity_of_mixed_host_spellings(&c).await;
+    results.push(("C locale", folds(c.clone()).await, c_result));
+    drop_database(&pool, c, &c_name).await;
+
+    let has_icu: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collprovider = 'i')")
+            .fetch_one(&pool)
+            .await
+            .expect("icu");
+    if has_icu {
+        let icu_name = format!("parity_icu_{suffix}");
+        let icu = database_with_locale(
+            &pool,
+            &icu_name,
+            "LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE 'C'",
+        )
+        .await;
+        let icu_result = parity_of_mixed_host_spellings(&icu).await;
+        results.push(("ICU locale", folds(icu.clone()).await, icu_result));
+        drop_database(&pool, icu, &icu_name).await;
+    }
+
+    // The two behaviours of SQL `lower()` are really exercised.
+    let folding = |label: &str| results.iter().find(|r| r.0 == label).map(|r| r.1);
+    assert_eq!(folding("C locale"), Some(false));
+    if has_icu {
+        assert_eq!(folding("ICU locale"), Some(true));
+    }
+
+    let bucher = json!([
+        "xn--bcher-kva.example",
+        "split_variants",
+        "xn--bcher-kva.example",
+        "xn--bcher-kva.example",
+        "declared",
+        1,
+        0,
+        6,
+        "openai",
+        2,
+        "openai"
+    ]);
+    let expected = json!({
+        "rows": [
+            [
+                "acme.example",
+                "consistent",
+                "acme.example",
+                "acme.example",
+                "declared",
+                1,
+                0,
+                7,
+                "openai",
+                0,
+                null
+            ],
+            bucher,
+        ],
+        // Audits: one per target spelling (3). Cited hosts left to the
+        // parser: 4. Citations: one per kept host key (5).
+        "row_count": 12,
+        "filtered_rows": [bucher],
+        // Audits: the two spellings left to the parser. Cited hosts: 4.
+        // Citations: the three keys of the wanted domain.
+        "filtered_row_count": 9,
+    });
+    for (label, _, result) in &results {
+        assert_eq!(result, &expected, "{label}");
     }
 }
 

@@ -67,6 +67,7 @@ const ALLOWED_FUNCTIONS: &[&str] = &[
     "strpos",
     "sum",
     "to_char",
+    "translate",
 ];
 
 /// Keywords that may be directly followed by `(`.
@@ -211,6 +212,13 @@ mod tests {
         lint_template("SELECT count(*) FROM t WHERE a = $1", 1).unwrap();
         lint_template("WITH x AS (SELECT 1) SELECT * FROM x", 0).unwrap();
         lint_template("SELECT 'drop; delete --' AS s", 0).unwrap();
+    }
+
+    /// `translate` maps listed characters one to one. It reads nothing but its
+    /// arguments, so its result does not depend on the database locale.
+    #[test]
+    fn accepts_translate_for_locale_independent_folding() {
+        lint_template("SELECT translate(t.a, 'AB', 'ab') FROM t WHERE t.b = $1", 1).unwrap();
     }
 
     #[test]

@@ -130,7 +130,7 @@ struct Binds {
     to: DateTime<Utc>,
     providers: Option<Vec<String>>,
     domain: Option<String>,
-    audited_hosts: Vec<String>,
+    cited_host_keys: Vec<String>,
 }
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>;
@@ -146,7 +146,7 @@ impl Binds {
                 Bind::To => query.bind(self.to),
                 Bind::Providers => query.bind(self.providers.clone()),
                 Bind::Domain => query.bind(self.domain.clone()),
-                Bind::AuditedHosts => query.bind(self.audited_hosts.clone()),
+                Bind::CitedHostKeys => query.bind(self.cited_host_keys.clone()),
             };
         }
         query
@@ -318,7 +318,7 @@ async fn execute(
         to: validated.to(),
         providers: validated.providers.clone(),
         domain: validated.domain.clone(),
-        audited_hosts: Vec::new(),
+        cited_host_keys: Vec::new(),
     };
 
     let unavailable = missing_sources(tx, &recipe.sources).await?;
@@ -368,9 +368,19 @@ async fn execute(
                 if cut {
                     return Err(RecipeError::RowLimit);
                 }
-                if t.id == "audits" {
-                    binds.audited_hosts =
-                        shape::parity_cited_hosts(&rows, validated.domain.as_deref());
+                // The citations query keeps only the host keys of the audited
+                // hosts. The URL parser decides which keys those are: the
+                // hosts of the audits, then every cited key SQL cannot decide.
+                match t.id.as_str() {
+                    "audits" => {
+                        binds.cited_host_keys =
+                            shape::parity_audited_hosts(&rows, validated.domain.as_deref());
+                    }
+                    "cited_hosts" => {
+                        binds.cited_host_keys =
+                            shape::parity_cited_host_keys(&binds.cited_host_keys, &rows);
+                    }
+                    _ => {}
                 }
             }
             hashes.push(hex(&Sha256::digest(sql.as_bytes())));

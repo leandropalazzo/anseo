@@ -134,7 +134,6 @@ dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
- "idna",
  "jsonschema",
  "reqwest",
  "serde",

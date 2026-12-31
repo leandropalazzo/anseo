@@ -23,6 +23,7 @@ macro_rules! templates {
 /// Every server-side SQL template, keyed `<recipe_id|shared>.<template_id>`.
 const TEMPLATES: &[(&str, &str)] = templates![
     "apex_www_parity_evidence.audits",
+    "apex_www_parity_evidence.cited_hosts",
     "apex_www_parity_evidence.citations",
     "citation_drop_diagnostics.breakdown",
     "citation_drop_diagnostics.daily",
@@ -142,9 +143,9 @@ pub enum Bind {
     To,
     Providers,
     Domain,
-    /// Host spellings of the audited domains, derived by the engine from the
-    /// rows of an earlier template of the same recipe. Never a caller value.
-    AuditedHosts,
+    /// Host keys of the audited hosts, derived by the engine from the rows of
+    /// earlier templates of the same recipe. Never a caller value.
+    CitedHostKeys,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -742,7 +743,37 @@ mod tests {
         // The caller's domain filters the audits; the citations are limited to
         // the hosts of the audits that passed it.
         assert_eq!(binds("audits").last(), Some(&Bind::Domain));
-        assert_eq!(binds("citations").last(), Some(&Bind::AuditedHosts));
+        assert_eq!(binds("citations").last(), Some(&Bind::CitedHostKeys));
         assert!(!binds("citations").contains(&Bind::Domain));
+        assert_eq!(binds("cited_hosts").len(), 4);
+    }
+
+    /// The parity templates must give the same rows in every database locale
+    /// and collation. They may fold only the ASCII letters, with `translate`,
+    /// and may not use a text operation whose result depends on the locale:
+    /// case folding functions, case-insensitive matching, or a character range
+    /// in a regular expression.
+    #[test]
+    fn parity_templates_use_no_locale_dependent_text_operation() {
+        let c = catalog().unwrap();
+        let mut seen = 0;
+        for (name, sql) in c.templates() {
+            if !name.starts_with("apex_www_parity_evidence.") {
+                continue;
+            }
+            seen += 1;
+            let flat = sql.to_ascii_lowercase();
+            for banned in [
+                "lower(", "upper(", "initcap(", "ilike", "~*", "collate", "a-z", "0-9", "a-f",
+                "[[:", "\\w", "\\d", "\\s",
+            ] {
+                assert!(!flat.contains(banned), "{name} uses `{banned}`");
+            }
+            assert!(
+                flat.contains("translate("),
+                "{name} must fold ASCII letters"
+            );
+        }
+        assert_eq!(seen, 3);
     }
 }
