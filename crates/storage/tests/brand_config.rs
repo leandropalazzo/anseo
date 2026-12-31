@@ -284,8 +284,9 @@ struct Seeded {
     remap: Vec<(PromptId, PromptId)>,
 }
 
-/// A default-organization project with a row in every table a rename touches.
-/// `anonymous_contributions` needs a prompt run, which blocks a rename.
+/// A default-organization project with a row in every table a rename updates,
+/// except `anonymous_contributions`: its rows need a prompt run, and a project
+/// with prompt runs cannot be renamed.
 async fn seed_everything(pool: &PgPool) -> Seeded {
     use anseo_storage::repositories::benchmark_consent::ConsentTier;
     use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
@@ -596,7 +597,8 @@ async fn rename_keeps_every_row_and_reference(pool: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn rename_keeps_every_row_under_a_restricted_role(pool: PgPool) {
     let s = seed_everything(&pool).await;
-    // Row security shows this role only facts that name their organization.
+    // Row security shows this role only facts recorded under the organization
+    // in scope, not facts without one.
     sqlx::query("UPDATE brand_ground_truth_facts SET organization_id = $1")
         .bind(s.org)
         .execute(&pool)

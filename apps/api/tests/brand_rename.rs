@@ -1,5 +1,6 @@
-//! Story 70.4 — a self-host brand rename through `PUT /v1/setup/brand` keeps
-//! every row and secret, or refuses and changes nothing.
+//! Story 70.4 — self-host renames. `PUT /v1/setup/brand` moves the project's
+//! rows to the new id, or fails and changes nothing; `PUT /v1/prompts/:id`
+//! updates the prompt id held by recommendations.
 
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use anseo_core::{
 };
 use anseo_storage::models::{ProjectRow, PromptRow};
 use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
+use anseo_storage::repositories::projects::RENAMED_PROJECT_TABLES;
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -38,7 +40,8 @@ struct SelfHost {
     state: AppState,
 }
 
-/// A self-host deployment with one default-organization project.
+/// A self-host deployment with one default-organization project, which has one
+/// prompt and one API key.
 async fn self_host(pool: &PgPool, brand: &str) -> SelfHost {
     anseo_core::forbid_keyring();
     std::env::set_var(
@@ -134,7 +137,8 @@ impl SelfHost {
     }
 }
 
-/// History, keys, grants, facts and resolutions under the project.
+/// One row under the project in each `HISTORY` table. Returns the operator that
+/// holds the grant.
 async fn seed_history(pool: &PgPool, host: &SelfHost) -> Uuid {
     let project = uuid_of(host.project);
     sqlx::query("UPDATE projects SET organization_id = $1 WHERE id = $2")
@@ -188,7 +192,8 @@ const HISTORY: [&str; 6] = [
     "brand_grants",
 ];
 
-/// Each history row's project, and the project row itself.
+/// The project of each row in the `HISTORY` tables, `prompts` and `api_keys`,
+/// and the id of every project row.
 async fn owners(pool: &PgPool) -> Vec<(String, Vec<Uuid>)> {
     let mut out = Vec::new();
     for table in HISTORY.into_iter().chain(["prompts", "api_keys"]) {
@@ -497,6 +502,125 @@ async fn rename_to_a_taken_name_is_a_clean_conflict(pool: PgPool) {
     assert_eq!(owners(&pool).await, before);
 }
 
+/// Every row of `projects` and of every table that carries `project_id`, except
+/// `api_keys.last_used_at`, which authentication updates in the background.
+async fn snapshot(pool: &PgPool) -> Vec<(&'static str, String)> {
+    let mut out = Vec::new();
+    for table in RENAMED_PROJECT_TABLES
+        .iter()
+        .copied()
+        .chain(["accuracy_verdicts", "projects"])
+    {
+        let rows = sqlx::query_scalar(&format!(
+            "SELECT COALESCE(string_agg(r, '|' ORDER BY r), '') \
+             FROM (SELECT (to_jsonb(t) - 'last_used_at')::text AS r FROM {table} t) rows"
+        ))
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        out.push((table, rows));
+    }
+    out
+}
+
+/// `tenant_org_parent_guard` rejects moving a row whose `org_id` differs from
+/// the project's. The rename answers 500 `rename_failed` and rolls back.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn rename_rejected_by_the_parent_guard_rolls_back(pool: PgPool) {
+    let host = self_host(&pool, "guarded").await;
+    seed_history(&pool, &host).await;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name) VALUES ('other', 'other') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+
+    for (table, insert) in [
+        (
+            "recommendations",
+            "INSERT INTO recommendations (id, project_id, org_id, kind, severity, \
+             confidence_band, state, summary, payload, traceability, reproducibility_class, \
+             input_fingerprint, engine_version) VALUES (gen_random_uuid(), $1, $2, 'k', 's', \
+             'c', 'generated', 's', '{}', '{}', 'r', 'f', '1')",
+        ),
+        (
+            "audit_runs",
+            "INSERT INTO audit_runs (id, project_id, org_id, target, overall_score, \
+             pages_crawled, report) \
+             VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
+        ),
+    ] {
+        // The guard refuses this insert too, so seed the row without it.
+        let trigger = format!("ALTER TABLE {table} DISABLE TRIGGER zz_tenant_org_guard_insert");
+        pool.execute(trigger.as_str()).await.unwrap();
+        sqlx::query(insert)
+            .bind(uuid_of(host.project))
+            .bind(other)
+            .execute(&pool)
+            .await
+            .unwrap();
+        pool.execute(trigger.replace("DISABLE", "ENABLE").as_str())
+            .await
+            .unwrap();
+        let before = snapshot(&pool).await;
+
+        // The guard, not another constraint, is what rejects the move.
+        let new = project_id_for_name("guarded-after");
+        let error = Storage::from_pool(pool.clone())
+            .projects()
+            .rename_on_empty(
+                host.project,
+                new,
+                "guarded-after",
+                &[],
+                &json!([]),
+                None,
+                &[(host.prompt, prompt_id_for("guarded-after", "first"))],
+            )
+            .await
+            .unwrap_err();
+        let anseo_storage::Error::Sqlx(error) = error else {
+            panic!("{table}: {error:?}");
+        };
+        let error = error.as_database_error().unwrap();
+        assert_eq!(error.code().as_deref(), Some("23514"), "{table}");
+        assert_eq!(error.constraint(), Some("tenant_org_parent_guard"));
+        assert_eq!(snapshot(&pool).await, before, "{table}");
+
+        let (status, text) = host.rename("guarded-after").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"error": "rename_failed", "message": "failed to rename the brand"}),
+            "{table}"
+        );
+        assert_eq!(snapshot(&pool).await, before, "{table}");
+
+        // The source project still accepts a save under its own name.
+        let save = json!({"name": "guarded", "variants": [table]});
+        let (status, text) = host.call(&host.api, "PUT", URI, "guarded", save).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let (status, text) = host
+            .call(&host.api, "GET", URI, "guarded", Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        let brand: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(brand["project_id"], host.project.to_string());
+        assert_eq!(brand["variants"], json!([table]));
+
+        sqlx::query(&format!("DELETE FROM {table} WHERE org_id = $1"))
+            .bind(other)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // Without those rows the same rename succeeds.
+    let (status, text) = host.rename("guarded-after").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn failed_renames_answer_without_database_text_and_change_nothing(pool: PgPool) {
     let host = self_host(&pool, "faulty").await;
@@ -525,7 +649,8 @@ async fn failed_renames_answer_without_database_text_and_change_nothing(pool: Pg
         .await
         .unwrap();
 
-    // A final delete that a reference blocks, then any other database failure.
+    // Injected on the final delete: the error a blocking reference raises, then
+    // another database error.
     for (errcode, expected, code) in [
         (
             "foreign_key_violation",

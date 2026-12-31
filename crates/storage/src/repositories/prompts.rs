@@ -113,10 +113,10 @@ impl<'a> PromptRepo<'a> {
     }
 
     /// Re-key a prompt to a new id (rename) — only valid when the prompt has no
-    /// `prompt_runs` (the caller must check [`prompt_run_count`]). Updates id,
-    /// name and text, and the prompt id held by recommendations, in one
-    /// transaction; the new id is derived from the brand name folded with the
-    /// new prompt name.
+    /// `prompt_runs` (the caller must check [`Self::prompt_run_count`]). Updates
+    /// id, name, text and tags, and the prompt id held by the project's
+    /// recommendations, in one transaction. The caller derives the new id from
+    /// the brand name folded with the new prompt name.
     pub async fn rename_on_empty(
         &self,
         old_id: PromptId,

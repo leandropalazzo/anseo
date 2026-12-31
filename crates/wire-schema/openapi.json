@@ -9439,7 +9439,7 @@
       "put": {
         "operationId": "updateBrand",
         "summary": "Update brand config. Changing the name re-derives project_id (allowed only before the first run) and sets restart_required.",
-        "description": "In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs, 409 rename_blocked_has_verdicts, rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, and 503 vault_unavailable or secret_store_unavailable. A refused rename changes nothing.",
+        "description": "A rename can be refused with 409 rename_blocked_has_runs, rename_blocked_has_verdicts, rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, or with 503 vault_unavailable or secret_store_unavailable, in self-host and hosted mode alike. A refused rename changes nothing.",
         "parameters": [
           {
             "$ref": "#/components/parameters/ProjectHeader"
@@ -9470,7 +9470,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "409": {
-            "description": "Rename refused and nothing changed: the project has prompt runs (rename_blocked_has_runs) or accuracy verdicts (rename_blocked_has_verdicts), the secret store holds secrets tied to the project id (rename_blocked_has_secrets), some of the project's records cannot be moved (rename_blocked_unmovable_rows), or the new name is taken (project_exists).",
+            "description": "Rename refused and nothing changed: the project has prompt runs (rename_blocked_has_runs) or accuracy verdicts (rename_blocked_has_verdicts), the secret store holds secrets tied to the project id (rename_blocked_has_secrets), records in a table with a foreign key to projects were not moved, because row security hides them from the API's database role (rename_blocked_unmovable_rows), or the new name is taken (project_exists).",
             "content": {
               "application/json": {
                 "schema": {

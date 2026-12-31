@@ -932,9 +932,8 @@ impl SecretStore for AgeFileStore {
     }
 
     /// Strict read: a secrets file that cannot even be inspected (for example
-    /// a config directory the process may not search) is an error, not an
-    /// absent file. Only a confirmed missing file or a dangling symlink target
-    /// counts as absent.
+    /// in a config directory the process may not search) is an error, not an
+    /// absent file. Only a missing file or a dangling symlink counts as absent.
     fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
         match std::fs::metadata(&self.path) {
             Ok(_) => self.get(provider),
@@ -972,8 +971,9 @@ fn default_secrets_path() -> Option<PathBuf> {
 /// Existing deployments wrote their age-encrypted provider keys here before the
 /// OpenGEO → Anseo rebrand. [`default_chain`] adds an [`AgeFileStore`] rooted at
 /// this path as a READ fallback (when the file exists or cannot be inspected)
-/// so those keys keep resolving; new writes always target
-/// [`default_secrets_path`] (`anseo/`).
+/// so those keys keep resolving. New writes reach it only if every earlier
+/// backend refuses them, including the one at [`default_secrets_path`]
+/// (`anseo/`).
 fn legacy_secrets_path() -> Option<PathBuf> {
     secrets_path_under("opengeo")
 }
@@ -1077,8 +1077,8 @@ impl SecretStore for ChainedStore {
     /// A secret found by any leg is returned. Otherwise a leg that failed (for
     /// example a secrets file without its passphrase, or an OS keyring that is
     /// locked, denied or unavailable) is an error, because a secret it holds
-    /// cannot be ruled out. A host without a usable keyring leaves the keyring
-    /// leg out of the chain (`ANSEO_DISABLE_KEYRING`).
+    /// cannot be ruled out. On a host without a usable keyring, setting
+    /// `ANSEO_DISABLE_KEYRING=1` keeps that leg out of [`default_chain`].
     fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
         let mut unreadable = None;
         for leg in &self.legs {
@@ -1231,10 +1231,10 @@ pub fn default_chain() -> ChainedStore {
     }
     // Back-compat: pre-rebrand installs stored secrets under `<config>/opengeo/`.
     // Add that path as a READ fallback (when the file exists or cannot be
-    // inspected) so existing provider keys keep resolving after the rename. It sits AFTER the
-    // `anseo/` leg, so `set`/`set_durable` (first accepting/durable leg wins)
-    // always write to the new path, while `remove` (fans out to every leg)
-    // still clears the old file too. Mirrors the legacy env-var and
+    // inspected) so existing provider keys keep resolving after the rename. It
+    // sits AFTER the `anseo/` leg, so `set`/`set_durable` (first accepting leg
+    // wins) write here only if every earlier leg refuses, while `remove` (fans
+    // out to every leg) still clears the old file too. Mirrors the legacy env-var and
     // legacy-provider-key fallbacks elsewhere in this module.
     if let Some(legacy) = legacy_secrets_path() {
         // Keep the leg when the path cannot be inspected, so a strict read

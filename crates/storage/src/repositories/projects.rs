@@ -238,21 +238,26 @@ impl<'a> ProjectRepo<'a> {
     }
 
     /// Re-key a project to a new id (brand rename) — only valid when the
-    /// project has no `prompt_runs`. Re-derives every prompt id alongside the
-    /// project id (prompt ids fold in the brand name). All moves happen in one
-    /// transaction: insert the new project row, re-point every table in
-    /// [`RENAMED_PROJECT_TABLES`], encrypt project-scoped provider keys again
-    /// for the new id, update dashboard and recommendation references, then
-    /// delete the old project row.
+    /// project has no `prompt_runs`, which the caller checks. Everything
+    /// happens in one transaction: insert the new project row, encrypt
+    /// project-scoped provider keys again for the new id, re-point the other
+    /// tables in [`RENAMED_PROJECT_TABLES`], update dashboard references,
+    /// prompt ids and the prompt ids held by recommendations, then delete the
+    /// old project row.
     ///
-    /// No row in a table with a foreign key to projects is deleted or left on
-    /// the old id: if this connection cannot move one, the rename is refused
-    /// ([`RENAME_BLOCKED_BY_UNMOVABLE_ROWS`]). A project with accuracy
-    /// verdicts this connection can see is refused
-    /// ([`RENAME_BLOCKED_BY_VERDICTS`]).
+    /// Any error rolls the transaction back, so nothing changes:
+    ///
+    /// - [`RENAME_BLOCKED_BY_VERDICTS`] if this connection can see an accuracy
+    ///   verdict of the project;
+    /// - [`RENAME_BLOCKED_BY_UNMOVABLE_ROWS`] if the final delete finds a row,
+    ///   in a table with a foreign key to projects, that was not moved because
+    ///   this connection could not see it;
+    /// - [`Error::Vault`] if a provider key cannot be encrypted again;
+    /// - the database error if the database rejects a step, for example a row
+    ///   that `tenant_org_parent_guard` does not let into the new project.
     ///
     /// `prompt_id_remap` is `(old_prompt_id, new_prompt_id)` pairs computed by
-    /// the caller from the new brand name.
+    /// the caller from the new brand name (prompt ids fold in the brand name).
     #[allow(clippy::too_many_arguments)]
     pub async fn rename_on_empty(
         &self,
@@ -346,11 +351,8 @@ impl<'a> ProjectRepo<'a> {
         .execute(&mut *tx)
         .await?;
 
-        // Re-point every child table that carries project_id. The new parent
-        // row already exists, so these UPDATEs satisfy the FK; the old row is
-        // deleted last once nothing references it. Dynamic SQL (not query!)
-        // keeps this list maintainable without a macro per table.
-        // Accuracy verdicts are append-only, so they cannot follow the project.
+        // Accuracy verdicts are append-only (their row-security policies allow
+        // only SELECT and INSERT), so they are never moved.
         let verdicts: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM accuracy_verdicts WHERE project_id = $1)",
         )
@@ -364,9 +366,9 @@ impl<'a> ProjectRepo<'a> {
         let old_uuid = uuid::Uuid::from_bytes(old_id.0.to_bytes());
         let new_uuid = uuid::Uuid::from_bytes(new_id.0.to_bytes());
         use crate::repositories::org_provider_keys::move_project_keys;
-        // Keys are locked before the project, in the order a rotation takes
-        // them. Holding the project then stops new keys, and a second pass
-        // moves any added in between.
+        // Move the keys, then lock the old project row. While it is locked, a
+        // new key for it waits on its foreign-key check, so a second pass
+        // moves any key added in between.
         move_project_keys(&mut tx, old_uuid, new_uuid).await?;
         sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE")
             .bind(old_uuid)
@@ -374,6 +376,10 @@ impl<'a> ProjectRepo<'a> {
             .await?;
         move_project_keys(&mut tx, old_uuid, new_uuid).await?;
 
+        // Re-point the other tables that carry project_id. The new project row
+        // already exists, so these UPDATEs satisfy the foreign keys. Dynamic
+        // SQL (not query!) keeps the list maintainable without a macro per
+        // table.
         for table in RENAMED_PROJECT_TABLES {
             // Moved above, encrypted again for the new id.
             if *table == "org_provider_keys" {
@@ -426,7 +432,8 @@ impl<'a> ProjectRepo<'a> {
         .execute(&mut *tx)
         .await?;
 
-        // Re-key prompt ids (safe: zero prompt_runs reference them here).
+        // Re-key prompt ids. The caller checked that there are no prompt_runs;
+        // one that still references an old id fails this UPDATE.
         for (old_pid, new_pid) in prompt_id_remap {
             sqlx::query(
                 "UPDATE recommendations \
@@ -453,11 +460,13 @@ impl<'a> ProjectRepo<'a> {
     }
 }
 
-/// [`Error::Conflict`] reason when a project with accuracy verdicts is renamed.
+/// [`Error::Conflict`] reason when a rename finds accuracy verdicts of the
+/// project.
 pub const RENAME_BLOCKED_BY_VERDICTS: &str = "the project has accuracy verdicts";
 
-/// [`Error::Conflict`] reason when some of a project's rows cannot be moved to
-/// its new id, for example rows that row security hides from this connection.
+/// [`Error::Conflict`] reason when a foreign key blocks deleting the old project
+/// row, or that delete takes other rows with it: some rows were not moved to the
+/// new id, for example because row security hides them from this connection.
 pub const RENAME_BLOCKED_BY_UNMOVABLE_ROWS: &str = "the project has rows that cannot be moved";
 
 /// Delete the old row of a renamed project, refusing if that would lose or
@@ -465,16 +474,21 @@ pub const RENAME_BLOCKED_BY_UNMOVABLE_ROWS: &str = "the project has rows that ca
 ///
 /// Foreign-key actions ignore row security, so such a row that the connection
 /// could not see, and therefore did not move, either blocks this delete or is
-/// deleted with the project. Both refuse the rename. Rows hidden by row
-/// security in tables without a foreign key to projects (accuracy_verdicts,
-/// brand_grants, recommendations) are not detected here; a connection that
-/// bypasses row security sees them, so it moves the grants and recommendations
-/// and refuses a project with verdicts.
+/// deleted with the project. Both refuse the rename. The deletions are counted
+/// in PostgreSQL's statistics, so detecting them needs `track_counts`, which is
+/// on by default.
+///
+/// Three tables have row security and a `project_id` without a foreign key:
+/// accuracy_verdicts, brand_grants and recommendations. Rows hidden there are
+/// not detected and keep the old id. A connection that bypasses row security
+/// sees them: the rename is refused for a verdict, moves a grant, and fails on
+/// a recommendation of another organization, which `tenant_org_parent_guard`
+/// rejects.
 async fn delete_renamed_project(
     conn: &mut sqlx::PgConnection,
     old_id: ProjectId,
 ) -> Result<(), Error> {
-    // Rows deleted by this transaction outside `projects` itself.
+    // Rows this transaction has deleted from user tables other than `projects`.
     const DELETED: &str = "SELECT COALESCE(SUM(n_tup_del), 0)::bigint \
          FROM pg_stat_xact_user_tables WHERE relid <> 'projects'::regclass";
     let before: i64 = sqlx::query_scalar(DELETED).fetch_one(&mut *conn).await?;

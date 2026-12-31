@@ -85,7 +85,8 @@ fn secret_store_unavailable() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
-/// A storage failure during a brand save. The cause is logged, not returned.
+/// A storage failure during a brand save, other than in the rename itself (see
+/// [`rename_error`]). The cause is logged, not returned.
 fn brand_storage_error(e: anseo_storage::Error) -> (StatusCode, Json<serde_json::Value>) {
     tracing::error!(error = %e, "brand save failed");
     err(
@@ -96,8 +97,9 @@ fn brand_storage_error(e: anseo_storage::Error) -> (StatusCode, Json<serde_json:
 }
 
 /// Whether the secret store holds a provider secret or a benchmark KEK keyed
-/// by this project id. `strict` also fails when a backend could not be read
-/// and no other backend holds the secret.
+/// by this project id. The keys are looked up one at a time; `strict` uses
+/// [`anseo_core::SecretStore::get_strict`], which also fails when a backend
+/// could not be read and no other backend holds the key being looked up.
 fn holds_project_secret(
     store: &dyn anseo_core::SecretStore,
     project: anseo_core::ProjectId,
@@ -291,8 +293,8 @@ async fn put_brand(
         // The secret store keys some secrets by project id, outside the
         // database transaction, so a rename cannot carry them along.
         let store = state.secret_store.clone();
-        // Self-host secrets commonly live in the secrets file, so one that
-        // cannot be read must not pass as empty. Hosted reads as in 70.3.
+        // In self-host a backend that cannot be read must not pass as empty.
+        // Hosted uses the plain read, as in Story 70.3.
         let strict = !state.auth_provider.is_workos();
         let held = tokio::task::spawn_blocking(move || match store {
             Some(store) => holds_project_secret(store.as_ref(), current_id, strict),

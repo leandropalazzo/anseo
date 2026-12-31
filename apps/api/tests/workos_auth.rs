@@ -2388,7 +2388,8 @@ async fn brand_rename_is_refused_while_the_secret_store_holds_project_secrets(ad
     assert_eq!(json_body(&text)["project_id"], new.to_string());
 }
 
-/// Story 70.4 — self-host renames the same way hosted does.
+/// Story 70.4 — a self-host rename updates the same references as a hosted one
+/// and is refused with the same codes.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn self_host_rename_matches_hosted(admin: PgPool) {
     use anseo_core::{prompt_id_for, provider_secret_key, InMemoryStore, Secret, SecretStore};
