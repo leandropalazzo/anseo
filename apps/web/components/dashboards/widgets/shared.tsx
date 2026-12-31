@@ -96,7 +96,7 @@ export function DataTable({ table, caption }: { table: WidgetTable; caption: str
       role="region"
       aria-label={`${caption}, scrollable table`}
     >
-      <table className="w-full border-collapse text-left text-[13px]">
+      <table className="w-full border-collapse text-left text-[13px] leading-[1.55]">
         <caption className="sr-only">{caption}</caption>
         <thead>
           <tr>

@@ -31,6 +31,7 @@ import {
   CARD,
   DASHBOARD_H2,
   DASHBOARD_KICKER,
+  DASHBOARD_PAGE,
   Dialog,
   ErrorNote,
   Heading,
@@ -162,7 +163,7 @@ export function DashboardLibrary() {
   );
 
   return (
-    <div className="flex min-w-0 flex-col gap-[32px]" data-testid="dashboards-page">
+    <div className={`flex min-w-0 flex-col gap-[32px] ${DASHBOARD_PAGE}`} data-testid="dashboards-page">
       <div className="flex flex-wrap items-end justify-between gap-[20px] border-b border-[color:var(--border)] pb-[24px]">
         <Heading kicker="Dashboard library" title="Build the view you need">
           Start from an empty canvas or a template. Pinned dashboards are listed first.
@@ -181,7 +182,10 @@ export function DashboardLibrary() {
                 setCreating(true);
               }}
             >
-              <span aria-hidden="true">+ </span>New dashboard
+              {/* One flex item, so the button's 8 px gap does not replace the word space. */}
+              <span data-testid="new-dashboard-label">
+                <span aria-hidden="true">+ </span>New dashboard
+              </span>
             </button>
           )}
         </div>
@@ -239,7 +243,7 @@ export function DashboardLibrary() {
                   {d.is_pinned ? "Pinned" : "Not pinned"}
                 </span>
               </div>
-              <p data-testid="dashboard-meta" className="m-0 text-[12px] text-[color:var(--text-faint)]">
+              <p data-testid="dashboard-meta" className="m-0 text-[12px] leading-[1.55] text-[color:var(--text-faint)]">
                 {d.is_pinned ? "Pinned · " : ""}
                 {d.widget_count} {d.widget_count === 1 ? "panel" : "panels"} · edited {formatEdited(d.updated_at)}
               </p>

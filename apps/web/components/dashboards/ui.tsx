@@ -27,21 +27,36 @@ export const KICKER =
 export const DASHBOARD_KICKER =
   "m-0 font-[family-name:var(--font-mono)] text-[11px] uppercase leading-[1.2] tracking-[0.14em] text-[color:var(--accent)]";
 
-/** `.h2` on the boards, with the design system's smaller size on phones. */
+/**
+ * `.h2` on the boards, with the design system's smaller size on phones. The
+ * design system's `html .h2` rule sets the 1.08 line height and balanced wrap.
+ */
 export const DASHBOARD_H2 =
-  "font-display m-0 break-words text-[23px] font-normal leading-[1.1] min-[761px]:text-[36px]";
+  "font-display m-0 text-balance break-words text-[23px] font-normal leading-[1.08] min-[761px]:text-[36px]";
 
+/**
+ * Root of the two dashboard pages. The boards' `.main` has 40 px above the
+ * content and 48 px at each side (24 px and 16 px up to 900 px wide). The
+ * shared app shell already gives 20 px on each of those, so this adds or
+ * removes the difference without changing the shell for other pages. It also
+ * removes the app's 0.01em letter spacing, which the boards do not have.
+ */
+export const DASHBOARD_PAGE =
+  "-mx-[4px] pt-[4px] tracking-[0em] min-[901px]:mx-0 min-[901px]:px-[28px] min-[901px]:pt-[20px]";
+
+// `.btn`: one line of text with 11 px above and below, 44 px tall in a row of
+// actions, a single line from 761 px wide, and 45% opacity when disabled.
 const BOARD_CONTROL_BASE =
-  "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-[8px] rounded-[var(--radius-sm)] border py-[8px] font-semibold disabled:cursor-not-allowed disabled:opacity-60";
+  "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-[8px] rounded-[var(--radius-sm)] border font-semibold leading-none min-[761px]:whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-45";
 
-// `.btn` has 16 px side padding and `.btn--sm` has 11 px.
-const BOARD_CONTROL = `${BOARD_CONTROL_BASE} px-[16px]`;
-const BOARD_CONTROL_SMALL = `${BOARD_CONTROL_BASE} px-[11px]`;
+// `.btn` has 11 px by 16 px padding and `.btn--sm` has 7 px by 11 px.
+const BOARD_CONTROL = `${BOARD_CONTROL_BASE} px-[16px] py-[11px]`;
+const BOARD_CONTROL_SMALL = `${BOARD_CONTROL_BASE} px-[11px] py-[7px]`;
 
 // The boards' `.btn` fill. The border darkens on hover, as the two fills are close.
 export const BOARD_BUTTON = `${BOARD_CONTROL} border-[color:var(--border)] bg-[color:var(--bg-elev-2)] text-[14px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev)] enabled:hover:border-[color:var(--border-strong)]`;
 
-export const BOARD_BUTTON_PRIMARY = `${BOARD_CONTROL} border-[color:var(--accent)] bg-[color:var(--accent)] text-[14px] text-[color:var(--accent-ink)]`;
+export const BOARD_BUTTON_PRIMARY = `${BOARD_CONTROL} border-[color:var(--accent)] bg-[color:var(--accent)] text-[14px] text-[color:var(--accent-ink)] enabled:hover:opacity-90`;
 
 /** Library card actions: full touch height with the boards' small button text. */
 export const BOARD_BUTTON_SMALL = `${BOARD_CONTROL_SMALL} border-[color:var(--border)] bg-[color:var(--bg-elev-2)] text-[12px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev)] enabled:hover:border-[color:var(--border-strong)]`;
@@ -85,7 +100,7 @@ export function Heading({
   return (
     <div className="flex min-w-0 flex-col gap-[12px]">
       <p className={DASHBOARD_KICKER}>{kicker}</p>
-      <h1 className="font-display m-0 break-words text-[30px] font-normal leading-[1.05] text-[color:var(--text)] min-[761px]:text-[48px]">
+      <h1 className="font-display m-0 text-balance break-words text-[30px] font-normal leading-[1.08] text-[color:var(--text)] min-[761px]:text-[48px]">
         {title}
       </h1>
       {children && (
@@ -201,7 +216,7 @@ export function Dialog({
         ].join(" ")}
       >
         <div
-          className={`flex items-start justify-between gap-[12px] ${boardDrawer ? "px-[16px] pt-[16px] min-[761px]:px-[32px] min-[761px]:pt-[32px]" : "border-b border-[color:var(--hairline)] px-[16px] py-[12px]"}`}
+          className={`flex items-start justify-between ${boardDrawer ? "gap-[16px] px-[16px] pt-[16px] min-[761px]:px-[32px] min-[761px]:pt-[32px]" : "gap-[12px] border-b border-[color:var(--hairline)] px-[16px] py-[12px]"}`}
         >
           <div className={boardDrawer ? "flex min-w-0 flex-col gap-[12px]" : "min-w-0"}>
             {kicker && <p className={board ? DASHBOARD_KICKER : KICKER}>{kicker}</p>}

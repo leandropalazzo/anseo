@@ -188,7 +188,9 @@ export function AddWidgetDialog({
               return (
                 <label
                   key={option.type}
-                  className={`relative flex min-h-[72px] min-w-0 flex-col gap-[4px] rounded-[var(--radius)] border p-[12px] focus-within:outline focus-within:outline-2 focus-within:outline-[color:var(--accent)] ${on ? "border-[color:var(--accent)] bg-[color:var(--accent-soft)]" : "border-[color:var(--border)] bg-[color:var(--bg-elev)]"}`}
+                  // The board's tile is a button, whose line height is the font's
+                  // own ("normal"), so a two-line hint keeps the tile compact.
+                  className={`relative flex min-h-[72px] min-w-0 flex-col gap-[4px] rounded-[var(--radius)] border p-[12px] leading-[normal] focus-within:outline focus-within:outline-2 focus-within:outline-[color:var(--accent)] ${on ? "border-[color:var(--accent)] bg-[color:var(--accent-soft)]" : "border-[color:var(--border)] bg-[color:var(--bg-elev)]"}`}
                 >
                   {/* Covers the tile, so the whole tile selects the radio. */}
                   <input
@@ -199,7 +201,7 @@ export function AddWidgetDialog({
                     onChange={() => setPicked(option.type)}
                   />
                   <span className="text-[13px] font-semibold">{option.label}</span>
-                  <span className={on ? "text-[color:var(--text)]" : "text-[color:var(--text-muted)]"}>{option.hint}</span>
+                  <span className={`text-[12px] ${on ? "text-[color:var(--text)]" : "text-[color:var(--text-muted)]"}`}>{option.hint}</span>
                 </label>
               );
             })}

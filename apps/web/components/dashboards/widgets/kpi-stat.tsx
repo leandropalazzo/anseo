@@ -31,14 +31,17 @@ export function KpiStatWidget({ spec, compare, title }: WidgetViewProps) {
   return (
     <div>
       {!repeatsTitle && (
-        <p data-testid="kpi-label" className="m-0 text-[color:var(--text-muted)]">
+        // A label and its figure, 6 px apart like a board field label and its control.
+        <p data-testid="kpi-label" className="m-0 mb-[6px] text-[12px] text-[color:var(--text-muted)]">
           {headline.label}
         </p>
       )}
       <div>
         <span
           data-testid="kpi-value"
-          className="font-display tabular-nums text-[48px] leading-none text-[color:var(--text)]"
+          // The board's `.big` has no letter spacing, unlike the serif headings,
+          // so this sets the serif family without the `font-display` class.
+          className="tabular-nums font-[family-name:var(--font-display)] text-[48px] leading-none tracking-[0em] text-[color:var(--text)]"
         >
           {formatValue(headline.value, headline.unit)}
         </span>

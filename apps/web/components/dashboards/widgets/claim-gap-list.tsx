@@ -40,7 +40,7 @@ export function ClaimGapListWidget({ spec }: WidgetViewProps) {
           return (
             <li
               key={i}
-              className="flex flex-col items-start gap-[6px] border-t border-[color:var(--border)] pb-[12px] pt-[12px] text-[13px]"
+              className="flex flex-col items-start gap-[6px] border-t border-[color:var(--border)] pb-[12px] pt-[12px] text-[13px] leading-[1.55]"
             >
               {status && (
                 <span data-testid="claim-status" data-tone={status in TONES ? status : "neutral"} className={TONES[status] ?? PILL}>

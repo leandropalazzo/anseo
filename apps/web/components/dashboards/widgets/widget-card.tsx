@@ -263,6 +263,11 @@ export function WidgetCard({
   const columns = edit?.columns;
   // The board's comparison table panel puts 8 px, not 14 px, around its title.
   const tight = widgetType === "citation_matrix";
+  // The edit board puts 12 px between the title row and the panel body. A KPI
+  // card is two grid rows tall and also carries the edit buttons and the
+  // lineage line, so it keeps 4 px there: 12 px would push its change line and
+  // secondary figures out of view.
+  const editBodyGap = widgetType === "kpi" ? "pt-[4px]" : "pt-[12px]";
   return (
     <section
       aria-label={title}
@@ -271,8 +276,8 @@ export function WidgetCard({
       className={`${CARD} relative flex h-full min-h-0 min-w-0 flex-col ${edit ? "!border-dashed !border-[color:var(--border-strong)]" : ""}`}
     >
       {header && (
-        // Edit mode adds buttons and the size label, so it uses tighter spacing
-        // to keep a two-row KPI card from clipping.
+        // Edit mode adds the size label and the buttons, so the kicker row sits
+        // 4 px above the title row.
         <header
           className={`flex flex-col ${edit ? "gap-[4px] px-[14px] pt-[14px]" : `${tight ? "gap-[8px]" : "gap-[14px]"} px-[20px] pt-[20px]`}`}
         >
@@ -333,7 +338,7 @@ export function WidgetCard({
         data-testid="widget-content"
         // The side padding here is what the data table's edge-to-edge margin cancels.
         {...TABLE_BLEED}
-        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? "pt-[4px]" : tight ? "pt-[8px]" : "pt-[14px]") : "pt-[20px]"}`}
+        className={`min-h-0 flex-1 overflow-auto ${edit ? "px-[14px] pb-[4px]" : widgetType === "kpi" ? "px-[20px] pb-[4px]" : "px-[20px] pb-[12px]"} ${header ? (edit ? editBodyGap : tight ? "pt-[8px]" : "pt-[14px]") : "pt-[20px]"}`}
         tabIndex={0}
         role="group"
         aria-label={`${title} content`}
@@ -347,7 +352,11 @@ export function WidgetCard({
         />
       </div>
       {state.spec && !state.loading && !isWithheld(state.error) && (
-        <footer className="border-t border-[color:var(--hairline)] px-[20px] py-[4px]">
+        // The same side padding as the header and the body, so "Lineage" lines up.
+        <footer
+          data-testid="widget-footer"
+          className={`border-t border-[color:var(--hairline)] py-[4px] ${edit ? "px-[14px]" : "px-[20px]"}`}
+        >
           <LineageBadge spec={state.spec} />
         </footer>
       )}

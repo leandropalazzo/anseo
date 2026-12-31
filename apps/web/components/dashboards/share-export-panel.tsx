@@ -106,7 +106,7 @@ export function ShareExportPanel({
           <p className="m-0 text-[color:var(--text-muted)]">
             Signed-in members of your organization. Anyone holding a read-only share link can also view it.
           </p>
-          <span data-testid="dashboard-link" className="break-all font-[family-name:var(--font-mono)] text-[12px] text-[color:var(--text-faint)]">
+          <span data-testid="dashboard-link" className="break-all font-[family-name:var(--font-mono)] text-[12px] leading-[1.55] text-[color:var(--text-faint)]">
             {url}
           </span>
           <div className="flex flex-wrap gap-[8px]">
@@ -133,13 +133,15 @@ export function ShareExportPanel({
               Dashboard definition
             </button>
           </div>
-          <span data-testid="export-note" className="text-[12px] text-[color:var(--text-faint)]">
+          <span data-testid="export-note" className="text-[12px] leading-[1.55] text-[color:var(--text-faint)]">
             Exports use the date range, domain and provider filter saved on this dashboard.
           </span>
         </div>
       </div>
       {error && <ErrorNote>{error}</ErrorNote>}
-      <p role="status" className="m-0">
+      {/* Always mounted so a notice is announced, but out of the layout while
+          empty: an empty flex child would still add the panel's 14 px gap. */}
+      <p role="status" data-testid="share-export-status" className={notice ? "m-0" : "sr-only"}>
         {notice}
       </p>
       {report && <PrintReport {...report} returnFocus={reportButton} onClose={() => setReport(null)} />}

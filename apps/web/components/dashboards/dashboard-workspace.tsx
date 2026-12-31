@@ -18,6 +18,7 @@ import {
   BUTTON,
   BUTTON_DANGER,
   CARD,
+  DASHBOARD_PAGE,
   Dialog,
   ErrorNote,
   Heading,
@@ -216,7 +217,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
 
   if (!dashboard) {
     return (
-      <div data-testid="dashboard-workspace" className="flex flex-col gap-[12px]">
+      <div data-testid="dashboard-workspace" className={`flex flex-col gap-[12px] ${DASHBOARD_PAGE}`}>
         <Heading kicker="Citation Intelligence" title="Dashboard" />
         {loadError ? (
           <ErrorNote>
@@ -247,7 +248,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
   }));
 
   return (
-    <div data-testid="dashboard-workspace" className="flex min-w-0 flex-col gap-[32px]">
+    <div data-testid="dashboard-workspace" className={`flex min-w-0 flex-col gap-[32px] ${DASHBOARD_PAGE}`}>
       <Link href="/app/dashboards" className="self-start text-[color:var(--accent)] underline">
         Back to dashboards
       </Link>
@@ -379,31 +380,35 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
         </div>
       )}
 
-      {widgets.length === 0 ? (
-        <p className={`${CARD} m-0 p-[16px]`}>
-          This dashboard has no widgets yet.
-          {canWrite ? " Add one, or pin an answer from Ask Citation Intelligence." : ""}
-        </p>
-      ) : (
-        <DashboardGrid
-          widgets={widgets}
-          compare={compare}
-          compareRequested={compare}
-          editing={editingLayout}
-          onLayout={changeLayout}
-          onRemove={setRemoving}
-        />
-      )}
-      {editingLayout && (
-        <button
-          type="button"
-          data-testid="add-panel-tile"
-          className="flex min-h-[96px] w-full cursor-pointer items-center justify-center rounded-[var(--radius)] border border-dashed border-[color:var(--border-strong)] bg-transparent text-[14px] font-semibold text-[color:var(--accent)] hover:bg-[color:var(--bg-elev-2)]"
-          onClick={() => setAdding(true)}
-        >
-          + Add a panel here
-        </button>
-      )}
+      {/* On the board the add tile is the last cell of the panel grid, so it
+          sits one 20 px grid gap under the panels, not a 32 px section gap. */}
+      <div data-testid="dashboard-panels" className="flex min-w-0 flex-col gap-[20px]">
+        {widgets.length === 0 ? (
+          <p className={`${CARD} m-0 p-[16px]`}>
+            This dashboard has no widgets yet.
+            {canWrite ? " Add one, or pin an answer from Ask Citation Intelligence." : ""}
+          </p>
+        ) : (
+          <DashboardGrid
+            widgets={widgets}
+            compare={compare}
+            compareRequested={compare}
+            editing={editingLayout}
+            onLayout={changeLayout}
+            onRemove={setRemoving}
+          />
+        )}
+        {editingLayout && (
+          <button
+            type="button"
+            data-testid="add-panel-tile"
+            className="flex min-h-[96px] w-full cursor-pointer items-center justify-center rounded-[var(--radius)] border border-dashed border-[color:var(--border-strong)] bg-transparent text-[14px] font-semibold text-[color:var(--accent)] hover:bg-[color:var(--bg-elev-2)]"
+            onClick={() => setAdding(true)}
+          >
+            + Add a panel here
+          </button>
+        )}
+      </div>
 
       <AddWidgetDialog open={adding && canWrite} dashboardId={dashboardId} compare={compare} onClose={() => setAdding(false)} onAdded={() => void load()} />
       <EditDashboardDialog
