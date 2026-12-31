@@ -10,11 +10,16 @@
 # disposable server: the script creates databases and roles and drops them on
 # exit. Needs cargo, psql, curl and python3. Logs are kept when a check fails.
 #
-# The existing live-DB test suites cannot connect as the restricted role: they
-# create databases, run the migrator or insert fixtures with no tenant scope.
-# They run against a second disposable database with the admin login. The
-# restricted role is exercised by the tests named restricted_role_* (their own
-# logins of that shape) and by the real binaries below.
+# The role is created, provisioned and checked with the commands of
+# docs/runbooks/workos-legacy-auth-migration.md, section 1.1, as written there.
+# Every API, worker and scheduler database suite then runs with the application
+# connected as that role (scripts/run-restricted-role-suites.py); fixtures and
+# assertions keep the admin login. A test that is skipped, or that never used
+# the role, fails the run unless it is listed there with its reason.
+#
+# Do not run other #[sqlx::test] suites on the same server at the same time.
+# sqlx names each test's database after the test, so two runs of one test drop
+# each other's database ("database ... does not exist", SQLSTATE 3D000).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -42,6 +47,7 @@ ADMIN_URL="$(db_url postgres)"
 suffix="$$_$RANDOM"
 DB="anseo_70_5_harness_$suffix"
 SUITE_DB="anseo_70_5_suites_$suffix"
+TEMPLATE_DB="anseo_70_5_template_$suffix"
 MIGRATOR="anseo_mig_$suffix"
 RUNTIME="anseo_app_$suffix"
 migrator_password="$(openssl rand -hex 16)"
@@ -49,10 +55,40 @@ runtime_password="$(openssl rand -hex 16)"
 
 WORK="$(mktemp -d)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
+RUNBOOK=docs/runbooks/workos-legacy-auth-migration.md
 export SQLX_OFFLINE=true
 pids=()
 
 admin_psql() { psql -X -q -At -v ON_ERROR_STOP=1 "$@"; }
+
+# Everything this run created: its own databases, the sqlx test databases in
+# which its uniquely named role was given privileges, and its roles.
+leftover_databases() {
+  admin_psql "$ADMIN_URL" -c "
+    SELECT d.datname FROM pg_database d
+     WHERE d.datname IN ('$DB', '$TEMPLATE_DB') OR starts_with(d.datname, '$SUITE_DB')
+        OR (starts_with(d.datname, '_sqlx_test_') AND EXISTS (
+              SELECT 1 FROM pg_shdepend s JOIN pg_roles r ON r.oid = s.refobjid
+               WHERE s.refclassid = 'pg_authid'::regclass AND s.dbid = d.oid
+                 AND starts_with(r.rolname, '$RUNTIME')))"
+}
+leftover_roles() {
+  admin_psql "$ADMIN_URL" -c "
+    SELECT rolname FROM pg_roles WHERE rolname = '$MIGRATOR' OR starts_with(rolname, '$RUNTIME')"
+}
+remove_everything() {
+  local name names
+  names="$(leftover_databases)" || return 1
+  for name in $names; do
+    admin_psql "$ADMIN_URL" -c "DROP DATABASE IF EXISTS \"$name\" WITH (FORCE)" || return 1
+  done
+  names="$(leftover_roles)" || return 1
+  for name in $names; do
+    admin_psql "$ADMIN_URL" -c "DROP ROLE IF EXISTS \"$name\"" || return 1
+  done
+  names="$(leftover_databases && leftover_roles)" || return 1
+  [ -z "$names" ]
+}
 
 cleanup() {
   status=$?
@@ -60,13 +96,11 @@ cleanup() {
   for pid in "${pids[@]:-}"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null && wait "$pid" 2>/dev/null
   done
-  admin_psql "$ADMIN_URL" >/dev/null <<SQL
-DROP DATABASE IF EXISTS $DB WITH (FORCE);
-DROP DATABASE IF EXISTS $SUITE_DB WITH (FORCE);
-DROP ROLE IF EXISTS $RUNTIME;
-DROP ROLE IF EXISTS $MIGRATOR;
-SQL
-  [ $? -eq 0 ] || echo "WARNING: could not drop $DB, $SUITE_DB, $RUNTIME, $MIGRATOR" >&2
+  if ! remove_everything; then
+    echo "FAIL: could not remove every database and role of this run:" >&2
+    { leftover_databases; leftover_roles; } >&2
+    [ "$status" -ne 0 ] || status=1
+  fi
   if [ "$status" -eq 0 ]; then
     rm -rf "$WORK"
     echo "restricted role harness: PASS"
@@ -82,6 +116,35 @@ trap cleanup EXIT
 
 step() { echo; echo "== $*"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
+# The commands under "<!-- restricted-role: NAME -->" in the runbook, with this
+# run's role name and password.
+runbook_step() {
+  local commands
+  commands="$(awk -v marker="<!-- restricted-role: $1 -->" '
+    $0 == marker { found = 1; next }
+    found && /^```/ { if (inside) exit; inside = 1; next }
+    inside' "$RUNBOOK")"
+  [ -n "$commands" ] || fail "no step '$1' in $RUNBOOK"
+  sed -e "s/anseo_app/$RUNTIME/g" -e "s/<secret>/$runtime_password/g" <<<"$commands"
+}
+as_migrator() { MIGRATION_DATABASE_URL="$MIGRATOR_URL" bash -euc "$(runbook_step "$1")"; }
+
+# Succeeds only for a login that row security really binds.
+is_restricted_login() {
+  local reasons
+  reasons="$(admin_psql "$1" -c "
+    SELECT concat_ws(', ',
+      CASE WHEN r.rolsuper THEN 'is a superuser' END,
+      CASE WHEN r.rolbypassrls THEN 'has BYPASSRLS' END,
+      CASE WHEN EXISTS (SELECT 1 FROM pg_roles o WHERE (o.rolsuper OR o.rolbypassrls)
+                          AND o.oid <> r.oid AND pg_has_role(r.oid, o.oid, 'MEMBER'))
+           THEN 'is a member of a bypassing role' END,
+      CASE WHEN EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+                          AND c.relkind IN ('r', 'p') AND pg_has_role(r.oid, c.relowner, 'MEMBER'))
+           THEN 'owns tables' END)
+    FROM pg_roles r WHERE r.rolname = current_user")" || fail "cannot connect to check the login"
+  [ -z "$reasons" ] || { echo "the login $reasons"; return 1; }
+}
 free_port() { python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'; }
 ulid_of() {
   python3 -I -c '
@@ -122,9 +185,9 @@ no_errors_in() {
 step "1. disposable databases, migrations as the migration role"
 admin_psql "$ADMIN_URL" <<SQL
 CREATE ROLE $MIGRATOR LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '$migrator_password';
-CREATE ROLE $RUNTIME LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '$runtime_password';
 CREATE DATABASE $DB OWNER $MIGRATOR;
 CREATE DATABASE $SUITE_DB;
+CREATE DATABASE $TEMPLATE_DB;
 SQL
 MIGRATOR_URL="$(login_url "$MIGRATOR" "$migrator_password" "$DB")"
 RUNTIME_URL="$(login_url "$RUNTIME" "$runtime_password" "$DB")"
@@ -133,8 +196,8 @@ cargo build --locked -p anseo-worker
 start migrate "$TARGET/debug/anseo-worker" DATABASE_URL="$MIGRATOR_URL"
 wait_for "$started" migrate grep -q worker.ready "$WORK/migrate.log"
 stop "$started"
-# Some live-DB suites expect a migrated database.
-start migrate-suites "$TARGET/debug/anseo-worker" DATABASE_URL="$(db_url "$SUITE_DB")"
+# Copied for each suite that expects a migrated database.
+start migrate-suites "$TARGET/debug/anseo-worker" DATABASE_URL="$(db_url "$TEMPLATE_DB")"
 wait_for "$started" migrate-suites grep -q worker.ready "$WORK/migrate-suites.log"
 stop "$started"
 
@@ -162,34 +225,20 @@ SQL
 { seed_tenant "$org_a" "$project_a" acme "$key_a"
   seed_tenant "$org_b" "$project_b" initech "$key_b"; } | admin_psql "$(db_url "$DB")"
 
-step "3. runbook 3.5 grants"
-sed "s/__ROLE__/$RUNTIME/g" scripts/fixtures/restricted-role-provision.sql |
-  admin_psql "$MIGRATOR_URL" >/dev/null
+step "3. the runtime role, with the commands of the runbook"
+runbook_step create | admin_psql "$ADMIN_URL"
+as_migrator provision
+as_migrator check
+is_restricted_login "$RUNTIME_URL" || fail "$RUNTIME is not a restricted role"
+# The guard itself must refuse the logins that would make this run meaningless.
+if is_restricted_login "$(db_url "$DB")"; then fail "the guard accepted the admin login"; fi
+if is_restricted_login "$MIGRATOR_URL"; then fail "the guard accepted the table owner"; fi
 
-step "go-live check"
-DATABASE_URL="$MIGRATOR_URL" bash scripts/check-restricted-role-readiness.sh "$RUNTIME"
-
-step "4. live-DB suites (none may be skipped for a missing DATABASE_URL)"
-suite() {
-  local log="$WORK/suite-$((++suite_count)).log"
-  echo "cargo test $*"
-  DATABASE_URL="$(db_url "$SUITE_DB")" cargo test --locked "$@" 2>&1 | tee "$log"
-  if grep -Ei 'DATABASE_URL (is )?(not set|unset|missing)|skipp.*DATABASE_URL' "$log"; then
-    fail "a suite was skipped: cargo test $*"
-  fi
-}
-suite_count=0
-suite -p anseo-storage --test restricted_role_readiness --test tenant_org_scope
-suite -p anseo-api
-suite -p anseo-api --features workos --test workos_auth --test restricted_role_boot
-suite -p anseo-api --test accuracy_rls --test accuracy_routes \
-  --test legacy_upgrade --test project_header --test projects_api --test site_events \
-  -- --ignored --test-threads=1
-suite -p anseo-worker
-suite -p anseo-worker --test credit_gate_wiring --test run_quota_characterization \
-  -- --ignored --test-threads=1
-suite -p anseo-scheduler --features live_db_tests -- --test-threads=1
-suite -p anseo-cli --test restricted_role_serve
+step "4. API, worker and scheduler database suites as the runtime role"
+RESTRICTED_WORK="$WORK" RESTRICTED_ADMIN_URL="$ADMIN_URL" \
+  RESTRICTED_SUITE_DB="$SUITE_DB" RESTRICTED_TEMPLATE_DB="$TEMPLATE_DB" \
+  ANSEO_TEST_RUNTIME_ROLE="$RUNTIME" ANSEO_TEST_RUNTIME_PASSWORD="$runtime_password" \
+  python3 -I scripts/run-restricted-role-suites.py
 
 step "5. real anseo-api: non-loopback, production, with and without ANSEO_PROJECT_ID"
 cargo build --locked -p anseo-api --features workos

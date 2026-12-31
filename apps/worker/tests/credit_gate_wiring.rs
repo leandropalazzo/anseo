@@ -12,6 +12,9 @@
 //!   cargo test -p anseo-worker --test credit_gate_wiring --ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -211,7 +214,7 @@ async fn seed_org_with_schedule(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn fan_out_with_pause_gate_produces_no_completed_ticks(pool: sqlx::PgPool) {
     let (_, project_uuid) = seed_org_with_schedule(&pool).await;
-    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let storage = Arc::new(restricted::app_storage(&pool));
     let gate = Arc::new(PauseGate::default());
     let pause_gate: Option<Arc<dyn PreFlightHook>> = Some(gate.clone());
 
@@ -289,7 +292,7 @@ async fn pending_refund_reconciliation_is_idempotent(pool: sqlx::PgPool) {
             .await
             .expect("seed org");
 
-    let storage = Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
     let credits = storage.credits();
 
     // Grant 100 QCR with reset 30 days from now.
@@ -424,7 +427,7 @@ async fn signal_threshold_once_deduplicates_per_period(pool: sqlx::PgPool) {
             .await
             .expect("seed org");
 
-    let storage = Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
     let credits = storage.credits();
 
     // First 80% signal for period "2026-12" — must be new.
@@ -511,7 +514,7 @@ async fn d6_enterprise_custom_allowance_threshold_signals(pool: sqlx::PgPool) {
     .await
     .expect("seed entitlement");
 
-    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let storage = Arc::new(restricted::app_storage(&pool));
     let credits = storage.credits();
 
     let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
@@ -685,7 +688,7 @@ async fn age_and_sweep(pool: &sqlx::PgPool, storage: &Storage, ref_id: &str) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn story_60_4_tiers_debit_then_refund_exactly_once(pool: sqlx::PgPool) {
     let (org_id, project_uuid) = seed_org_with_schedule(&pool).await;
-    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let storage = Arc::new(restricted::app_storage(&pool));
     let credits = storage.credits();
     let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
     credits
@@ -832,7 +835,7 @@ async fn rejected_scheduled_run_persists_reason_without_debit_or_call(pool: sqlx
         .await
         .expect("set schedule providers");
 
-    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let storage = Arc::new(restricted::app_storage(&pool));
     storage
         .credits()
         .grant_monthly_credits(

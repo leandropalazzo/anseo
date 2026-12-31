@@ -6,6 +6,7 @@
 #[path = "support/org_admin.rs"]
 mod org_admin;
 
+use org_admin::restricted;
 use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -162,7 +163,7 @@ fn app(pool: PgPool, org: Uuid, config: AnalyticsAgentConfig) -> Router {
     anseo_core::forbid_keyring();
     router(
         AppState::new(
-            Arc::new(anseo_storage::Storage::from_pool(pool)),
+            Arc::new(restricted::app_storage(&pool)),
             project,
             events,
             Arc::new(BRAND.to_string()),
@@ -562,7 +563,7 @@ async fn member_app(
     anseo_core::forbid_keyring();
     router(
         AppState::new(
-            storage.clone(),
+            Arc::new(restricted::app_storage(pool)),
             anseo_core::project_id_for_name(BRAND),
             events,
             Arc::new(BRAND.to_string()),

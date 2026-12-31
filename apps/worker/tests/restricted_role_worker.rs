@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anseo_storage::tenant::{inherit_scope, with_org};
 use anseo_storage::Storage;
 use anseo_worker::boot::{db_role_readiness, ensure_migrated, is_production};
-use restricted::{runtime_role, tenant, Binary, Role, Tenant};
+use restricted::{migration_role, runtime_role, tenant, Binary, Role, Tenant};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -79,6 +79,59 @@ async fn binary_with_pending_migrations_exits_with_the_step(pool: PgPool) {
     let log = worker.log();
     assert!(!status.success(), "{log}");
     assert_names_the_step_only(&log, version, &role);
+}
+
+/// A ledger that does not match this build is not a missing migration step.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_ledger_entry_is_reported_as_such(pool: PgPool) {
+    let role = runtime_role(&pool).await;
+    sqlx::query(
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (99991231000000, 'from a newer build', true, ''::bytea, 0)",
+    )
+    .execute(&pool)
+    .await
+    .expect("ledger");
+    let storage = Storage::from_pool(role.pool().await);
+    let err = ensure_migrated(&storage).await.expect_err("mismatch");
+    let message = format!("{err:?}");
+    assert!(message.contains("does not match this build"), "{message}");
+    assert!(!message.contains("sqlx migrate run"), "{message}");
+}
+
+/// A migration role is NOSUPERUSER NOBYPASSRLS too. When one of its migrations
+/// fails, the message names that migration and its cause, not a missing right.
+#[sqlx::test(migrations = false)]
+async fn a_failed_migration_names_its_cause_for_a_migration_role(pool: PgPool) {
+    const VIEW_SECURITY: &str = "20261230170000";
+    let role = migration_role(&pool).await;
+    let owner = role.pool().await;
+    let storage = Storage::from_pool(owner.clone());
+    ensure_migrated(&storage).await.expect("applies them all");
+
+    // Un-apply that migration and take away the view it changes.
+    sqlx::raw_sql(&format!(
+        "DELETE FROM _sqlx_migrations WHERE version >= {VIEW_SECURITY}; \
+         ALTER VIEW brands RENAME TO brands_moved"
+    ))
+    .execute(&owner)
+    .await
+    .expect("break");
+    let in_process = format!("{:?}", ensure_migrated(&storage).await.expect_err("fails"));
+    // The failed attempt holds the migration lock until its connection closes.
+    owner.close().await;
+    let mut worker = Binary::spawn(WORKER, &[], &[("DATABASE_URL", &role.url())]);
+    let status = worker.wait();
+    let log = worker.log();
+    assert!(!status.success(), "{log}");
+    for message in [&in_process, &log] {
+        for expected in [VIEW_SECURITY, "42P01", "brands"] {
+            assert!(message.contains(expected), "no {expected}: {message}");
+        }
+        for wrong in ["cannot apply migrations", role.password(), &role.url()] {
+            assert!(!message.contains(wrong), "{wrong}: {message}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

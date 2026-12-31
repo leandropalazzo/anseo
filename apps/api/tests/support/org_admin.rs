@@ -2,6 +2,9 @@
 
 #![allow(dead_code)]
 
+#[path = "../../../../crates/storage/tests/support/restricted.rs"]
+pub mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -52,8 +55,9 @@ pub fn is_public_exception(method: &str, path: &str) -> bool {
 pub fn state_for(pool: sqlx::PgPool, project_id: ProjectId) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
+    let storage = restricted::app_storage(&pool);
     AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool)),
+        Arc::new(storage),
         project_id,
         events,
         Arc::new(PROJECT_BRAND.to_string()),

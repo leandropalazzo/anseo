@@ -24,59 +24,53 @@ In production mode (`ANSEO_AUTH_PROVIDER=workos` or `ANSEO_ENV=production`) a
 role with either flag makes `/healthz` answer 503.
 
 Use two roles. Migrations run under the **migration role**, which has DDL
-rights. The API's runtime `DATABASE_URL` uses a **`NOSUPERUSER NOBYPASSRLS`
-role**.
+rights and owns the tables. The runtime `DATABASE_URL` of the API and of the
+worker uses a **`NOSUPERUSER NOBYPASSRLS` role** that owns nothing.
 
+Create the runtime role, as a role that may create roles:
+
+<!-- restricted-role: create -->
 ```sql
-CREATE ROLE anseo_app LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '<secret>';
-GRANT USAGE ON SCHEMA public TO anseo_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO anseo_app;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anseo_app;
--- Run as the migration role, so tables added later are granted too.
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO anseo_app;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public
-    GRANT USAGE, SELECT ON SEQUENCES TO anseo_app;
+CREATE ROLE anseo_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE
+    PASSWORD '<secret>';
 ```
 
-The Stripe webhook resolves a customer to its organization with
-`resolve_org_by_stripe_customer` before any tenant scope exists, and `PUBLIC`
-cannot execute it. What you have to do depends on when `anseo_app` is created:
-
-- **Role created before the migrations are applied** (a new database): run the
-  block above as written, including `ALTER DEFAULT PRIVILEGES` as the migration
-  role, then apply the migrations. The migration grants the function to the
-  role. Run nothing else.
-- **Role created after the migrations are applied** (an existing database, or a
-  replacement role): run the block above, then run this statement as the
-  migration role:
-
-```sql
-GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer(TEXT) TO anseo_app;
-```
-
-Do not grant it to read-only or analytics roles.
-
-The API also calls two boot lookups that `PUBLIC` cannot execute. The same rule
-applies: a role that exists when the migrations are applied is granted by the
-migration. For a role created afterwards, run as the migration role:
-
-```sql
-GRANT EXECUTE ON FUNCTION boot_active_api_key_count(UUID) TO anseo_app;
-GRANT EXECUTE ON FUNCTION boot_single_brand() TO anseo_app;
-```
-
-Then check the role, and repeat the check after every later migration:
-
-```bash
-DATABASE_URL="$MIGRATION_DATABASE_URL" bash scripts/check-restricted-role-readiness.sh anseo_app
-```
-
-On each release, apply the migrations before starting the new API:
+Apply the migrations as the migration role:
 
 ```bash
 sqlx migrate run --source crates/storage/migrations --database-url "$MIGRATION_DATABASE_URL"
 ```
+
+Grant the runtime role its privileges, also as the migration role:
+
+<!-- restricted-role: provision -->
+```bash
+psql "$MIGRATION_DATABASE_URL" -X -v ON_ERROR_STOP=1 -v runtime_role=anseo_app \
+  -f scripts/provision-restricted-role.sql
+```
+
+Then run the read-only go-live check. It names what is wrong and exits non-zero
+unless everything passes:
+
+<!-- restricted-role: check -->
+```bash
+DATABASE_URL="$MIGRATION_DATABASE_URL" bash scripts/check-restricted-role-readiness.sh anseo_app
+```
+
+The order in which the role and the schema are created does not matter, as long
+as the grant step runs **after** the migrations. Its default privileges let the
+runtime role use tables that a later migration adds, but they also cover new
+views and, on an empty database, the migration ledger. The next run takes those
+writes away. So on **every release**, before starting the new API and worker:
+apply the migrations, run the grant step, run the check.
+
+The runtime role gets `SELECT` on every table and view, and writes on base
+tables only: never on a view or on `_sqlx_migrations`. It also gets `EXECUTE` on
+three functions that run before any tenant scope exists and that `PUBLIC` cannot
+execute: `resolve_org_by_stripe_customer` (Stripe webhooks),
+`boot_active_api_key_count` and `boot_single_brand` (API boot). The migrations
+grant them only to roles that already hold the runtime writes. Do not grant them
+to read-only or analytics roles.
 
 The organization backfill moves the rows of hosted projects to the owning
 organization: `projects.organization_id`, or `projects.org_id` when
@@ -91,10 +85,21 @@ afterwards:
 psql "$MIGRATION_DATABASE_URL" -f crates/storage/verification/tenant_org_ambiguous_rows.sql
 ```
 
-The API skips its boot-time migration when the database already holds exactly
-the migrations built into it. Otherwise it tries to apply them and, under the
-runtime role, fails to start. Boot reads and seeds run in the `default`
-organization, so keep the deployment's configured project there.
+The API and the worker skip their boot-time migration when the database already
+holds exactly the migrations built into them. Otherwise they try to apply them
+and, under the runtime role, fail to start. The worker then names the pending
+migrations; when it runs as the migration role and a migration fails, it names
+that migration and the database error.
+
+Under the runtime role, two boot reads of the API cover **all** organizations:
+the brand of the sole active project, if there is exactly one, and the number of
+active API keys, which decides whether a non-loopback bind is allowed. The keys
+counted are those of the sole active project, else of the project named by
+`ANSEO_PROJECT_ID` or `anseo.yaml`, else of every project. The `default`
+organization needs no project and no key. Only the seeding of
+`ANSEO_BOOTSTRAP_API_KEY` and of the prompts in `anseo.yaml` stays in the
+`default` organization. A role that bypasses row security or owns the tables
+(self-host) reads and seeds as before.
 
 Under the runtime role, API requests set `app.org` as follows:
 

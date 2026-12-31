@@ -4,6 +4,9 @@
 //! Requests run against a pool of ONE connection that acts as a NOSUPERUSER
 //! NOBYPASSRLS role, so row security is what separates the organizations.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -168,8 +171,20 @@ async fn verifier() -> (MockServer, Arc<dyn AccessTokenVerifier>) {
     (server, port(verifier))
 }
 
+/// The role [`restricted_pool`] acts as.
+fn app_role() -> String {
+    restricted::harness_role().unwrap_or_else(|| APP_ROLE.to_string())
+}
+
 /// One connection, acting as the restricted role for its whole life.
 async fn restricted_pool(admin: &PgPool) -> PgPool {
+    if let Some(login) = restricted::app_login(admin) {
+        return PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(login)
+            .await
+            .expect("restricted login");
+    }
     admin
         .execute(
             format!(
@@ -746,7 +761,7 @@ async fn database_role_readiness(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn legacy_signup_and_sso_stubs_are_gone_only_under_workos(admin: PgPool) {
-    let storage = Arc::new(Storage::from_pool(admin.clone()));
+    let storage = Arc::new(restricted::app_storage(&admin));
     let (events, _) = tokio::sync::broadcast::channel(8);
     let state = AppState::new(storage, ProjectId::new(), events, Arc::new("x".into()));
     let signup = json!({"email": "n@acme.test", "org_name": "Acme", "password": "password123"});
@@ -1178,19 +1193,17 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
         .await
         .unwrap();
 
-    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL");
-    let (server, _) = url
-        .split('?')
-        .next()
-        .unwrap()
-        .rsplit_once('/')
-        .expect("database url");
-    let options = admin.connect_options();
-    let database = options.get_database().expect("test database");
+    let url = restricted::database_url(&admin);
+    let database_url = if restricted::harness_role().is_some() {
+        restricted::app_url(&url)
+    } else {
+        let url = url.split('?').next().unwrap();
+        format!("{url}?options[role]={APP_ROLE}")
+    };
 
     // A public bind is accepted only if the key is visible to the boot reads.
     let parts = build_parts(ApiBootConfig {
-        database_url: format!("{server}/{database}?options[role]={APP_ROLE}"),
+        database_url,
         bind_addr: "0.0.0.0:0".into(),
         config_path: "/nonexistent/anseo.yaml".into(),
         serve_info: None,
@@ -1375,8 +1388,10 @@ async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn operator_reads_span_organizations(admin: PgPool) {
     configure_operator_key();
-    let a = tenant_fixture(&admin, "aaa").await;
-    let b = tenant_fixture(&admin, "bbb").await;
+    // Project ids derive from the tag, and another test in this process stores
+    // a KEK for its "aaa" project. These two must have none.
+    let a = tenant_fixture(&admin, "nokek-a").await;
+    let b = tenant_fixture(&admin, "nokek-b").await;
     let domain = "acme.example";
     sqlx::query("INSERT INTO entities (domain, display_name, role) VALUES ($1, $1, 'brand')")
         .bind(domain)
@@ -2604,7 +2619,7 @@ async fn self_host_suggestions_stay_uncharged_with_a_caller(admin: PgPool) {
     };
     let api = router(
         AppState::new(
-            Arc::new(Storage::from_pool(admin.clone())),
+            Arc::new(restricted::app_storage(&admin)),
             a.project,
             events,
             Arc::new(a.brand.clone()),
@@ -2861,7 +2876,7 @@ async fn hosted_policy_fails_closed(admin: PgPool) {
         let admin = admin.clone();
         async move {
             admin
-                .execute(format!("REVOKE SELECT ON {table} FROM {APP_ROLE}").as_str())
+                .execute(format!("REVOKE SELECT ON {table} FROM {}", app_role()).as_str())
                 .await
                 .unwrap();
         }
@@ -2870,7 +2885,7 @@ async fn hosted_policy_fails_closed(admin: PgPool) {
         let admin = admin.clone();
         async move {
             admin
-                .execute(format!("GRANT SELECT ON {table} TO {APP_ROLE}").as_str())
+                .execute(format!("GRANT SELECT ON {table} TO {}", app_role()).as_str())
                 .await
                 .unwrap();
         }
@@ -2936,18 +2951,19 @@ async fn hosted_policy_is_installed_only_when_hosted_and_keeps_an_overlay(admin:
         operator_id: Some(viewer),
     };
     let (_idp, verifier) = verifier().await;
+    let runtime = restricted::app_pool(&admin);
 
     for state in [
-        legacy_state(&admin),
-        legacy_state(&admin).with_auth_provider(AuthProvider::Legacy),
+        legacy_state(&runtime),
+        legacy_state(&runtime).with_auth_provider(AuthProvider::Legacy),
     ] {
         let d = state.policy.authorize(&ctx, caps::BILLING_UPDATE).await;
         assert!(matches!(d, Decision::Allow { role: None }), "{d:?}");
     }
     for state in [
-        legacy_state(&admin).with_auth_provider(AuthProvider::Workos),
-        legacy_state(&admin).with_workos(verifier.clone()),
-        legacy_state(&admin)
+        legacy_state(&runtime).with_auth_provider(AuthProvider::Workos),
+        legacy_state(&runtime).with_workos(verifier.clone()),
+        legacy_state(&runtime)
             .with_auth_provider(AuthProvider::Workos)
             .with_workos(verifier.clone()),
     ] {
@@ -2961,16 +2977,16 @@ async fn hosted_policy_is_installed_only_when_hosted_and_keeps_an_overlay(admin:
     }
 
     let overlay: Arc<dyn AccessPolicy> = Arc::new(AllowAll);
-    let mut assigned = legacy_state(&admin);
+    let mut assigned = legacy_state(&runtime);
     assigned.policy = overlay.clone();
     for state in [
-        legacy_state(&admin)
+        legacy_state(&runtime)
             .with_policy(overlay.clone())
             .with_workos(verifier.clone()),
-        legacy_state(&admin)
+        legacy_state(&runtime)
             .with_workos(verifier.clone())
             .with_policy(overlay.clone()),
-        legacy_state(&admin)
+        legacy_state(&runtime)
             .with_policy(overlay.clone())
             .with_auth_provider(AuthProvider::Workos),
         assigned.with_workos(verifier.clone()),
@@ -3725,7 +3741,7 @@ async fn default_models_are_accepted_by_the_credit_gate(admin: PgPool) {
 
     let a = tenant_fixture(&admin, "aaa").await;
     seed_credits(&admin, a.org, 4000).await;
-    let gate = BillingCreditGate::new(Arc::new(Storage::from_pool(admin.clone())));
+    let gate = BillingCreditGate::new(Arc::new(restricted::app_storage(&admin)));
     for name in [
         "openai",
         "anthropic",

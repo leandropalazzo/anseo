@@ -18,8 +18,12 @@
 //!   cargo test -p anseo-api --test recommendations_lifecycle -- --ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
+use anseo_api::extractors::PROJECT_HEADER;
 use anseo_api::{router, AppState};
 use anseo_core::api_key::{generate as gen_key, API_KEY_HEADER};
 use anseo_core::ProjectId;
@@ -41,11 +45,13 @@ async fn pool() -> sqlx::PgPool {
 }
 
 async fn seed_project(pool: &sqlx::PgPool) -> ProjectId {
-    let project_id = ProjectId::new();
+    let name = format!("test-{}", ProjectId::new());
+    // The project header names a project; its id derives from that name.
+    let project_id = anseo_core::project_id_for_name(&name);
     ProjectRepo::new(pool)
         .insert(&ProjectRow {
             id: project_id,
-            name: format!("test-{}", project_id),
+            name,
             organization_id: None,
             tenant_id: None,
             created_at: chrono::Utc::now(),
@@ -73,7 +79,12 @@ fn state_for(pool: &sqlx::PgPool, project_id: ProjectId) -> AppState {
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    AppState::new(storage, project_id, events, Arc::new("default".to_string()))
+    AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new("default".to_string()),
+    )
 }
 
 /// Seed an active recommendation in `generated` state and return its UUID.
@@ -174,8 +185,13 @@ providers:
     let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()))
-        .with_config(Some(Arc::new(cfg)));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new("default".to_string()),
+    )
+    .with_config(Some(Arc::new(cfg)));
     let app = router(state);
 
     let response = app
@@ -255,6 +271,13 @@ async fn detail_returns_row_and_404s_cross_project() {
     // A row owned by `other_project` must be invisible to `project_id`'s key.
     let other_id = seed_recommendation(&pool, other_project, "missing_brand_doc", "fp-other").await;
     let app = router(state_for(&pool, project_id));
+    // Two active projects: a request has to name the one it means.
+    let project_name = ProjectRepo::new(&pool)
+        .get_project(project_id)
+        .await
+        .expect("project")
+        .expect("seeded")
+        .name;
 
     let response = app
         .clone()
@@ -263,6 +286,7 @@ async fn detail_returns_row_and_404s_cross_project() {
                 .method("GET")
                 .uri(format!("/v1/recommendations/{rec_id}"))
                 .header(API_KEY_HEADER, &api_key)
+                .header(PROJECT_HEADER, &project_name)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -278,6 +302,7 @@ async fn detail_returns_row_and_404s_cross_project() {
                 .method("GET")
                 .uri(format!("/v1/recommendations/{other_id}"))
                 .header(API_KEY_HEADER, &api_key)
+                .header(PROJECT_HEADER, &project_name)
                 .body(Body::empty())
                 .unwrap(),
         )

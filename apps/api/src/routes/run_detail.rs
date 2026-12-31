@@ -340,10 +340,15 @@ mod tests {
 
         let (events, _rx) = anseo_scheduler::worker::event_channel();
         anseo_core::forbid_keyring();
-        let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()))
-            .with_setup_install_state(Arc::new(tokio::sync::RwLock::new(
-                std::collections::HashMap::new(),
-            )));
+        let state = AppState::new(
+            Arc::new(crate::restricted::app_storage(&pool)),
+            project_id,
+            events,
+            Arc::new("default".to_string()),
+        )
+        .with_setup_install_state(Arc::new(tokio::sync::RwLock::new(
+            std::collections::HashMap::new(),
+        )));
         (crate::router(state), key.plaintext, run_id)
     }
 

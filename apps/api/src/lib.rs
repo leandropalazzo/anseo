@@ -17,6 +17,10 @@ pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
 
+#[cfg(test)]
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;

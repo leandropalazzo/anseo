@@ -33,6 +33,7 @@ mod response_snapshot;
 #[path = "support/route_table.rs"]
 mod route_table;
 
+use org_admin::restricted;
 use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, OnceLock,
@@ -310,7 +311,7 @@ async fn responses_unchanged_under_allow_all(pool: sqlx::PgPool) {
         anseo_core::forbid_keyring();
         // AppState::new wires AllowAll + NoCaller by default.
         router(AppState::new(
-            Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+            Arc::new(restricted::app_storage(pool)),
             project_id,
             events,
             Arc::new(response_snapshot::SNAPSHOT_BRAND.to_string()),
@@ -504,7 +505,7 @@ async fn unavailable_policy_returns_503_on_brand_grant_path(pool: sqlx::PgPool) 
     let ctx = test_caller_ctx();
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     let state = AppState::new(
-        Arc::new(storage),
+        Arc::new(restricted::app_storage(&pool)),
         pid,
         events,
         Arc::new(brand_name.to_string()),
@@ -629,7 +630,7 @@ async fn oss_defaults_insert_no_caller_and_bypass_policy_live(pool: sqlx::PgPool
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     // NoCaller is the AppState::new default — no with_caller_resolver call.
     let state = AppState::new(
-        Arc::new(storage),
+        Arc::new(restricted::app_storage(&pool)),
         pid,
         events,
         Arc::new(brand_name.to_string()),
@@ -787,7 +788,7 @@ async fn populate_caller_ordering_on_v1_project_surface(pool: sqlx::PgPool) {
     let resolver_calls = Arc::new(AtomicUsize::new(0));
     let (events1, _rx1) = anseo_scheduler::worker::event_channel();
     let state_a = AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+        Arc::new(restricted::app_storage(&pool)),
         pid,
         events1,
         Arc::new(brand_name.to_string()),
@@ -823,7 +824,7 @@ async fn populate_caller_ordering_on_v1_project_surface(pool: sqlx::PgPool) {
     let recorded = Arc::new(tokio::sync::Mutex::new(None::<CallerContext>));
     let (events2, _rx2) = anseo_scheduler::worker::event_channel();
     let state_b = AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         pid,
         events2,
         Arc::new(brand_name.to_string()),

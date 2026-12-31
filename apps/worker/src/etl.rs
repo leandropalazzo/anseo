@@ -200,6 +200,21 @@ where
     Ok(processed)
 }
 
+/// Claim and run pending ETL jobs, each inside the tenant scope of the
+/// organization that owns its project ([`in_project_org`]). This is the sweep
+/// the poll loop runs every tick, with [`run_migration`] as `runner`.
+pub async fn run_pending_etl_jobs<F, Fut>(
+    pool: &PgPool,
+    max_jobs: usize,
+    runner: F,
+) -> Result<usize, sqlx::Error>
+where
+    F: Fn(ClaimedEtlJob) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    drain_etl_jobs(pool, max_jobs, |job| in_project_org(pool, job, runner(job))).await
+}
+
 /// Production ETL runner: load the project's declared prompt slugs, build the
 /// ClickHouse store from env, and run the resumable migration (resuming from
 /// `analytics_migration_state.last_completed_batch_id`). Available only with
@@ -300,8 +315,9 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn enqueue_inserts_pending_job(pool: PgPool) {
-        let project_id = insert_project(&pool).await;
+    async fn enqueue_inserts_pending_job(admin: PgPool) {
+        let pool = crate::restricted::app_pool(&admin);
+        let project_id = insert_project(&admin).await;
         let job_id = enqueue_etl_job(&pool, project_id).await.unwrap();
         let (status, error, finished) = job_status(&pool, job_id).await.unwrap().unwrap();
         assert_eq!(status, "pending");
@@ -310,8 +326,9 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn claim_transitions_pending_to_running_once(pool: PgPool) {
-        let project_id = insert_project(&pool).await;
+    async fn claim_transitions_pending_to_running_once(admin: PgPool) {
+        let pool = crate::restricted::app_pool(&admin);
+        let project_id = insert_project(&admin).await;
         let job_id = enqueue_etl_job(&pool, project_id).await.unwrap();
 
         let claimed = claim_etl_job(&pool).await.unwrap().expect("a pending job");
@@ -326,8 +343,9 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn drain_marks_done_on_success(pool: PgPool) {
-        let project_id = insert_project(&pool).await;
+    async fn drain_marks_done_on_success(admin: PgPool) {
+        let pool = crate::restricted::app_pool(&admin);
+        let project_id = insert_project(&admin).await;
         let job_id = enqueue_etl_job(&pool, project_id).await.unwrap();
 
         let seen = Arc::new(AtomicUsize::new(0));
@@ -353,10 +371,11 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn drain_records_failure_gracefully(pool: PgPool) {
+    async fn drain_records_failure_gracefully(admin: PgPool) {
+        let pool = crate::restricted::app_pool(&admin);
         // Models the no-live-ClickHouse path: the runner errors (as the real
         // CH connect would), and the job lands in `failed` with the message.
-        let project_id = insert_project(&pool).await;
+        let project_id = insert_project(&admin).await;
         let job_id = enqueue_etl_job(&pool, project_id).await.unwrap();
 
         let processed = drain_etl_jobs(&pool, 10, |_job| async {
@@ -373,9 +392,10 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn drain_processes_multiple_in_one_sweep(pool: PgPool) {
-        let p1 = insert_project(&pool).await;
-        let p2 = insert_project(&pool).await;
+    async fn drain_processes_multiple_in_one_sweep(admin: PgPool) {
+        let pool = crate::restricted::app_pool(&admin);
+        let p1 = insert_project(&admin).await;
+        let p2 = insert_project(&admin).await;
         enqueue_etl_job(&pool, p1).await.unwrap();
         enqueue_etl_job(&pool, p2).await.unwrap();
 
@@ -389,9 +409,10 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn drain_respects_max_jobs(pool: PgPool) {
-        let p1 = insert_project(&pool).await;
-        let p2 = insert_project(&pool).await;
+    async fn drain_respects_max_jobs(admin: PgPool) {
+        let pool = crate::restricted::app_pool(&admin);
+        let p1 = insert_project(&admin).await;
+        let p2 = insert_project(&admin).await;
         enqueue_etl_job(&pool, p1).await.unwrap();
         enqueue_etl_job(&pool, p2).await.unwrap();
 

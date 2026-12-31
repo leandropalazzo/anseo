@@ -6,9 +6,10 @@
 -- from every non-superuser role (read from the catalog; no role name is
 -- assumed). SELECT stays.
 --
--- Default privileges granted to a runtime role (runbook 3.5) also apply to
--- views created later, so scripts/check-restricted-role-readiness.sql has to be
--- re-run after every later migration.
+-- The runtime role's default privileges also apply to views created later, so
+-- scripts/provision-restricted-role.sql and then
+-- scripts/check-restricted-role-readiness.sh have to run after every later
+-- migration.
 
 ALTER VIEW public.brands SET (security_invoker = true);
 ALTER VIEW public.brand_cost_summary SET (security_invoker = true);

@@ -14,6 +14,9 @@
 //! full org list, then delegates per-org work to `begin_in_org`-scoped helpers
 //! that set `app.org` themselves.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use anseo_storage::Storage;
 use sqlx::pool::PoolOptions;
 use sqlx::{Executor, PgPool};
@@ -50,6 +53,26 @@ async fn ensure_sweep_role(pool: &PgPool) {
     )
     .await
     .expect("grant sweep role privileges");
+}
+
+/// A pool on which every connection is NOSUPERUSER NOBYPASSRLS.
+async fn restricted_pool(pool: &PgPool) -> PgPool {
+    let options = PoolOptions::<sqlx::Postgres>::new().max_connections(4);
+    if let Some(login) = restricted::app_login(pool) {
+        return options.connect_with(login).await.expect("restricted login");
+    }
+    ensure_sweep_role(pool).await;
+    options
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {D9_SWEEP_ROLE}").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .expect("build restricted pool")
 }
 
 async fn seed_org(pool: &PgPool, slug: &str) -> Uuid {
@@ -156,22 +179,7 @@ async fn seed_org_overdue_cancellation(pool: &PgPool) -> Uuid {
 /// the `app.org` GUC so FORCE ROW SECURITY tables work correctly.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn d9_billing_sweeps_work_under_nosuperuser_nobypassrls(pool: PgPool) {
-    ensure_sweep_role(&pool).await;
-
-    // Build a restricted pool: every connection runs as NOSUPERUSER NOBYPASSRLS.
-    let opts = (*pool.connect_options()).clone();
-    let restricted_pool = PoolOptions::<sqlx::Postgres>::new()
-        .max_connections(4)
-        .after_connect(|conn, _| {
-            Box::pin(async move {
-                conn.execute(format!("SET ROLE {D9_SWEEP_ROLE}").as_str())
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(opts)
-        .await
-        .expect("build restricted pool");
+    let restricted_pool = restricted_pool(&pool).await;
 
     // Confirm the pool connections are neither superuser nor BYPASSRLS.
     let (is_super, bypassrls): (bool, bool) =
@@ -310,4 +318,74 @@ async fn d9_billing_sweeps_work_under_nosuperuser_nobypassrls(pool: PgPool) {
         org3_monthly, 0,
         "D9: org3 monthly credits must be zeroed after downgrade"
     );
+}
+
+/// Story 70.5: the pending-refund sweep restores each organization's own
+/// credits, and leaves refunds that may still be in flight.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn pending_refunds_return_to_their_own_organization(pool: PgPool) {
+    let admin = Storage::from_pool(pool.clone());
+    let credits = admin.credits();
+    let mut orgs = Vec::new();
+    for (granted, debited) in [(100, 10), (200, 25)] {
+        let org = seed_org(&pool, &format!("refund-{}", Uuid::new_v4().simple())).await;
+        let reset_at = chrono::Utc::now() + chrono::Duration::days(30);
+        credits
+            .grant_monthly_credits(org, granted, reset_at, None)
+            .await
+            .expect("grant");
+        for (ref_id, amount) in [
+            (format!("stale-{org}"), debited),
+            (format!("fresh-{org}"), 3),
+        ] {
+            let receipt = credits
+                .debit_credits_atomic(org, amount, Some(&ref_id), Some("tier1standard"))
+                .await
+                .expect("debit");
+            credits
+                .upsert_pending_refund(org, &ref_id, receipt.monthly_qcr, receipt.topup_qcr)
+                .await
+                .expect("pending refund");
+        }
+        orgs.push((org, granted, debited));
+    }
+    sqlx::query(
+        "UPDATE pending_refunds SET created_at = now() - interval '15 minutes' \
+         WHERE ref_id LIKE 'stale-%'",
+    )
+    .execute(&pool)
+    .await
+    .expect("age");
+
+    let runtime = Storage::from_pool(restricted_pool(&pool).await);
+    // The second sweep finds nothing left to refund.
+    for _ in 0..2 {
+        anseo_worker::run::maybe_run_pending_refund_reconciliation(&runtime, &mut None).await;
+        for (org, granted, debited) in &orgs {
+            let balance: i32 = sqlx::query_scalar(
+                "SELECT monthly_remaining_qcr FROM org_credit_balances WHERE org_id = $1",
+            )
+            .bind(org)
+            .fetch_one(&pool)
+            .await
+            .expect("balance");
+            assert_eq!(balance, granted - 3, "only the stale debit is refunded");
+            let refunds: Vec<(i32, String)> = sqlx::query_as(
+                "SELECT delta_qcr, ref_id FROM credit_ledger \
+                 WHERE org_id = $1 AND reason = 'provider_error_refund'",
+            )
+            .bind(org)
+            .fetch_all(&pool)
+            .await
+            .expect("ledger");
+            assert_eq!(refunds, [(*debited, format!("stale-{org}"))]);
+            let pending: Vec<String> =
+                sqlx::query_scalar("SELECT ref_id FROM pending_refunds WHERE org_id = $1")
+                    .bind(org)
+                    .fetch_all(&pool)
+                    .await
+                    .expect("pending");
+            assert_eq!(pending, [format!("fresh-{org}")]);
+        }
+    }
 }

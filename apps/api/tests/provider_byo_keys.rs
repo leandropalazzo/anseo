@@ -11,6 +11,7 @@
 #[path = "support/org_admin.rs"]
 mod org_admin;
 
+use org_admin::restricted;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -124,7 +125,7 @@ fn build_state(pool: sqlx::PgPool, project_uuid: Uuid) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(PROJECT_BRAND.to_string()),

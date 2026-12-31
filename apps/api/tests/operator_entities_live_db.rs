@@ -14,6 +14,9 @@
 //! (no token → token + nothing deleted; token → rows gone, kek_destroyed:false
 //! when no mapping); 401/403 with no key / tenant key on every route.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -67,7 +70,12 @@ async fn setup() -> (axum::Router, String, PgPool) {
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new("default".to_string()),
+    );
     (router(state), tenant.plaintext, pool)
 }
 
@@ -503,5 +511,5 @@ async fn revoke_pending_entity_is_conflict_and_does_not_flip_status() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body["entity"]["claim_status"], "pending");
+    assert_eq!(body["claim_status"], "pending");
 }

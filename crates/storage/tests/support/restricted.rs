@@ -1,14 +1,38 @@
 //! Story 70.5 — a real `LOGIN NOSUPERUSER NOBYPASSRLS` role over a
-//! `#[sqlx::test]` database, shared by the storage, API, worker and CLI tests.
+//! `#[sqlx::test]` database, shared by the storage, API, worker, scheduler and
+//! CLI tests.
+//!
+//! [`app_storage`], [`app_pool`] and [`app_url`] choose the login of the code
+//! under test. Normally that is the suite's own login. When
+//! `scripts/test-restricted-role.sh` names a runtime role in the environment,
+//! the application connects as that role, while fixtures and assertions keep
+//! the suite's login: they create databases and write across organizations,
+//! which the role must not be able to do.
 #![allow(dead_code)]
 
-use sqlx::postgres::PgPoolOptions;
+use std::collections::HashSet;
+use std::io::Write;
+use std::sync::{Mutex, PoisonError};
+
+use anseo_storage::Storage;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Executor, PgPool};
 use uuid::Uuid;
 
-pub const PROVISION: &str =
-    include_str!("../../../../scripts/fixtures/restricted-role-provision.sql");
 const PASSWORD: &str = "restricted-705-secret";
+const PROVISION: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scripts/provision-restricted-role.sql"
+);
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+const RUNBOOK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/runbooks/workos-legacy-auth-migration.md"
+);
+const CHECK: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../scripts/check-restricted-role-readiness.sh"
+);
 
 /// Drops the role, and what it was granted, however the test ends.
 pub struct Role {
@@ -85,27 +109,202 @@ fn with_login(url: &str, user: &str, password: &str) -> String {
     format!("{scheme}://{user}:{password}@{host}{path}")
 }
 
-/// A new login role with no grants.
-pub async fn login_role(pool: &PgPool) -> Role {
-    let name = format!("rt705_{}", Uuid::new_v4().simple());
-    pool.execute(
-        format!("CREATE ROLE {name} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{PASSWORD}'").as_str(),
-    )
-    .await
-    .expect("create role");
+/// The runtime role `scripts/test-restricted-role.sh` chose, if it is running.
+pub fn harness_role() -> Option<String> {
+    std::env::var("ANSEO_TEST_RUNTIME_ROLE").ok()
+}
+
+/// A role name no other test uses. The harness removes the roles that start
+/// with the name of its own role.
+pub fn unique_role_name() -> String {
+    let prefix = harness_role().unwrap_or_else(|| "rt705".to_string());
+    format!("{prefix}_{}", Uuid::new_v4().simple())
+}
+
+/// Take charge of a role that a runbook step created with the test password.
+pub fn adopt_role(pool: &PgPool, name: String) -> Role {
     Role {
         name,
         admin_url: database_url(pool),
     }
 }
 
-/// A new login role with the runbook 3.5 grants.
+/// A new login role with no grants.
+pub async fn login_role(pool: &PgPool) -> Role {
+    let name = unique_role_name();
+    pool.execute(
+        format!("CREATE ROLE {name} LOGIN NOSUPERUSER NOBYPASSRLS PASSWORD '{PASSWORD}'").as_str(),
+    )
+    .await
+    .expect("create role");
+    adopt_role(pool, name)
+}
+
+/// A migration role as on managed Postgres: DDL rights on `public`, but neither
+/// SUPERUSER nor BYPASSRLS.
+pub async fn migration_role(pool: &PgPool) -> Role {
+    let role = login_role(pool).await;
+    pool.execute(format!("GRANT USAGE, CREATE ON SCHEMA public TO {}", role.name).as_str())
+        .await
+        .expect("schema rights");
+    role
+}
+
+/// The commands under `<!-- restricted-role: NAME -->` in the runbook, for this
+/// role: only the role name and the password placeholder are replaced.
+pub fn runbook_step(name: &str, role: &str) -> String {
+    let text = std::fs::read_to_string(RUNBOOK).expect("runbook");
+    let marker = format!("<!-- restricted-role: {name} -->");
+    let (_, after) = text.split_once(&marker).expect("runbook step");
+    let (_, block) = after.split_once("```").expect("code block");
+    let (_, block) = block.split_once('\n').expect("code block");
+    let (block, _) = block.split_once("```").expect("end of code block");
+    block
+        .replace("anseo_app", role)
+        .replace("<secret>", PASSWORD)
+}
+
+/// Run a runbook step as written: SQL with psql on `url`, shell commands from
+/// the repository root with `MIGRATION_DATABASE_URL` set to it.
+pub fn run_runbook_step(name: &str, role: &str, url: &str) -> Result<String, String> {
+    let step = runbook_step(name, role);
+    let mut command = if step.trim_start().starts_with("CREATE ROLE") {
+        let mut psql = std::process::Command::new("psql");
+        psql.args([url, "-X", "-v", "ON_ERROR_STOP=1", "-c", &step]);
+        psql
+    } else {
+        let mut bash = std::process::Command::new("bash");
+        bash.args(["-euc", &step])
+            .env("MIGRATION_DATABASE_URL", url);
+        bash
+    };
+    let output = command
+        .current_dir(ROOT)
+        .env_remove("PGHOST")
+        .output()
+        .expect("run the step (psql must be on PATH)");
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if output.status.success() {
+        Ok(text)
+    } else {
+        Err(text)
+    }
+}
+
+/// Run `scripts/provision-restricted-role.sql`, the file the runbook has an
+/// operator run, connected as `migration_url`.
+pub fn provision(migration_url: &str, role: &str) {
+    let output = std::process::Command::new("psql")
+        .args([migration_url, "-X", "-v", "ON_ERROR_STOP=1", "-v"])
+        .arg(format!("runtime_role={role}"))
+        .args(["-f", PROVISION])
+        .output()
+        .expect("run psql (it must be on PATH)");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run `scripts/check-restricted-role-readiness.sh`; `Err` holds its output.
+pub fn go_live_check(admin_url: &str, role: &str) -> Result<(), String> {
+    let output = std::process::Command::new("bash")
+        .args([CHECK, role])
+        .env_remove("PGHOST")
+        .env("DATABASE_URL", admin_url)
+        .output()
+        .expect("run the check script (psql must be on PATH)");
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if output.status.success() {
+        assert!(text.contains("PASS"), "{text}");
+        Ok(())
+    } else {
+        Err(text)
+    }
+}
+
+/// The runtime login the harness chose, prepared on the database at
+/// `admin_url`: provisioned, and refused unless it passes the go-live check
+/// (so never a superuser, a BYPASSRLS role or an owner). Each use is recorded
+/// for the harness to count.
+fn harness_login(admin_url: &str) -> Option<(String, String)> {
+    static PREPARED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+
+    let role = harness_role()?;
+    let password = std::env::var("ANSEO_TEST_RUNTIME_PASSWORD").expect("runtime password");
+    {
+        let mut prepared = PREPARED.lock().unwrap_or_else(PoisonError::into_inner);
+        let prepared = prepared.get_or_insert_with(HashSet::new);
+        if !prepared.contains(admin_url) {
+            provision(admin_url, &role);
+            go_live_check(admin_url, &role).expect("the runtime role is not restricted");
+            prepared.insert(admin_url.to_string());
+        }
+    }
+    record_use();
+    Some((role, password))
+}
+
+/// Tell the harness, if there is one, that this test connects as a restricted
+/// role.
+fn record_use() {
+    let Ok(log) = std::env::var("ANSEO_TEST_RUNTIME_LOG") else {
+        return;
+    };
+    let program = std::env::current_exe().expect("test binary");
+    let program = program.file_stem().unwrap_or_default().to_string_lossy();
+    let suite = program.rsplit_once('-').map_or(&*program, |(name, _)| name);
+    let test = std::thread::current().name().unwrap_or("?").to_string();
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .and_then(|mut file| file.write_all(format!("{suite}::{test}\n").as_bytes()))
+        .expect("record the use of the runtime role");
+}
+
+/// The database URL for the application under test.
+pub fn app_url(admin_url: &str) -> String {
+    match harness_login(admin_url) {
+        Some((role, password)) => with_login(admin_url, &role, &password),
+        None => admin_url.to_string(),
+    }
+}
+
+/// The harness's runtime login on the database behind `admin`, if it chose one.
+pub fn app_login(admin: &PgPool) -> Option<PgConnectOptions> {
+    let options = (*admin.connect_options()).clone();
+    // Port 1 is how the offline tests say that nothing is ever connected.
+    if options.get_port() == 1 {
+        return None;
+    }
+    let (role, password) = harness_login(&database_url(admin))?;
+    Some(options.username(&role).password(&password))
+}
+
+/// The pool for the application under test.
+pub fn app_pool(admin: &PgPool) -> PgPool {
+    match app_login(admin) {
+        Some(login) => PgPoolOptions::new()
+            .max_connections(5)
+            .connect_lazy_with(login),
+        None => admin.clone(),
+    }
+}
+
+/// The storage handle for the application under test.
+pub fn app_storage(admin: &PgPool) -> Storage {
+    Storage::from_pool(app_pool(admin))
+}
+
+/// A new login role with the documented runtime grants.
 pub async fn runtime_role(pool: &PgPool) -> Role {
     let role = login_role(pool).await;
-    sqlx::raw_sql(&PROVISION.replace("__ROLE__", &role.name))
-        .execute(pool)
-        .await
-        .expect("provision");
+    provision(role.admin_url(), &role.name);
+    record_use();
     role
 }
 

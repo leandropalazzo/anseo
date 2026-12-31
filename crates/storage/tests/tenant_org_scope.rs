@@ -41,6 +41,9 @@ use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool, Row};
 use uuid::Uuid;
 
+#[path = "support/restricted.rs"]
+mod restricted;
+
 const RUNTIME_ROLE: &str = "tenant702_runtime";
 const MIGRATOR_ROLE: &str = "tenant702_migrator";
 const READER_ROLE: &str = "tenant702_reader";
@@ -1125,7 +1128,6 @@ async fn ownership_lookups_agree_under_a_restricted_role(pool: PgPool) {
 async fn stripe_resolver_is_executable_by_write_roles_only(pool: PgPool) {
     const GRANT_MIGRATION: &str =
         include_str!("../migrations/20261229035000_stripe_resolver_execute_grant.sql");
-    const RUNBOOK: &str = include_str!("../../../docs/runbooks/workos-legacy-auth-migration.md");
     const RESOLVER: &str = "resolve_org_by_stripe_customer(text)";
     let may_execute = |role: &'static str| {
         let pool = pool.clone();
@@ -1161,21 +1163,15 @@ async fn stripe_resolver_is_executable_by_write_roles_only(pool: PgPool) {
     .expect("function");
     assert_eq!((returns.as_str(), public), ("uuid", false));
 
-    // Role created after the migration: the runbook statement grants it.
-    let provisioning = RUNBOOK
-        .lines()
-        .find(|line| line.starts_with("GRANT EXECUTE ON FUNCTION resolve_org_by_stripe_customer"))
-        .expect("runbook grant")
-        .replace("anseo_app", RUNTIME_ROLE);
+    // Role created after the migration: the runbook's provisioning grants it.
     let runtime = runtime_pool(&pool).await;
     let denied = sqlx::query("SELECT resolve_org_by_stripe_customer('cus_x')")
         .execute(&runtime)
         .await
         .expect_err("not yet provisioned");
     assert!(denied.to_string().contains("permission denied"), "{denied}");
-    pool.execute(provisioning.as_str())
-        .await
-        .expect("runbook grant");
+    restricted::provision(&restricted::database_url(&pool), RUNTIME_ROLE);
+    assert!(may_execute(RUNTIME_ROLE).await);
 
     let org = new_org(&pool, "stripe").await;
     sqlx::query("INSERT INTO stripe_customer_orgs (stripe_customer_id, org_id) VALUES ($1, $2)")

@@ -83,9 +83,10 @@ $$;
 REVOKE EXECUTE ON FUNCTION public.boot_active_api_key_count(UUID) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.boot_single_brand() FROM PUBLIC;
 
--- Grant the roles that already read the tables involved. A runtime role created
--- after this migration is granted by the provisioning steps in
--- docs/runbooks/workos-legacy-auth-migration.md, section 1.1.
+-- Grant only the runtime roles: those that read the tables involved and hold the
+-- runtime writes that 20261229035000 looks for. A read-only role receives
+-- nothing. A runtime role created after this migration is granted by the
+-- provisioning step in docs/runbooks/workos-legacy-auth-migration.md, section 1.1.
 DO $$
 DECLARE
     runtime_role TEXT;
@@ -97,6 +98,10 @@ BEGIN
           AND has_table_privilege(r.oid, 'public.organizations', 'SELECT')
           AND has_table_privilege(r.oid, 'public.projects', 'SELECT')
           AND has_table_privilege(r.oid, 'public.api_keys', 'SELECT')
+          AND has_table_privilege(r.oid, 'public.stripe_customer_orgs', 'INSERT')
+          AND has_table_privilege(r.oid, 'public.stripe_payment_dedup', 'INSERT')
+          AND has_table_privilege(r.oid, 'public.org_entitlements', 'UPDATE')
+          AND has_table_privilege(r.oid, 'public.credit_ledger', 'INSERT')
     LOOP
         EXECUTE format(
             'GRANT EXECUTE ON FUNCTION public.boot_active_api_key_count(UUID) TO %I',

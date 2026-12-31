@@ -15,6 +15,9 @@
 //! is readable from the OSS storage layer WITHOUT touching anseo_admin; density
 //! parity (meets_floor uses the gate's floor with the same `>=` predicate).
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -64,7 +67,12 @@ async fn setup() -> (axum::Router, String, PgPool, ProjectId) {
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new("default".to_string()),
+    );
     (router(state), tenant.plaintext, pool, project_id)
 }
 
@@ -408,14 +416,21 @@ async fn seed_segment(pool: &PgPool, provider: &str, category: &str, count: i64)
 #[tokio::test]
 #[ignore = "requires DATABASE_URL"]
 async fn nondefault_gate_floor_moves_both_surfaces_consistently() {
-    let (app, _t, pool, _p) = setup().await;
+    let (app, tenant, pool, _p) = setup().await;
 
     // A category with exactly 6 contributors: ABOVE the default floor (5) but
     // BELOW a raised floor (7). Its verdict therefore hinges on the floor.
     seed_segment(&pool, "openai", "fintech", 6).await;
 
     // ── default floor (5): the 6-contributor segment counts as above-floor ──
-    let (s, dens) = req(&app, "GET", "/v1/benchmark/density-check", None, None).await;
+    let (s, dens) = req(
+        &app,
+        "GET",
+        "/v1/benchmark/density-check",
+        Some(&tenant),
+        None,
+    )
+    .await;
     assert_eq!(s, StatusCode::OK, "{dens}");
     let cat_detail = dens["thresholds"]
         .as_array()
@@ -457,7 +472,14 @@ async fn nondefault_gate_floor_moves_both_surfaces_consistently() {
         .expect("raise floor");
 
     // density_check now reads floor 7 → the 6-contributor category drops below.
-    let (_s, dens) = req(&app, "GET", "/v1/benchmark/density-check", None, None).await;
+    let (_s, dens) = req(
+        &app,
+        "GET",
+        "/v1/benchmark/density-check",
+        Some(&tenant),
+        None,
+    )
+    .await;
     let cat_detail = dens["thresholds"]
         .as_array()
         .unwrap()

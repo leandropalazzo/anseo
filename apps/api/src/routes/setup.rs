@@ -1201,7 +1201,7 @@ mod tests {
     /// Minimal `AppState` over a test pool — enough for the ETL-status
     /// handler, which only touches `storage.pool()` and `project_id`.
     fn state_for(pool: sqlx::PgPool, project_id: ProjectId) -> AppState {
-        let storage = Arc::new(anseo_storage::Storage::from_pool(pool));
+        let storage = Arc::new(crate::restricted::app_storage(&pool));
         let (events, _rx) = anseo_scheduler::worker::event_channel();
         anseo_core::forbid_keyring();
         AppState::new(storage, project_id, events, Arc::new("default".to_string()))
@@ -1348,13 +1348,22 @@ mod tests {
             raw
         });
 
+        // Requests with a project's API key run in its organization.
+        let org = sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
+            .bind(project_id)
+            .fetch_one(&pool)
+            .await
+            .expect("project organization");
         let state = state_for(pool, project_id);
-        let (code, Json(result)) = post_webhook_test(
-            scope_for(project_id),
-            State(state),
-            Json(WebhookTestRequest {
-                url: target_url.clone(),
-            }),
+        let (code, Json(result)) = anseo_storage::tenant::with_org(
+            org,
+            post_webhook_test(
+                scope_for(project_id),
+                State(state),
+                Json(WebhookTestRequest {
+                    url: target_url.clone(),
+                }),
+            ),
         )
         .await;
 

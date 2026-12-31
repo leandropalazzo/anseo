@@ -6,7 +6,7 @@ mod restricted;
 
 use std::time::{Duration, Instant};
 
-use restricted::{free_port, runtime_role, tenant, Binary, Tenant};
+use restricted::{free_port, migration_role, runtime_role, tenant, Binary, Tenant};
 use sqlx::PgPool;
 
 const API: &str = env!("CARGO_BIN_EXE_anseo-api");
@@ -201,4 +201,70 @@ async fn self_host_bootstrap_seeding_is_unchanged(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(names, ["bootstrap"]);
+}
+
+/// A self-host role that owns the tables but is not a superuser keeps the boot
+/// it had before the lookups existed: brand, key count and seeding all look at
+/// the default organization.
+#[sqlx::test(migrations = false)]
+async fn a_table_owner_keeps_the_self_host_boot(pool: PgPool) {
+    let owner = migration_role(&pool).await;
+    let url = owner.url();
+    let schema = owner.pool().await;
+    sqlx::migrate!("../../crates/storage/migrations")
+        .run(&schema)
+        .await
+        .expect("migrate");
+    schema.close().await;
+    tenant(&pool, "Acme").await;
+    tenant(&pool, "Initech").await;
+
+    // Keys of other organizations do not open a non-loopback bind.
+    let log = refused(&url, &[]);
+    assert!(log.contains(NO_KEYS), "{log}");
+    assert!(!log.contains("service.brand_db_authoritative"), "{log}");
+
+    // They do not stop the bootstrap key from being seeded either.
+    let key = format!("ogeo_{}", "B".repeat(32));
+    let bind = format!("0.0.0.0:{}", free_port());
+    let port = bind.rsplit(':').next().unwrap().parse().unwrap();
+    let mut server = spawn(&url, &bind, &[("ANSEO_BOOTSTRAP_API_KEY", &key)]);
+    assert_eq!(healthz(&mut server, port, Some(&key)).await, 200);
+    drop(server);
+    let seeded: Vec<String> = sqlx::query_scalar(
+        "SELECT k.name FROM api_keys k JOIN organizations o ON o.id = k.org_id \
+         WHERE o.slug = 'default'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(seeded, ["bootstrap"]);
+
+    // The default organization's sole project supplies the brand and the key,
+    // whatever other organizations hold.
+    let project = uuid::Uuid::from_bytes(
+        anseo_core::project_id_for_name("Selfhost")
+            .into_ulid()
+            .to_bytes(),
+    );
+    sqlx::query("UPDATE projects SET archived_at = now() WHERE org_id = default_org_id()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO projects (id, name) VALUES ($1, 'Selfhost')")
+        .bind(project)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE api_keys SET project_id = $1 WHERE org_id = default_org_id()")
+        .bind(project)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let port = free_port();
+    let mut server = spawn(&url, &format!("0.0.0.0:{port}"), &[]);
+    assert_eq!(healthz(&mut server, port, Some(&key)).await, 200);
+    let log = server.log();
+    assert!(log.contains("service.brand_db_authoritative"), "{log}");
+    assert!(log.contains("Selfhost"), "{log}");
 }

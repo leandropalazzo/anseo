@@ -24,12 +24,23 @@ pub struct DbRole {
     pub rolname: String,
     pub rolsuper: bool,
     pub rolbypassrls: bool,
+    /// The role owns the tenant tables, directly or as a member of their owner.
+    pub owns_tenant_tables: bool,
+    /// The role may create tables in `public`, as a migration role must.
+    pub can_create_tables: bool,
 }
 
 impl DbRole {
     /// True when PostgreSQL exempts this role from row-level security.
     pub fn bypasses_row_security(&self) -> bool {
         self.rolsuper || self.rolbypassrls
+    }
+
+    /// True for the least-privilege runtime role: row security applies to it
+    /// and it does not own the tenant tables. A self-host owner role is not
+    /// restricted, although FORCE ROW LEVEL SECURITY binds it too.
+    pub fn is_restricted(&self) -> bool {
+        !self.bypasses_row_security() && !self.owns_tenant_tables
     }
 }
 
@@ -118,8 +129,12 @@ impl<'a> IdentityRepo<'a> {
 
     pub async fn current_db_role(&self) -> Result<DbRole, Error> {
         Ok(sqlx::query_as(
-            "SELECT rolname::text AS rolname, rolsuper, rolbypassrls \
-             FROM pg_roles WHERE rolname = current_user",
+            "SELECT r.rolname::text AS rolname, r.rolsuper, r.rolbypassrls, \
+             EXISTS (SELECT 1 FROM pg_class c \
+                      WHERE c.oid IN (to_regclass('projects'), to_regclass('api_keys')) \
+                        AND pg_has_role(r.oid, c.relowner, 'MEMBER')) AS owns_tenant_tables, \
+             has_schema_privilege(r.oid, 'public', 'CREATE') AS can_create_tables \
+             FROM pg_roles r WHERE r.rolname = current_user",
         )
         .fetch_one(self.pool)
         .await?)

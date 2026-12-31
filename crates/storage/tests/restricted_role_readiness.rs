@@ -7,7 +7,10 @@ mod restricted;
 use anseo_core::ProjectId;
 use anseo_storage::tenant::with_org;
 use anseo_storage::Storage;
-use restricted::{login_role, runtime_role, tenant, Role};
+use restricted::{
+    adopt_role, go_live_check, login_role, migration_role, provision, run_runbook_step,
+    runtime_role, tenant, unique_role_name, Role,
+};
 use sqlx::migrate::Migrator;
 use sqlx::{Executor, PgPool};
 use uuid::Uuid;
@@ -252,15 +255,19 @@ async fn boot_lookups_are_narrowly_granted(pool: PgPool) {
         .run(&pool)
         .await
         .expect("earlier migrations");
-    // One role with the runtime reads when the migration runs, one without.
+    // Only a role with the runtime reads and writes is a runtime role.
     let existing = login_role(&pool).await;
-    let partial = login_role(&pool).await;
+    let read_only = login_role(&pool).await;
+    let writer = login_role(&pool).await;
     run(
         &pool,
         &format!(
-            "GRANT SELECT ON organizations, projects, api_keys TO {}; \
-             GRANT SELECT ON organizations, projects TO {}",
-            existing.name, partial.name
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}, {writer}; \
+             REVOKE SELECT ON api_keys FROM {writer}; \
+             GRANT SELECT ON ALL TABLES IN SCHEMA public TO {}",
+            existing.name,
+            read_only.name,
+            writer = writer.name
         ),
     )
     .await;
@@ -270,7 +277,7 @@ async fn boot_lookups_are_narrowly_granted(pool: PgPool) {
         .expect("remaining migrations");
 
     for function in &FUNCTIONS[..2] {
-        for (role, expected) in [(&existing, true), (&partial, false)] {
+        for (role, expected) in [(&existing, true), (&read_only, false), (&writer, false)] {
             let sql = format!(
                 "SELECT has_function_privilege('{}', '{function}', 'EXECUTE')",
                 role.name
@@ -304,12 +311,7 @@ async fn boot_lookups_are_narrowly_granted(pool: PgPool) {
 /// The 66.5 shape: a non-bypassing migration role owns every object.
 #[sqlx::test(migrations = false)]
 async fn a_non_superuser_migration_role_yields_a_ready_database(pool: PgPool) {
-    let migrator = login_role(&pool).await;
-    run(
-        &pool,
-        &format!("GRANT USAGE, CREATE ON SCHEMA public TO {}", migrator.name),
-    )
-    .await;
+    let migrator = migration_role(&pool).await;
     let owner = migrator.pool().await;
     sqlx::migrate!("./migrations")
         .run(&owner)
@@ -317,11 +319,7 @@ async fn a_non_superuser_migration_role_yields_a_ready_database(pool: PgPool) {
         .expect("migrate as a non-superuser");
 
     let role = login_role(&pool).await;
-    run(
-        &owner,
-        &restricted::PROVISION.replace("__ROLE__", &role.name),
-    )
-    .await;
+    provision(&migrator.url(), &role.name);
     check(&role).expect("ready");
 
     let a = tenant(&pool, "Acme").await;
@@ -334,6 +332,68 @@ async fn a_non_superuser_migration_role_yields_a_ready_database(pool: PgPool) {
         .await;
     assert_eq!(count.unwrap(), 1);
     owner.close().await;
+}
+
+/// Follow section 1.1 of the runbook, running its commands as they are written.
+async fn follow_the_runbook(pool: PgPool, role_first: bool) {
+    let migrator = migration_role(&pool).await;
+    let migration_url = migrator.url();
+    let name = unique_role_name();
+    let owner = migrator.pool().await;
+    let step = |step: &str, url: &str| run_runbook_step(step, &name, url);
+
+    if role_first {
+        step("create", migrator.admin_url()).expect("create");
+    }
+    let role = adopt_role(&pool, name.clone());
+    if role_first {
+        step("provision", &migration_url).expect("provision an empty database");
+    }
+    sqlx::migrate!("./migrations")
+        .run(&owner)
+        .await
+        .expect("migrate");
+    if role_first {
+        // Default privileges reached the views and the ledger.
+        let failure = step("check", &migration_url).expect_err("before provisioning again");
+        assert!(failure.contains("check failed"), "{failure}");
+    } else {
+        step("create", migrator.admin_url()).expect("create");
+    }
+    step("provision", &migration_url).expect("provision");
+    let passed = step("check", &migration_url).expect("the documented check");
+    assert!(passed.contains("PASS"), "{passed}");
+
+    let runtime = role.pool().await;
+    let ledger = runtime.execute("DELETE FROM _sqlx_migrations").await;
+    assert!(ledger.is_err(), "the ledger is writable");
+    runtime
+        .execute("INSERT INTO etl_jobs (project_id) SELECT id FROM projects")
+        .await
+        .expect("base tables are writable");
+    runtime.close().await;
+
+    // A later migration that adds a view needs the same step again.
+    run(
+        &owner,
+        "CREATE VIEW later WITH (security_invoker = true) AS SELECT name FROM projects",
+    )
+    .await;
+    let failure = step("check", &migration_url).expect_err("writes on the new view");
+    assert!(failure.contains("runtime_role_no_view_writes"), "{failure}");
+    step("provision", &migration_url).expect("provision again");
+    step("check", &migration_url).expect("ready again");
+    owner.close().await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn runbook_steps_pass_the_check_for_a_role_created_first(pool: PgPool) {
+    follow_the_runbook(pool, true).await;
+}
+
+#[sqlx::test(migrations = false)]
+async fn runbook_steps_pass_the_check_for_a_role_created_after_the_migrations(pool: PgPool) {
+    follow_the_runbook(pool, false).await;
 }
 
 /// The reason the boot lookups are SECURITY INVOKER: FORCE ROW LEVEL SECURITY
@@ -390,26 +450,8 @@ async fn security_definer_cannot_cross_organizations_for_a_non_bypassing_owner(p
     run(&pool, "DROP SCHEMA proof CASCADE").await;
 }
 
-/// Run `scripts/check-restricted-role-readiness.sh`; `Err` holds its output.
 fn check(role: &Role) -> Result<(), String> {
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../scripts/check-restricted-role-readiness.sh"
-    );
-    let output = std::process::Command::new("bash")
-        .args([script, &role.name])
-        .env_remove("PGHOST")
-        .env("DATABASE_URL", role.admin_url())
-        .output()
-        .expect("run the check script (psql must be on PATH)");
-    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(&output.stderr));
-    if output.status.success() {
-        assert!(text.contains("PASS"), "{text}");
-        Ok(())
-    } else {
-        Err(text)
-    }
+    go_live_check(role.admin_url(), &role.name)
 }
 
 #[sqlx::test(migrations = "./migrations")]

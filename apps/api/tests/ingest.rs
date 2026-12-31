@@ -14,6 +14,9 @@
 //!   cargo test -p anseo-api --test ingest -- --ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::extractors::project::PROJECT_HEADER;
@@ -107,8 +110,13 @@ async fn seeded() -> (axum::Router, ProjectId, String, String) {
         tier: 0,
     };
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, project_id, events, Arc::new(project_name.clone()))
-        .with_config(Some(Arc::new(config)));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new(project_name.clone()),
+    )
+    .with_config(Some(Arc::new(config)));
     (router(state), project_id, project_name, key.plaintext)
 }
 

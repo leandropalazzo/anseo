@@ -159,15 +159,12 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     let default_org: uuid::Uuid = sqlx::query_scalar("SELECT default_org_id()")
         .fetch_one(storage.pool())
         .await?;
-    // Story 70.5 — under such a role the brand overlay and the key count must
-    // still cover every organization.
-    let row_security = !storage
-        .identity()
-        .current_db_role()
-        .await?
-        .bypasses_row_security();
+    // Story 70.5 — under the restricted runtime role the brand overlay and the
+    // key count must still cover every organization. Self-host roles, which
+    // bypass row security or own the tables, keep the plain queries.
+    let restricted = storage.identity().current_db_role().await?.is_restricted();
     let explicit_project = std::env::var("ANSEO_PROJECT_ID").is_ok() || loaded_config.is_some();
-    let lookups = if row_security {
+    let lookups = if restricted {
         BootLookups::AcrossOrgs { explicit_project }
     } else {
         BootLookups::Direct
@@ -301,10 +298,12 @@ struct SeededProject {
 /// How boot reads the stored brand and counts active keys.
 #[derive(Clone, Copy)]
 enum BootLookups {
-    /// The role bypasses row security, so plain queries see every row.
+    /// Self-host: the role bypasses row security or owns the tables. Plain
+    /// queries see every row, or only the default organization's rows when
+    /// FORCE ROW LEVEL SECURITY binds the owner.
     Direct,
-    /// The role is subject to row security (Story 70.5). `explicit_project` is
-    /// set when `ANSEO_PROJECT_ID` or `anseo.yaml` names the boot project.
+    /// The restricted runtime role (Story 70.5). `explicit_project` is set when
+    /// `ANSEO_PROJECT_ID` or `anseo.yaml` names the boot project.
     AcrossOrgs { explicit_project: bool },
 }
 

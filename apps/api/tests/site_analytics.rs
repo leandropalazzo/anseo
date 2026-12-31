@@ -12,6 +12,9 @@
 //!       cargo test -p anseo-api --test site_analytics -- --ignored
 //!     ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -154,7 +157,12 @@ async fn seed_and_route() -> (axum::Router, String, PgPool) {
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new("default".to_string()),
+    );
     (router(state), key.plaintext, pool)
 }
 

@@ -9,7 +9,8 @@
 //!
 //! It records the status, the content type and a normalised body: JSON string
 //! values that are UUIDs, ULIDs or RFC 3339 timestamps are replaced with
-//! placeholders (fresh `sqlx::test` databases mint new ids), and streaming
+//! placeholders (fresh `sqlx::test` databases mint new ids), as is the number
+//! of the latest migration, and streaming
 //! bodies (SSE) are recorded as `<stream>`. The committed fixture
 //! `tests/fixtures/response_snapshot.txt` was captured on anseo main f2d3954
 //! (merge of main fe14730 before the seam) with exactly this code.
@@ -107,7 +108,11 @@ fn normalise_json(v: serde_json::Value) -> serde_json::Value {
         Value::Array(a) => Value::Array(a.into_iter().map(normalise_json).collect()),
         Value::Object(o) => Value::Object(
             o.into_iter()
-                .map(|(k, v)| (normalise_str(&k), normalise_json(v)))
+                .map(|(k, v)| match v {
+                    // The latest migration: moves whenever one is added.
+                    Value::Number(_) if k == "schema_version" => (k, "<migration>".into()),
+                    v => (normalise_str(&k), normalise_json(v)),
+                })
                 .collect(),
         ),
         other => other,

@@ -5,6 +5,7 @@ mod org_admin;
 #[path = "support/route_table.rs"]
 mod route_table;
 
+use org_admin::restricted;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -226,7 +227,12 @@ async fn extension_tenant_route_200_with_project_key(pool: sqlx::PgPool) {
         .unwrap();
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
-    let state = AppState::new(Arc::new(storage), pid, events, Arc::new(BRAND.to_string()));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        pid,
+        events,
+        Arc::new(BRAND.to_string()),
+    );
     let ext: Arc<dyn ApiExtension> = Arc::new(TestExtension);
     let app = router_with(state, &[ext], LegacyProSurface::Include);
 

@@ -4,6 +4,9 @@
 //! it can verify that live setup handlers leave OS-keychain access enabled for
 //! the process while removing entries from the keyring leg on revoke.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -98,7 +101,7 @@ async fn seed_project_and_key(pool: &PgPool, brand: &str, raw_key: &str) -> Proj
 fn state_for(pool: PgPool, pid: ProjectId, brand: &str) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         pid,
         events,
         Arc::new(brand.to_string()),

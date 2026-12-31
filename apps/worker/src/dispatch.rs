@@ -971,7 +971,7 @@ mod tests {
 
         let project_uuid = seed_project_with_org_and_schedule(&pool, "quota-proj", org_id).await;
 
-        let storage = Storage::from_pool(pool.clone());
+        let storage = crate::restricted::app_storage(&pool);
         let report = fan_out_dispatch(
             &storage,
             &test_config(),
@@ -1216,7 +1216,7 @@ prompts:
         let p_b = seed_project_with_due_schedule(&pool, "b").await;
         let p_c = seed_project_with_due_schedule(&pool, "c").await;
 
-        let storage = Storage::from_pool(pool.clone());
+        let storage = crate::restricted::app_storage(&pool);
         let report = fan_out_dispatch(
             &storage,
             &test_config(),
@@ -1251,7 +1251,7 @@ prompts:
     async fn fan_out_re_reads_active_projects_each_tick(pool: PgPool) {
         let p_a = seed_project_with_due_schedule(&pool, "a").await;
         let p_b = seed_project_with_due_schedule(&pool, "b").await;
-        let storage = Storage::from_pool(pool.clone());
+        let storage = crate::restricted::app_storage(&pool);
 
         // Archive A before the tick: it must be skipped.
         sqlx::query("UPDATE projects SET archived_at = now() WHERE id = $1")
@@ -1289,7 +1289,10 @@ prompts:
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
     async fn set_org_guc_writes_readable_guc(pool: PgPool) {
         let org_id = Uuid::new_v4();
-        let mut conn = pool.acquire().await.expect("acquire");
+        let mut conn = crate::restricted::app_pool(&pool)
+            .acquire()
+            .await
+            .expect("acquire");
 
         // BEGIN explicit txn so SET LOCAL applies.
         conn.execute(sqlx::query("BEGIN")).await.expect("BEGIN");
@@ -1311,7 +1314,10 @@ prompts:
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
     async fn set_org_guc_resets_after_commit(pool: PgPool) {
         let org_id = Uuid::new_v4();
-        let mut conn = pool.acquire().await.expect("acquire");
+        let mut conn = crate::restricted::app_pool(&pool)
+            .acquire()
+            .await
+            .expect("acquire");
 
         conn.execute(sqlx::query("BEGIN")).await.expect("BEGIN");
         set_org_guc(&mut conn, org_id).await.expect("set_org_guc");

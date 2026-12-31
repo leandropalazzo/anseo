@@ -8,6 +8,9 @@
 //!   cargo test -p anseo-api --test boot_seam -- --include-ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 #[path = "support/route_table.rs"]
 mod route_table;
 
@@ -45,7 +48,7 @@ async fn build_parts_state_is_settable() {
     anseo_core::forbid_keyring();
     let db_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL must point at a disposable Postgres database");
-    let parts = build_parts(test_opts(db_url))
+    let parts = build_parts(test_opts(restricted::app_url(&db_url)))
         .await
         .expect("build_parts failed");
     assert!(
@@ -79,7 +82,7 @@ async fn build_api_route_table_unchanged() {
     std::env::set_var("ANSEO_OPERATOR_API_KEY", "boot-seam-test-operator-key");
     let db_url = std::env::var("DATABASE_URL")
         .expect("DATABASE_URL must point at a disposable Postgres database");
-    let booted = build_api(test_opts(db_url))
+    let booted = build_api(test_opts(restricted::app_url(&db_url)))
         .await
         .expect("build_api failed");
     let app = route_table::probe_router(booted.app);

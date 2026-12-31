@@ -11,6 +11,9 @@
 //! AC-4: verified in `crates/core/src/entitlements.rs` (unit) and
 //!       `apps/worker/tests/run_quota_characterization.rs` (oss_types_are_not_defaults).
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::{Arc, OnceLock};
 
 use anseo_api::{router, AppState};
@@ -37,7 +40,7 @@ fn app_for(pool: &sqlx::PgPool) -> axum::Router {
     anseo_core::forbid_keyring();
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     router(AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+        Arc::new(restricted::app_storage(pool)),
         ProjectId::new(),
         events,
         Arc::new("entitlements-seam-brand".to_string()),
@@ -174,7 +177,7 @@ async fn oss_types_are_not_defaults(pool: sqlx::PgPool) {
     std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY);
 
     // Type-level assertion: AppState::new uses PlanEntitlements, not OssEntitlements.
-    let storage = Arc::new(anseo_storage::Storage::from_pool(pool.clone()));
+    let storage = Arc::new(restricted::app_storage(&pool));
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     let state = AppState::new(
         Arc::clone(&storage),
@@ -208,7 +211,7 @@ async fn oss_types_are_not_defaults(pool: sqlx::PgPool) {
     let oss_app = {
         let (ev2, _) = anseo_scheduler::worker::event_channel();
         let oss_state = AppState::new(
-            Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+            Arc::new(restricted::app_storage(&pool)),
             ProjectId::new(),
             ev2,
             Arc::new("oss-sep-oss".to_string()),
