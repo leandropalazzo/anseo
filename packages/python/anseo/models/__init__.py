@@ -59,6 +59,22 @@ from .brand_competitor import BrandCompetitor
 from .brand_update import BrandUpdate
 from .brand_update_result import BrandUpdateResult
 from .brand_view import BrandView
+from .bulk_field_error import BulkFieldError
+from .bulk_prompt import BulkPrompt
+from .bulk_prompt_cadence import BulkPromptCadence
+from .bulk_prompt_engine import BulkPromptEngine
+from .bulk_prompt_engine_provider import BulkPromptEngineProvider
+from .bulk_prompt_import_request import BulkPromptImportRequest
+from .bulk_prompt_import_request_credential_mode import (
+    BulkPromptImportRequestCredentialMode,
+)
+from .bulk_prompt_import_response import BulkPromptImportResponse
+from .bulk_schedule import BulkSchedule
+from .bulk_schedule_cadence import BulkScheduleCadence
+from .bulk_validation_error import BulkValidationError
+from .cadence_credit_subtotal import CadenceCreditSubtotal
+from .cadence_credit_subtotal_cadence import CadenceCreditSubtotalCadence
+from .cadence_factors import CadenceFactors
 from .citation_summary_response import CitationSummaryResponse
 from .citation_summary_response_domains_item import CitationSummaryResponseDomainsItem
 from .claim_verdict import ClaimVerdict
@@ -109,6 +125,7 @@ from .create_prompt_run_request_request_parameters import (
 from .create_prompt_run_response import CreatePromptRunResponse
 from .create_schedule_request import CreateScheduleRequest
 from .create_schedule_request_credential_mode import CreateScheduleRequestCredentialMode
+from .credit_estimate import CreditEstimate
 from .dashboard import Dashboard
 from .dashboard_create_request import DashboardCreateRequest
 from .dashboard_create_request_template_id import DashboardCreateRequestTemplateId
@@ -161,6 +178,7 @@ from .dashboard_widget_update_request_widget_type import (
 )
 from .dashboard_widget_widget_type import DashboardWidgetWidgetType
 from .delete_byo_key_scope import DeleteBYOKeyScope
+from .engine_credit_estimate import EngineCreditEstimate
 from .error import Error
 from .gate_finding import GateFinding
 from .gate_finding_severity import GateFindingSeverity
@@ -346,6 +364,20 @@ __all__ = (
     "BrandUpdate",
     "BrandUpdateResult",
     "BrandView",
+    "BulkFieldError",
+    "BulkPrompt",
+    "BulkPromptCadence",
+    "BulkPromptEngine",
+    "BulkPromptEngineProvider",
+    "BulkPromptImportRequest",
+    "BulkPromptImportRequestCredentialMode",
+    "BulkPromptImportResponse",
+    "BulkSchedule",
+    "BulkScheduleCadence",
+    "BulkValidationError",
+    "CadenceCreditSubtotal",
+    "CadenceCreditSubtotalCadence",
+    "CadenceFactors",
     "CitationSummaryResponse",
     "CitationSummaryResponseDomainsItem",
     "ClaimVerdict",
@@ -388,6 +420,7 @@ __all__ = (
     "CreatePromptRunResponse",
     "CreateScheduleRequest",
     "CreateScheduleRequestCredentialMode",
+    "CreditEstimate",
     "Dashboard",
     "DashboardCreateRequest",
     "DashboardCreateRequestTemplateId",
@@ -430,6 +463,7 @@ __all__ = (
     "DashboardWidgetUpdateRequestWidgetType",
     "DashboardWidgetWidgetType",
     "DeleteBYOKeyScope",
+    "EngineCreditEstimate",
     "Error",
     "GateFinding",
     "GateFindingSeverity",

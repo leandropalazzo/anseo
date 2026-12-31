@@ -193,6 +193,7 @@ POST /v1/plugins/:id/upgrade
 POST /v1/plugins/install
 POST /v1/projects
 POST /v1/projects/:id/archive
+POST /v1/projects/:project_id/prompts/bulk
 POST /v1/projects/:project_id/providers/byo-key
 POST /v1/prompt-runs
 POST /v1/prompts

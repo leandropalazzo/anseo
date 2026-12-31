@@ -37,7 +37,7 @@ const KNOWN_PROVIDERS: ReadonlyArray<ProviderId> = [
 ];
 
 /** Demo-mode adapters. Imported lazily so the mock module never reaches the
- *  bundle/render path unless `OGEO_DEMO=1` (see lib/data-source.ts). The mock
+ *  bundle/render path unless `ANSEO_DEMO=1` (see lib/data-source.ts). The mock
  *  is keyed per-provider; we project the run's own provider out of it so the
  *  single-(run,provider) shape of the live endpoints is preserved. */
 async function demoFor(provider: string) {

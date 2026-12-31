@@ -37,7 +37,7 @@ use crate::AppState;
 
 /// Default public origin that serves badge images. Overridable via
 /// `ANSEO_BADGE_BASE_URL` for staging / self-host. Note: this is
-/// `benchmark.anseo.ai`, NOT a `*.opengeo.dev` host.
+/// `benchmark.anseo.ai`, never a pre-rename host.
 const DEFAULT_BADGE_BASE_URL: &str = "https://benchmark.anseo.ai";
 
 /// Scope microcopy — MUST appear adjacent to every badge instance (NFR3).
@@ -609,7 +609,6 @@ mod tests {
         // parallel test fns otherwise.
         std::env::remove_var("ANSEO_BADGE_BASE_URL");
         assert_eq!(badge_base_url(), "https://benchmark.anseo.ai");
-        assert!(!badge_base_url().contains("opengeo.dev"));
 
         std::env::set_var("ANSEO_BADGE_BASE_URL", "https://staging.example.test/");
         // Trailing slash trimmed.

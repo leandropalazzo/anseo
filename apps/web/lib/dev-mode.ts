@@ -5,12 +5,14 @@
 //   UX-DR120 — /dev + its sidebar item are conditional on dev mode.
 //   UX-DR124 — /dev refuses to render on Hosted Cloud (Phase 4 stub).
 
+import { devModeFlag, hostedCloudFlag } from "./legacy-compat";
+
 export function isDevModeEnabled(): boolean {
-  return process.env.NEXT_PUBLIC_OGEO_DEV_MODE === "1";
+  return devModeFlag() === "1";
 }
 
 export function isHostedCloud(): boolean {
-  return process.env.NEXT_PUBLIC_OGEO_HOSTED_CLOUD === "1";
+  return hostedCloudFlag() === "1";
 }
 
 // Story 44.1 — brand-visibility (identified) tier gate. The identified-tier

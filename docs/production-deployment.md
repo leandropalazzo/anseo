@@ -164,7 +164,7 @@ The `/v1` REST surface requires a project-scoped API key on every request:
 anseo api key create --name prod
 
 # Use it:
-curl -H "Authorization: Bearer ogeo_…" https://anseo.example.com/v1/projects
+curl -H "X-Anseo-API-Key: anseo_…" https://anseo.example.com/v1/projects
 ```
 
 The web dashboard and MCP server are **not** key-gated in the OSS stack. Use the proxy-layer auth (`basicauth` / `auth_basic`) shown above, or keep those surfaces on `localhost` / a VPN-only interface.

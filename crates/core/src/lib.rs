@@ -1,4 +1,4 @@
-//! Shared foundation crate for OpenGEO: errors, IDs, telemetry, secrets.
+//! Shared foundation crate for Anseo: errors, IDs, telemetry, secrets.
 //!
 //! # Stable contracts
 //!
@@ -14,11 +14,13 @@
 //! in `Debug`/`Display` and refuses to `Serialize`. See NFR-6 (Privacy-by-default).
 
 pub mod access;
+pub mod cadence;
 pub mod config;
 pub mod egress;
 pub mod entitlements;
 pub mod error;
 pub mod ids;
+pub mod legacy_compat;
 pub mod quota;
 pub mod search;
 pub mod secret;
@@ -34,6 +36,7 @@ pub use access::{
     AllowAll, AuthScope, CallerContext, CallerResolver, Decision, NoCaller, ResolveError,
 };
 pub use api_key::{GeneratedApiKey, API_KEY_HEADER, KEY_PREFIX as API_KEY_PREFIX};
+pub use cadence::Cadence;
 pub use config::{
     project_id_for_name, prompt_id_for, AnomalySensitivity, BrandConfig, CompetitorConfig, Config,
     ConfigError, PromptConfig, ProviderConfig, ProviderName, ScheduleConfig,
@@ -45,7 +48,7 @@ pub use egress::{
     is_forbidden_ip, parse_ip_literal, validate_host_literal, validate_resolved_ip,
     EgressPolicyError,
 };
-pub use error::{ExitCode, OpenGeoError, ProviderErrorKind};
+pub use error::{AnseoError, ExitCode, ProviderErrorKind};
 pub use ids::{
     CitationId, ClaimId, GroundTruthFactId, MentionId, ProjectId, PromptId, PromptRunId, RequestId,
 };

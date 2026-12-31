@@ -1,4 +1,4 @@
-//! Stable, sortable IDs for OpenGEO entities.
+//! Stable, sortable IDs for Anseo entities.
 //!
 //! Every entity uses a [ULID](https://github.com/ulid/spec)-backed newtype:
 //! 128-bit, lexicographically sortable by creation time, URL-safe Crockford

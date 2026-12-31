@@ -1,10 +1,14 @@
 # Anseo CLI Manual (`anseo`)
 
-The `anseo` binary is the primary control plane: bootstrap a project, run prompts, schedule monitoring, gate CI, manage API/webhooks/plugins, and run audits. Source: `apps/cli/src` (clap-derived; `--help`/`--version` on every command). (`ogeo` remains a deprecated alias for the `anseo` CLI.)
+The `anseo` binary is the primary control plane: bootstrap a project, run prompts, schedule monitoring, gate CI, manage API/webhooks/plugins, and run audits. Source: `apps/cli/src` (clap-derived; `--help`/`--version` on every command).
+
+> **Upgrade note.** The temporary alias under the previous CLI name is removed: scripts, cron jobs and CI steps must call `anseo`. Nothing is deleted on your machine; a symlink left by an earlier install still points at `anseo`, and you can remove it yourself.
+>
+> The well-known dev bootstrap key also changed. An existing Compose dev stack keeps the key already seeded in its database, and the previous well-known dev default and the new one are not interchangeable. Either keep your own key in `.env` (`ANSEO_BOOTSTRAP_API_KEY`, which Compose also passes to the web container as `ANSEO_API_KEY`), or reset the dev database volume (this deletes its data) so the new default is seeded.
 
 **Conventions**
 - Most commands resolve config from `--config <PATH>` (default `./anseo.yaml`).
-- Exit code `0` on success; on error the underlying `OpenGeoError.exit_code()` is used. CI-gating commands return non-zero deliberately (see each).
+- Exit code `0` on success; on error the underlying `AnseoError.exit_code()` is used. CI-gating commands return non-zero deliberately (see each).
 - Output formats are per-command: `table`/`json`, `human`/`json`/`markdown`, or `report`/`json`.
 
 ---
@@ -211,13 +215,13 @@ DATABASE_URL=postgres://… anseo serve --port 8080  # bring your own Postgres
 
 ## 15. Project management — `anseo project`  *(Story 36.6)*
 
-Multi-project management. All verbs require `DATABASE_URL`. See ADR-004 for the project-selection precedence (`--project` > `ogeo project use` marker > `anseo.yaml` brand > sole active project).
+Multi-project management. All verbs require `DATABASE_URL`. See ADR-004 for the project-selection precedence (`--project` > `anseo project use` marker > `anseo.yaml` brand > sole active project).
 
 | Command | Purpose | Key flags |
 |---|---|---|
 | `anseo project list` | List active (non-archived) projects | `--json` (machine-readable) |
 | `anseo project create <brand>` | Create a project from a brand name | `--variant <NAME>` (repeatable) `--site-url <URL>` |
-| `anseo project use <project>` | Select a project as the working-dir default (writes `.opengeo/selected-project`) | — |
+| `anseo project use <project>` | Select a project as the working-dir default (writes `.anseo/selected-project`) | — |
 | `anseo project shred` | **IRREVERSIBLE** crypto-shred this project's benchmark key (GDPR Art. 17 right to erasure). Destroys the per-project KEK so every sealed benchmark contribution — native and ingested — becomes permanently undecryptable. | `--project <ID\|NAME>` `--yes` (skip confirmation prompt) `--actor <ID>` `--note <TEXT>` |
 
 - **Use case:** provision and switch between multiple brand/project contexts in one Anseo deployment. Use `shred` for right-to-erasure compliance (irreversible — confirmation required unless `--yes`).

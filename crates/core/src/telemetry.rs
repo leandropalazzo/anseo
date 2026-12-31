@@ -41,7 +41,7 @@ pub mod events {
 
 /// Initialize the global tracing subscriber with a bunyan-formatted JSON layer.
 ///
-/// Filter precedence: `ANSEO_LOG` env var > `OPENGEO_LOG` (deprecated) > `RUST_LOG` env var > `anseo=info`.
+/// Filter precedence: `ANSEO_LOG` env var > its pre-rename alias > `RUST_LOG` env var > `anseo=info`.
 /// Output goes to stdout. Safe to call once per process; subsequent calls return
 /// the underlying `SetGlobalDefaultError`.
 pub fn init_tracing(service_name: &str) -> Result<(), SetGlobalDefaultError> {
@@ -63,9 +63,14 @@ where
     W: for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync + 'static,
 {
     let env_filter = EnvFilter::try_from_env("ANSEO_LOG")
-        .or_else(|_| EnvFilter::try_from_env("OPENGEO_LOG")) // deprecated alias
-        .or_else(|_| EnvFilter::try_from_default_env())
-        .unwrap_or_else(|_| EnvFilter::new("anseo=info"));
+        .ok()
+        .or_else(|| {
+            crate::legacy_compat::LEGACY_LOG_ENV
+                .iter()
+                .find_map(|name| EnvFilter::try_from_env(name).ok())
+        })
+        .or_else(|| EnvFilter::try_from_default_env().ok())
+        .unwrap_or_else(|| EnvFilter::new("anseo=info"));
 
     let formatting_layer = BunyanFormattingLayer::new(service_name.to_owned(), writer);
     let subscriber = Registry::default()

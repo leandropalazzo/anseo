@@ -16,9 +16,11 @@
 
 use std::str::FromStr;
 
+use anseo_billing::plan_limits;
 use anseo_core::access::CallerContext;
 use anseo_core::{BrandConfig, ProjectId};
 use anseo_storage::models::ProjectRow;
+use anseo_storage::tenant::current_org;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
@@ -28,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use crate::key_limit::KeyLimit;
 use crate::middleware::authz::CallerRoleSlug;
 use crate::middleware::workos_auth::needs_brand_grant;
+use crate::routes::prompt_bulk::current_plan;
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
@@ -222,17 +225,49 @@ async fn create_project(
         }
         _ => None,
     };
-    let created = match grantee {
-        Some((org_id, operator_id)) => {
+    // Story 61.1 — hosted organizations are held to their plan's site limit.
+    // Self-host is not plan-metered.
+    let site_limit = match current_org().or(caller.map(|Extension(ctx)| ctx.org_id)) {
+        Some(org_id) if hosted => {
+            let plan = current_plan(&state, org_id).await.map_err(storage_error)?;
+            plan_limits(plan).max_sites.map(|max| (org_id, max))
+        }
+        None if hosted => {
+            return Err(err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                "the organization of this request is unknown".to_string(),
+            ));
+        }
+        _ => None,
+    };
+    let created = match (site_limit, grantee) {
+        (Some((org_id, max_sites)), grantee) => {
             state
                 .storage
                 .orgs()
-                .create_project_with_grant(org_id, operator_id, &brand)
+                .create_project_within_limit(
+                    org_id,
+                    max_sites,
+                    grantee.map(|(_, operator_id)| operator_id),
+                    &brand,
+                )
                 .await
         }
-        None => state.storage.projects().create_project(&brand).await,
+        (None, Some((org_id, operator_id))) => state
+            .storage
+            .orgs()
+            .create_project_with_grant(org_id, operator_id, &brand)
+            .await
+            .map(Some),
+        (None, None) => state
+            .storage
+            .projects()
+            .create_project(&brand)
+            .await
+            .map(Some),
     };
-    let id = created.map_err(|e| {
+    let created = created.map_err(|e| {
         // Another organization's project of the same name is hidden from
         // the lookup above and only shows up as a unique violation.
         if hosted && is_unique_violation(&e) {
@@ -245,6 +280,13 @@ async fn create_project(
             storage_error(e)
         }
     })?;
+    let Some(id) = created else {
+        return Err(err(
+            StatusCode::FORBIDDEN,
+            "site_limit_reached",
+            "the organization's plan allows no more sites".to_string(),
+        ));
+    };
 
     Ok((
         StatusCode::CREATED,

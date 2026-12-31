@@ -96,7 +96,7 @@ fn first_party_plugins_load_through_loader() {
     // installer materializes it: the manifest PLUS a freshly built
     // `entrypoint.wasm`, recorded as `signed` (the 41.4 CI pipeline signs them).
     // Building a real artifact keeps this test honest — a bundle that is missing
-    // its entrypoint would not match what `ogeo plugin install` writes, even
+    // its entrypoint would not match what `anseo plugin install` writes, even
     // though the current `scan_and_load` decision does not yet read the artifact
     // (load-time artifact-presence + signature verification is the deferred host
     // hardening item; see the module doc and plugins/README.md). Use a

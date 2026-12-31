@@ -36,7 +36,7 @@ impl Tool for RunPrompt {
     }
 
     fn description(&self) -> &'static str {
-        "Execute a configured OpenGEO prompt against one or more LLM providers and return per-provider results (mentions, citations, rankings)."
+        "Execute a configured Anseo prompt against one or more LLM providers and return per-provider results (mentions, citations, rankings)."
     }
 
     fn input_schema(&self) -> serde_json::Value {

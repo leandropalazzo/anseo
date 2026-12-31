@@ -1,5 +1,6 @@
 //! Schedule declaration validation + background-worker substrate for Phase 2.
 
+pub mod cadence;
 pub mod dispatch;
 pub mod events;
 pub mod notifications;

@@ -59,6 +59,11 @@ fn prompt_columns() -> Vec<ColumnExpectation> {
         ("tags", "ARRAY", "NO", "'{}'::text[]"),
         ("created_at", "timestamp with time zone", "NO", "now()"),
         ("org_id", "uuid", "NO", "default_org_id()"),
+        ("topic_tag", "text", "YES", ""),
+        ("persona", "text", "YES", ""),
+        ("country_code", "character", "YES", ""),
+        ("cadence", "text", "YES", ""),
+        ("engines", "jsonb", "YES", ""),
     ]
 }
 

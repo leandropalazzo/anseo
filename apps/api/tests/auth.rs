@@ -1,4 +1,4 @@
-//! P0-120 (test-design Epic 12) — `X-OpenGEO-API-Key` middleware coverage.
+//! P0-120 (test-design Epic 12) — `X-Anseo-API-Key` middleware coverage.
 //!
 //! Exercises the auth pipeline end-to-end at the router level: missing
 //! header / wrong header / malformed token / valid-shaped-but-unknown all
@@ -61,7 +61,7 @@ async fn v1_runs_with_wrong_header_returns_401() {
                 .uri("/v1/runs")
                 .header(
                     "Authorization",
-                    "Bearer ogeo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "Bearer anseo_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 )
                 .body(Body::empty())
                 .unwrap(),
@@ -69,7 +69,7 @@ async fn v1_runs_with_wrong_header_returns_401() {
         .await
         .unwrap();
     // Authorization header is the legacy/Bearer surface — spec mandates
-    // X-OpenGEO-API-Key, so this request is treated as unauthenticated.
+    // X-Anseo-API-Key, so this request is treated as unauthenticated.
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 

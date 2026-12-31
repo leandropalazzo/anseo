@@ -436,6 +436,16 @@ impl<'a> ProjectRepo<'a> {
                 .bind(old_pid.to_string())
                 .execute(&mut *tx)
                 .await?;
+                sqlx::query(
+                    "UPDATE prompt_bulk_imports \
+                     SET prompt_ids = array_replace(prompt_ids, $1, $2) \
+                     WHERE project_id = $3",
+                )
+                .bind(uuid::Uuid::from_bytes(old_pid.0.to_bytes()))
+                .bind(uuid::Uuid::from_bytes(new_pid.0.to_bytes()))
+                .bind(new_id)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query!(
                     r#"UPDATE prompts SET id = $1 WHERE id = $2"#,
                     *new_pid as PromptId,
@@ -469,6 +479,9 @@ impl<'a> ProjectRepo<'a> {
                 // 20260530120000 / analytics_migration_state).
                 "recommendations",
                 "analytics_migration_state",
+                // Story 61.1: import records and scheduled run slots.
+                "prompt_bulk_imports",
+                "scheduled_run_slots",
             ] {
                 let sql = format!("UPDATE {table} SET project_id = $1 WHERE project_id = $2");
                 sqlx::query(&sql)
@@ -480,6 +493,16 @@ impl<'a> ProjectRepo<'a> {
 
             // Re-key prompt ids (safe: zero prompt_runs reference them here).
             for (old_pid, new_pid) in prompt_id_remap {
+                sqlx::query(
+                    "UPDATE prompt_bulk_imports \
+                     SET prompt_ids = array_replace(prompt_ids, $1, $2) \
+                     WHERE project_id = $3",
+                )
+                .bind(uuid::Uuid::from_bytes(old_pid.0.to_bytes()))
+                .bind(uuid::Uuid::from_bytes(new_pid.0.to_bytes()))
+                .bind(new_id)
+                .execute(&mut *tx)
+                .await?;
                 sqlx::query!(
                     r#"UPDATE prompts SET id = $1 WHERE id = $2"#,
                     *new_pid as PromptId,
@@ -531,6 +554,9 @@ pub const RENAMED_PROJECT_TABLES: &[&str] = &[
     "audit_runs",
     "crawler_events",
     "brand_ground_truth_facts",
+    // Story 61.1.
+    "prompt_bulk_imports",
+    "scheduled_run_slots",
 ];
 
 /// Inserts a project owned by the organization of the current scope. The

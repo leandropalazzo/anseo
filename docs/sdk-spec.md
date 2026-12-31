@@ -62,8 +62,8 @@ Headers:
 | Header             | Value |
 |--------------------|-------|
 | `content-type`     | `application/json` |
-| `x-anseo-api-key`  | the operator's API key (canonical; server also accepts legacy `x-opengeo-api-key`) |
-| `x-anseo-project`  | the project name, **only when `project` is set** (canonical; legacy `x-opengeo-project`) |
+| `x-anseo-api-key`  | the operator's API key (canonical; the server also accepts the pre-rename header) |
+| `x-anseo-project`  | the project name, **only when `project` is set** (canonical; the server also accepts the pre-rename header) |
 
 Body (snake_case; optional fields omitted when unset so server defaults apply):
 

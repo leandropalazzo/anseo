@@ -4,11 +4,17 @@
 //! Stripe event types required by the billing pipeline.
 
 pub mod checkout;
+pub mod estimate;
 pub mod webhook_parser;
 
 pub use checkout::{
     validate_redirect_url, BillingClient, BillingConfig, BillingError, CheckoutInterval,
     ConfigError, StripeInvoice,
+};
+pub use estimate::{
+    credits_from_qcr, estimate, price_engine, runs_per_month, Cadence, CadenceFactors,
+    CadenceSubtotal, EngineEstimate, EngineSpec, Estimate, EstimateError, EstimateMode,
+    PromptGroup,
 };
 
 use std::collections::HashMap;

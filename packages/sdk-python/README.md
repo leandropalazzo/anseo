@@ -66,6 +66,11 @@ import logging; logging.getLogger("anseo").setLevel(logging.DEBUG)
 
 `401` (bad API key) logs at WARNING; all other failures at DEBUG.
 
+## Upgrading
+
+The alias that exported `AnseoApiError` under its pre-rename name is removed.
+Import and catch `AnseoApiError`; it is the same class with the same attributes.
+
 ## Develop / test
 
 ```bash

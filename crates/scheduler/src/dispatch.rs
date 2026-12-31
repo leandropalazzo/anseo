@@ -20,6 +20,7 @@
 //! whose `providers` are the schedule's configured providers (those present in
 //! the registry). The base config still supplies brand identity + concurrency.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use anseo_core::{Config, ProjectId, PromptConfig, ProviderConfig, ProviderName};
@@ -28,14 +29,15 @@ use anseo_providers::{
     ProviderRegistry,
 };
 use anseo_storage::tenant::{
-    current_org, discover_background_work, lookup_project_org, with_org, DiscoveredWork,
-    TenantPool, WorkKind,
+    current_org, discover_background_work, inherit_scope, lookup_project_org, with_org,
+    DiscoveredWork, TenantPool, WorkKind,
 };
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use sqlx::Row;
 use uuid::Uuid;
 
+use crate::cadence::{self, Cadence, EngineSelection};
 use crate::events::{CompletedPayload, FailedPayload, LifecycleEvent};
 use crate::worker::{claim_tick, next_tick_for, payload_for, ClaimOutcome, WorkerError};
 
@@ -131,6 +133,7 @@ async fn due_schedules_in_scope(
             ) AS last_tick_ts
         FROM schedules s
         WHERE s.paused = FALSE
+          AND s.cadence IS NULL
           AND ($1::uuid IS NULL OR s.project_id = $1)
           AND ($2::uuid IS NULL OR s.org_id = $2)
         "#,
@@ -273,7 +276,14 @@ async fn dispatch_in_scope(
     hook: Option<Arc<dyn PreFlightHook>>,
 ) -> Result<Vec<LifecycleEvent>, WorkerError> {
     let due = due_schedules_in_scope(pool, project_id, now).await?;
-    let mut events = Vec::new();
+    let runner = CellRunner {
+        storage,
+        base_config,
+        registry,
+        org_id,
+        hook: hook.clone(),
+    };
+    let mut events = dispatch_cadence_in_scope(pool, &runner, project_id, claimed_by, now).await?;
     for d in due {
         let ClaimOutcome::Claimed { tick_id } =
             claim_tick(pool, d.schedule_id, d.tick_ts, claimed_by).await?
@@ -413,7 +423,8 @@ async fn run_now_in_scope(
 ) -> Result<Option<RunNowOutcome>, WorkerError> {
     let Some(row) = sqlx::query(
         r#"
-        SELECT name, cron, prompts, providers, credential_mode
+        SELECT id, project_id, name, cron, cadence, prompts, providers,
+               credential_mode, created_at
         FROM schedules
         WHERE id = $1 AND project_id = $2
         "#,
@@ -426,6 +437,10 @@ async fn run_now_in_scope(
         return Ok(None);
     };
 
+    let cadence_schedule = match row.try_get::<Option<String>, _>("cadence")? {
+        Some(_) => CadenceSchedule::from_row(&row)?,
+        None => None,
+    };
     let prompts_json: serde_json::Value = row.try_get("prompts")?;
     let providers_json: serde_json::Value = row.try_get("providers")?;
     let due = DueSchedule {
@@ -448,7 +463,20 @@ async fn run_now_in_scope(
         return Err(WorkerError::TickAlreadyClaimed);
     };
 
-    match run_tick(storage, base_config, registry, &due, tick_id, org_id, hook).await {
+    let run = match &cadence_schedule {
+        Some(schedule) => {
+            let runner = CellRunner {
+                storage,
+                base_config,
+                registry,
+                org_id,
+                hook,
+            };
+            run_cadence_now(pool, &runner, schedule, tick_id).await
+        }
+        None => run_tick(storage, base_config, registry, &due, tick_id, org_id, hook).await,
+    };
+    match run {
         Ok((total, failed, paused)) => {
             let tick_status = if paused > 0 {
                 "paused_insufficient_credits"
@@ -596,7 +624,6 @@ async fn run_tick(
     };
     let records = orchestrator.run_all(OrchestratorFilter::default()).await;
 
-    let now = Utc::now();
     let mut total = 0u32;
     let mut failed = 0u32;
     let mut paused = 0u32;
@@ -609,57 +636,79 @@ async fn run_tick(
             PromptRunStatus::PausedInsufficientCredits => paused += 1,
             PromptRunStatus::Ok => {}
         }
-        let mut params = record.request_parameters.clone();
-        if let Some(obj) = params.as_object_mut() {
-            obj.insert("triggered_by".to_string(), serde_json::json!("schedule"));
-        }
-        let provider_wire = record.provider.as_wire_str();
-        let error_kind = record.error_kind.map(|k| k.as_wire_str().to_string());
-        let run_id = record.id;
-        let message_text = record.message_text.clone();
-        let raw_response = persisted_raw_response(&record);
-        insert_scheduled_run(
-            storage.tenant_pool(),
-            Uuid::from_bytes(run_id.into_ulid().to_bytes()),
+        persist_record(
+            storage,
+            base_config,
+            &schedule.name,
+            &record,
             Uuid::from_bytes(prompt_id.into_ulid().to_bytes()),
-            provider_wire.as_ref(),
-            &record.provider_model_version,
-            record.provider_region.as_deref(),
-            record.started_at,
-            record.finished_at,
-            &raw_response,
-            &params,
-            record.status.as_wire_str(),
-            error_kind.as_deref(),
             tick_id,
-            now,
         )
         .await?;
         total += 1;
-
-        // Parse the response into mentions + citations so the analytics
-        // surfaces (brand rank, visibility, share of voice) have data. The
-        // base config carries the DB brand overlay (brand name + competitors).
-        if let Some(text) = message_text.as_deref() {
-            if let Err(e) = anseo_extractors::extract_and_persist(
-                storage,
-                base_config,
-                run_id,
-                text,
-                &record.raw_response,
-                now,
-            )
-            .await
-            {
-                tracing::warn!(
-                    schedule = %schedule.name,
-                    error = %e,
-                    "mention/citation extraction failed for scheduled run"
-                );
-            }
-        }
     }
     Ok((total, failed, paused))
+}
+
+/// Persist one scheduled run with its mentions and citations. Returns the
+/// `prompt_runs.id`.
+async fn persist_record(
+    storage: &Storage,
+    base_config: &Config,
+    schedule_name: &str,
+    record: &PromptRunRecord,
+    prompt_id: Uuid,
+    tick_id: Uuid,
+) -> Result<Uuid, WorkerError> {
+    let now = Utc::now();
+    let mut params = record.request_parameters.clone();
+    if let Some(obj) = params.as_object_mut() {
+        obj.insert("triggered_by".to_string(), serde_json::json!("schedule"));
+    }
+    let provider_wire = record.provider.as_wire_str();
+    let error_kind = record.error_kind.map(|k| k.as_wire_str().to_string());
+    let run_id = Uuid::from_bytes(record.id.into_ulid().to_bytes());
+    let raw_response = persisted_raw_response(record);
+    insert_scheduled_run(
+        storage.tenant_pool(),
+        run_id,
+        prompt_id,
+        provider_wire.as_ref(),
+        &record.provider_model_version,
+        record.provider_region.as_deref(),
+        record.started_at,
+        record.finished_at,
+        &raw_response,
+        &params,
+        record.status.as_wire_str(),
+        error_kind.as_deref(),
+        tick_id,
+        now,
+    )
+    .await?;
+
+    // Parse the response into mentions + citations so the analytics surfaces
+    // (brand rank, visibility, share of voice) have data. The base config
+    // carries the DB brand overlay (brand name + competitors).
+    if let Some(text) = record.message_text.as_deref() {
+        if let Err(e) = anseo_extractors::extract_and_persist(
+            storage,
+            base_config,
+            record.id,
+            text,
+            &record.raw_response,
+            now,
+        )
+        .await
+        {
+            tracing::warn!(
+                schedule = %schedule_name,
+                error = %e,
+                "mention/citation extraction failed for scheduled run"
+            );
+        }
+    }
+    Ok(run_id)
 }
 
 /// The `raw_response` to persist. `prompt_runs` has no error-message column, so
@@ -750,6 +799,503 @@ async fn mark_tick(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Story 61.1 — cadence schedules (`schedules.cadence IS NOT NULL`)
+//
+// They run per (prompt, engine) and per UTC slot. Inserting the
+// `scheduled_run_slots` row is what entitles a dispatcher to call the provider,
+// so retries, overlapping dispatchers and re-claimed ticks call it once.
+// ---------------------------------------------------------------------------
+
+/// The values of `scheduled_run_slots.status`.
+mod slot_status {
+    use anseo_providers::{PromptRunRecord, PromptRunStatus};
+
+    pub const RUNNING: &str = "running";
+    pub const COMPLETED: &str = "completed";
+    pub const FAILED: &str = "failed";
+    pub const PAUSED: &str = "paused_insufficient_credits";
+    pub const BYOK_NOT_ALLOWED: &str = "byok_not_allowed";
+
+    pub fn of(record: &PromptRunRecord) -> &'static str {
+        match record.status {
+            PromptRunStatus::Ok => COMPLETED,
+            PromptRunStatus::PausedInsufficientCredits => PAUSED,
+            PromptRunStatus::Failed
+                if record
+                    .error_message
+                    .as_deref()
+                    .is_some_and(|m| m.ends_with("byok_requires_agency_or_enterprise")) =>
+            {
+                BYOK_NOT_ALLOWED
+            }
+            PromptRunStatus::Failed => FAILED,
+        }
+    }
+}
+
+struct CadenceSchedule {
+    schedule_id: Uuid,
+    project_id: Uuid,
+    name: String,
+    cadence: Cadence,
+    prompts: Vec<String>,
+    providers: Vec<String>,
+    credential_mode: String,
+    created_at: DateTime<Utc>,
+}
+
+impl CadenceSchedule {
+    fn from_row(row: &sqlx::postgres::PgRow) -> Result<Option<Self>, WorkerError> {
+        let Some(cadence) = Cadence::parse(row.try_get("cadence")?) else {
+            return Ok(None);
+        };
+        let prompts: serde_json::Value = row.try_get("prompts")?;
+        let providers: serde_json::Value = row.try_get("providers")?;
+        Ok(Some(Self {
+            schedule_id: row.try_get("id")?,
+            project_id: row.try_get("project_id")?,
+            name: row.try_get("name")?,
+            cadence,
+            prompts: serde_json::from_value(prompts).unwrap_or_default(),
+            providers: serde_json::from_value(providers).unwrap_or_default(),
+            credential_mode: row.try_get("credential_mode")?,
+            created_at: row.try_get("created_at")?,
+        }))
+    }
+}
+
+/// One (prompt, engine) pair of a cadence schedule.
+struct Cell {
+    prompt_id: Uuid,
+    prompt_name: String,
+    prompt_text: String,
+    prompt_created_at: DateTime<Utc>,
+    provider: ProviderName,
+    engine: EngineSelection,
+}
+
+async fn cadence_cells(
+    pool: TenantPool<'_>,
+    schedule: &CadenceSchedule,
+) -> Result<Vec<Cell>, WorkerError> {
+    let mut cells = Vec::new();
+    for name in &schedule.prompts {
+        let Some(row) = sqlx::query(
+            "SELECT id, text, engines, created_at FROM prompts \
+             WHERE project_id = $1 AND name = $2",
+        )
+        .bind(schedule.project_id)
+        .bind(name)
+        .fetch_optional(pool)
+        .await?
+        else {
+            tracing::warn!(
+                schedule = %schedule.name,
+                prompt = %name,
+                "scheduled prompt not found in DB; skipping"
+            );
+            continue;
+        };
+        let stored: Option<serde_json::Value> = row.try_get("engines")?;
+        let engines: Vec<EngineSelection> = match stored {
+            // An unreadable list runs nothing rather than something else.
+            Some(value) => serde_json::from_value(value).unwrap_or_default(),
+            None => schedule
+                .providers
+                .iter()
+                .filter_map(|entry| EngineSelection::from_schedule_provider(entry))
+                .collect(),
+        };
+        for engine in engines {
+            let Some(provider) = ProviderName::parse(&engine.provider) else {
+                tracing::warn!(
+                    schedule = %schedule.name,
+                    provider = %engine.provider,
+                    "unknown provider on scheduled prompt; skipping engine"
+                );
+                continue;
+            };
+            cells.push(Cell {
+                prompt_id: row.try_get("id")?,
+                prompt_name: name.clone(),
+                prompt_text: row.try_get("text")?,
+                prompt_created_at: row.try_get("created_at")?,
+                provider,
+                engine,
+            });
+        }
+    }
+    Ok(cells)
+}
+
+/// What running cells needs, shared by the dispatcher and run-now.
+struct CellRunner<'a> {
+    storage: &'a Storage,
+    base_config: &'a Config,
+    registry: &'a ProviderRegistry,
+    org_id: Option<Uuid>,
+    hook: Option<Arc<dyn PreFlightHook>>,
+}
+
+impl CellRunner<'_> {
+    fn concurrency(&self) -> usize {
+        self.base_config.concurrency.max(1) as usize
+    }
+
+    /// An orchestrator for exactly one cell, because the model and the search
+    /// switch are per engine.
+    fn orchestrator(&self, schedule: &CadenceSchedule, cell: &Cell) -> Orchestrator {
+        let mut config = self.base_config.clone();
+        config.prompts = vec![PromptConfig {
+            name: cell.prompt_name.clone(),
+            text: cell.prompt_text.clone(),
+            description: None,
+        }];
+        config.providers = vec![ProviderConfig {
+            name: cell.provider.clone(),
+            model: Some(cell.engine.model.clone()),
+            models: None,
+            timeout_seconds: anseo_core::config::DEFAULT_PROVIDER_TIMEOUT_SECONDS,
+        }];
+        let params = if cell.engine.search {
+            serde_json::json!({ "web_search": true })
+        } else {
+            serde_json::json!({})
+        };
+        let orchestrator = Orchestrator::new(config, self.registry.clone())
+            .with_request_parameters(params)
+            .with_credential_mode(schedule.credential_mode.clone());
+        match (self.org_id, self.hook.clone()) {
+            (Some(org_id), Some(hook)) => {
+                orchestrator.with_billing_hook(org_id, schedule.project_id, hook)
+            }
+            _ => orchestrator,
+        }
+    }
+
+    /// Run `cells` concurrently. Results are in cell order; `None` means the
+    /// run produced no record.
+    async fn execute(
+        &self,
+        schedule: &CadenceSchedule,
+        cells: &[&Cell],
+    ) -> Vec<Option<PromptRunRecord>> {
+        let handles: Vec<_> = cells
+            .iter()
+            .map(|cell| {
+                let orchestrator = self.orchestrator(schedule, cell);
+                tokio::spawn(inherit_scope(async move {
+                    orchestrator
+                        .run_all(OrchestratorFilter::default())
+                        .await
+                        .into_iter()
+                        .next()
+                }))
+            })
+            .collect();
+        let mut records = Vec::with_capacity(handles.len());
+        for handle in handles {
+            records.push(handle.await.unwrap_or_else(|error| {
+                tracing::error!(error = %error, "scheduled run task failed");
+                None
+            }));
+        }
+        records
+    }
+}
+
+async fn cadence_schedules(
+    pool: TenantPool<'_>,
+    project_id: Option<Uuid>,
+) -> Result<Vec<CadenceSchedule>, WorkerError> {
+    let rows = sqlx::query(
+        "SELECT id, project_id, name, cadence, prompts, providers, credential_mode, created_at \
+         FROM schedules \
+         WHERE paused = FALSE AND cadence IS NOT NULL \
+           AND ($1::uuid IS NULL OR project_id = $1) \
+           AND ($2::uuid IS NULL OR org_id = $2)",
+    )
+    .bind(project_id)
+    .bind(current_org())
+    .fetch_all(pool)
+    .await?;
+    let mut schedules = Vec::new();
+    for row in &rows {
+        schedules.extend(CadenceSchedule::from_row(row)?);
+    }
+    Ok(schedules)
+}
+
+/// Claim a cell for `slot`. `None` when another dispatch already has it.
+async fn claim_slot(
+    pool: TenantPool<'_>,
+    schedule: &CadenceSchedule,
+    cell: &Cell,
+    slot: DateTime<Utc>,
+) -> Result<Option<Uuid>, WorkerError> {
+    let row = sqlx::query(
+        "INSERT INTO scheduled_run_slots \
+             (org_id, project_id, schedule_id, prompt_id, engine, slot_ts, status) \
+         VALUES ((SELECT org_id FROM schedules WHERE id = $2), $1, $2, $3, $4, $5, $6) \
+         ON CONFLICT (schedule_id, prompt_id, engine, slot_ts) DO NOTHING \
+         RETURNING id",
+    )
+    .bind(schedule.project_id)
+    .bind(schedule.schedule_id)
+    .bind(cell.prompt_id)
+    .bind(cell.engine.slot_key())
+    .bind(slot)
+    .bind(slot_status::RUNNING)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| r.try_get("id")).transpose()?)
+}
+
+async fn finish_slot(
+    pool: TenantPool<'_>,
+    slot_id: Uuid,
+    status: &str,
+    prompt_run_id: Option<Uuid>,
+) -> Result<(), WorkerError> {
+    sqlx::query("UPDATE scheduled_run_slots SET status = $2, prompt_run_id = $3 WHERE id = $1")
+        .bind(slot_id)
+        .bind(status)
+        .bind(prompt_run_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The (prompt id, engine key) pairs already claimed for `slot`.
+async fn claimed_cells(
+    pool: TenantPool<'_>,
+    schedule_id: Uuid,
+    slot: DateTime<Utc>,
+) -> Result<HashSet<(Uuid, String)>, WorkerError> {
+    let rows = sqlx::query(
+        "SELECT prompt_id, engine FROM scheduled_run_slots \
+         WHERE schedule_id = $1 AND slot_ts = $2",
+    )
+    .bind(schedule_id)
+    .bind(slot)
+    .fetch_all(pool)
+    .await?;
+    rows.iter()
+        .map(|r| Ok((r.try_get("prompt_id")?, r.try_get("engine")?)))
+        .collect()
+}
+
+#[derive(Default)]
+struct SlotCounts {
+    total: u32,
+    failed: u32,
+}
+
+/// Claim, run and record `pending` for one slot.
+async fn run_slot_cells(
+    pool: TenantPool<'_>,
+    runner: &CellRunner<'_>,
+    schedule: &CadenceSchedule,
+    pending: &[&Cell],
+    slot: DateTime<Utc>,
+    tick_id: Uuid,
+) -> Result<SlotCounts, WorkerError> {
+    let mut counts = SlotCounts::default();
+    for chunk in pending.chunks(runner.concurrency()) {
+        // Claim only what is about to run, so an interrupted dispatcher leaves
+        // the rest for the next poll.
+        let mut claimed = Vec::new();
+        let mut slot_ids = Vec::new();
+        for cell in chunk {
+            if let Some(slot_id) = claim_slot(pool, schedule, cell, slot).await? {
+                claimed.push(*cell);
+                slot_ids.push(slot_id);
+            }
+        }
+        let records = runner.execute(schedule, &claimed).await;
+        for ((cell, slot_id), record) in claimed.iter().zip(slot_ids).zip(records) {
+            let Some(record) = record else {
+                counts.failed += 1;
+                finish_slot(pool, slot_id, slot_status::FAILED, None).await?;
+                continue;
+            };
+            let status = slot_status::of(&record);
+            if matches!(status, slot_status::FAILED | slot_status::BYOK_NOT_ALLOWED) {
+                counts.failed += 1;
+            }
+            counts.total += 1;
+            match persist_record(
+                runner.storage,
+                runner.base_config,
+                &schedule.name,
+                &record,
+                cell.prompt_id,
+                tick_id,
+            )
+            .await
+            {
+                Ok(run_id) => finish_slot(pool, slot_id, status, Some(run_id)).await?,
+                Err(error) => {
+                    // The call was made and paid for; the slot stays claimed.
+                    finish_slot(pool, slot_id, slot_status::FAILED, None).await?;
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// Mark the slot's tick from its slot rows: paused as soon as one cell is,
+/// completed once none is still running.
+async fn settle_tick(
+    pool: TenantPool<'_>,
+    schedule_id: Uuid,
+    slot: DateTime<Utc>,
+    tick_id: Uuid,
+) -> Result<(), WorkerError> {
+    let row = sqlx::query(
+        "SELECT COUNT(*) FILTER (WHERE status = $3) AS running, \
+                COUNT(*) FILTER (WHERE status = $4) AS paused \
+         FROM scheduled_run_slots WHERE schedule_id = $1 AND slot_ts = $2",
+    )
+    .bind(schedule_id)
+    .bind(slot)
+    .bind(slot_status::RUNNING)
+    .bind(slot_status::PAUSED)
+    .fetch_one(pool)
+    .await?;
+    let running: i64 = row.try_get("running")?;
+    let paused: i64 = row.try_get("paused")?;
+    if paused > 0 {
+        mark_tick(pool, tick_id, slot_status::PAUSED, None).await?;
+    } else if running == 0 {
+        mark_tick(pool, tick_id, slot_status::COMPLETED, None).await?;
+    }
+    Ok(())
+}
+
+/// Run every cadence cell of the scope that is due and unclaimed.
+async fn dispatch_cadence_in_scope(
+    pool: TenantPool<'_>,
+    runner: &CellRunner<'_>,
+    project_id: Option<Uuid>,
+    claimed_by: &str,
+    now: DateTime<Utc>,
+) -> Result<Vec<LifecycleEvent>, WorkerError> {
+    let mut events = Vec::new();
+    for schedule in cadence_schedules(pool, project_id).await? {
+        let Some(slot) = cadence::due_slot(schedule.cadence, now, schedule.created_at) else {
+            continue;
+        };
+        let cells = cadence_cells(pool, &schedule).await?;
+        let taken = claimed_cells(pool, schedule.schedule_id, slot).await?;
+        let pending: Vec<&Cell> = cells
+            .iter()
+            .filter(|c| c.prompt_created_at <= slot)
+            .filter(|c| !taken.contains(&(c.prompt_id, c.engine.slot_key())))
+            .collect();
+        if pending.is_empty() {
+            continue;
+        }
+
+        let (tick_id, fresh) =
+            match claim_tick(pool, schedule.schedule_id, slot, claimed_by).await? {
+                ClaimOutcome::Claimed { tick_id } => (tick_id, true),
+                // Someone claimed this slot's tick earlier; cells it never
+                // claimed are still ours to run.
+                ClaimOutcome::AlreadyClaimed => {
+                    let tick_id = sqlx::query_scalar(
+                        "SELECT id FROM schedule_ticks WHERE schedule_id = $1 AND tick_ts = $2",
+                    )
+                    .bind(schedule.schedule_id)
+                    .bind(slot)
+                    .fetch_one(pool)
+                    .await?;
+                    (tick_id, false)
+                }
+            };
+        let base = payload_for(
+            schedule.project_id,
+            schedule.schedule_id,
+            &schedule.name,
+            tick_id,
+            slot,
+        );
+        if fresh {
+            events.push(LifecycleEvent::TickClaimed(base.clone()));
+        }
+
+        match run_slot_cells(pool, runner, &schedule, &pending, slot, tick_id).await {
+            Ok(counts) => {
+                settle_tick(pool, schedule.schedule_id, slot, tick_id).await?;
+                if counts.total > 0 {
+                    events.push(LifecycleEvent::TickCompleted(CompletedPayload {
+                        base,
+                        prompt_run_count: counts.total,
+                        failed_run_count: counts.failed,
+                    }));
+                }
+            }
+            // One schedule's failure does not stop the others.
+            Err(error) => {
+                let message = error.to_string();
+                mark_tick(pool, tick_id, slot_status::FAILED, Some(&message)).await?;
+                tracing::warn!(
+                    event = "schedule.tick_failed",
+                    schedule = %schedule.name,
+                    error = %message,
+                    "scheduled tick dispatch failed"
+                );
+                events.push(LifecycleEvent::TickFailed(FailedPayload {
+                    base,
+                    error_message: message,
+                }));
+            }
+        }
+    }
+    Ok(events)
+}
+
+/// Manual run of a cadence schedule: every cell once, with each prompt's own
+/// engines. It is not tied to a slot, so it writes no slot rows.
+async fn run_cadence_now(
+    pool: TenantPool<'_>,
+    runner: &CellRunner<'_>,
+    schedule: &CadenceSchedule,
+    tick_id: Uuid,
+) -> Result<(u32, u32, u32), WorkerError> {
+    let cells = cadence_cells(pool, schedule).await?;
+    let cells: Vec<&Cell> = cells.iter().collect();
+    let (mut total, mut failed, mut paused) = (0, 0, 0);
+    for chunk in cells.chunks(runner.concurrency()) {
+        let records = runner.execute(schedule, chunk).await;
+        for (cell, record) in chunk.iter().zip(records) {
+            let Some(record) = record else {
+                failed += 1;
+                continue;
+            };
+            match record.status {
+                PromptRunStatus::Failed => failed += 1,
+                PromptRunStatus::PausedInsufficientCredits => paused += 1,
+                PromptRunStatus::Ok => {}
+            }
+            persist_record(
+                runner.storage,
+                runner.base_config,
+                &schedule.name,
+                &record,
+                cell.prompt_id,
+                tick_id,
+            )
+            .await?;
+            total += 1;
+        }
+    }
+    Ok((total, failed, paused))
 }
 
 #[cfg(test)]

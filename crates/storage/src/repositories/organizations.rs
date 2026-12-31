@@ -185,6 +185,50 @@ impl<'a> OrgsRepo<'a> {
         Ok(id)
     }
 
+    /// Story 61.1 — create a project only while the organization has fewer
+    /// than `max_sites` non-archived projects, granting it to `grantee` when
+    /// given. `Ok(None)` when the limit is reached. The count and the insert
+    /// share one transaction under a per-organization lock, so concurrent
+    /// creates cannot pass the limit together.
+    pub async fn create_project_within_limit(
+        &self,
+        org_id: Uuid,
+        max_sites: u32,
+        grantee: Option<Uuid>,
+        brand: &anseo_core::BrandConfig,
+    ) -> Result<Option<ProjectId>, Error> {
+        let mut tx = begin_in_org(self.pool, org_id).await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1::text, 611))")
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await?;
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM projects WHERE org_id = $1 AND archived_at IS NULL",
+        )
+        .bind(org_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if active >= i64::from(max_sites) {
+            return Ok(None);
+        }
+        let id = crate::repositories::projects::insert_project(&mut *tx, brand).await?;
+        ensure_brand_in_org(&mut tx, org_id, id).await?;
+        if let Some(operator_id) = grantee {
+            sqlx::query(
+                "INSERT INTO brand_grants (operator_id, project_id, org_id, granted_by) \
+                 VALUES ($1, $2, $3, $1)",
+            )
+            .bind(operator_id)
+            .bind(id)
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(map_grant_write_error)?;
+        }
+        tx.commit().await?;
+        Ok(Some(id))
+    }
+
     /// Grant an operator access to a brand of the org. Idempotent for repeated
     /// grants within the same org.
     ///

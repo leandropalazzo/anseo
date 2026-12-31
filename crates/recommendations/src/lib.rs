@@ -1,4 +1,4 @@
-//! OpenGEO GEO Recommendations engine (FR-58) — Story 19.1.
+//! Anseo GEO Recommendations engine (FR-58) — Story 19.1.
 //!
 //! In-process, deterministic engine over a pre-aggregated [`input::EngineInput`]
 //! bag. Story 19.1 ships the seven **deterministic** Kinds (architecture
