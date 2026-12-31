@@ -47,6 +47,45 @@ pub enum AgentError {
     RecipeUnavailable,
     /// The model chose a recipe the caller is not permitted to run.
     RecipeForbidden,
+    /// A result that must be complete is over the row limit. The request is
+    /// too wide; nothing is broken.
+    RecipeRowLimit(RowLimitHint),
+}
+
+/// Which of a recipe's parameters make a result over the row limit smaller.
+/// The message names only parameters the recipe has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowLimitHint {
+    window_days: bool,
+    providers: bool,
+    domain: bool,
+}
+
+impl RowLimitHint {
+    pub fn of(recipe: Option<&semantic::catalog::Recipe>) -> Self {
+        let has = |name: &str| recipe.is_some_and(|r| r.parameters.iter().any(|p| p.name == name));
+        Self {
+            window_days: has("window_days"),
+            providers: has("providers"),
+            domain: has("domain"),
+        }
+    }
+
+    pub fn message(self) -> String {
+        let mut message = String::from(
+            "the result is over the row limit and is never returned cut; narrow the date range",
+        );
+        if self.window_days {
+            message.push_str(" (a smaller `window_days`)");
+        }
+        if self.providers {
+            message.push_str(", or name fewer `providers`");
+        }
+        if self.domain {
+            message.push_str(", or set `domain`");
+        }
+        message
+    }
 }
 
 pub struct Answer {
@@ -299,6 +338,11 @@ impl Agent<'_> {
             Err(RecipeError::NotFound(_) | RecipeError::UnknownRecipe) => {
                 return Ok((bounded_output(budgets, error_text("not found")), false));
             }
+            Err(RecipeError::RowLimit) => {
+                return Err(AgentError::RecipeRowLimit(RowLimitHint::of(
+                    catalog.recipe(recipe_id),
+                )));
+            }
             Err(e) => {
                 tracing::error!(event = "analytics_agent.recipe_failed", error = %e);
                 return Err(AgentError::RecipeUnavailable);
@@ -456,6 +500,28 @@ fn parse_call(catalog: &Catalog, name: &str, arguments: &str) -> Result<Call, &'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The row-limit message names the date range and only parameters the
+    /// recipe has.
+    #[test]
+    fn the_row_limit_message_names_only_the_recipes_own_parameters() {
+        let c = catalog().unwrap();
+        let message = |id: &str| RowLimitHint::of(c.recipe(id)).message();
+        assert_eq!(
+            message("provider_sov_trend"),
+            "the result is over the row limit and is never returned cut; narrow the date range \
+             (a smaller `window_days`), or name fewer `providers`"
+        );
+        assert_eq!(
+            message("apex_www_parity_evidence"),
+            "the result is over the row limit and is never returned cut; narrow the date range \
+             (a smaller `window_days`), or set `domain`"
+        );
+        assert_eq!(
+            RowLimitHint::of(None).message(),
+            "the result is over the row limit and is never returned cut; narrow the date range"
+        );
+    }
 
     #[test]
     fn unknown_tools_extra_fields_and_sql_are_rejected() {

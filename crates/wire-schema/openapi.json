@@ -4035,6 +4035,16 @@
             },
             "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`recipe_row_limit`: the answer needs a recipe result that must be complete and exceeds the row limit. Ask about a shorter date range or another parameter the message names."
+          },
           "429": {
             "content": {
               "application/json": {
@@ -4703,6 +4713,16 @@
             },
             "description": "Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
           },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "recipe_row_limit: a result that must be complete exceeds the row limit and is never returned cut. Narrow the date range or another parameter the message names."
+          },
           "500": {
             "content": {
               "application/json": {
@@ -4721,7 +4741,7 @@
                 }
               }
             },
-            "description": "Recipe time limit exceeded, recipe_row_limit when a result that must be complete exceeds the row limit, or service_unavailable when a capability, brand or caller check could not be completed."
+            "description": "Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed."
           }
         },
         "summary": "Run a governed recipe. No LLM call, no Run Credits."

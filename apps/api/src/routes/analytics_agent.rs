@@ -30,7 +30,7 @@ use uuid::Uuid;
 
 use crate::analytics_agent::client::{LlmClient, UpstreamError};
 use crate::analytics_agent::config::ZeroEgress;
-use crate::analytics_agent::orchestrator::{Agent, AgentError};
+use crate::analytics_agent::orchestrator::{Agent, AgentError, RowLimitHint};
 use crate::analytics_agent::{ssrf, LlmEndpoint};
 use crate::extractors::ProjectScope;
 use crate::key_limit::{key_forbidden, names_domain, KeyLimit};
@@ -90,6 +90,16 @@ pub fn byok_router() -> Router<AppState> {
 
 fn error(status: StatusCode, code: &str, message: &str) -> Response {
     (status, Json(json!({"error": code, "message": message}))).into_response()
+}
+
+/// A result that must be complete is over the row limit. The caller can fix
+/// this by asking for less, so it is 422 and not an outage (503).
+fn row_limit(hint: RowLimitHint) -> Response {
+    error(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "recipe_row_limit",
+        &hint.message(),
+    )
 }
 
 fn internal(context: &'static str, e: impl std::fmt::Display) -> Response {
@@ -393,11 +403,7 @@ async fn run_recipe(
             "recipe_timeout",
             "the recipe exceeded its time limit; narrow the window",
         )),
-        Err(RecipeError::RowLimit) => Err(error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "recipe_row_limit",
-            "the recipe result exceeded its row limit; narrow the parameters",
-        )),
+        Err(RecipeError::RowLimit) => Err(row_limit(RowLimitHint::of(catalog.recipe(&recipe_id)))),
         Err(e) => Err(internal("recipe", e)),
     }
 }
@@ -600,6 +606,7 @@ async fn ask(
             AgentError::RecipeForbidden => {
                 forbidden("the answer needs data this operator is not permitted to read")
             }
+            AgentError::RecipeRowLimit(hint) => row_limit(hint),
             AgentError::RecipeUnavailable => error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "recipe_unavailable",

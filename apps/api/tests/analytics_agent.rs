@@ -734,8 +734,7 @@ async fn a_parity_result_over_the_row_limit_is_refused_not_cut(pool: PgPool) {
     let run = "/v1/analytics/recipes/apex_www_parity_evidence/run";
 
     let (status, _, body) = call(&app, "POST", run, Some(json!({"parameters": {}}))).await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
-    assert_eq!(body["error"], "recipe_row_limit", "{body}");
+    assert_row_limit_refusal(status, &body);
     assert!(body.get("table").is_none(), "{body}");
 
     let (status, _, body) = call(
@@ -750,6 +749,55 @@ async fn a_parity_result_over_the_row_limit_is_refused_not_cut(pool: PgPool) {
     let rows = body["table"]["rows"].as_array().expect("rows");
     assert_eq!(rows.len(), 1, "{body}");
     assert_eq!(rows[0][0], "second.example", "{body}");
+}
+
+/// The refusal is the caller's to fix: 422, the code, and a message that
+/// names the date range and only parameters the parity recipe has.
+fn assert_row_limit_refusal(status: StatusCode, body: &Value) {
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["error"], "recipe_row_limit", "{body}");
+    let message = body["message"].as_str().expect("message");
+    for named in ["date range", "`window_days`", "`domain`"] {
+        assert!(message.contains(named), "{named} is missing: {message}");
+    }
+    assert!(!message.contains("providers"), "{message}");
+    let mut fields: Vec<&str> = body
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    assert_eq!(fields, ["error", "message"], "{body}");
+}
+
+/// The agent answers a question whose recipe result is over the row limit
+/// with the same refusal as the run route, not with an outage.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_question_whose_result_is_over_the_row_limit_is_refused_as_422(pool: PgPool) {
+    let org = seed(&pool).await;
+    for target in ["https://first.example", "https://second.example"] {
+        sqlx::query(
+            "INSERT INTO audit_runs (id, project_id, target, overall_score, pages_crawled, \
+             report, created_at, org_id) VALUES ($1, $2, $3, 50, 1, '{}'::jsonb, now(), $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(brand_uuid())
+        .bind(target)
+        .bind(org)
+        .execute(&pool)
+        .await
+        .expect("audit");
+    }
+    let server = recipe_server("apex_www_parity_evidence").await;
+    let mut config = config(&server);
+    config.engine.row_cap = 1;
+    let app = app(pool.clone(), org, config);
+
+    let (status, _, body) = ask(&app).await;
+    assert_row_limit_refusal(status, &body);
+    // The question ends at the refusal: the model is not asked again.
+    assert_eq!(request_count(&server).await, 1);
 }
 
 // ---------------------------------------------------------------------------

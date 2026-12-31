@@ -1455,7 +1455,8 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
                     "401": unauthorized,
                     "404": error("Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."),
-                    "503": error("Recipe time limit exceeded, recipe_row_limit when a result that must be complete exceeds the row limit, or service_unavailable when a capability, brand or caller check could not be completed.")
+                    "422": error("recipe_row_limit: a result that must be complete exceeds the row limit and is never returned cut. Narrow the date range or another parameter the message names."),
+                    "503": error("Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed.")
                 }
             } },
             "/v1/analytics/metrics": { "get": {
@@ -1474,6 +1475,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "400": error("Invalid question."),
                     "401": unauthorized,
                     "403": error("`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."),
+                    "422": error("`recipe_row_limit`: the answer needs a recipe result that must be complete and exceeds the row limit. Ask about a shorter date range or another parameter the message names."),
                     "429": response("Per-organization fair-use cap; see Retry-After.", "AnalyticsFairUseError"),
                     "502": error("`analytics_llm_error`: unusable model response."),
                     "503": error("`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability, plan, or caller-resolution check could not be completed.")
