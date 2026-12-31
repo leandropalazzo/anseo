@@ -238,7 +238,13 @@ impl WorkosApi {
             .map(drop)
     }
 
-    /// The membership WorkOS created.
+    /// The membership as WorkOS answered the creation.
+    ///
+    /// NOT verified against the real WorkOS API: that the answer carries `id`,
+    /// `organization_id`, `status` and `role.slug`. An answer without one of
+    /// the first three does not decode and is a failure here. The caller
+    /// accepts the answer only when it shows an active owner membership of the
+    /// organization, and otherwise lists the memberships.
     pub(crate) async fn create_membership(
         &self,
         user_id: &str,

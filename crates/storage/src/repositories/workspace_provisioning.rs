@@ -15,15 +15,36 @@
 //! workspace existed, one that arrives later and the worker sweep all meet the
 //! same stored rows, and no order of them gives a different role.
 //!
-//! The time of that state is [`NewWorkspace::seen_at`]: a time taken before
-//! the WorkOS API was read. Whatever WorkOS reported after that time includes
-//! every change made before it, so an event created before `seen_at` is older
-//! than the state and loses against it. An event created after `seen_at` is
+//! The time of that state is [`NewWorkspace::seen_at`] minus
+//! [`SEEN_AT_SAFETY_MARGIN_SECS`]. `seen_at` is the API clock, read before the
+//! WorkOS API was read. Whatever WorkOS reported after that moment includes
+//! every change made before it, so an event created before the state time is
+//! older than the state and loses against it. An event created after it is
 //! kept as newer. That is the safe side: the current time would make a real
 //! change that WorkOS made during the request look old, and it would be lost
-//! for good. With `seen_at`, a stale event created during the request can win
-//! for a while; WorkOS then has a later event for the change that made it
-//! stale, and that event replaces it when it arrives.
+//! for good. The price: a stale event created after the state time (during
+//! the request, or within the margin before it) can win for a while. This
+//! code assumes that WorkOS then sends a later event for the change that made
+//! it stale, and that event replaces it when it arrives. That assumption is
+//! NOT verified against the real WorkOS API.
+//!
+//! ## Two clocks
+//!
+//! `seen_at` comes from the clock of the API host. Event times come from the
+//! clock of WorkOS. The rule above compares the two, so it is only as good as
+//! their agreement. The API host must run a synchronized clock (for example
+//! NTP).
+//!
+//! - **API clock ahead of WorkOS.** The state gets a time that is too late. A
+//!   real change that WorkOS makes shortly after the read (a suspension, a
+//!   lower role) then looks older than the state and is ignored. If WorkOS
+//!   sends no later event for that membership, the user keeps the old role.
+//!   The margin covers a difference up to its own size; a larger one is not
+//!   covered. A deletion is never affected: it wins at any time.
+//! - **API clock behind WorkOS.** The state gets a time that is too early. A
+//!   stale event can win until the later event arrives, or a request answers
+//!   503 ([`ProvisionOutcome::Superseded`]) until the clock has passed the
+//!   stored event. No change is lost.
 //!
 //! A workspace is committed only with its creator as `owner`, and an operator
 //! is created only with at least one role. When the stored memberships say
@@ -31,7 +52,7 @@
 //! membership), nothing is written ([`ProvisionOutcome::Superseded`]) and the
 //! next request reads WorkOS again.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -44,6 +65,27 @@ use crate::Error;
 
 /// The role of the user who creates a workspace.
 const OWNER: &str = "owner";
+
+/// Seconds subtracted from [`NewWorkspace::seen_at`] to get the time of the
+/// membership state that provisioning stores (the module doc has the rule).
+///
+/// It is a chosen margin, not a measured one: this repository knows nothing
+/// about how far the clock of WorkOS and the clock of an API host differ in
+/// practice. Both effects of its size:
+///
+/// - **Larger.** An event that WorkOS created up to this many seconds before
+///   the read counts as newer than the state. If it is stale (WorkOS changed
+///   the membership again before the read), it wins until the later event
+///   arrives, and a request that meets it stored answers 503 for up to this
+///   long.
+/// - **Smaller.** A real change made in WorkOS just after the read is lost
+///   when the API clock is ahead of the WorkOS clock by more than this.
+///
+/// 30 seconds: half of the 60 seconds of clock difference the access-token
+/// check already accepts (`CLOCK_SKEW_SECS` in `anseo-authn`), and less than
+/// the minute in which the per-user attempt limit gives one attempt back, so
+/// a retry after a 503 caused by the margin can succeed.
+pub const SEEN_AT_SAFETY_MARGIN_SECS: i64 = 30;
 
 /// The outbox event type written for every self-created workspace.
 pub const WORKSPACE_PROVISIONED_EVENT: &str = "workspace.provisioned";
@@ -65,8 +107,9 @@ pub struct NewWorkspace<'a> {
     /// The id of the user's WorkOS membership in that organization, which the
     /// WorkOS API reported as active with the role `owner`.
     pub owner_membership_id: &'a str,
-    /// A time before the WorkOS API was read for that membership (the module
-    /// doc says why it is not the current time).
+    /// The API clock before the WorkOS API was read for that membership. The
+    /// state is stored with this time minus [`SEEN_AT_SAFETY_MARGIN_SECS`]
+    /// (the module doc says why it is not the current time).
     pub seen_at: DateTime<Utc>,
     /// One-time free-trial grant, in quarter credits.
     pub trial_credits_qcr: i32,
@@ -184,8 +227,9 @@ async fn insert_operator(
 }
 
 /// Hand one membership read from the WorkOS API to the shared membership rule,
-/// as an event of the time `seen_at`, and return the role the member has
-/// afterwards. `None`: the stored memberships give no role (a newer event
+/// as an event of the time `seen_at` minus [`SEEN_AT_SAFETY_MARGIN_SECS`], and
+/// return the role the member has afterwards. This is the only place that
+/// applies the margin, for a new workspace and for a join alike. `None`: the stored memberships give no role (a newer event
 /// removed the membership, or the organization is not mapped).
 ///
 /// The caller holds the user lock and has written the operator and, for a new
@@ -207,7 +251,7 @@ async fn record_membership(
         role_slug: Some(seen.role),
         active: true,
         deleted: false,
-        at: seen_at,
+        at: seen_at - Duration::seconds(SEEN_AT_SAFETY_MARGIN_SECS),
     };
     let member = workos_memberships::receive_event(tx, &event).await?;
     Ok(member.and_then(|member| match member.role.write {
@@ -315,7 +359,8 @@ impl<'a> WorkspaceProvisioningRepo<'a> {
     }
 
     /// Create the operator and its roles in the inviting organizations, from
-    /// the active WorkOS memberships the WorkOS API reported at `seen_at`.
+    /// the active WorkOS memberships the WorkOS API reported after `seen_at`
+    /// (the API clock before the read).
     /// Each role is written by the shared membership rule
     /// ([`record_membership`]). When no membership gives a role, nothing is
     /// written.

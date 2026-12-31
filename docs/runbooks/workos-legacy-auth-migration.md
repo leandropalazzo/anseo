@@ -209,8 +209,30 @@ after the workspace is created and whatever role slug it carries, unless it
 is a real later change in WorkOS (an event created after that time with
 another known role, a suspension or a deletion). Such a change is applied. If
 it is already stored when provisioning writes, provisioning writes nothing,
-logs `provisioning.superseded` and answers 503; the next request reads WorkOS
+logs `provisioning.superseded` and answers 503; a later request reads WorkOS
 again. `docs/hosted-web-auth.md` has the details.
+
+**Operator requirement: a synchronized clock on the API host (for example
+NTP).** The time of the state that provisioning stores comes from the API
+clock, minus a safety margin of 30 seconds. Membership event times come from
+the WorkOS clock.
+
+- API clock ahead of WorkOS by more than 30 seconds: a suspension or a lower
+  role set in WorkOS just after a user joined or created a workspace can be
+  ignored. If WorkOS sends no later event for that membership, the user keeps
+  the old role until someone changes the membership in WorkOS again. A deletion
+  is not affected.
+- API clock behind WorkOS: an out-of-date event can win until the later one
+  arrives, or `POST /v1/workspaces` answers 503 with `provisioning.superseded`
+  in the log until the API clock has passed the stored event. No change is
+  lost.
+
+The 30 seconds are a chosen margin, not a measured one. Because of it, an
+event created up to 30 seconds before the request counts as newer than what
+the request read. A 503 with `provisioning.superseded` that repeats for longer
+than about a minute for the same user points to a clock that is behind, or to
+a membership that was changed in WorkOS: compare the stored row in
+`workos_memberships` with the membership in WorkOS.
 
 `user.deleted` is recorded for every WorkOS user id. In one transaction the API
 writes a tombstone (`workos_deleted_users`), deactivates the operator mapped to
@@ -225,7 +247,8 @@ processed. The outcome stored in `workos_webhook_events.outcome` is one of:
 | `operator_already_deactivated` | the mapped operator was deactivated earlier; the tombstone is recorded |
 
 After a tombstone, `POST /v1/workspaces` answers 403 `account_deactivated` for
-that user, and neither the webhook (`membership_not_applied_user_deleted`) nor
+that user before it calls WorkOS, whether or not WorkOS still knows the user. A
+deactivated operator gets the same answer. Neither the webhook (`membership_not_applied_user_deleted`) nor
 the worker sweep (`email.membership_not_applied_user_deleted` in its log)
 gives them a role or changes one. Removals still apply to a deleted user: a
 deleted or inactive membership removes their role (`membership_removed`),

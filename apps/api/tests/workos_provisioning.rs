@@ -16,7 +16,7 @@ use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_core::ProjectId;
 use anseo_storage::repositories::workspace_provisioning::{
     DeletedUserOutcome, NewWorkspace, ProvisionOutcome, SeenMembership, Tombstone, WorkosPerson,
-    WorkspaceProvisioningRepo,
+    WorkspaceProvisioningRepo, SEEN_AT_SAFETY_MARGIN_SECS,
 };
 use anseo_storage::Storage;
 use axum::body::Body;
@@ -93,6 +93,9 @@ struct World {
     turnstile_down: bool,
     turnstile_bad_secret: bool,
     fail_membership_creates: u32,
+    /// The status and role slug the fake gives a membership it creates,
+    /// instead of `active` and the role that was asked for.
+    create_memberships_as: Option<(&'static str, &'static str)>,
     fail_organization_deletes: bool,
     garble_invitations: bool,
     /// Hold back the answer to the next invitation listing.
@@ -249,15 +252,36 @@ impl Respond for Fake {
                 {
                     return ResponseTemplate::new(400);
                 }
+                // The status is this fake's choice. The client treats every
+                // failure of the creation alike.
+                if !world.users.iter().any(|u| u.id == user) {
+                    return ResponseTemplate::new(422);
+                }
+                let (status, role) = match world.create_memberships_as {
+                    Some((status, role)) => (status.to_string(), role.to_string()),
+                    None => ("active".to_string(), text(&b, "role_slug")),
+                };
                 let m = FakeMembership {
                     id: format!("om_{}", world.memberships.len()),
                     user,
                     org,
-                    status: "active".into(),
-                    role: text(&b, "role_slug"),
+                    status,
+                    role,
                 };
                 world.memberships.push(m.clone());
                 ResponseTemplate::new(201).set_body_json(membership_json(&m))
+            }
+            // Set the role of one membership, as far as the client needs it:
+            // the body names the role slug, and the answer is the membership.
+            ("PUT", ["user_management", "organization_memberships", id]) => {
+                let role = text(&body(), "role_slug");
+                match world.memberships.iter_mut().find(|m| m.id == *id) {
+                    Some(m) => {
+                        m.role = role;
+                        ResponseTemplate::new(200).set_body_json(membership_json(m))
+                    }
+                    None => ResponseTemplate::new(404),
+                }
             }
             ("GET", ["user_management", "invitations"]) => {
                 if world.garble_invitations {
@@ -2887,4 +2911,586 @@ async fn the_log_capture_has_no_colour_codes_and_no_timestamps(admin: PgPool) {
         "{}",
         lines[0]
     );
+}
+
+// ── Audit round 4: answers that do not depend on WorkOS, and the WorkOS side ─
+
+/// AC5 — a deactivated operator is refused with 403 `account_deactivated`
+/// before WorkOS is asked about the user. WorkOS no longer knows a deleted
+/// user, so the answer must not depend on what it says: not on a 404, not on
+/// an unverified email and not on an outage.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deactivated_operator_gets_403_whatever_workos_says(admin: PgPool) {
+    const SUB: &str = "user_deleted_owner";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "deleted-owner@acme.test");
+    provision(&h, SUB).await.expect(StatusCode::CREATED, "");
+    deliver(&h, &user_deleted("evt_deleted_owner", SUB)).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_deleted_owner").await,
+        "operator_deactivated"
+    );
+
+    // WorkOS deleted the user: it answers 404 for them from now on.
+    h.fake.world().users.clear();
+    let calls_before = h.fake.world().calls.len();
+    provision(&h, SUB)
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    // WorkOS is not asked: the only outbound call is the challenge.
+    assert_eq!(
+        h.fake.world().calls[calls_before..],
+        ["POST /siteverify".to_string()]
+    );
+
+    // WorkOS knows the user again, with an unverified email.
+    h.fake.user(SUB, "deleted-owner@acme.test");
+    h.fake.world().users[0].verified = false;
+    provision(&h, SUB)
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+
+    // WorkOS answers 5xx.
+    h.fake.world().workos_down = true;
+    provision(&h, SUB)
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    h.fake.world().workos_down = false;
+
+    // An operator deactivated by other means, with no tombstone and no WorkOS
+    // user, gets the same answer.
+    let off = operator(&admin, "off", "off@acme.test", Some("user_off_unknown")).await;
+    sqlx::query("UPDATE operators SET deactivated_at = now() WHERE id = $1")
+        .bind(off)
+        .execute(&admin)
+        .await
+        .unwrap();
+    provision(&h, "user_off_unknown")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+
+    // A caller nobody knows still learns nothing but that the token names no
+    // WorkOS user.
+    provision(&h, "user_never_seen")
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    assert_eq!(written(&admin).await, [1, 2, 1, 1, 1, 1]);
+    assert_eq!(h.fake.world().orgs.len(), 1);
+}
+
+/// The answer WorkOS gives to "create membership" counts only when it shows
+/// an active owner membership itself. A 201 with another status or role
+/// commits no workspace: the memberships are listed once, and when they show
+/// no active owner either the request answers 503 and writes nothing. The
+/// next request starts from the membership WorkOS lists.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_created_membership_counts_only_as_an_active_owner(admin: PgPool) {
+    const LIST: &str = "GET /user_management/organization_memberships";
+    let h = harness(&admin).await;
+
+    // 201 with the status `pending`.
+    h.fake.user("user_pending_owner", "pending-owner@acme.test");
+    h.fake.world().create_memberships_as = Some(("pending", "owner"));
+    let calls_before = h.fake.world().calls.len();
+    provision(&h, "user_pending_owner")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_memberships").await, 0);
+    // Listed at the start of the request, and once more after the creation.
+    let listed = h.fake.world().calls[calls_before..]
+        .iter()
+        .filter(|call| *call == LIST)
+        .count();
+    assert_eq!(listed, 2);
+    // The next request reads the pending membership and answers for it.
+    provision(&h, "user_pending_owner")
+        .await
+        .expect(StatusCode::CONFLICT, "invitation_pending");
+    assert_eq!(written(&admin).await, [0; 6]);
+
+    // 201 with an active membership that has another role.
+    h.fake.user("user_other_role", "other-role@acme.test");
+    h.fake.world().create_memberships_as = Some(("active", "member"));
+    provision(&h, "user_other_role")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_memberships").await, 0);
+    // The next request finds that membership, sets its role and provisions.
+    h.fake.world().create_memberships_as = None;
+    let reply = provision(&h, "user_other_role").await;
+    reply.expect(StatusCode::CREATED, "");
+    assert_eq!(reply.body["role"], "owner");
+    assert_eq!(written(&admin).await, [1; 6]);
+    let world = h.fake.world();
+    let membership = world
+        .memberships
+        .iter()
+        .find(|m| m.user == "user_other_role")
+        .unwrap();
+    assert_eq!(membership.role, "owner");
+    assert!(world.calls.contains(&format!(
+        "PUT /user_management/organization_memberships/{}",
+        membership.id
+    )));
+}
+
+/// Wait until the fake has received `call` at or after position `from`.
+async fn wait_for_call(h: &Harness, call: &str, from: usize) {
+    let seen = || h.fake.world().calls[from..].iter().any(|c| c == call);
+    tokio::time::timeout(BLOCKED_FOR, async {
+        while !seen() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the request never made the call {call}"));
+}
+
+/// Start a provisioning request for `sub` and delete the user in WorkOS while
+/// the request is between its early checks and the creation of the owner
+/// membership: the fake forgets the user, and the signed `user.deleted`
+/// commits the tombstone. Returns the provisioning reply.
+async fn delete_user_before_the_membership_is_created(
+    h: &Harness,
+    admin: &PgPool,
+    sub: &str,
+    event_id: &str,
+) -> Reply {
+    let from = {
+        let mut world = h.fake.world();
+        world.stall_invitations = true;
+        world.calls.len()
+    };
+    let request = spawn_request(h, provisioning_request(sub));
+    // The request has read the user and the memberships, and now waits for
+    // the invitation listing that the fake holds back.
+    wait_for_call(h, "GET /user_management/invitations", from).await;
+    h.fake.world().users.retain(|u| u.id != sub);
+    deliver(h, &user_deleted(event_id, sub)).await;
+    assert_eq!(
+        webhook_outcome(admin, event_id).await,
+        "user_tombstoned_unmapped"
+    );
+    unblocked(request, "provisioning").await
+}
+
+/// A deletion in the middle of the request, before the locked write: the
+/// request created the WorkOS organization, and the owner membership cannot
+/// be created because the user is gone. The request finds the tombstone,
+/// deletes the organization it created and answers 403. A retry is refused.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_user_deleted_before_the_membership_is_created_leaves_no_workos_organization(
+    admin: PgPool,
+) {
+    const SUB: &str = "user_vanished";
+    const CREATE_MEMBERSHIP: &str = "POST /user_management/organization_memberships";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "vanished@acme.test");
+
+    delete_user_before_the_membership_is_created(&h, &admin, SUB, "evt_vanished")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [0; 6]);
+    {
+        let world = h.fake.world();
+        let position = |call: &str| world.calls.iter().position(|c| c == call);
+        let created = position("POST /organizations").expect("the organization was created");
+        let refused = position(CREATE_MEMBERSHIP).expect("the membership creation was tried");
+        let deleted =
+            position("DELETE /organizations/org_wos_0").expect("the organization was deleted");
+        assert!(created < refused && refused < deleted);
+        assert!(world.orgs.is_empty(), "no WorkOS organization is left");
+        assert!(world.memberships.is_empty());
+    }
+
+    // A retry is refused before WorkOS is asked anything.
+    let calls_before = h.fake.world().calls.len();
+    provision(&h, SUB)
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(
+        h.fake.world().calls[calls_before..],
+        ["POST /siteverify".to_string()]
+    );
+
+    // The cleanup is best effort here too: a refused deletion is logged with
+    // the organization id, and the answer is the same.
+    // Unique in this process: the log buffer is shared by every test.
+    let sub = format!("user_vanished_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "vanished-kept@acme.test");
+    h.fake.world().fail_organization_deletes = true;
+    delete_user_before_the_membership_is_created(&h, &admin, &sub, "evt_vanished_kept")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(h.fake.world().orgs.len(), 1);
+    let left = h.fake.world().orgs[0].id.clone();
+    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    let warnings: Vec<&str> = logged
+        .lines()
+        .filter(|line| {
+            line.contains("provisioning.workos_organization_cleanup_failed") && line.contains(&sub)
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(warnings[0].contains(&left), "{}", warnings[0]);
+    h.fake.world().fail_organization_deletes = false;
+
+    // An organization this request found, and did not create, is never
+    // deleted. The answer is still 403.
+    const EARLIER: &str = "user_vanished_earlier";
+    h.fake.user(EARLIER, "vanished-earlier@acme.test");
+    h.fake.world().orgs.push(FakeOrg {
+        id: "org_vanished_earlier".into(),
+        external_id: Some(format!("anseo-selfserve:{EARLIER}")),
+    });
+    let calls_before = h.fake.world().calls.len();
+    delete_user_before_the_membership_is_created(&h, &admin, EARLIER, "evt_vanished_earlier")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    {
+        let world = h.fake.world();
+        assert!(world.orgs.iter().any(|o| o.id == "org_vanished_earlier"));
+        assert!(!world.calls[calls_before..]
+            .iter()
+            .any(|call| call.starts_with("DELETE ")));
+    }
+    assert_eq!(written(&admin).await, [0; 6]);
+}
+
+/// The WorkOS organization and membership of a user whose earlier attempt got
+/// as far as WorkOS: the organization has the user's external id, and the
+/// membership is active with `role`. Returns their ids.
+fn own_workos_organization(h: &Harness, sub: &str, role: &str) -> (String, String) {
+    let (org, membership) = next_workos_ids(h);
+    h.fake.world().orgs.push(FakeOrg {
+        id: org.clone(),
+        external_id: Some(format!("anseo-selfserve:{sub}")),
+    });
+    h.fake.membership(sub, &org, "active", role);
+    (org, membership)
+}
+
+/// One owner role and one stored, applied owner membership.
+fn owner_access(org: &str, membership: &str) -> StoredAccess {
+    StoredAccess {
+        memberships: vec![(
+            membership.to_string(),
+            Some("owner".to_string()),
+            true,
+            false,
+            true,
+        )],
+        roles: vec![(Some(org.to_string()), "owner".to_string())],
+        brand_grants: 0,
+        operators: 1,
+    }
+}
+
+/// The user's membership in their own WorkOS organization is active with
+/// another role, and the event stored for it is older than the request. The
+/// request sets the role to `owner` in WorkOS and provisions.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_own_membership_with_another_role_is_made_owner(admin: PgPool) {
+    const SUB: &str = "user_lowered";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "lowered@acme.test");
+    let (org, membership) = own_workos_organization(&h, SUB, "viewer");
+    deliver(
+        &h,
+        &membership_event_of(
+            "evt_lowered",
+            "updated",
+            &membership,
+            SUB,
+            &org,
+            "viewer",
+            "active",
+            -3600,
+        ),
+    )
+    .await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_lowered").await,
+        "membership_recorded_unmapped"
+    );
+
+    let reply = provision(&h, SUB).await;
+    reply.expect(StatusCode::CREATED, "");
+    assert_eq!(reply.body["role"], "owner");
+    assert_eq!(reply.body["workos_organization_id"], org.as_str());
+    {
+        let world = h.fake.world();
+        assert!(world.calls.contains(&format!(
+            "PUT /user_management/organization_memberships/{membership}"
+        )));
+        assert_eq!(world.memberships[0].role, "owner");
+        assert_eq!(world.orgs.len(), 1);
+    }
+    assert_eq!(
+        stored_access(&admin, SUB).await,
+        owner_access(&org, &membership)
+    );
+    assert_eq!(written(&admin).await, [1; 6]);
+}
+
+/// The recovery after `provisioning.superseded` for a role change. A role
+/// event that counts as newer than the state the request read (here: created
+/// inside the safety margin before the read) stops the request with 503. The
+/// request has set the role back to `owner` in WorkOS by then. A later
+/// request succeeds in both ways it can: when its own state is newer than the
+/// stored event, and when the WorkOS event for the corrected role has arrived.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
+    let h = harness(&admin).await;
+    for recovery in ["later", "event"] {
+        // Unique in this process: the log buffer is shared by every test.
+        let sub = format!("user_recover_{recovery}_{}", Uuid::new_v4().simple());
+        h.fake.user(&sub, &format!("recover-{recovery}@acme.test"));
+        let (org, membership) = own_workos_organization(&h, &sub, "viewer");
+        let event = |id: &str, role: &str, offset_secs: i64| {
+            membership_event_of(
+                id,
+                "updated",
+                &membership,
+                &sub,
+                &org,
+                role,
+                "active",
+                offset_secs,
+            )
+        };
+        deliver(
+            &h,
+            &event(
+                &format!("evt_recover_{recovery}"),
+                "viewer",
+                -SEEN_AT_SAFETY_MARGIN_SECS / 2,
+            ),
+        )
+        .await;
+
+        let before = written(&admin).await;
+        // A retry at once reads the same state time, give or take a moment.
+        for _ in 0..2 {
+            provision(&h, &sub)
+                .await
+                .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+        }
+        assert_eq!(written(&admin).await, before);
+        let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+        let notes = logged
+            .lines()
+            .filter(|line| line.contains("provisioning.superseded") && line.contains(&sub))
+            .count();
+        assert_eq!(notes, 2);
+        // The refused request did set the role in WorkOS.
+        let role_in_workos = |h: &Harness| {
+            let world = h.fake.world();
+            let m = world.memberships.iter().find(|m| m.id == membership);
+            m.unwrap().role.clone()
+        };
+        assert_eq!(role_in_workos(&h), "owner");
+
+        if recovery == "later" {
+            // An hour passes: the stored event is an hour older for every
+            // request from now on.
+            sqlx::query(
+                "UPDATE workos_memberships SET last_event_at = last_event_at - interval '1 hour' \
+                 WHERE workos_user_id = $1",
+            )
+            .bind(&sub)
+            .execute(&admin)
+            .await
+            .unwrap();
+        } else {
+            // WorkOS reports the role the refused request set.
+            deliver(&h, &event("evt_recover_owner", "owner", 0)).await;
+        }
+        let reply = provision(&h, &sub).await;
+        reply.expect(StatusCode::CREATED, "");
+        assert_eq!(reply.body["role"], "owner", "{recovery}");
+        assert_eq!(
+            stored_access(&admin, &sub).await,
+            owner_access(&org, &membership),
+            "{recovery}"
+        );
+    }
+    assert_eq!(written(&admin).await, [2; 6]);
+}
+
+/// The safety margin, through the real routes. The state a request reads is
+/// stored with a time `SEEN_AT_SAFETY_MARGIN_SECS` before the API clock, so:
+///
+/// - an event created less than the margin before the read counts as newer
+///   and is applied. This keeps a real suspension or role change when the API
+///   clock is ahead of the WorkOS clock by less than the margin. It also lets
+///   a stale event of that age win until WorkOS sends the later one;
+/// - an event created more than the margin before the read is older than the
+///   state and changes nothing.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_event_inside_the_safety_margin_counts_as_newer_than_the_state(admin: PgPool) {
+    let inside = -SEEN_AT_SAFETY_MARGIN_SECS / 2;
+    let outside = -(SEEN_AT_SAFETY_MARGIN_SECS + 60);
+    let org_id = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+
+    // The owner of a new workspace is suspended in WorkOS.
+    h.fake.user("user_ahead", "ahead@acme.test");
+    let (org, membership) = next_workos_ids(&h);
+    provision(&h, "user_ahead")
+        .await
+        .expect(StatusCode::CREATED, "");
+    let suspension = |id: &str, offset_secs: i64| {
+        membership_event_of(
+            id,
+            "updated",
+            &membership,
+            "user_ahead",
+            &org,
+            "owner",
+            "inactive",
+            offset_secs,
+        )
+    };
+    deliver(&h, &suspension("evt_ahead_old", outside)).await;
+    assert_eq!(
+        stored_access(&admin, "user_ahead").await,
+        owner_access(&org, &membership),
+        "a suspension older than the margin is older than the state"
+    );
+    deliver(&h, &suspension("evt_ahead", inside)).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_ahead").await,
+        "membership_removed"
+    );
+    assert_eq!(
+        stored_access(&admin, "user_ahead").await,
+        StoredAccess {
+            memberships: vec![(membership, Some("owner".to_string()), false, false, true)],
+            roles: vec![],
+            brand_grants: 0,
+            operators: 1,
+        },
+        "a suspension inside the margin is applied"
+    );
+
+    // An invited member, and a role event for their membership. After the
+    // join: the event inside the margin changes the role.
+    h.fake
+        .user("user_join_then_event", "join-then-event@acme.test");
+    let (_, joined) = next_workos_ids(&h);
+    h.fake
+        .membership("user_join_then_event", "org_invite", "active", "admin");
+    provision(&h, "user_join_then_event")
+        .await
+        .expect(StatusCode::OK, "");
+    let role_event = |id: &str, membership: &str, user: &str, offset_secs: i64| {
+        membership_event_of(
+            id,
+            "updated",
+            membership,
+            user,
+            "org_invite",
+            "viewer",
+            "active",
+            offset_secs,
+        )
+    };
+    deliver(
+        &h,
+        &role_event("evt_join_outside", &joined, "user_join_then_event", outside),
+    )
+    .await;
+    assert_eq!(
+        role_in(&admin, "user_join_then_event", org_id)
+            .await
+            .as_deref(),
+        Some("admin")
+    );
+    deliver(
+        &h,
+        &role_event("evt_join_inside", &joined, "user_join_then_event", inside),
+    )
+    .await;
+    assert_eq!(
+        role_in(&admin, "user_join_then_event", org_id)
+            .await
+            .as_deref(),
+        Some("viewer")
+    );
+
+    // Before the join: the stored event inside the margin wins over the role
+    // the request read from WorkOS, and one outside it does not.
+    for (sub, offset_secs, role) in [
+        ("user_event_inside_then_join", inside, "viewer"),
+        ("user_event_outside_then_join", outside, "admin"),
+    ] {
+        h.fake.user(sub, &format!("{sub}@acme.test"));
+        let (_, membership) = next_workos_ids(&h);
+        h.fake.membership(sub, "org_invite", "active", "admin");
+        deliver(
+            &h,
+            &role_event(&format!("evt_{sub}"), &membership, sub, offset_secs),
+        )
+        .await;
+        let reply = provision(&h, sub).await;
+        reply.expect(StatusCode::OK, "");
+        assert_eq!(reply.body["role"], role, "{sub}");
+    }
+}
+
+/// A deletion is final for its membership id, whatever its time. It does not
+/// lock the user out when WorkOS gives the new membership another id: the
+/// request creates that membership and provisions with it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deleted_owner_membership_does_not_block_a_new_membership_id(admin: PgPool) {
+    const SUB: &str = "user_readded";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "readded@acme.test");
+    // The organization of an earlier attempt. Its memberships were deleted in
+    // WorkOS, one with an event time in the past and one in the future.
+    let (org, new_membership) = next_workos_ids(&h);
+    h.fake.world().orgs.push(FakeOrg {
+        id: org.clone(),
+        external_id: Some(format!("anseo-selfserve:{SUB}")),
+    });
+    for (old_membership, offset_secs) in [("om_deleted_past", -3600), ("om_deleted_future", 3600)] {
+        deliver(
+            &h,
+            &membership_event_of(
+                &format!("evt_{old_membership}"),
+                "deleted",
+                old_membership,
+                SUB,
+                &org,
+                "owner",
+                "active",
+                offset_secs,
+            ),
+        )
+        .await;
+    }
+
+    let reply = provision(&h, SUB).await;
+    reply.expect(StatusCode::CREATED, "");
+    assert_eq!(reply.body["role"], "owner");
+    assert_eq!(h.fake.world().memberships[0].id, new_membership);
+    let deleted = |id: &str| (id.to_string(), Some("owner".to_string()), false, true, true);
+    assert_eq!(
+        stored_access(&admin, SUB).await,
+        StoredAccess {
+            memberships: vec![
+                (new_membership, Some("owner".to_string()), true, false, true),
+                deleted("om_deleted_future"),
+                deleted("om_deleted_past"),
+            ],
+            roles: vec![(Some(org), "owner".to_string())],
+            brand_grants: 0,
+            operators: 1,
+        }
+    );
+    assert_eq!(written(&admin).await, [1; 6]);
 }

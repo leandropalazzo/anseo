@@ -12,7 +12,7 @@ use anseo_storage::repositories::workos_memberships::{
     receive_event, record_event, MembershipEvent,
 };
 use anseo_storage::repositories::workspace_provisioning::{
-    NewWorkspace, ProvisionOutcome, WorkosPerson,
+    NewWorkspace, ProvisionOutcome, WorkosPerson, SEEN_AT_SAFETY_MARGIN_SECS,
 };
 use anseo_storage::Storage;
 use anseo_worker::notifications::{
@@ -1147,8 +1147,9 @@ async fn a_second_stored_deletion_keeps_grants_given_after_the_first(admin: PgPo
 /// One thing that happens to the user of a scenario.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Happening {
-    /// `create_workspace`, for a WorkOS state read at this second: the user is
-    /// the active owner of the WorkOS organization.
+    /// `create_workspace`, for a WorkOS state read when the API clock showed
+    /// this second: the user is the active owner of the WorkOS organization.
+    /// The state is stored with the time [`state_time`] of this second.
     Provision(i64),
     /// A membership event for that one membership, handled as the webhook
     /// receiver handles it: role slug, active, deleted, event second.
@@ -1158,6 +1159,20 @@ enum Happening {
     /// The worker sweep.
     Sweep,
 }
+
+/// The second a state is stored with when the API clock showed `read` before
+/// the WorkOS read: the safety margin earlier.
+const fn state_time(read: i64) -> i64 {
+    read - SEEN_AT_SAFETY_MARGIN_SECS
+}
+
+/// The API clock of every first `Provision` below, and the time `T` its state
+/// is stored with. The events of the scenarios are placed around `T`: the
+/// stale ones at second 60 or earlier, the later ones after `READ`, and the
+/// ones inside the margin between `T` and `READ`.
+const READ: i64 = 100;
+const T: i64 = state_time(READ);
+const _: () = assert!(60 < T - 1 && T + 10 < READ - 1);
 
 /// Everything the scenario can leave behind for one user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1363,17 +1378,17 @@ async fn the_owner_membership_event_and_provisioning_end_in_one_state_in_every_o
     use Happening::{Event, Provision, Sweep};
     let storage = restricted_storage(&admin).await;
     let start = chrono::Utc::now() - chrono::Duration::hours(1);
-    let scenarios: [(&str, Vec<Happening>, (&str, i64)); 6] = [
+    let scenarios: [(&str, Vec<Happening>, (&str, i64)); 7] = [
         // WorkOS reports a role slug that is not an Anseo role.
         (
             "slug",
-            vec![Provision(100), Event("member", true, false, 105), Sweep],
-            ("owner", 100),
+            vec![Provision(READ), Event("member", true, false, 105), Sweep],
+            ("owner", T),
         ),
         // WorkOS reports the role provisioning asked for; the later time is kept.
         (
             "same",
-            vec![Provision(100), Event("owner", true, false, 105), Sweep],
+            vec![Provision(READ), Event("owner", true, false, 105), Sweep],
             ("owner", 105),
         ),
         // Events older than the state provisioning read: a known role, an
@@ -1381,31 +1396,38 @@ async fn the_owner_membership_event_and_provisioning_end_in_one_state_in_every_o
         (
             "stale",
             vec![
-                Provision(100),
+                Provision(READ),
                 Event("admin", true, false, 50),
                 Event("member", true, false, 60),
                 Sweep,
             ],
-            ("owner", 100),
+            ("owner", T),
         ),
         (
             "suspended",
-            vec![Provision(100), Event("owner", false, false, 40), Sweep],
-            ("owner", 100),
+            vec![Provision(READ), Event("owner", false, false, 40), Sweep],
+            ("owner", T),
         ),
-        // Events of exactly the time of the state provisioning read.
+        // Events of exactly the time T of the state provisioning stores.
         (
             "equal",
             vec![
-                Provision(100),
-                Event("owner", true, false, 100),
-                Event("member", true, false, 100),
+                Provision(READ),
+                Event("owner", true, false, T),
+                Event("member", true, false, T),
                 Sweep,
             ],
-            ("owner", 100),
+            ("owner", T),
+        ),
+        // The owner event that WorkOS created inside the margin: after T and
+        // before the read. It is newer than the state, and says the same.
+        (
+            "margin",
+            vec![Provision(READ), Event("owner", true, false, T + 10), Sweep],
+            ("owner", T + 10),
         ),
         // Two sweeps and no event at all.
-        ("alone", vec![Sweep, Provision(100), Sweep], ("owner", 100)),
+        ("alone", vec![Sweep, Provision(READ), Sweep], ("owner", T)),
     ];
     for (name, steps, membership) in scenarios {
         let expected = owned_workspace(membership);
@@ -1448,15 +1470,23 @@ async fn a_change_newer_than_the_state_provisioning_read_wins_or_stops_it(admin:
     };
 
     // A later change of the role. The same holds for an event of exactly the
-    // same time with another known role: the tie rule of the shared module
-    // ranks `admin` above `owner`.
-    for (name, role, second) in [("later", "viewer", 150), ("tie", "admin", 100)] {
+    // time T of the stored state with another known role: the tie rule of the
+    // shared module ranks `admin` above `owner`. And it holds for an event
+    // inside the margin, created after T and before the read: this is a real
+    // change when the API clock is ahead of WorkOS by less than the margin,
+    // and a stale event that wins for a while when the clocks agree.
+    for (name, role, second) in [
+        ("later", "viewer", 150),
+        ("tie", "admin", T),
+        ("margin", "viewer", READ - 1),
+        ("marginedge", "viewer", T + 1),
+    ] {
         let event = Event(role, true, false, second);
         let (answers, state) = play(
             &admin,
             &storage,
             &format!("{name}after"),
-            &[Provision(100), event],
+            &[Provision(READ), event],
             start,
         )
         .await;
@@ -1471,7 +1501,7 @@ async fn a_change_newer_than_the_state_provisioning_read_wins_or_stops_it(admin:
         );
 
         let run = format!("{name}before");
-        let (answers, state) = play(&admin, &storage, &run, &[event, Provision(100)], start).await;
+        let (answers, state) = play(&admin, &storage, &run, &[event, Provision(READ)], start).await;
         assert_eq!(answers, vec![ProvisionOutcome::Superseded]);
         assert_eq!(
             state,
@@ -1482,39 +1512,68 @@ async fn a_change_newer_than_the_state_provisioning_read_wins_or_stops_it(admin:
         // user the owner again there.
         let (answers, state) = play(&admin, &storage, &run, &[Provision(200)], start).await;
         assert_eq!(answers, vec![ProvisionOutcome::Written]);
-        assert_eq!(state, owned_workspace(("owner", 200)), "{name}: the retry");
+        assert_eq!(
+            state,
+            owned_workspace(("owner", state_time(200))),
+            "{name}: the retry"
+        );
     }
 
-    // A suspension that is newer than the state provisioning read.
-    let suspension = Event("owner", false, false, 150);
-    let (answers, state) = play(
-        &admin,
-        &storage,
-        "suspendafter",
-        &[Provision(100), suspension],
-        start,
-    )
-    .await;
-    assert_eq!(answers, vec![ProvisionOutcome::Written]);
-    assert_eq!(
-        state,
-        Left {
-            membership: Some((Some("owner".to_string()), false, false, 150)),
-            roles: vec![],
-            ..owned_workspace(("owner", 150))
-        },
-        "a suspension removes the role and keeps the grants"
-    );
-    let (answers, state) = play(
-        &admin,
-        &storage,
-        "suspendbefore",
-        &[suspension, Provision(100)],
-        start,
-    )
-    .await;
-    assert_eq!(answers, vec![ProvisionOutcome::Superseded]);
-    assert_eq!(state, nothing_written(("owner", false, false, 150)));
+    // An event just outside the margin, one second before T, is older than
+    // the state and changes nothing in either order.
+    let outside = Event("viewer", true, false, T - 1);
+    for (run, order) in [
+        ("outsideafter", [Provision(READ), outside]),
+        ("outsidebefore", [outside, Provision(READ)]),
+    ] {
+        let (answers, state) = play(&admin, &storage, run, &order, start).await;
+        assert_eq!(answers, vec![ProvisionOutcome::Written], "{run}");
+        assert_eq!(state, owned_workspace(("owner", T)), "{run}");
+    }
+
+    // A suspension that is newer than the state provisioning stores: well
+    // after the read, inside the margin (a real suspension made after the
+    // read while the API clock is ahead by less than the margin), and at
+    // exactly T, where the tie rule ranks a status other than active higher.
+    for (name, second) in [
+        ("suspend", 150),
+        ("suspendmargin", READ - 1),
+        ("suspendtie", T),
+    ] {
+        let suspension = Event("owner", false, false, second);
+        let (answers, state) = play(
+            &admin,
+            &storage,
+            &format!("{name}after"),
+            &[Provision(READ), suspension],
+            start,
+        )
+        .await;
+        assert_eq!(answers, vec![ProvisionOutcome::Written], "{name}");
+        assert_eq!(
+            state,
+            Left {
+                membership: Some((Some("owner".to_string()), false, false, second)),
+                roles: vec![],
+                ..owned_workspace(("owner", second))
+            },
+            "{name}: a suspension removes the role and keeps the grants"
+        );
+        let (answers, state) = play(
+            &admin,
+            &storage,
+            &format!("{name}before"),
+            &[suspension, Provision(READ)],
+            start,
+        )
+        .await;
+        assert_eq!(answers, vec![ProvisionOutcome::Superseded], "{name}");
+        assert_eq!(
+            state,
+            nothing_written(("owner", false, false, second)),
+            "{name}"
+        );
+    }
 
     // A deletion of the membership, whatever its time: after provisioning it
     // removes the role and the grants; before, no later read of that
@@ -1524,7 +1583,7 @@ async fn a_change_newer_than_the_state_provisioning_read_wins_or_stops_it(admin:
         &admin,
         &storage,
         "deleteafter",
-        &[Provision(100), deletion],
+        &[Provision(READ), deletion],
         start,
     )
     .await;
@@ -1542,7 +1601,7 @@ async fn a_change_newer_than_the_state_provisioning_read_wins_or_stops_it(admin:
         &admin,
         &storage,
         "deletebefore",
-        &[deletion, Provision(100), Provision(200)],
+        &[deletion, Provision(READ), Provision(200)],
         start,
     )
     .await;
