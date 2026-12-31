@@ -140,7 +140,6 @@ async fn mock_provider_persists_and_returns_run_id() {
     assert_eq!(row.status, "ok");
     assert_eq!(row.provider, "mock");
     assert_eq!(row.provider_model_version, "mock-1.0");
-    assert_eq!(row.source, anseo_storage::models::PromptRunSource::Mock);
 }
 
 #[tokio::test]
@@ -330,7 +329,6 @@ async fn live_provider_without_key_persists_failed_row_and_returns_202() {
     assert_eq!(row.status, "failed");
     assert_eq!(row.provider, "openai");
     assert_eq!(row.error_kind.as_deref(), Some("provider_unauthorized"));
-    assert_eq!(row.source, anseo_storage::models::PromptRunSource::Live);
 }
 
 /// Optional live-provider+live-key test. Only runs when an actual

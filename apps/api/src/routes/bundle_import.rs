@@ -426,10 +426,16 @@ mod tests {
             .unwrap()
     }
 
-    /// Story 37.15: a mock run stays a mock run across export → import, and a
-    /// run from a bundle that predates the field imports as `live`.
+    /// Story 37.15: the importer stores the `source` a bundle run declares
+    /// (`mock` stays `mock`), and a run without the field imports as `live`.
+    ///
+    /// Scope: this drives the importer with a hand-built bundle whose ids are
+    /// UUID strings (`gz_bundle`). It is not an export → import round trip:
+    /// `anseo export bundle` writes ids in ULID form, which this endpoint's
+    /// UUID parsing rejects before any run is read. That mismatch predates
+    /// this story and is not exercised here.
     #[sqlx::test(migrations = "../../crates/storage/migrations")]
-    async fn import_preserves_run_source(pool: PgPool) {
+    async fn import_stores_declared_run_source_from_uuid_id_bundle(pool: PgPool) {
         let (mock, live, legacy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let body = gz_bundle(&[(mock, Some("mock")), (live, Some("live")), (legacy, None)]);
 

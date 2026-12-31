@@ -65,8 +65,8 @@ struct BundleRun {
     provider: String,
     provider_model_version: String,
     status: String,
-    /// `prompt_runs.source` (`live` | `mock`), so a mock run stays a mock run
-    /// after import. Additive within bundle major version 1.
+    /// `prompt_runs.source` (`live` | `mock`), so a reader of the bundle can
+    /// tell a mock run from a live one. Additive within bundle major version 1.
     source: &'static str,
     started_at: chrono::DateTime<Utc>,
     finished_at: Option<chrono::DateTime<Utc>>,

@@ -597,8 +597,9 @@ mod activation_tests {
             .expect("seed sentinel row");
     }
 
-    /// A run from a real provider. Leaves `source` to the column default, the
-    /// way a writer unaware of the column would.
+    /// A run from a real provider: `seed_run_with_source` writes `'live'`
+    /// explicitly when no source is given. The column default itself is
+    /// covered by `crates/storage/tests/prompt_runs_source.rs`.
     async fn seed_run(pool: &PgPool, status: &str) {
         seed_run_with_source(pool, status, None).await;
     }
