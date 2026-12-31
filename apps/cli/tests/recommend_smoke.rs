@@ -108,11 +108,13 @@ fn recommend_missing_config_exits_64() {
 /// back to the age-file and in-memory legs.
 ///
 /// It also never inherits `DATABASE_URL`. A test run usually sets that
-/// variable for the database tests of other crates; with it, every `anseo`
-/// process spawned here would run its preflight against that one shared
-/// database, and `prompt run` would store rows in it, so parallel tests could
-/// fail on each other (sentinel mismatch, duplicate prompt name). No test in
-/// this directory needs a database through the spawned binary.
+/// variable for the database tests of other crates. With it, every
+/// `anseo init` spawned by the smoke tests would run its preflight (only
+/// `init` runs it) against that one shared database, and every
+/// `anseo prompt run` would store its rows there, so parallel tests could
+/// fail on each other (sentinel mismatch, duplicate prompt name). The spawned
+/// binary gets a database in `preflight_db.rs` instead: a private one per
+/// test, for the preflight and for the rows of `prompt run`.
 fn with_keyring_disabled(mut cmd: Command) -> Command {
     cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
     cmd.env_remove("DATABASE_URL");
