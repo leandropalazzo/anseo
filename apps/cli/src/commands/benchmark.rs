@@ -1,4 +1,4 @@
-//! `ogeo benchmark optin|optout|status` — Phase 2 Story 13.1 CLI.
+//! `anseo benchmark optin|optout|status` — Phase 2 Story 13.1 CLI.
 //!
 //! Drives the opt-in/opt-out lifecycle for the public benchmark
 //! contribution dataset. `pull` lives in a follow-up alongside the
@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 use anseo_benchmark::{ProjectKek, TERMS_VERSION};
-use anseo_core::{OpenGeoError, ProjectId};
+use anseo_core::{AnseoError, ProjectId};
 use anseo_storage::repositories::benchmark_consent::{BenchmarkConsentRepo, ConsentTier};
 use anseo_storage::repositories::entities::EntityRepo;
 use anseo_storage::Storage;
@@ -69,14 +69,14 @@ pub struct StatusArgs {
     pub config: Option<PathBuf>,
 }
 
-pub async fn run_optin(args: OptinArgs) -> Result<(), OpenGeoError> {
+pub async fn run_optin(args: OptinArgs) -> Result<(), AnseoError> {
     if args.brand_visibility {
         return run_optin_brand_visibility(args).await;
     }
 
     let (storage, project_id) = open_storage(args.config.as_deref()).await?;
     let terms = std::fs::read_to_string(TERMS_PATH).map_err(|e| {
-        OpenGeoError::Config(format!(
+        AnseoError::Config(format!(
             "failed to read benchmark terms at `{TERMS_PATH}`: {e}"
         ))
     })?;
@@ -95,9 +95,9 @@ pub async fn run_optin(args: OptinArgs) -> Result<(), OpenGeoError> {
         io::stdin()
             .lock()
             .read_line(&mut answer)
-            .map_err(|e| OpenGeoError::Config(format!("failed to read confirmation: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to read confirmation: {e}")))?;
         if answer.trim() != "yes" {
-            return Err(OpenGeoError::Config(
+            return Err(AnseoError::Config(
                 "opt-in cancelled — type `yes` exactly to confirm".into(),
             ));
         }
@@ -112,7 +112,7 @@ pub async fn run_optin(args: OptinArgs) -> Result<(), OpenGeoError> {
             args.note.as_deref(),
         )
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to record opt-in: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to record opt-in: {e}")))?;
     println!(
         "✓ Opted in (event id {id}, terms version {TERMS_VERSION}, at {})",
         Utc::now().to_rfc3339()
@@ -120,14 +120,14 @@ pub async fn run_optin(args: OptinArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-/// `ogeo benchmark optin --brand-visibility` (Story 44.1).
+/// `anseo benchmark optin --brand-visibility` (Story 44.1).
 ///
 /// The identified tier is stricter than anonymous: it requires the anonymous
 /// aggregate tier to already be active (you cannot be identified without first
 /// contributing the aggregate signal) and shows exactly what ADDITIONAL data is
 /// transmitted (the verification token + domain association — never a raw brand
 /// name). Records a separate `tier = brand_visibility` consent row.
-async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), OpenGeoError> {
+async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), AnseoError> {
     let (storage, project_id) = open_storage(args.config.as_deref()).await?;
     let repo = BenchmarkConsentRepo::new(storage.pool());
 
@@ -136,12 +136,12 @@ async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), OpenGeoError>
     let anon = repo
         .latest_for_tier(project_id, ConsentTier::Anonymous)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to read anonymous consent: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to read anonymous consent: {e}")))?;
     let anon_active = anon.map(|r| r.is_active(TERMS_VERSION)).unwrap_or(false);
     if !anon_active {
-        return Err(OpenGeoError::Config(
+        return Err(AnseoError::Config(
             "brand-visibility opt-in requires the anonymous aggregate tier to be active first. \
-             Run `ogeo benchmark optin` (without --brand-visibility) and ensure your domain is \
+             Run `anseo benchmark optin` (without --brand-visibility) and ensure your domain is \
              verified, then retry."
                 .into(),
         ));
@@ -158,13 +158,13 @@ async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), OpenGeoError>
     let entity = EntityRepo::new(storage.pool())
         .get(&domain)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to read entity registry: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to read entity registry: {e}")))?;
     let verified = entity
         .as_ref()
         .map(|e| e.claim_status == "verified")
         .unwrap_or(false);
     if !verified {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "brand-visibility requires a domain-verified claim for `{domain}`, but it is not \
              verified (status: {}). Verify ownership of your domain (DNS-TXT or email magic-link) \
              before opting into the named/ranked leaderboard, then retry.",
@@ -184,9 +184,9 @@ async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), OpenGeoError>
         io::stdin()
             .lock()
             .read_line(&mut answer)
-            .map_err(|e| OpenGeoError::Config(format!("failed to read confirmation: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to read confirmation: {e}")))?;
         if answer.trim() != "yes" {
-            return Err(OpenGeoError::Config(
+            return Err(AnseoError::Config(
                 "brand-visibility opt-in cancelled — type `yes` exactly to confirm".into(),
             ));
         }
@@ -203,7 +203,7 @@ async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), OpenGeoError>
         )
         .await
         .map_err(|e| {
-            OpenGeoError::Config(format!("failed to record brand-visibility opt-in: {e}"))
+            AnseoError::Config(format!("failed to record brand-visibility opt-in: {e}"))
         })?;
     println!(
         "✓ Opted into brand-visibility (identified) tier (event id {id}, terms version \
@@ -213,7 +213,7 @@ async fn run_optin_brand_visibility(args: OptinArgs) -> Result<(), OpenGeoError>
     println!(
         "  Your brand will appear named and ranked in the public visibility leaderboard once \
          server-side resolution (44.2/44.3) is live. Withdraw any time with \
-         `ogeo benchmark optout --brand-visibility`."
+         `anseo benchmark optout --brand-visibility`."
     );
     Ok(())
 }
@@ -236,14 +236,14 @@ fn print_brand_visibility_terms() {
     println!("  opt-in is what makes the claim. It is separate from, and revocable independently");
     println!("  of, your anonymous aggregate consent.");
     println!();
-    println!("  Withdrawal is one action: `ogeo benchmark optout --brand-visibility` stops all");
+    println!("  Withdrawal is one action: `anseo benchmark optout --brand-visibility` stops all");
     println!("  future identified contributions immediately (GDPR Art.7(3)).");
     println!();
     println!("  Terms version (pinned): {TERMS_VERSION}");
     println!();
 }
 
-pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
+pub async fn run_optout(args: OptoutArgs) -> Result<(), AnseoError> {
     if args.brand_visibility {
         return run_optout_brand_visibility(args).await;
     }
@@ -255,7 +255,7 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
     // benchmark KEK. Destroying that single key makes every wrapped DEK — and
     // therefore every benchmark contribution this project ever sealed —
     // permanently undecryptable. This is irreversible and is the mechanism by
-    // which OpenGEO honours GDPR Art.17 ("right to erasure").
+    // which Anseo honours GDPR Art.17 ("right to erasure").
     print_shred_warning(&project_str);
 
     if !args.yes {
@@ -267,9 +267,9 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
         io::stdin()
             .lock()
             .read_line(&mut answer)
-            .map_err(|e| OpenGeoError::Config(format!("failed to read confirmation: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to read confirmation: {e}")))?;
         if answer.trim() != project_str {
-            return Err(OpenGeoError::Config(
+            return Err(AnseoError::Config(
                 "opt-out cancelled — the project id was not entered exactly. Nothing was \
                  destroyed; your benchmark key and contributions are untouched. (Re-run with \
                  `--yes` to skip this prompt.)"
@@ -290,7 +290,7 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
             args.note.as_deref(),
         )
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to record opt-out: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to record opt-out: {e}")))?;
 
     // Story 44.1 autoreview fix: a FULL opt-out crypto-shreds the shared KEK,
     // which makes identified contributions undecryptable too — so the
@@ -302,7 +302,7 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
     let bv_active = repo
         .latest_for_tier(project_id, ConsentTier::BrandVisibility)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to read brand-visibility state: {e}")))?
+        .map_err(|e| AnseoError::Config(format!("failed to read brand-visibility state: {e}")))?
         .map(|r| r.is_active(TERMS_VERSION))
         .unwrap_or(false);
     if bv_active {
@@ -315,9 +315,9 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
         )
         .await
         .map_err(|e| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "opt-out recorded (event id {id}) but failed to revoke the brand-visibility \
-                 tier: {e}. Re-run `ogeo benchmark optout` to complete the opt-out."
+                 tier: {e}. Re-run `anseo benchmark optout` to complete the opt-out."
             ))
         })?;
     }
@@ -327,10 +327,10 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
     // KEK to remove, and that is still a successful, complete opt-out.
     let store = anseo_core::default_chain();
     ProjectKek::destroy(&store, &project_str).map_err(|e| {
-        OpenGeoError::Config(format!(
+        AnseoError::Config(format!(
             "opt-out recorded (event id {id}) but crypto-shred of the benchmark key FAILED: {e}. \
              The contributions are NOT yet cryptographically erased. Resolve the secret-store \
-             backend error and re-run `ogeo benchmark optout` to complete the erasure."
+             backend error and re-run `anseo benchmark optout` to complete the erasure."
         ))
     })?;
 
@@ -350,15 +350,15 @@ pub async fn run_optout(args: OptoutArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-/// `ogeo benchmark optout --brand-visibility` (Story 44.1, AC4).
+/// `anseo benchmark optout --brand-visibility` (Story 44.1, AC4).
 ///
 /// Single command, single "yes" confirmation (GDPR Art.7(3) — withdrawal is one
 /// action). Appends a `tier = brand_visibility` optout event; future identified
 /// contributions stop immediately. This is a SOFT withdrawal of the named-tier
 /// claim — it deliberately does NOT crypto-shred the benchmark KEK, because the
 /// anonymous aggregate tier may still be active and shares that key. To fully
-/// erase aggregate contributions, run `ogeo benchmark optout` (no flag).
-async fn run_optout_brand_visibility(args: OptoutArgs) -> Result<(), OpenGeoError> {
+/// erase aggregate contributions, run `anseo benchmark optout` (no flag).
+async fn run_optout_brand_visibility(args: OptoutArgs) -> Result<(), AnseoError> {
     let (storage, project_id) = open_storage(args.config.as_deref()).await?;
 
     if !args.yes {
@@ -371,9 +371,9 @@ async fn run_optout_brand_visibility(args: OptoutArgs) -> Result<(), OpenGeoErro
         io::stdin()
             .lock()
             .read_line(&mut answer)
-            .map_err(|e| OpenGeoError::Config(format!("failed to read confirmation: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to read confirmation: {e}")))?;
         if answer.trim() != "yes" {
-            return Err(OpenGeoError::Config(
+            return Err(AnseoError::Config(
                 "brand-visibility opt-out cancelled — type `yes` exactly to confirm. Your \
                  identified-tier consent is unchanged."
                     .into(),
@@ -392,7 +392,7 @@ async fn run_optout_brand_visibility(args: OptoutArgs) -> Result<(), OpenGeoErro
         )
         .await
         .map_err(|e| {
-            OpenGeoError::Config(format!("failed to record brand-visibility opt-out: {e}"))
+            AnseoError::Config(format!("failed to record brand-visibility opt-out: {e}"))
         })?;
     println!(
         "✓ Withdrawn from brand-visibility (identified) tier (event id {id}, terms version \
@@ -401,7 +401,7 @@ async fn run_optout_brand_visibility(args: OptoutArgs) -> Result<(), OpenGeoErro
     );
     println!(
         "  Future identified contributions have stopped. Your anonymous aggregate consent (if \
-         active) is unaffected; run `ogeo benchmark optout` without --brand-visibility to also \
+         active) is unaffected; run `anseo benchmark optout` without --brand-visibility to also \
          crypto-shred the aggregate key."
     );
     Ok(())
@@ -410,7 +410,7 @@ async fn run_optout_brand_visibility(args: OptoutArgs) -> Result<(), OpenGeoErro
 /// Print the honest-scope warning before an irreversible crypto-shred opt-out.
 ///
 /// Mirrors the honest-scope language from the compliance addendum: the
-/// cryptographic guarantee holds only for media under OpenGEO's control;
+/// cryptographic guarantee holds only for media under Anseo's control;
 /// operator-managed backups, snapshots and WAL are explicitly OUT OF SCOPE.
 fn print_shred_warning(project_str: &str) {
     eprintln!("⚠  IRREVERSIBLE DESTRUCTIVE ACTION — benchmark opt-out crypto-shred");
@@ -424,9 +424,7 @@ fn print_shred_warning(project_str: &str) {
     eprintln!("  be undone. This is an intentional erasure, distinct from an accidental key loss.");
     eprintln!();
     eprintln!("  SCOPE OF THE GUARANTEE — please read:");
-    eprintln!(
-        "    The crypto-shred guarantee holds ONLY for key material and data under OpenGEO's"
-    );
+    eprintln!("    The crypto-shred guarantee holds ONLY for key material and data under Anseo's");
     eprintln!(
         "    direct control (the local secret store). It does NOT reach operator-managed copies:"
     );
@@ -438,12 +436,12 @@ fn print_shred_warning(project_str: &str) {
     eprintln!();
 }
 
-pub async fn run_status(args: StatusArgs) -> Result<(), OpenGeoError> {
+pub async fn run_status(args: StatusArgs) -> Result<(), AnseoError> {
     let (storage, project_id) = open_storage(args.config.as_deref()).await?;
     let latest = BenchmarkConsentRepo::new(storage.pool())
         .latest_for_project(project_id)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to read consent state: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to read consent state: {e}")))?;
     match latest {
         None => {
             println!("Benchmark contribution: not opted in");
@@ -470,7 +468,7 @@ pub async fn run_status(args: StatusArgs) -> Result<(), OpenGeoError> {
             }
             if row.event == "optin" && row.terms_version != TERMS_VERSION {
                 println!(
-                    "⚠ Recorded consent is on stale terms version. Re-run `ogeo benchmark optin` to refresh."
+                    "⚠ Recorded consent is on stale terms version. Re-run `anseo benchmark optin` to refresh."
                 );
             }
         }
@@ -480,7 +478,7 @@ pub async fn run_status(args: StatusArgs) -> Result<(), OpenGeoError> {
     let identified = BenchmarkConsentRepo::new(storage.pool())
         .latest_for_tier(project_id, ConsentTier::BrandVisibility)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to read brand-visibility state: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to read brand-visibility state: {e}")))?;
     match identified {
         None => println!("Brand-visibility (identified) tier: not opted in"),
         Some(row) => {
@@ -503,20 +501,20 @@ fn resolve_actor(arg: Option<String>) -> Option<String> {
 
 async fn open_storage(
     config: Option<&std::path::Path>,
-) -> Result<(Storage, ProjectId), OpenGeoError> {
+) -> Result<(Storage, ProjectId), AnseoError> {
     let database_url = std::env::var("DATABASE_URL").map_err(|_| {
-        OpenGeoError::Config("DATABASE_URL must be set to record consent events".into())
+        AnseoError::Config("DATABASE_URL must be set to record consent events".into())
     })?;
     let path = config.unwrap_or(std::path::Path::new("anseo.yaml"));
     let cfg = anseo_core::Config::from_path(path).map_err(|e| {
-        OpenGeoError::Config(format!(
+        AnseoError::Config(format!(
             "failed to read project config at `{}`: {e}",
             path.display()
         ))
     })?;
     let storage = Storage::connect(&database_url)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("failed to connect to Postgres: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to connect to Postgres: {e}")))?;
     Ok((storage, cfg.project_id()))
 }
 
@@ -524,16 +522,16 @@ async fn open_storage(
 /// config. Used to gate the brand-visibility opt-in on a domain-verified claim
 /// (Story 44.1). Errors if the config can't be read or no `site_url` is set —
 /// you cannot make a named/ranked claim without a domain to verify.
-fn project_domain(config: Option<&std::path::Path>) -> Result<String, OpenGeoError> {
+fn project_domain(config: Option<&std::path::Path>) -> Result<String, AnseoError> {
     let path = config.unwrap_or(std::path::Path::new("anseo.yaml"));
     let cfg = anseo_core::Config::from_path(path).map_err(|e| {
-        OpenGeoError::Config(format!(
+        AnseoError::Config(format!(
             "failed to read project config at `{}`: {e}",
             path.display()
         ))
     })?;
     let site_url = cfg.brand.site_url.as_deref().ok_or_else(|| {
-        OpenGeoError::Config(
+        AnseoError::Config(
             "brand-visibility requires a verified domain, but no `brand.site_url` is set in your \
              project config. Add your owned website URL and verify domain ownership first."
                 .into(),

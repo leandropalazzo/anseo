@@ -352,9 +352,8 @@ fn has_bearer(request: &Request<Body>) -> bool {
 }
 
 fn has_api_key(request: &Request<Body>) -> bool {
-    ["x-anseo-api-key", "x-opengeo-api-key"]
-        .iter()
-        .any(|h| request.headers().contains_key(*h))
+    anseo_core::legacy_compat::header_with_fallback(request.headers(), anseo_core::API_KEY_HEADER)
+        .is_some()
 }
 
 /// Roles that see only the brands granted to them. `owner` and `admin` see

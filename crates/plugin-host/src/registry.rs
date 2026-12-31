@@ -60,7 +60,8 @@ pub const REGISTRY_URL_ENV: &str = "ANSEO_PLUGIN_REGISTRY_URL";
 
 /// Deprecated alias for [`REGISTRY_URL_ENV`]. Accepted for one release.
 #[deprecated(since = "0.7.0", note = "use ANSEO_PLUGIN_REGISTRY_URL instead")]
-pub const REGISTRY_URL_ENV_LEGACY: &str = "OPENGEO_PLUGIN_REGISTRY_URL";
+pub const REGISTRY_URL_ENV_LEGACY: &str =
+    anseo_core::legacy_compat::LEGACY_PLUGIN_REGISTRY_URL_ENV[0];
 
 #[derive(Debug, Error)]
 pub enum RegistryError {
@@ -130,12 +131,14 @@ impl HttpTransport {
         }
     }
 
-    /// Build a transport from `ANSEO_PLUGIN_REGISTRY_URL` (or the deprecated
-    /// `OPENGEO_PLUGIN_REGISTRY_URL`), falling back to [`DEFAULT_REGISTRY_URL`].
+    /// Build a transport from `ANSEO_PLUGIN_REGISTRY_URL` (or its
+    /// pre-rename alias), falling back to [`DEFAULT_REGISTRY_URL`].
     pub fn from_env() -> Self {
-        let base = std::env::var(REGISTRY_URL_ENV)
-            .or_else(|_| std::env::var("OPENGEO_PLUGIN_REGISTRY_URL"))
-            .unwrap_or_else(|_| DEFAULT_REGISTRY_URL.into());
+        let base = anseo_core::legacy_compat::env_with_fallback(
+            REGISTRY_URL_ENV,
+            anseo_core::legacy_compat::LEGACY_PLUGIN_REGISTRY_URL_ENV,
+        )
+        .unwrap_or_else(|| DEFAULT_REGISTRY_URL.into());
         Self::new(base)
     }
 }
@@ -324,8 +327,8 @@ pub struct RegistryManifest {
 
 impl RegistryClient<HttpTransport> {
     /// Build a client whose base URL comes from the environment
-    /// (`ANSEO_PLUGIN_REGISTRY_URL`, or the deprecated
-    /// `OPENGEO_PLUGIN_REGISTRY_URL`), defaulting to [`DEFAULT_REGISTRY_URL`].
+    /// (`ANSEO_PLUGIN_REGISTRY_URL`, or its
+    /// pre-rename alias), defaulting to [`DEFAULT_REGISTRY_URL`].
     pub fn from_env() -> Self {
         RegistryClient {
             transport: HttpTransport::from_env(),

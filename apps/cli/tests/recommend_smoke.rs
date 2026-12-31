@@ -1,4 +1,4 @@
-//! Story 19.7 — `ogeo recommend …` CLI surface smoke tests.
+//! Story 19.7 — `anseo recommend …` CLI surface smoke tests.
 //!
 //! These exercise argument parsing, subcommand wiring, and the
 //! config/DATABASE_URL guards without a live Postgres. The transition verbs

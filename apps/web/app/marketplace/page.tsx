@@ -20,7 +20,7 @@ export default async function MarketplacePage() {
     >
       <PageHeader
         title="Marketplace"
-        description={<>Discover and inspect plugins. Installs run from the <code className="font-[family-name:var(--font-mono)]">ogeo</code> CLI.</>}
+        description={<>Discover and inspect plugins. Installs run from the <code className="font-[family-name:var(--font-mono)]">anseo</code> CLI.</>}
       />
       <MarketplaceBrowse plugins={plugins} />
     </section>

@@ -90,7 +90,7 @@ export default async function SentimentPage({
       {rolls.length === 0 ? (
         <EmptyState
           title="No classified mentions yet"
-          hint="Run prompts so the extractor can classify mention tone. CLI parity: ogeo report --since 30d"
+          hint="Run prompts so the extractor can classify mention tone. CLI parity: anseo report --since 30d"
         />
       ) : (
         <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">

@@ -1,4 +1,4 @@
-//! Shared foundation crate for OpenGEO: errors, IDs, telemetry, secrets.
+//! Shared foundation crate for Anseo: errors, IDs, telemetry, secrets.
 //!
 //! # Stable contracts
 //!
@@ -20,6 +20,7 @@ pub mod egress;
 pub mod entitlements;
 pub mod error;
 pub mod ids;
+pub mod legacy_compat;
 pub mod quota;
 pub mod search;
 pub mod secret;
@@ -47,7 +48,7 @@ pub use egress::{
     is_forbidden_ip, parse_ip_literal, validate_host_literal, validate_resolved_ip,
     EgressPolicyError,
 };
-pub use error::{ExitCode, OpenGeoError, ProviderErrorKind};
+pub use error::{AnseoError, ExitCode, ProviderErrorKind};
 pub use ids::{
     CitationId, ClaimId, GroundTruthFactId, MentionId, ProjectId, PromptId, PromptRunId, RequestId,
 };

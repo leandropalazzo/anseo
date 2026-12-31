@@ -1,10 +1,11 @@
 //! Managed child Postgres datastore (Story 37.4, ADR-005).
 //!
-//! When no `DATABASE_URL` is set, `ogeo serve` (and the direct-DB CLI verbs)
+//! When no `DATABASE_URL` is set, `anseo serve` (and the direct-DB CLI verbs)
 //! provision and supervise a CHILD upstream Postgres so an operator needs zero
 //! setup. The storage layer is Postgres-specific, so a SQLite `DATABASE_URL` is
 //! rejected outright. There is one shared store per machine, under
-//! `$XDG_DATA_HOME/opengeo` (falling back to `$HOME/.local/share/opengeo`).
+//! `$XDG_DATA_HOME/anseo` (falling back to `$HOME/.local/share/anseo`),
+//! or the pre-rename directory when that is where the cluster already lives.
 //!
 //! ## Lifecycle (behind the [`ChildPostgres`] trait)
 //!
@@ -29,18 +30,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anseo_core::OpenGeoError;
+use anseo_core::legacy_compat::{datastore_root_under, MANAGED_DB_NAME};
+use anseo_core::AnseoError;
 
 /// Name of the env var that, when present, points at an EXTERNAL Postgres and
 /// short-circuits the managed child entirely.
 const DATABASE_URL_ENV: &str = "DATABASE_URL";
-
-/// The single shared data root lives under this subdirectory of the platform
-/// data dir, so every invocation on a machine reuses one store.
-const DATA_SUBDIR: &str = "opengeo";
-
-/// Default Postgres database name created inside the managed cluster.
-const MANAGED_DB_NAME: &str = "opengeo";
 
 /// The resolved datastore: either an operator-supplied external URL, or a
 /// supervised managed child whose lifetime is tied to the returned handle.
@@ -90,12 +85,12 @@ impl Drop for ManagedHandle {
 /// logic unit-testable against a fake.
 pub trait ChildPostgres: Send + Sync {
     /// `initdb` into the data dir if it is not already initialised. Idempotent.
-    fn provision(&self) -> Result<(), OpenGeoError>;
+    fn provision(&self) -> Result<(), AnseoError>;
     /// Start the server bound to a Unix socket (NOT TCP) and block until it
     /// passes a health check. Returns the derived `DATABASE_URL`.
-    fn start(&self) -> Result<String, OpenGeoError>;
+    fn start(&self) -> Result<String, AnseoError>;
     /// Stop the running server. Idempotent; safe to call from `Drop`.
-    fn stop(&self) -> Result<(), OpenGeoError>;
+    fn stop(&self) -> Result<(), AnseoError>;
 }
 
 /// Resolve the datastore for a command run.
@@ -106,7 +101,7 @@ pub trait ChildPostgres: Send + Sync {
 pub fn resolve_datastore(
     env_database_url: Option<String>,
     supervisor: Box<dyn ChildPostgres>,
-) -> Result<Datastore, OpenGeoError> {
+) -> Result<Datastore, AnseoError> {
     match env_database_url {
         Some(url) => {
             reject_sqlite(&url)?;
@@ -125,7 +120,7 @@ pub fn resolve_datastore(
 
 /// Convenience entry point: read `DATABASE_URL` from the process environment and
 /// resolve against a real on-PATH child Postgres supervisor.
-pub fn resolve_from_env() -> Result<Datastore, OpenGeoError> {
+pub fn resolve_from_env() -> Result<Datastore, AnseoError> {
     let env = read_database_url_env();
     let layout = DataLayout::from_env()?;
     resolve_datastore(env, Box::new(PgCliSupervisor::new(layout)))
@@ -140,11 +135,11 @@ pub fn read_database_url_env() -> Option<String> {
 }
 
 /// Reject SQLite URLs — the storage layer is Postgres-specific.
-pub fn reject_sqlite(url: &str) -> Result<(), OpenGeoError> {
+pub fn reject_sqlite(url: &str) -> Result<(), AnseoError> {
     let lower = url.trim().to_ascii_lowercase();
     if lower.starts_with("sqlite:") || lower.starts_with("sqlite3:") {
-        return Err(OpenGeoError::Config(
-            "SQLite is not supported; OpenGEO requires PostgreSQL. Set DATABASE_URL to a postgres:// URL or unset it to use the managed datastore.".into(),
+        return Err(AnseoError::Config(
+            "SQLite is not supported; Anseo requires PostgreSQL. Set DATABASE_URL to a postgres:// URL or unset it to use the managed datastore.".into(),
         ));
     }
     Ok(())
@@ -153,7 +148,7 @@ pub fn reject_sqlite(url: &str) -> Result<(), OpenGeoError> {
 /// On-disk layout for the single shared managed cluster.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataLayout {
-    /// `$XDG_DATA_HOME/opengeo` (or the `$HOME` fallback).
+    /// `$XDG_DATA_HOME/anseo` (or the `$HOME` fallback).
     root: PathBuf,
 }
 
@@ -163,23 +158,22 @@ impl DataLayout {
     /// `$XDG_DATA_HOME` wins when set to an absolute path; otherwise we fall
     /// back to `$HOME/.local/share`. Both are read here so the pure derivation
     /// in [`DataLayout::derive`] stays unit-testable without process env.
-    pub fn from_env() -> Result<Self, OpenGeoError> {
+    pub fn from_env() -> Result<Self, AnseoError> {
         Self::derive(
             std::env::var("XDG_DATA_HOME").ok(),
             std::env::var("HOME").ok(),
         )
     }
 
-    /// Pure derivation used by [`DataLayout::from_env`] and the unit tests.
-    pub fn derive(
-        xdg_data_home: Option<String>,
-        home: Option<String>,
-    ) -> Result<Self, OpenGeoError> {
+    /// Derivation used by [`DataLayout::from_env`] and the unit tests. The only
+    /// thing it reads is whether a cluster from before the rename exists; that
+    /// one keeps being used in place and is never moved.
+    pub fn derive(xdg_data_home: Option<String>, home: Option<String>) -> Result<Self, AnseoError> {
         let base = match xdg_data_home {
             Some(x) if Path::new(&x).is_absolute() => PathBuf::from(x),
             _ => {
                 let home = home.ok_or_else(|| {
-                    OpenGeoError::Config(
+                    AnseoError::Config(
                         "cannot locate the data directory: neither XDG_DATA_HOME nor HOME is set"
                             .into(),
                     )
@@ -188,7 +182,7 @@ impl DataLayout {
             }
         };
         Ok(Self {
-            root: base.join(DATA_SUBDIR),
+            root: datastore_root_under(&base),
         })
     }
 
@@ -277,18 +271,18 @@ impl PgCliSupervisor {
         &self.layout
     }
 
-    fn run_tool(&self, tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), OpenGeoError> {
+    fn run_tool(&self, tool: &str, args: &[&std::ffi::OsStr]) -> Result<(), AnseoError> {
         let status = std::process::Command::new(tool)
             .args(args)
             .envs(deterministic_locale_env())
             .status()
             .map_err(|e| {
-                OpenGeoError::Config(format!(
+                AnseoError::Config(format!(
                     "`{tool}` not found on PATH or failed to start: {e}. Install PostgreSQL server binaries or set DATABASE_URL to an external Postgres."
                 ))
             })?;
         if !status.success() {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "`{tool}` exited with status {}",
                 status.code().unwrap_or(-1)
             )));
@@ -298,15 +292,15 @@ impl PgCliSupervisor {
 }
 
 impl ChildPostgres for PgCliSupervisor {
-    fn provision(&self) -> Result<(), OpenGeoError> {
+    fn provision(&self) -> Result<(), AnseoError> {
         std::fs::create_dir_all(self.layout.socket_dir())
-            .map_err(|e| OpenGeoError::Config(format!("failed to create socket dir: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to create socket dir: {e}")))?;
         if self.layout.is_initialised() {
             return Ok(()); // Idempotent reuse.
         }
         let data_dir = self.layout.data_dir();
         std::fs::create_dir_all(&data_dir)
-            .map_err(|e| OpenGeoError::Config(format!("failed to create data dir: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to create data dir: {e}")))?;
         // Pin encoding + locale explicitly. Without this `initdb` inherits the
         // operator's `LANG`/`LC_*`, which on minimal/locale-less hosts (fresh
         // CI runners, slim containers) is invalid and aborts the very
@@ -325,7 +319,7 @@ impl ChildPostgres for PgCliSupervisor {
         )
     }
 
-    fn start(&self) -> Result<String, OpenGeoError> {
+    fn start(&self) -> Result<String, AnseoError> {
         let socket_dir = self.layout.socket_dir();
         // Start via pg_ctl: bind ONLY a Unix socket (listen_addresses = ''),
         // never a TCP port. `-w` makes pg_ctl block until the server is ready,
@@ -356,7 +350,7 @@ impl ChildPostgres for PgCliSupervisor {
         Ok(self.layout.database_url())
     }
 
-    fn stop(&self) -> Result<(), OpenGeoError> {
+    fn stop(&self) -> Result<(), AnseoError> {
         self.run_tool(
             "pg_ctl",
             &[
@@ -381,8 +375,8 @@ mod tests {
     #[test]
     fn xdg_data_home_wins_when_absolute() {
         let layout = DataLayout::derive(Some("/data/xdg".into()), Some("/home/me".into())).unwrap();
-        assert_eq!(layout.data_dir(), PathBuf::from("/data/xdg/opengeo/pgdata"));
-        assert_eq!(layout.socket_dir(), PathBuf::from("/data/xdg/opengeo/run"));
+        assert_eq!(layout.data_dir(), PathBuf::from("/data/xdg/anseo/pgdata"));
+        assert_eq!(layout.socket_dir(), PathBuf::from("/data/xdg/anseo/run"));
     }
 
     #[test]
@@ -390,7 +384,7 @@ mod tests {
         let layout = DataLayout::derive(None, Some("/home/me".into())).unwrap();
         assert_eq!(
             layout.data_dir(),
-            PathBuf::from("/home/me/.local/share/opengeo/pgdata")
+            PathBuf::from("/home/me/.local/share/anseo/pgdata")
         );
     }
 
@@ -401,21 +395,21 @@ mod tests {
             DataLayout::derive(Some("relative/path".into()), Some("/home/me".into())).unwrap();
         assert_eq!(
             layout.data_dir(),
-            PathBuf::from("/home/me/.local/share/opengeo/pgdata")
+            PathBuf::from("/home/me/.local/share/anseo/pgdata")
         );
     }
 
     #[test]
     fn missing_both_is_a_config_error() {
         let err = DataLayout::derive(None, None).unwrap_err();
-        assert!(matches!(err, OpenGeoError::Config(_)));
+        assert!(matches!(err, AnseoError::Config(_)));
     }
 
     #[test]
     fn socket_dir_is_under_root_not_tcp() {
         let layout = DataLayout::derive(Some("/d".into()), None).unwrap();
         // Socket dir derivation: lives under our own root.
-        assert!(layout.socket_dir().starts_with("/d/opengeo"));
+        assert!(layout.socket_dir().starts_with("/d/anseo"));
     }
 
     #[test]
@@ -425,9 +419,23 @@ mod tests {
         // No TCP host:port; the percent-encoded socket dir is the authority host
         // (sqlx rejects an empty authority host), followed by the db path.
         assert!(url.starts_with("postgres://"));
-        assert!(url.contains("@%2Fd%2Fopengeo%2Frun/opengeo"));
+        assert!(url.ends_with(&format!("@%2Fd%2Fanseo%2Frun/{MANAGED_DB_NAME}")));
         assert!(!url.contains(":5432"));
         assert!(!url.contains("?host="));
+    }
+
+    #[test]
+    fn existing_pre_rename_cluster_is_reused_in_place() {
+        use anseo_core::legacy_compat::LEGACY_DIR_NAME;
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join(LEGACY_DIR_NAME).join("pgdata");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("PG_VERSION"), "16").unwrap();
+        // The sentinel file already creates the new directory on such installs.
+        std::fs::create_dir_all(tmp.path().join("anseo")).unwrap();
+        let layout = DataLayout::derive(Some(tmp.path().to_str().unwrap().into()), None).unwrap();
+        assert_eq!(layout.data_dir(), old);
+        assert!(layout.is_initialised());
     }
 
     #[test]
@@ -482,15 +490,15 @@ mod tests {
     }
 
     impl ChildPostgres for SpySupervisor {
-        fn provision(&self) -> Result<(), OpenGeoError> {
+        fn provision(&self) -> Result<(), AnseoError> {
             self.provisioned.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn start(&self) -> Result<String, OpenGeoError> {
+        fn start(&self) -> Result<String, AnseoError> {
             self.started.fetch_add(1, Ordering::SeqCst);
-            Ok("postgres://managed@%2Ftmp/opengeo".into())
+            Ok("postgres://managed@%2Ftmp/anseo".into())
         }
-        fn stop(&self) -> Result<(), OpenGeoError> {
+        fn stop(&self) -> Result<(), AnseoError> {
             self.stopped.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
@@ -512,7 +520,7 @@ mod tests {
     fn external_sqlite_url_is_rejected_before_any_child() {
         let spy = SpySupervisor::default();
         let result = resolve_datastore(Some("sqlite::memory:".into()), Box::new(spy.clone()));
-        assert!(matches!(result, Err(OpenGeoError::Config(_))));
+        assert!(matches!(result, Err(AnseoError::Config(_))));
         assert_eq!(spy.provisioned.load(Ordering::SeqCst), 0);
     }
 
@@ -522,7 +530,7 @@ mod tests {
         let ds = resolve_datastore(None, Box::new(spy.clone())).unwrap();
         assert_eq!(spy.provisioned.load(Ordering::SeqCst), 1);
         assert_eq!(spy.started.load(Ordering::SeqCst), 1);
-        assert_eq!(ds.database_url(), "postgres://managed@%2Ftmp/opengeo");
+        assert_eq!(ds.database_url(), "postgres://managed@%2Ftmp/anseo");
         assert!(matches!(ds, Datastore::Managed(_)));
     }
 
