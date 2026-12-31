@@ -4,15 +4,46 @@
 //! [`workos_sync`](crate::repositories::workos_sync) for the lock order) and
 //! then looks the operator up again, so concurrent calls produce one workspace.
 //! Operators are found by `workos_user_id` only, never by email.
+//!
+//! ## Roles come from the shared membership rule
+//!
+//! Provisioning never writes `operator_org_roles` itself. It hands each WorkOS
+//! membership it read from the WorkOS API to
+//! [`workos_memberships::receive_event`], exactly as the webhook receiver hands
+//! over an event, and the role is then whatever the stored memberships say
+//! ([`record_membership`]). So a membership event that was stored before the
+//! workspace existed, one that arrives later and the worker sweep all meet the
+//! same stored rows, and no order of them gives a different role.
+//!
+//! The time of that state is [`NewWorkspace::seen_at`]: a time taken before
+//! the WorkOS API was read. Whatever WorkOS reported after that time includes
+//! every change made before it, so an event created before `seen_at` is older
+//! than the state and loses against it. An event created after `seen_at` is
+//! kept as newer. That is the safe side: the current time would make a real
+//! change that WorkOS made during the request look old, and it would be lost
+//! for good. With `seen_at`, a stale event created during the request can win
+//! for a while; WorkOS then has a later event for the change that made it
+//! stale, and that event replaces it when it arrives.
+//!
+//! A workspace is committed only with its creator as `owner`, and an operator
+//! is created only with at least one role. When the stored memberships say
+//! otherwise (an event newer than `seen_at` changed or removed the
+//! membership), nothing is written ([`ProvisionOutcome::Superseded`]) and the
+//! next request reads WorkOS again.
 
+use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::repositories::billing::BillingRepo;
 use crate::repositories::org_entitlements::upsert_in_tx;
 use crate::repositories::org_scope::is_unique_violation_on;
+use crate::repositories::workos_memberships::{self, MembershipEvent, RoleWrite};
 use crate::repositories::workos_sync;
 use crate::Error;
+
+/// The role of the user who creates a workspace.
+const OWNER: &str = "owner";
 
 /// The outbox event type written for every self-created workspace.
 pub const WORKSPACE_PROVISIONED_EVENT: &str = "workspace.provisioned";
@@ -31,8 +62,23 @@ pub struct NewWorkspace<'a> {
     pub slug: &'a str,
     pub name: &'a str,
     pub workos_org_id: &'a str,
+    /// The id of the user's WorkOS membership in that organization, which the
+    /// WorkOS API reported as active with the role `owner`.
+    pub owner_membership_id: &'a str,
+    /// A time before the WorkOS API was read for that membership (the module
+    /// doc says why it is not the current time).
+    pub seen_at: DateTime<Utc>,
     /// One-time free-trial grant, in quarter credits.
     pub trial_credits_qcr: i32,
+}
+
+/// An active WorkOS membership of the user, as the WorkOS API reported it.
+#[derive(Debug, Clone, Copy)]
+pub struct SeenMembership<'a> {
+    pub membership_id: &'a str,
+    pub workos_org_id: &'a str,
+    /// The role slug WorkOS reported. Only an Anseo role gives a role.
+    pub role: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +92,10 @@ pub enum ProvisionOutcome {
     /// The operator lost every membership, or the user's earlier workspace is
     /// no longer theirs; nothing was written.
     Removed,
+    /// The membership events stored for the user are newer than what this
+    /// request read from WorkOS and do not give the role it was about to
+    /// write; nothing was written. A new request reads WorkOS again.
+    Superseded,
 }
 
 /// One membership of an operator.
@@ -133,27 +183,37 @@ async fn insert_operator(
     .await?)
 }
 
-/// Scope the transaction to `org_id` and add the membership.
-async fn insert_membership(
+/// Hand one membership read from the WorkOS API to the shared membership rule,
+/// as an event of the time `seen_at`, and return the role the member has
+/// afterwards. `None`: the stored memberships give no role (a newer event
+/// removed the membership, or the organization is not mapped).
+///
+/// The caller holds the user lock and has written the operator and, for a new
+/// workspace, the organization. [`workos_memberships::receive_event`] takes
+/// the membership lock under it, stores the state, applies every stored
+/// membership of the member and leaves the transaction scoped to the
+/// organization. A user with a tombstone never gets here: [`lock_user`]
+/// refuses them first.
+async fn record_membership(
     tx: &mut Transaction<'_, Postgres>,
-    org_id: Uuid,
-    operator_id: Uuid,
-    role: &str,
-) -> Result<(), Error> {
-    sqlx::query("SELECT set_config('app.org', $1, true)")
-        .bind(org_id.to_string())
-        .execute(&mut **tx)
-        .await?;
-    sqlx::query(
-        "INSERT INTO operator_org_roles (operator_id, org_id, role) \
-         VALUES ($1, $2, $3::org_role)",
-    )
-    .bind(operator_id)
-    .bind(org_id)
-    .bind(role)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
+    workos_user_id: &str,
+    seen: SeenMembership<'_>,
+    seen_at: DateTime<Utc>,
+) -> Result<Option<String>, Error> {
+    let event = MembershipEvent {
+        membership_id: seen.membership_id,
+        workos_user_id,
+        workos_org_id: seen.workos_org_id,
+        role_slug: Some(seen.role),
+        active: true,
+        deleted: false,
+        at: seen_at,
+    };
+    let member = workos_memberships::receive_event(tx, &event).await?;
+    Ok(member.and_then(|member| match member.role.write {
+        RoleWrite::Set(role) => Some(role),
+        RoleWrite::Delete | RoleWrite::Leave => None,
+    }))
 }
 
 impl<'a> WorkspaceProvisioningRepo<'a> {
@@ -182,7 +242,9 @@ impl<'a> WorkspaceProvisioningRepo<'a> {
     }
 
     /// Create the organization, operator, owner membership, Free entitlement,
-    /// trial grant and outbox event, or nothing.
+    /// trial grant and outbox event, or nothing. The owner role is written by
+    /// the shared membership rule ([`record_membership`]); when that rule does
+    /// not give `owner`, nothing is written.
     pub async fn create_workspace(
         &self,
         person: WorkosPerson<'_>,
@@ -211,7 +273,17 @@ impl<'a> WorkspaceProvisioningRepo<'a> {
             Err(e) => return Err(e.into()),
         };
         let operator_id = insert_operator(&mut tx, person).await?;
-        insert_membership(&mut tx, org_id, operator_id, "owner").await?;
+        let owner = SeenMembership {
+            membership_id: workspace.owner_membership_id,
+            workos_org_id: workspace.workos_org_id,
+            role: OWNER,
+        };
+        let role =
+            record_membership(&mut tx, person.workos_user_id, owner, workspace.seen_at).await?;
+        if role.as_deref() != Some(OWNER) {
+            return Ok(ProvisionOutcome::Superseded);
+        }
+        // The transaction is scoped to the new organization from here on.
         upsert_in_tx(&mut tx, org_id, "free", 0, None, None).await?;
         BillingRepo::new(self.pool)
             .grant_trial_credits_in_tx(&mut tx, org_id, workspace.trial_credits_qcr)
@@ -242,20 +314,31 @@ impl<'a> WorkspaceProvisioningRepo<'a> {
         Ok(ProvisionOutcome::Written)
     }
 
-    /// Create the operator and its memberships in inviting organizations.
-    /// Roles are Anseo role slugs.
+    /// Create the operator and its roles in the inviting organizations, from
+    /// the active WorkOS memberships the WorkOS API reported at `seen_at`.
+    /// Each role is written by the shared membership rule
+    /// ([`record_membership`]). When no membership gives a role, nothing is
+    /// written.
     pub async fn join_organizations(
         &self,
         person: WorkosPerson<'_>,
-        memberships: &[(Uuid, String)],
+        memberships: &[SeenMembership<'_>],
+        seen_at: DateTime<Utc>,
     ) -> Result<ProvisionOutcome, Error> {
         let mut tx = self.pool.begin().await?;
         if let Some(outcome) = lock_user(&mut tx, person.workos_user_id).await? {
             return Ok(outcome);
         }
-        let operator_id = insert_operator(&mut tx, person).await?;
-        for (org_id, role) in memberships {
-            insert_membership(&mut tx, *org_id, operator_id, role).await?;
+        insert_operator(&mut tx, person).await?;
+        let mut joined = false;
+        for seen in memberships {
+            // Each call scopes the transaction to its own organization.
+            joined |= record_membership(&mut tx, person.workos_user_id, *seen, seen_at)
+                .await?
+                .is_some();
+        }
+        if !joined {
+            return Ok(ProvisionOutcome::Superseded);
         }
         tx.commit().await?;
         Ok(ProvisionOutcome::Written)
@@ -320,6 +403,17 @@ pub async fn record_deleted_user_in_tx(
 }
 
 impl WorkspaceProvisioningRepo<'_> {
+    /// Why no workspace can be written for the user, read under the user lock:
+    /// what [`Self::create_workspace`] answers before it writes anything. A
+    /// user with no operator and no tombstone is [`ProvisionOutcome::Removed`]
+    /// here: the caller asks only when the user's WorkOS organization is bound
+    /// to a workspace already, and then that workspace is not theirs.
+    pub async fn standing(&self, workos_user_id: &str) -> Result<ProvisionOutcome, Error> {
+        let mut tx = self.pool.begin().await?;
+        let standing = lock_user(&mut tx, workos_user_id).await?;
+        Ok(standing.unwrap_or(ProvisionOutcome::Removed))
+    }
+
     /// [`record_deleted_user_in_tx`] in a transaction of its own.
     pub async fn record_deleted_user(
         &self,

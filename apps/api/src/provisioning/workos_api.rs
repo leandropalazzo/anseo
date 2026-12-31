@@ -238,21 +238,21 @@ impl WorkosApi {
             .map(drop)
     }
 
+    /// The membership WorkOS created.
     pub(crate) async fn create_membership(
         &self,
         user_id: &str,
         organization_id: &str,
         role_slug: &str,
-    ) -> Result<(), Unavailable> {
+    ) -> Result<Membership, Unavailable> {
         let url = self.url(&["user_management", "organization_memberships"])?;
         let body = json!({
             "user_id": user_id,
             "organization_id": organization_id,
             "role_slug": role_slug,
         });
-        self.send::<Value>("create_membership", Method::POST, url, Some(body))
+        self.send("create_membership", Method::POST, url, Some(body))
             .await?
-            .map(drop)
             .ok_or(Unavailable)
     }
 

@@ -1614,3 +1614,282 @@ async fn a_repeat_delivery_does_not_repeat_the_unknown_role_warning(admin: PgPoo
         "membership_role_unknown"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Story 66.6 — membership events for a WorkOS user who was deleted (a
+// tombstone): the rule lives in the shared module, and the receiver reports it
+// ---------------------------------------------------------------------------
+
+/// A membership event of `user` in `org_01`, created `age_secs` ago.
+fn member_event(
+    id: &str,
+    kind: &str,
+    membership_id: &str,
+    user: &str,
+    role: &str,
+    status: &str,
+    age_secs: i64,
+) -> Value {
+    let mut event = event(
+        id,
+        &format!("organization_membership.{kind}"),
+        json!({
+            "id": membership_id,
+            "user_id": user,
+            "organization_id": "org_01",
+            "role": { "slug": role },
+            "status": status,
+        }),
+    );
+    event["created_at"] = json!((Utc::now() - TimeDelta::seconds(age_secs)).to_rfc3339());
+    event
+}
+
+/// A second operator in the organization of `member_fixture`.
+async fn another_member(admin: &PgPool, user: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id) VALUES ($1, $2, $1) RETURNING id",
+    )
+    .bind(user)
+    .bind(format!("{user}@acme.test"))
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+async fn brand_grant(admin: &PgPool, operator: Uuid, org: Uuid) {
+    sqlx::query("INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)")
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(admin)
+        .await
+        .unwrap();
+}
+
+/// `(role, number of brand grants)` of one operator.
+async fn role_and_grants(admin: &PgPool, operator: Uuid) -> (Option<String>, i64) {
+    let grants = sqlx::query_scalar("SELECT count(*) FROM brand_grants WHERE operator_id = $1")
+        .bind(operator)
+        .fetch_one(admin)
+        .await
+        .unwrap();
+    (role(admin, operator).await, grants)
+}
+
+/// Decision of Story 66.6, phase B — an event with a role slug that is not an
+/// Anseo role says nothing about the role, for a deleted user as for anyone:
+/// the outcome is `membership_role_unknown`, the warning of Story 66.3 is
+/// logged from the event, and nothing changes. This holds with an operator
+/// mapped to the deleted user and without one.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_event_for_a_deleted_user_is_logged_and_changes_nothing(admin: PgPool) {
+    const SLUG: &str = "slug_for_a_deleted_user";
+    let logs = logs();
+    let (_, operator) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let ok = |event: Value| {
+        let app = &app;
+        async move { assert_eq!(deliver(app, &event).await.0, StatusCode::OK) }
+    };
+
+    ok(membership("tu1", "created", "viewer", "active", 100)).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+    ok(event("tu2", "user.deleted", json!({ "id": "user_1" }))).await;
+
+    // The same membership, now with an unknown slug.
+    ok(membership(
+        "tu3_unknown_deleted",
+        "updated",
+        SLUG,
+        "active",
+        50,
+    ))
+    .await;
+    assert_eq!(
+        outcome(&admin, "tu3_unknown_deleted").await,
+        "membership_role_unknown"
+    );
+    // A second membership of the deleted user with nothing but that slug.
+    ok(member_event(
+        "tu4_unknown_deleted",
+        "created",
+        "om_other",
+        "user_1",
+        SLUG,
+        "active",
+        40,
+    ))
+    .await;
+    assert_eq!(
+        outcome(&admin, "tu4_unknown_deleted").await,
+        "membership_role_unknown"
+    );
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+
+    // A deleted user that no operator is mapped to.
+    ok(event(
+        "tu5",
+        "user.deleted",
+        json!({ "id": "user_never_mapped" }),
+    ))
+    .await;
+    assert_eq!(outcome(&admin, "tu5").await, "user_tombstoned_unmapped");
+    ok(member_event(
+        "tu6_unknown_deleted",
+        "created",
+        "om_never",
+        "user_never_mapped",
+        SLUG,
+        "active",
+        30,
+    ))
+    .await;
+    assert_eq!(
+        outcome(&admin, "tu6_unknown_deleted").await,
+        "membership_recorded_unmapped"
+    );
+
+    for (event_id, user, membership_id) in [
+        ("tu3_unknown_deleted", "user_1", "om_1"),
+        ("tu4_unknown_deleted", "user_1", "om_other"),
+        ("tu6_unknown_deleted", "user_never_mapped", "om_never"),
+    ] {
+        let warnings = unknown_role_warnings(logs, event_id);
+        assert_eq!(warnings.len(), 1, "{event_id}: {warnings:?}");
+        let warning = &warnings[0];
+        assert!(warning.contains("WARN"), "{warning}");
+        for field in [
+            format!("event_id={event_id} "),
+            format!("membership_id={membership_id} "),
+            format!("workos_user_id={user} "),
+            format!("role_slug=\"{SLUG}\""),
+        ] {
+            assert!(warning.contains(&field), "no {field}: {warning}");
+        }
+    }
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM operator_org_roles r JOIN operators o ON o.id = r.operator_id \
+             WHERE o.workos_user_id = 'user_never_mapped'"
+        )
+        .await,
+        0
+    );
+}
+
+/// Decision of Story 66.6, phase B — a deleted user is never given a role,
+/// and every removal still reaches them. With one membership deleted and
+/// another one active, the stored memberships name a role. It is not written;
+/// the role the user held and their brand grants are removed, in either
+/// delivery order.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_removal_reaches_a_deleted_user_who_also_has_an_active_membership(admin: PgPool) {
+    let (org, first) = member_fixture(&admin).await;
+    let second = another_member(&admin, "user_2").await;
+    let app = app(&admin).await;
+    let ok = |event: Value| {
+        let app = &app;
+        async move { assert_eq!(deliver(app, &event).await.0, StatusCode::OK) }
+    };
+    let owner = (Some("owner".to_string()), 1);
+
+    for (operator, user, n) in [(first, "user_1", 1), (second, "user_2", 2)] {
+        ok(member_event(
+            &format!("tr{n}_owner"),
+            "created",
+            &format!("om_{n}_old"),
+            user,
+            "owner",
+            "active",
+            100,
+        ))
+        .await;
+        brand_grant(&admin, operator, org).await;
+        ok(event(
+            &format!("tr{n}_gone"),
+            "user.deleted",
+            json!({ "id": user }),
+        ))
+        .await;
+        assert_eq!(role_and_grants(&admin, operator).await, owner);
+    }
+    let active = |n: i64, user: &str| {
+        member_event(
+            &format!("tr{n}_active"),
+            "created",
+            &format!("om_{n}_new"),
+            user,
+            "viewer",
+            "active",
+            50,
+        )
+    };
+    let deleted = |n: i64, user: &str| {
+        member_event(
+            &format!("tr{n}_deleted"),
+            "deleted",
+            &format!("om_{n}_old"),
+            user,
+            "owner",
+            "active",
+            10,
+        )
+    };
+
+    // The active membership first: it grants nothing and changes nothing.
+    ok(active(1, "user_1")).await;
+    assert_eq!(
+        outcome(&admin, "tr1_active").await,
+        "membership_not_applied_user_deleted"
+    );
+    assert_eq!(role_and_grants(&admin, first).await, owner);
+    // Then the deletion: the stored memberships still name `viewer`, and the
+    // removal applies all the same.
+    ok(deleted(1, "user_1")).await;
+    assert_eq!(outcome(&admin, "tr1_deleted").await, "membership_removed");
+    assert_eq!(role_and_grants(&admin, first).await, (None, 0));
+
+    // The deletion first, then the active membership.
+    ok(deleted(2, "user_2")).await;
+    assert_eq!(outcome(&admin, "tr2_deleted").await, "membership_removed");
+    assert_eq!(role_and_grants(&admin, second).await, (None, 0));
+    ok(active(2, "user_2")).await;
+    assert_eq!(
+        outcome(&admin, "tr2_active").await,
+        "membership_not_applied_user_deleted"
+    );
+    assert_eq!(role_and_grants(&admin, second).await, (None, 0));
+
+    // Both users end with the same stored memberships, all applied.
+    for n in [1, 2] {
+        let rows: Vec<(String, Option<String>, bool, bool, bool)> = sqlx::query_as(
+            "SELECT membership_id, role_slug, active, deleted, applied_at IS NOT NULL \
+             FROM workos_memberships WHERE workos_user_id = $1 ORDER BY membership_id",
+        )
+        .bind(format!("user_{n}"))
+        .fetch_all(&admin)
+        .await
+        .unwrap();
+        assert_eq!(
+            rows,
+            vec![
+                (
+                    format!("om_{n}_new"),
+                    Some("viewer".to_string()),
+                    true,
+                    false,
+                    true
+                ),
+                (
+                    format!("om_{n}_old"),
+                    Some("owner".to_string()),
+                    false,
+                    true,
+                    true
+                ),
+            ]
+        );
+    }
+}

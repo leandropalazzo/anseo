@@ -15,7 +15,7 @@ use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_core::ProjectId;
 use anseo_storage::repositories::workspace_provisioning::{
-    DeletedUserOutcome, NewWorkspace, ProvisionOutcome, Tombstone, WorkosPerson,
+    DeletedUserOutcome, NewWorkspace, ProvisionOutcome, SeenMembership, Tombstone, WorkosPerson,
     WorkspaceProvisioningRepo,
 };
 use anseo_storage::Storage;
@@ -355,6 +355,11 @@ fn logs() -> &'static Captured {
         tracing_subscriber::registry()
             .with(
                 tracing_subscriber::fmt::layer()
+                    // No timestamps and no colour codes: an assertion on the
+                    // captured text must not depend on the clock, on NO_COLOR
+                    // or on the terminal.
+                    .without_time()
+                    .with_ansi(false)
                     .with_writer(move || writer.clone())
                     .with_filter(filter_fn(|meta| !meta.target().starts_with("wiremock"))),
             )
@@ -1627,6 +1632,8 @@ async fn a_provisioning_committed_first_is_deactivated_by_the_waiting_recorder(a
                     slug: "provisioned-first",
                     name: "Provisioned first",
                     workos_org_id: "org_provisioned_first",
+                    owner_membership_id: "om_provisioned_first",
+                    seen_at: chrono::Utc::now(),
                     trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
                 },
             )
@@ -1679,7 +1686,7 @@ async fn a_provisioning_committed_first_is_deactivated_by_the_waiting_recorder(a
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn the_write_paths_refuse_a_tombstoned_user_themselves(admin: PgPool) {
-    let org = inviting_org(&admin, "org_invite").await;
+    inviting_org(&admin, "org_invite").await;
     sqlx::query("INSERT INTO workos_deleted_users (workos_user_id) VALUES ('user_gone')")
         .execute(&admin)
         .await
@@ -1700,6 +1707,8 @@ async fn the_write_paths_refuse_a_tombstoned_user_themselves(admin: PgPool) {
                 slug: "gone",
                 name: "Gone",
                 workos_org_id: "org_gone",
+                owner_membership_id: "om_gone",
+                seen_at: chrono::Utc::now(),
                 trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
             },
         )
@@ -1707,7 +1716,15 @@ async fn the_write_paths_refuse_a_tombstoned_user_themselves(admin: PgPool) {
         .unwrap();
     assert_eq!(created, ProvisionOutcome::Deactivated);
     let joined = repo
-        .join_organizations(person, &[(org, "admin".to_string())])
+        .join_organizations(
+            person,
+            &[SeenMembership {
+                membership_id: "om_gone_invite",
+                workos_org_id: "org_invite",
+                role: "admin",
+            }],
+            chrono::Utc::now(),
+        )
         .await
         .unwrap();
     assert_eq!(joined, ProvisionOutcome::Deactivated);
@@ -2452,4 +2469,422 @@ async fn an_unknown_role_webhook_keeps_the_provisioned_role_and_the_replay_retur
         Some("admin")
     );
     assert_eq!(count(&admin, "operator_org_roles").await, 1);
+}
+
+// ── Provisioning and membership events share one rule (audit points 3 to 10) ─
+
+/// A membership event for the WorkOS membership `membership`, created
+/// `offset_secs` from now: negative for an event older than anything a
+/// request reads from WorkOS now, positive for a newer one.
+#[allow(clippy::too_many_arguments)]
+fn membership_event_of(
+    id: &str,
+    kind: &str,
+    membership: &str,
+    user: &str,
+    org: &str,
+    role: &str,
+    status: &str,
+    offset_secs: i64,
+) -> Value {
+    let created_at = chrono::Utc::now() + chrono::Duration::seconds(offset_secs);
+    json!({
+        "id": id,
+        "event": format!("organization_membership.{kind}"),
+        "created_at": created_at.to_rfc3339(),
+        "data": {
+            "id": membership, "user_id": user, "organization_id": org,
+            "role": { "slug": role }, "status": status,
+        },
+    })
+}
+
+/// What is stored for one WorkOS user: every membership as (id, role slug,
+/// active, deleted, applied), every role as (WorkOS organization, role), and
+/// the number of brand grants and of operators.
+#[derive(Debug, PartialEq, Eq)]
+struct StoredAccess {
+    memberships: Vec<(String, Option<String>, bool, bool, bool)>,
+    roles: Vec<(Option<String>, String)>,
+    brand_grants: i64,
+    operators: i64,
+}
+
+async fn stored_access(admin: &PgPool, sub: &str) -> StoredAccess {
+    StoredAccess {
+        memberships: sqlx::query_as(
+            "SELECT membership_id, role_slug, active, deleted, applied_at IS NOT NULL \
+             FROM workos_memberships WHERE workos_user_id = $1 ORDER BY membership_id",
+        )
+        .bind(sub)
+        .fetch_all(admin)
+        .await
+        .unwrap(),
+        roles: sqlx::query_as(
+            "SELECT g.workos_org_id, r.role::text FROM operator_org_roles r \
+             JOIN operators o ON o.id = r.operator_id \
+             JOIN organizations g ON g.id = r.org_id \
+             WHERE o.workos_user_id = $1 ORDER BY 1, 2",
+        )
+        .bind(sub)
+        .fetch_all(admin)
+        .await
+        .unwrap(),
+        brand_grants: sqlx::query_scalar(
+            "SELECT count(*) FROM brand_grants b JOIN operators o ON o.id = b.operator_id \
+             WHERE o.workos_user_id = $1",
+        )
+        .bind(sub)
+        .fetch_one(admin)
+        .await
+        .unwrap(),
+        operators: count(admin, &format!("operators WHERE workos_user_id = '{sub}'")).await,
+    }
+}
+
+/// The ids the fake WorkOS gives to the next organization and the next
+/// membership it creates.
+fn next_workos_ids(h: &Harness) -> (String, String) {
+    let world = h.fake.world();
+    (
+        format!("org_wos_{}", world.orgs.len()),
+        format!("om_{}", world.memberships.len()),
+    )
+}
+
+/// WorkOS sends `organization_membership.created` for the owner of the
+/// organization that provisioning creates there. It can arrive before the
+/// provisioning transaction commits or after it, and this repository does not
+/// know which role slug it carries. Through the real routes, for the three
+/// kinds of slug: whichever comes first, the user ends as the one owner, with
+/// the same stored membership.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_owner_membership_event_leaves_a_new_workspace_alone_in_either_order(admin: PgPool) {
+    let h = harness(&admin).await;
+    for (name, role, offset_secs, outcome_after) in [
+        // A slug that is not an Anseo role, such as a WorkOS default.
+        ("slug", "member", 3600, "membership_role_unknown"),
+        // The role provisioning asked WorkOS for.
+        ("same", "owner", 3600, "membership_synced"),
+        // An older state of the membership with another known role.
+        ("stale", "admin", -3600, "membership_synced"),
+    ] {
+        // The event first: nothing is mapped yet, so it is only stored.
+        let first = format!("user_{name}_event_first");
+        h.fake.user(&first, &format!("{name}-first@acme.test"));
+        let (org, membership) = next_workos_ids(&h);
+        let event_id = format!("evt_{name}_first");
+        deliver(
+            &h,
+            &membership_event_of(
+                &event_id,
+                "created",
+                &membership,
+                &first,
+                &org,
+                role,
+                "active",
+                offset_secs,
+            ),
+        )
+        .await;
+        assert_eq!(
+            webhook_outcome(&admin, &event_id).await,
+            "membership_recorded_unmapped"
+        );
+        let reply = provision(&h, &first).await;
+        reply.expect(StatusCode::CREATED, "");
+        assert_eq!(reply.body["role"], "owner", "{name}");
+        assert_eq!(reply.body["workos_organization_id"], org.as_str());
+
+        // Provisioning first, then the event.
+        let last = format!("user_{name}_event_last");
+        h.fake.user(&last, &format!("{name}-last@acme.test"));
+        let (org_last, membership_last) = next_workos_ids(&h);
+        provision(&h, &last).await.expect(StatusCode::CREATED, "");
+        let event_id = format!("evt_{name}_last");
+        deliver(
+            &h,
+            &membership_event_of(
+                &event_id,
+                "created",
+                &membership_last,
+                &last,
+                &org_last,
+                role,
+                "active",
+                offset_secs,
+            ),
+        )
+        .await;
+        assert_eq!(webhook_outcome(&admin, &event_id).await, outcome_after);
+
+        // One owner role, one stored membership with the role `owner`, applied.
+        let expected = |org: &str, membership: &str| StoredAccess {
+            memberships: vec![(
+                membership.to_string(),
+                Some("owner".to_string()),
+                true,
+                false,
+                true,
+            )],
+            roles: vec![(Some(org.to_string()), "owner".to_string())],
+            brand_grants: 0,
+            operators: 1,
+        };
+        assert_eq!(
+            stored_access(&admin, &first).await,
+            expected(&org, &membership),
+            "{name}: the event before provisioning"
+        );
+        assert_eq!(
+            stored_access(&admin, &last).await,
+            expected(&org_last, &membership_last),
+            "{name}: the event after provisioning"
+        );
+        for sub in [&first, &last] {
+            let replay = provision(&h, sub).await;
+            replay.expect(StatusCode::OK, "");
+            assert_eq!(replay.body["role"], "owner", "{name}");
+        }
+    }
+    // Six users, six workspaces, six owner roles and nothing else.
+    assert_eq!(written(&admin).await, [6; 6]);
+}
+
+/// A membership event that is newer than what a request reads from WorkOS is
+/// a real change there. After provisioning it is applied like any other.
+/// Before provisioning it stops the request: nothing is written, the answer
+/// is 503 and the next request reads WorkOS again.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_newer_membership_event_changes_the_owner_or_stops_provisioning(admin: PgPool) {
+    let h = harness(&admin).await;
+
+    // After provisioning: the owner becomes a viewer, as WorkOS says.
+    h.fake.user("user_demoted", "demoted@acme.test");
+    let (org, membership) = next_workos_ids(&h);
+    provision(&h, "user_demoted")
+        .await
+        .expect(StatusCode::CREATED, "");
+    deliver(
+        &h,
+        &membership_event_of(
+            "evt_demoted",
+            "updated",
+            &membership,
+            "user_demoted",
+            &org,
+            "viewer",
+            "active",
+            3600,
+        ),
+    )
+    .await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_demoted").await,
+        "membership_synced"
+    );
+    assert_eq!(
+        stored_access(&admin, "user_demoted").await,
+        StoredAccess {
+            memberships: vec![(
+                membership.clone(),
+                Some("viewer".to_string()),
+                true,
+                false,
+                true
+            )],
+            roles: vec![(Some(org.clone()), "viewer".to_string())],
+            brand_grants: 0,
+            operators: 1,
+        }
+    );
+    let replay = provision(&h, "user_demoted").await;
+    replay.expect(StatusCode::OK, "");
+    assert_eq!(replay.body["role"], "viewer");
+
+    // Before provisioning: the same event is stored, and the request that
+    // read an older state writes nothing.
+    let before = written(&admin).await;
+    // Unique in this process: the log buffer is shared by every test.
+    let sub = format!("user_stopped_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "stopped@acme.test");
+    let (org, membership) = next_workos_ids(&h);
+    deliver(
+        &h,
+        &membership_event_of(
+            "evt_stopped",
+            "updated",
+            &membership,
+            &sub,
+            &org,
+            "viewer",
+            "active",
+            3600,
+        ),
+    )
+    .await;
+    for _ in 0..2 {
+        provision(&h, &sub)
+            .await
+            .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    }
+    assert_eq!(written(&admin).await, before);
+    assert_eq!(
+        stored_access(&admin, &sub).await,
+        StoredAccess {
+            memberships: vec![(membership, Some("viewer".to_string()), true, false, false)],
+            roles: vec![],
+            brand_grants: 0,
+            operators: 0,
+        }
+    );
+    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    let notes: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("provisioning.superseded") && line.contains(&sub))
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].contains("INFO"), "{}", notes[0]);
+}
+
+/// AC5 on the shared rule — an invited user joins through the same stored
+/// memberships as every later event: the join stores the WorkOS membership it
+/// read, an older event cannot change the role, a newer one does, and a
+/// deletion removes it. A deletion that was stored before the join stops the
+/// join.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_invited_member_joins_through_the_shared_membership_rule(admin: PgPool) {
+    inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    h.fake.user("user_joined", "joined@acme.test");
+    let (_, membership) = next_workos_ids(&h);
+    h.fake
+        .membership("user_joined", "org_invite", "active", "admin");
+    let reply = provision(&h, "user_joined").await;
+    reply.expect(StatusCode::OK, "");
+    assert_eq!(reply.body["role"], "admin");
+
+    let joined =
+        |role: Option<&str>, active: bool, deleted: bool, stored_role: &str| StoredAccess {
+            memberships: vec![(
+                membership.clone(),
+                Some(stored_role.to_string()),
+                active,
+                deleted,
+                true,
+            )],
+            roles: role
+                .map(|role| (Some("org_invite".to_string()), role.to_string()))
+                .into_iter()
+                .collect(),
+            brand_grants: 0,
+            operators: 1,
+        };
+    assert_eq!(
+        stored_access(&admin, "user_joined").await,
+        joined(Some("admin"), true, false, "admin")
+    );
+
+    let event = |id: &str, kind: &str, role: &str, offset_secs: i64| {
+        membership_event_of(
+            id,
+            kind,
+            &membership,
+            "user_joined",
+            "org_invite",
+            role,
+            "active",
+            offset_secs,
+        )
+    };
+    // Older than the state the join read from WorkOS: it changes nothing.
+    deliver(&h, &event("evt_join_old", "created", "viewer", -3600)).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_join_old").await,
+        "membership_synced"
+    );
+    assert_eq!(
+        stored_access(&admin, "user_joined").await,
+        joined(Some("admin"), true, false, "admin")
+    );
+    // Newer: the role follows WorkOS.
+    deliver(&h, &event("evt_join_new", "updated", "billing", 3600)).await;
+    assert_eq!(
+        stored_access(&admin, "user_joined").await,
+        joined(Some("billing"), true, false, "billing")
+    );
+    // Deleted: the role is removed.
+    deliver(&h, &event("evt_join_gone", "deleted", "billing", 3700)).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_join_gone").await,
+        "membership_removed"
+    );
+    assert_eq!(
+        stored_access(&admin, "user_joined").await,
+        joined(None, false, true, "billing")
+    );
+
+    // The deletion of a membership arrives before the user's first request,
+    // while the WorkOS API still lists the membership as active.
+    let before = written(&admin).await;
+    h.fake.user("user_left", "left@acme.test");
+    let (_, membership) = next_workos_ids(&h);
+    h.fake
+        .membership("user_left", "org_invite", "active", "admin");
+    deliver(
+        &h,
+        &membership_event_of(
+            "evt_left",
+            "deleted",
+            &membership,
+            "user_left",
+            "org_invite",
+            "admin",
+            "active",
+            -3600,
+        ),
+    )
+    .await;
+    provision(&h, "user_left")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, before);
+    assert_eq!(
+        stored_access(&admin, "user_left").await,
+        StoredAccess {
+            memberships: vec![(membership, Some("admin".to_string()), false, true, false)],
+            roles: vec![],
+            brand_grants: 0,
+            operators: 0,
+        }
+    );
+}
+
+/// Audit point 12 — the log capture holds plain text: no colour codes and no
+/// timestamps. An assertion on it therefore does not depend on `NO_COLOR`, on
+/// a terminal or on the clock, and no fake id can match the digits of a time.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_log_capture_has_no_colour_codes_and_no_timestamps(admin: PgPool) {
+    inviting_org(&admin, "org_plain").await;
+    let h = harness(&admin).await;
+    // Unique in this process: the log buffer is shared by every test.
+    let sub = format!("user_plain_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "plain@acme.test");
+    h.fake.membership(&sub, "org_plain", "active", "member");
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::FORBIDDEN, "unknown_role");
+
+    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    assert!(!logged.contains('\u{1b}'), "the capture has colour codes");
+    let lines: Vec<&str> = logged.lines().filter(|line| line.contains(&sub)).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    // The level comes first: nothing, such as a time, stands before it.
+    assert!(lines[0].trim_start().starts_with("WARN "), "{}", lines[0]);
+    assert!(
+        lines[0].contains("workspace_provisioning.unknown_role"),
+        "{}",
+        lines[0]
+    );
 }

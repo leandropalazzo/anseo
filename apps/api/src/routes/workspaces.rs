@@ -26,7 +26,7 @@ use uuid::Uuid;
 use anseo_storage::repositories::identity::LinkedOperator;
 use anseo_storage::repositories::workos_sync::is_deleted_user;
 use anseo_storage::repositories::workspace_provisioning::{
-    NewWorkspace, ProvisionOutcome, WorkosPerson, WorkspaceMembership,
+    NewWorkspace, ProvisionOutcome, SeenMembership, WorkosPerson, WorkspaceMembership,
 };
 
 use crate::middleware::workos_auth::{
@@ -264,6 +264,12 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
         display_name: display_name.as_deref(),
     };
 
+    // The time of the membership state this request reads from WorkOS, taken
+    // before the first read. Every change WorkOS made before this moment is in
+    // what it reports from here on, so a membership event created earlier is
+    // older than that state, and one created later is newer. The current time
+    // at the write would make a real change during the request look old.
+    let seen_at = chrono::Utc::now();
     let memberships = enabled.workos.memberships(&claims.sub).await?;
     let mut invited = invitations(&state, &enabled.workos, &claims, &user, &memberships).await?;
 
@@ -271,8 +277,8 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
     // missing role grants nothing and removes nothing: it is skipped with a
     // warning, and the other memberships are applied as usual.
     let mut unknown_role = false;
-    invited.joins.retain(|(_, role)| {
-        let known = is_known_role(role);
+    invited.joins.retain(|join| {
+        let known = is_known_role(&join.role);
         if !known {
             unknown_role = true;
             tracing::warn!(
@@ -288,10 +294,19 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
     }
 
     if !invited.joins.is_empty() {
+        let seen: Vec<SeenMembership<'_>> = invited
+            .joins
+            .iter()
+            .map(|join| SeenMembership {
+                membership_id: &join.membership_id,
+                workos_org_id: &join.workos_org_id,
+                role: &join.role,
+            })
+            .collect();
         let outcome = state
             .storage
             .workspace_provisioning()
-            .join_organizations(person, &invited.joins)
+            .join_organizations(person, &seen, seen_at)
             .await
             .map_err(storage_failed)?;
         return finish(&state, outcome, StatusCode::OK, &claims).await;
@@ -304,17 +319,29 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
     }
 
     let name = requested_name.unwrap_or_else(|| default_name(&user));
+    let provisioning = state.storage.workspace_provisioning();
     let workos_org =
-        own_organization(&state, &enabled.workos, &claims, &name, &memberships).await?;
-    let outcome = state
-        .storage
-        .workspace_provisioning()
+        match own_organization(&state, &enabled.workos, &claims, &name, &memberships).await? {
+            Own::Ready(workos_org) => workos_org,
+            // Nothing to create: answer from what is there, read under the
+            // user lock.
+            Own::Bound => {
+                let outcome = provisioning
+                    .standing(&claims.sub)
+                    .await
+                    .map_err(storage_failed)?;
+                return finish(&state, outcome, StatusCode::OK, &claims).await;
+            }
+        };
+    let outcome = provisioning
         .create_workspace(
             person,
             NewWorkspace {
                 slug: &slugify(&name),
                 name: &name,
                 workos_org_id: &workos_org.id,
+                owner_membership_id: &workos_org.owner_membership_id,
+                seen_at,
                 trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
             },
         )
@@ -370,6 +397,26 @@ struct OwnOrganization {
     id: String,
     /// Whether this request created it in WorkOS.
     created: bool,
+    /// The user's membership in it, which WorkOS reports as an active owner.
+    owner_membership_id: String,
+}
+
+/// What [`own_organization`] found.
+enum Own {
+    /// The organization exists in WorkOS with the user as its owner, and no
+    /// workspace is bound to it.
+    Ready(OwnOrganization),
+    /// A workspace is bound to the organization already, and an operator is
+    /// mapped to the user: a concurrent request committed.
+    Bound,
+}
+
+/// One active WorkOS membership in an organization Anseo knows.
+struct Join {
+    membership_id: String,
+    workos_org_id: String,
+    /// The role slug as WorkOS reports it; empty when there is none.
+    role: String,
 }
 
 fn invalid_request() -> Refusal {
@@ -383,9 +430,9 @@ fn invalid_request() -> Refusal {
 /// What WorkOS says about organizations that already exist in Anseo.
 #[derive(Default)]
 struct Invited {
-    /// Active memberships: Anseo organization and WorkOS role slug. The
-    /// organization the token names comes first.
-    joins: Vec<(Uuid, String)>,
+    /// Active memberships in organizations Anseo knows. The organization the
+    /// token names comes first.
+    joins: Vec<Join>,
     pending: bool,
     /// A membership or accepted invitation that no longer gives access.
     removed: bool,
@@ -409,17 +456,21 @@ async fn invitations(
 ) -> Result<Invited, Refusal> {
     let mut invited = Invited::default();
     for m in memberships {
-        let Some(org) = mapped_org(state, &m.organization_id).await? else {
+        if mapped_org(state, &m.organization_id).await?.is_none() {
             continue;
-        };
+        }
         match m.status.as_str() {
             "active" => {
-                // A missing role is refused with the unknown ones.
-                let role = m.role.as_ref().map(|r| r.slug.clone()).unwrap_or_default();
+                let join = Join {
+                    membership_id: m.id.clone(),
+                    workos_org_id: m.organization_id.clone(),
+                    // A missing role is refused with the unknown ones.
+                    role: m.role.as_ref().map(|r| r.slug.clone()).unwrap_or_default(),
+                };
                 if claims.org_id.as_deref() == Some(m.organization_id.as_str()) {
-                    invited.joins.insert(0, (org, role));
+                    invited.joins.insert(0, join);
                 } else {
-                    invited.joins.push((org, role));
+                    invited.joins.push(join);
                 }
             }
             "pending" => invited.pending = true,
@@ -460,17 +511,16 @@ async fn own_organization(
     claims: &AccessClaims,
     name: &str,
     memberships: &[Membership],
-) -> Result<OwnOrganization, Refusal> {
+) -> Result<Own, Refusal> {
     let external_id = format!("anseo-selfserve:{}", claims.sub);
     let (organization, created) = match workos.organization_by_external_id(&external_id).await? {
         Some(organization) => (organization, false),
         None => workos.create_organization(name, &external_id).await?,
     };
-    let own = |id: String| OwnOrganization { id, created };
     if mapped_org(state, &organization.id).await?.is_some() {
         // A concurrent request may have committed since this one looked for the
-        // operator. Both rows commit together, so look again: the writing
-        // transaction then answers with that workspace and writes nothing.
+        // operator. Both rows commit together, so look again: the caller then
+        // answers with that workspace and writes nothing.
         let committed = state
             .storage
             .identity()
@@ -479,7 +529,7 @@ async fn own_organization(
             .map_err(storage_failed)?
             .is_some();
         if committed {
-            return Ok(own(organization.id));
+            return Ok(Own::Bound);
         }
         // Bound, with no operator: the workspace is no longer theirs. Do not
         // restore their WorkOS membership.
@@ -496,29 +546,32 @@ async fn own_organization(
                 )
             })
     };
-    match held(memberships) {
-        None => {
-            if workos
-                .create_membership(&claims.sub, &organization.id, OWNER)
-                .await
-                .is_err()
-            {
-                // A concurrent request may have added it first.
-                let current = workos.memberships(&claims.sub).await?;
-                if !held(&current).is_some_and(|(_, status, owner)| status == "active" && owner) {
-                    return Err(unavailable());
-                }
-            }
-        }
+    let owner_membership_id = match held(memberships) {
+        None => match workos
+            .create_membership(&claims.sub, &organization.id, OWNER)
+            .await
+        {
+            Ok(created) => created.id,
+            // A concurrent request may have added it first.
+            Err(Unavailable) => match held(&workos.memberships(&claims.sub).await?) {
+                Some((id, status, true)) if status == "active" => id,
+                _ => return Err(unavailable()),
+            },
+        },
         Some((id, status, owner)) if status == "active" => {
             if !owner {
                 workos.set_membership_role(&id, OWNER).await?;
             }
+            id
         }
         Some((_, status, _)) if status == "pending" => return Err(invitation_pending()),
         Some(_) => return Err(membership_removed()),
-    }
-    Ok(own(organization.id))
+    };
+    Ok(Own::Ready(OwnOrganization {
+        id: organization.id,
+        created,
+        owner_membership_id,
+    }))
 }
 
 async fn membership(
@@ -547,6 +600,16 @@ async fn finish(
         ProvisionOutcome::AlreadyMember => StatusCode::OK,
         ProvisionOutcome::Deactivated => return Err(account_deactivated()),
         ProvisionOutcome::Removed => return Err(membership_removed()),
+        // Nothing was written. The next request reads WorkOS again and gets
+        // the answer for the membership as it is by then.
+        ProvisionOutcome::Superseded => {
+            tracing::info!(
+                event = "provisioning.superseded",
+                workos_user_id = %claims.sub,
+                "newer membership events are stored than the state read from WorkOS; nothing written"
+            );
+            return Err(unavailable());
+        }
     };
     let operator = state
         .storage

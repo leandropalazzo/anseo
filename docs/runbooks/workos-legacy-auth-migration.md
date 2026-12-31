@@ -185,7 +185,32 @@ WorkOS delivers them in, in the API and in the worker sweep alike:
   already held, if any.
 
 Provisioning (`POST /v1/workspaces`), the webhook and the worker sweep use the
-same list of five roles.
+same list of five roles. It is one constant, `KNOWN_ROLES` in
+`crates/storage/src/repositories/workos_memberships.rs`; the access-token
+check reads it too.
+
+Each membership event the API handles gets one of these outcomes in
+`workos_webhook_events.outcome`:
+
+| Outcome | Meaning |
+|---|---|
+| `membership_recorded_unmapped` | the organization or the user is not mapped yet; the event was stored and nothing else was done |
+| `membership_role_unknown` | the event is active with a role slug that is not one of the five (or with none); it changed no role. The stored memberships were applied all the same |
+| `membership_synced` | the member's role was set from the stored memberships |
+| `membership_removed` | the member's role was removed |
+| `membership_not_applied_user_deleted` | the WorkOS user was deleted: the stored memberships name a role, it was not written, and nothing was removed |
+
+Provisioning uses the same stored memberships. `POST /v1/workspaces` stores
+the WorkOS membership it read from the WorkOS API as one more event, with a
+time taken before that read, and the role is then what the stored memberships
+say. So the `organization_membership.created` event that WorkOS sends for the
+owner of a new organization changes nothing, whether it arrives before or
+after the workspace is created and whatever role slug it carries, unless it
+is a real later change in WorkOS (an event created after that time with
+another known role, a suspension or a deletion). Such a change is applied. If
+it is already stored when provisioning writes, provisioning writes nothing,
+logs `provisioning.superseded` and answers 503; the next request reads WorkOS
+again. `docs/hosted-web-auth.md` has the details.
 
 `user.deleted` is recorded for every WorkOS user id. In one transaction the API
 writes a tombstone (`workos_deleted_users`), deactivates the operator mapped to
@@ -201,8 +226,17 @@ processed. The outcome stored in `workos_webhook_events.outcome` is one of:
 
 After a tombstone, `POST /v1/workspaces` answers 403 `account_deactivated` for
 that user, and neither the webhook (`membership_not_applied_user_deleted`) nor
-the worker sweep applies an active membership of theirs. No code path removes
-a tombstone.
+the worker sweep (`email.membership_not_applied_user_deleted` in its log)
+gives them a role or changes one. Removals still apply to a deleted user: a
+deleted or inactive membership removes their role (`membership_removed`),
+also when another membership of theirs is active, and a deleted membership
+removes their brand grants. A membership event with an unknown role slug is
+`membership_role_unknown` for a deleted user as for anyone, with the same
+warning. No code path removes a tombstone.
+
+Locks: `user.deleted`, the membership handler, the worker sweep and
+provisioning all take a lock on the WorkOS user first, and membership locks of
+that user only after it. They cannot deadlock.
 
 The receiver writes `workos_webhook_events`, `workos_memberships` and
 `workos_deleted_users` as the runtime role of section 1.1. The tombstone

@@ -11,8 +11,7 @@ use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
 use anseo_storage::repositories::email_outbox::{INVOICE_PAYMENT_FAILED, WORKSPACE_PROVISIONED};
-use anseo_storage::repositories::workos_memberships::{self, RoleDecision};
-use anseo_storage::repositories::workos_sync::{is_deleted_user, lock_user};
+use anseo_storage::repositories::workos_memberships::{self, RoleWrite};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -532,8 +531,9 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
 
 /// Apply the stored WorkOS memberships of members whose organization and
 /// operator are both mapped. Returns the number of members (one user in one
-/// organization, however many memberships they have) whose stored memberships
-/// say to grant a role or to remove it.
+/// organization, however many memberships they have) whose role was set or
+/// removed: for a user who was not deleted, those whose stored memberships say
+/// to grant a role or to remove it.
 ///
 /// A member is taken up when one of their memberships is not marked as
 /// applied, or when the webhook received an event for them after one of their
@@ -547,9 +547,11 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
 /// and never sees an event: an unknown slug that was received but is not
 /// stored (an event that informs the role outranks it) is logged by the
 /// webhook receiver alone, as `workos_webhook.unknown_role`, when the event
-/// arrives. An active membership of a WorkOS user who was deleted (a tombstone
-/// exists) is never applied either, and is not counted; a removal still is.
-/// A member who was already mapped when an event arrived has it
+/// arrives. A WorkOS user who was deleted (a tombstone exists) is never given
+/// a role and never has one changed: this is logged as
+/// `email.membership_not_applied_user_deleted`, and the member is not counted
+/// unless a removal applied to them, which it still does (`apply_role` has
+/// the rule). A member who was already mapped when an event arrived has it
 /// applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
     let pending: Vec<(String, String, String)> = sqlx::query_as(
@@ -586,49 +588,16 @@ async fn apply_membership(
     workos_org: &str,
 ) -> Result<bool, NotifyError> {
     let mut tx = storage.pool().begin().await?;
-    // The user lock first, then the membership lock: the one order every path
-    // uses (`anseo_storage::repositories::workos_sync`).
-    lock_user(&mut tx, user).await?;
-    workos_memberships::lock_member(&mut tx, user, workos_org).await?;
-    let org: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM organizations WHERE workos_org_id = $1")
-            .bind(workos_org)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let operator: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM operators WHERE workos_user_id = $1")
-            .bind(user)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let (Some(org), Some(operator)) = (org, operator) else {
+    // The call the webhook receiver makes, without an event: the user lock,
+    // then the membership lock, and the role from the stored memberships.
+    let Some(member) = workos_memberships::apply_stored(&mut tx, user, workos_org).await? else {
         return Ok(false);
     };
-    // The same decision as the webhook receiver, from the stored memberships.
-    // The user was deleted in WorkOS (a tombstone, final under the user lock):
-    // a stored membership grants nothing and changes no role, so a grant is
-    // undone. A removal still applies.
-    let user_deleted = is_deleted_user(&mut *tx, user).await?;
-    let mut attempt = sqlx::Acquire::begin(&mut tx).await?;
-    let sync =
-        workos_memberships::apply_role(&mut attempt, user, workos_org, operator, org).await?;
-    let not_applied = user_deleted && matches!(sync.decision, RoleDecision::Grant(_));
-    if not_applied {
-        attempt.rollback().await?;
-        // The stored state has been dealt with all the same; the sweep
-        // returns to it only when a newer event arrives.
-        sqlx::query(
-            "UPDATE workos_memberships SET applied_at = now() \
-             WHERE workos_user_id = $1 AND workos_org_id = $2",
-        )
-        .bind(user)
-        .bind(workos_org)
-        .execute(&mut *tx)
-        .await?;
-    } else {
-        attempt.commit().await?;
-    }
     tx.commit().await?;
-    if not_applied {
+    let sync = member.role;
+    // The user was deleted in WorkOS (a tombstone): the role the stored
+    // memberships name was not written. Removals were.
+    if sync.grant_withheld {
         tracing::info!(
             event = "email.membership_not_applied_user_deleted",
             workos_user_id = %user,
@@ -644,7 +613,7 @@ async fn apply_membership(
             "membership role is not an Anseo role; it is not applied"
         );
     }
-    Ok(!not_applied && sync.decision != RoleDecision::Keep)
+    Ok(sync.write != RoleWrite::Leave)
 }
 
 /// Move one organization's unconsumed workspace.provisioned events into

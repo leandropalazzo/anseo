@@ -4,8 +4,10 @@
 //! read or written before it verifies. Each event is handled once; an event
 //! whose handling fails stays unprocessed so WorkOS can deliver it again.
 //!
-//! Locks: the membership and `user.deleted` handlers take the advisory locks
-//! of `anseo_storage::repositories::workos_sync`, always the user lock first.
+//! Locks: the membership handler takes the user lock and then the membership
+//! lock, both inside `workos_memberships::receive_event`. The `user.deleted`
+//! handler takes the user lock alone. The lock order is described in
+//! `anseo_storage::repositories::workos_sync`.
 //!
 //! Codes, tokens, links and keys are never logged or returned: errors carry a
 //! fixed label only.
@@ -17,8 +19,7 @@ use std::time::Duration;
 use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
-use anseo_storage::repositories::workos_memberships::{self, MembershipEvent, RoleDecision};
-use anseo_storage::repositories::workos_sync::{is_deleted_user, lock_user};
+use anseo_storage::repositories::workos_memberships::{self, MembershipEvent, RoleWrite};
 use anseo_storage::repositories::workspace_provisioning::{record_deleted_user_in_tx, Tombstone};
 use axum::body::Bytes;
 use axum::extract::State;
@@ -31,7 +32,6 @@ use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use uuid::Uuid;
 
 use crate::middleware::workos_auth::is_known_role;
 use crate::AppState;
@@ -565,7 +565,7 @@ async fn invitation_email(
 /// Record the event in the membership's stored state, then set
 /// `operator_org_roles` from every stored membership of this user and
 /// organization (`anseo_storage::repositories::workos_memberships`, shared
-/// with the worker sweep). The stored state of each membership id, the role
+/// with provisioning and the worker sweep). The stored state of each membership id, the role
 /// and the brand grants depend on which events were received, not on the
 /// order in which they arrived:
 ///
@@ -586,7 +586,13 @@ async fn invitation_email(
 /// - the newest active membership with a known role sets the role. With none,
 ///   a deleted or inactive membership removes it, and with nothing but unknown
 ///   slugs the role stays as it is. A deletion also removes the member's brand
-///   grants, once per membership id.
+///   grants, once per membership id;
+/// - a WorkOS user who was deleted (a tombstone) is never given a role and
+///   never has one changed. When the stored memberships name a role and
+///   nothing is removed, the outcome is `membership_not_applied_user_deleted`.
+///   Removals still apply to them, with the outcome `membership_removed`. An
+///   event with an unknown role slug is `membership_role_unknown` for a deleted
+///   user as for anyone, with the same warning.
 async fn sync_membership(
     state: &AppState,
     event: &Event,
@@ -623,80 +629,32 @@ async fn sync_membership(
     }
 
     let mut tx = state.storage.pool().begin().await?;
-    // The user lock first, then the membership lock: the one order every path
-    // uses (`anseo_storage::repositories::workos_sync`).
-    lock_user(&mut tx, user).await?;
-    workos_memberships::lock_member(&mut tx, user, workos_org).await?;
-    workos_memberships::record_event(&mut tx, &received).await?;
-    // The worker sweep comes back to a member whose memberships received an
-    // event after they were last applied.
-    sqlx::query(
-        "UPDATE workos_memberships SET received_at = now() \
-         WHERE workos_user_id = $1 AND workos_org_id = $2",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .execute(&mut *tx)
-    .await?;
-
-    let org: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM organizations WHERE workos_org_id = $1")
-            .bind(workos_org)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let operator: Option<Uuid> =
-        sqlx::query_scalar("SELECT id FROM operators WHERE workos_user_id = $1")
-            .bind(user)
-            .fetch_optional(&mut *tx)
-            .await?;
-    // Provisioning organizations and operators belongs to sign-up. The worker
-    // applies the stored state once both are mapped.
-    let (Some(org), Some(operator)) = (org, operator) else {
+    // One call shared with provisioning and the worker sweep: the user lock,
+    // then the membership lock, the stored state, and the role from it.
+    let Some(member) = workos_memberships::receive_event(&mut tx, &received).await? else {
+        // Provisioning organizations and operators belongs to sign-up. The
+        // worker applies the stored state once both are mapped.
         tx.commit().await?;
         return Ok("membership_recorded_unmapped");
     };
-
-    // The user was deleted in WorkOS (a tombstone, final under the user lock):
-    // a membership grants nothing and changes no role. A removal still
-    // applies. So a grant that the stored memberships decide is undone, and
-    // only its bookkeeping is kept: the memberships are dealt with, and the
-    // transaction stays scoped to the organization.
-    let user_deleted = is_deleted_user(&mut *tx, user).await?;
-    let mut attempt = sqlx::Acquire::begin(&mut tx).await?;
-    let sync =
-        workos_memberships::apply_role(&mut attempt, user, workos_org, operator, org).await?;
-    let not_applied = user_deleted && matches!(sync.decision, RoleDecision::Grant(_));
-    if not_applied {
-        attempt.rollback().await?;
-        sqlx::query(
-            "UPDATE workos_memberships SET applied_at = now() \
-             WHERE workos_user_id = $1 AND workos_org_id = $2",
-        )
-        .bind(user)
-        .bind(workos_org)
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query("SELECT set_config('app.org', $1, true)")
-            .bind(org.to_string())
-            .execute(&mut *tx)
-            .await?;
-    } else {
-        attempt.commit().await?;
-    }
+    let org = member.org_id;
+    // The outcome names what this event said first, then what was done to
+    // the role. For a user who was deleted in WorkOS (a tombstone) a role is
+    // never written; a removal is (`apply_role`).
     let outcome = if unknown_role {
         "membership_role_unknown"
-    } else if not_applied {
-        "membership_not_applied_user_deleted"
     } else {
-        match sync.decision {
-            RoleDecision::Grant(_) => "membership_synced",
-            RoleDecision::Remove => "membership_removed",
+        match member.role.write {
+            RoleWrite::Set(_) => "membership_synced",
+            RoleWrite::Delete => "membership_removed",
+            RoleWrite::Leave if member.role.grant_withheld => "membership_not_applied_user_deleted",
             // Not reached: after an event that informs the role, the row of
             // its membership holds an informing event (this one or one that
             // ranks higher), so the stored memberships are never all unknown.
-            RoleDecision::Keep => "membership_role_unknown",
+            RoleWrite::Leave => "membership_role_unknown",
         }
     };
+    // `receive_event` left the transaction scoped to this organization.
     let owners: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM operator_org_roles WHERE org_id = $1 AND role = 'owner')",
     )

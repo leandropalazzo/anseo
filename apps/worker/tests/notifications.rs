@@ -8,7 +8,12 @@ use anseo_comms::transactional::{FooterConfig, Mailer};
 use anseo_storage::repositories::email_outbox::{
     emit_in_tx, emit_workspace_provisioned, INVOICE_PAYMENT_FAILED,
 };
-use anseo_storage::repositories::workos_memberships::{record_event, MembershipEvent};
+use anseo_storage::repositories::workos_memberships::{
+    receive_event, record_event, MembershipEvent,
+};
+use anseo_storage::repositories::workspace_provisioning::{
+    NewWorkspace, ProvisionOutcome, WorkosPerson,
+};
 use anseo_storage::Storage;
 use anseo_worker::notifications::{
     deliver_credit_thresholds, deliver_outbox, reconcile_memberships,
@@ -1130,4 +1135,629 @@ async fn a_second_stored_deletion_keeps_grants_given_after_the_first(admin: PgPo
         stored_row("om_1", "admin", false, true, 20)
     );
     assert_eq!(access(&admin, operator).await, after);
+}
+
+// ---------------------------------------------------------------------------
+// Story 66.6 — provisioning, membership events, `user.deleted` and the sweep
+// in every order. Provisioning hands the membership it read from WorkOS to the
+// rule the webhook receiver and the sweep use, so the stored rows decide, not
+// the order. Every assertion compares stored rows.
+// ---------------------------------------------------------------------------
+
+/// One thing that happens to the user of a scenario.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Happening {
+    /// `create_workspace`, for a WorkOS state read at this second: the user is
+    /// the active owner of the WorkOS organization.
+    Provision(i64),
+    /// A membership event for that one membership, handled as the webhook
+    /// receiver handles it: role slug, active, deleted, event second.
+    Event(&'static str, bool, bool, i64),
+    /// `user.deleted`, as the webhook receiver records it.
+    UserDeleted,
+    /// The worker sweep.
+    Sweep,
+}
+
+/// Everything the scenario can leave behind for one user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Left {
+    /// The stored membership: role slug, active, deleted, event second.
+    membership: Option<(Option<String>, bool, bool, i64)>,
+    /// Stored memberships that are not marked as applied.
+    not_applied: i64,
+    /// Organizations bound to the user's WorkOS organization.
+    workspaces: i64,
+    /// `workspace.provisioned` events recorded for the user.
+    provisioned: i64,
+    /// The operator: `Some(true)` when it is deactivated.
+    operator_deactivated: Option<bool>,
+    roles: Vec<String>,
+    brand_grants: i64,
+    tombstones: i64,
+}
+
+async fn left(admin: &PgPool, run: &str, start: chrono::DateTime<chrono::Utc>) -> Left {
+    let user = format!("user_{run}");
+    let membership = sqlx::query_as(
+        "SELECT role_slug, active, deleted, \
+                EXTRACT(EPOCH FROM (last_event_at - $2))::bigint \
+         FROM workos_memberships WHERE workos_user_id = $1",
+    )
+    .bind(&user)
+    .bind(start)
+    .fetch_optional(admin)
+    .await
+    .unwrap();
+    let scalar = |sql: &'static str| {
+        let user = user.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>(sql)
+                .bind(user)
+                .fetch_one(admin)
+                .await
+                .unwrap()
+        }
+    };
+    Left {
+        membership,
+        not_applied: scalar(
+            "SELECT count(*) FROM workos_memberships \
+             WHERE workos_user_id = $1 AND applied_at IS NULL",
+        )
+        .await,
+        workspaces: scalar(
+            "SELECT count(*) FROM organizations WHERE workos_org_id = replace($1, 'user_', 'org_')",
+        )
+        .await,
+        provisioned: scalar(
+            "SELECT count(*) FROM workspace_provisioning_events WHERE workos_user_id = $1",
+        )
+        .await,
+        operator_deactivated: sqlx::query_scalar(
+            "SELECT deactivated_at IS NOT NULL FROM operators WHERE workos_user_id = $1",
+        )
+        .bind(&user)
+        .fetch_optional(admin)
+        .await
+        .unwrap(),
+        roles: sqlx::query_scalar(
+            "SELECT r.role::text FROM operator_org_roles r \
+             JOIN operators o ON o.id = r.operator_id WHERE o.workos_user_id = $1 ORDER BY 1",
+        )
+        .bind(&user)
+        .fetch_all(admin)
+        .await
+        .unwrap(),
+        brand_grants: scalar(
+            "SELECT count(*) FROM brand_grants b \
+             JOIN operators o ON o.id = b.operator_id WHERE o.workos_user_id = $1",
+        )
+        .await,
+        tombstones: scalar("SELECT count(*) FROM workos_deleted_users WHERE workos_user_id = $1")
+            .await,
+    }
+}
+
+/// Let `order` happen to the user of `run`, then sweep once more, as the
+/// worker does sooner or later. Returns what each `Provision` answered and
+/// what is stored. A workspace that was written gets one brand grant for its
+/// owner at once, so that a removal has grants to take away.
+async fn play(
+    admin: &PgPool,
+    storage: &Storage,
+    run: &str,
+    order: &[Happening],
+    start: chrono::DateTime<chrono::Utc>,
+) -> (Vec<ProvisionOutcome>, Left) {
+    let user = format!("user_{run}");
+    let workos_org = format!("org_{run}");
+    let membership = format!("om_{run}");
+    let at = |second: i64| start + chrono::Duration::seconds(second);
+    let mut answers = Vec::new();
+    for happening in order {
+        match *happening {
+            Happening::Provision(second) => {
+                let outcome = storage
+                    .workspace_provisioning()
+                    .create_workspace(
+                        WorkosPerson {
+                            workos_user_id: &user,
+                            email: &format!("{run}@acme.test"),
+                            display_name: None,
+                        },
+                        NewWorkspace {
+                            slug: &format!("ws-{run}"),
+                            name: run,
+                            workos_org_id: &workos_org,
+                            owner_membership_id: &membership,
+                            seen_at: at(second),
+                            trial_credits_qcr: 40,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                if outcome == ProvisionOutcome::Written {
+                    sqlx::query(
+                        "INSERT INTO brand_grants (operator_id, project_id, org_id) \
+                         SELECT o.id, $2, g.id FROM operators o, organizations g \
+                         WHERE o.workos_user_id = $1 AND g.workos_org_id = $3",
+                    )
+                    .bind(&user)
+                    .bind(Uuid::new_v4())
+                    .bind(&workos_org)
+                    .execute(admin)
+                    .await
+                    .unwrap();
+                }
+                answers.push(outcome);
+            }
+            Happening::Event(role, active, deleted, second) => {
+                let mut tx = storage.pool().begin().await.unwrap();
+                receive_event(
+                    &mut tx,
+                    &MembershipEvent {
+                        membership_id: &membership,
+                        workos_user_id: &user,
+                        workos_org_id: &workos_org,
+                        role_slug: Some(role),
+                        active,
+                        deleted,
+                        at: at(second),
+                    },
+                )
+                .await
+                .unwrap();
+                tx.commit().await.unwrap();
+            }
+            Happening::UserDeleted => {
+                storage
+                    .workspace_provisioning()
+                    .record_deleted_user(&user)
+                    .await
+                    .unwrap();
+            }
+            Happening::Sweep => {
+                reconcile_memberships(storage).await.unwrap();
+            }
+        }
+    }
+    reconcile_memberships(storage).await.unwrap();
+    let state = left(admin, run, start).await;
+    // Nothing is left for the sweep, and one more changes nothing.
+    assert_eq!(
+        reconcile_memberships(storage).await.unwrap(),
+        0,
+        "{run}: {order:?}"
+    );
+    assert_eq!(left(admin, run, start).await, state, "{run}: {order:?}");
+    (answers, state)
+}
+
+/// A workspace with its creator as the active owner, a brand grant and
+/// nothing left to apply. `membership`: role slug and event second of the
+/// stored owner membership.
+fn owned_workspace(membership: (&str, i64)) -> Left {
+    Left {
+        membership: Some((Some(membership.0.to_string()), true, false, membership.1)),
+        not_applied: 0,
+        workspaces: 1,
+        provisioned: 1,
+        operator_deactivated: Some(false),
+        roles: vec!["owner".to_string()],
+        brand_grants: 1,
+        tombstones: 0,
+    }
+}
+
+/// Audit points 3, 6, 8 and 10 — the membership event that WorkOS sends for
+/// the owner of a new organization, before or after the provisioning
+/// transaction, with the sweep anywhere in between. Whatever the event's role
+/// slug (the role provisioning asked for, a slug that is not an Anseo role, or
+/// an older state with another known role), every order ends with exactly one
+/// role, `owner`, and the same stored membership.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_owner_membership_event_and_provisioning_end_in_one_state_in_every_order(
+    admin: PgPool,
+) {
+    use Happening::{Event, Provision, Sweep};
+    let storage = restricted_storage(&admin).await;
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let scenarios: [(&str, Vec<Happening>, (&str, i64)); 6] = [
+        // WorkOS reports a role slug that is not an Anseo role.
+        (
+            "slug",
+            vec![Provision(100), Event("member", true, false, 105), Sweep],
+            ("owner", 100),
+        ),
+        // WorkOS reports the role provisioning asked for; the later time is kept.
+        (
+            "same",
+            vec![Provision(100), Event("owner", true, false, 105), Sweep],
+            ("owner", 105),
+        ),
+        // Events older than the state provisioning read: a known role, an
+        // unknown slug and a suspension. None of them outlives that state.
+        (
+            "stale",
+            vec![
+                Provision(100),
+                Event("admin", true, false, 50),
+                Event("member", true, false, 60),
+                Sweep,
+            ],
+            ("owner", 100),
+        ),
+        (
+            "suspended",
+            vec![Provision(100), Event("owner", false, false, 40), Sweep],
+            ("owner", 100),
+        ),
+        // Events of exactly the time of the state provisioning read.
+        (
+            "equal",
+            vec![
+                Provision(100),
+                Event("owner", true, false, 100),
+                Event("member", true, false, 100),
+                Sweep,
+            ],
+            ("owner", 100),
+        ),
+        // Two sweeps and no event at all.
+        ("alone", vec![Sweep, Provision(100), Sweep], ("owner", 100)),
+    ];
+    for (name, steps, membership) in scenarios {
+        let expected = owned_workspace(membership);
+        for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+            let order: Vec<Happening> = order.into_iter().map(|i| steps[i]).collect();
+            let run = format!("{name}{n}");
+            let (answers, state) = play(&admin, &storage, &run, &order, start).await;
+            assert_eq!(answers, vec![ProvisionOutcome::Written], "{run}: {order:?}");
+            assert_eq!(state, expected, "{run}: {order:?}");
+        }
+    }
+}
+
+/// A membership event that is newer than the state provisioning read is a
+/// real change in WorkOS, and the two orders differ on purpose. After
+/// provisioning, the event is applied like any other. Before provisioning, it
+/// is stored, and provisioning then writes nothing at all: no workspace is
+/// committed without its creator as owner. A request that reads WorkOS after
+/// the change provisions as usual, except after a deletion, which is final for
+/// its membership id.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_change_newer_than_the_state_provisioning_read_wins_or_stops_it(admin: PgPool) {
+    use Happening::{Event, Provision};
+    let storage = restricted_storage(&admin).await;
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let nothing_written = |membership: (&str, bool, bool, i64)| Left {
+        membership: Some((
+            Some(membership.0.to_string()),
+            membership.1,
+            membership.2,
+            membership.3,
+        )),
+        not_applied: 1,
+        workspaces: 0,
+        provisioned: 0,
+        operator_deactivated: None,
+        roles: vec![],
+        brand_grants: 0,
+        tombstones: 0,
+    };
+
+    // A later change of the role. The same holds for an event of exactly the
+    // same time with another known role: the tie rule of the shared module
+    // ranks `admin` above `owner`.
+    for (name, role, second) in [("later", "viewer", 150), ("tie", "admin", 100)] {
+        let event = Event(role, true, false, second);
+        let (answers, state) = play(
+            &admin,
+            &storage,
+            &format!("{name}after"),
+            &[Provision(100), event],
+            start,
+        )
+        .await;
+        assert_eq!(answers, vec![ProvisionOutcome::Written]);
+        assert_eq!(
+            state,
+            Left {
+                roles: vec![role.to_string()],
+                ..owned_workspace((role, second))
+            },
+            "{name}: the event after provisioning"
+        );
+
+        let run = format!("{name}before");
+        let (answers, state) = play(&admin, &storage, &run, &[event, Provision(100)], start).await;
+        assert_eq!(answers, vec![ProvisionOutcome::Superseded]);
+        assert_eq!(
+            state,
+            nothing_written((role, true, false, second)),
+            "{name}: the event before provisioning"
+        );
+        // The next request reads WorkOS after the change and after it made the
+        // user the owner again there.
+        let (answers, state) = play(&admin, &storage, &run, &[Provision(200)], start).await;
+        assert_eq!(answers, vec![ProvisionOutcome::Written]);
+        assert_eq!(state, owned_workspace(("owner", 200)), "{name}: the retry");
+    }
+
+    // A suspension that is newer than the state provisioning read.
+    let suspension = Event("owner", false, false, 150);
+    let (answers, state) = play(
+        &admin,
+        &storage,
+        "suspendafter",
+        &[Provision(100), suspension],
+        start,
+    )
+    .await;
+    assert_eq!(answers, vec![ProvisionOutcome::Written]);
+    assert_eq!(
+        state,
+        Left {
+            membership: Some((Some("owner".to_string()), false, false, 150)),
+            roles: vec![],
+            ..owned_workspace(("owner", 150))
+        },
+        "a suspension removes the role and keeps the grants"
+    );
+    let (answers, state) = play(
+        &admin,
+        &storage,
+        "suspendbefore",
+        &[suspension, Provision(100)],
+        start,
+    )
+    .await;
+    assert_eq!(answers, vec![ProvisionOutcome::Superseded]);
+    assert_eq!(state, nothing_written(("owner", false, false, 150)));
+
+    // A deletion of the membership, whatever its time: after provisioning it
+    // removes the role and the grants; before, no later read of that
+    // membership id provisions anything.
+    let deletion = Event("owner", false, true, 50);
+    let (answers, state) = play(
+        &admin,
+        &storage,
+        "deleteafter",
+        &[Provision(100), deletion],
+        start,
+    )
+    .await;
+    assert_eq!(answers, vec![ProvisionOutcome::Written]);
+    assert_eq!(
+        state,
+        Left {
+            membership: Some((Some("owner".to_string()), false, true, 50)),
+            roles: vec![],
+            brand_grants: 0,
+            ..owned_workspace(("owner", 50))
+        }
+    );
+    let (answers, state) = play(
+        &admin,
+        &storage,
+        "deletebefore",
+        &[deletion, Provision(100), Provision(200)],
+        start,
+    )
+    .await;
+    assert_eq!(
+        answers,
+        vec![ProvisionOutcome::Superseded, ProvisionOutcome::Superseded]
+    );
+    assert_eq!(state, nothing_written(("owner", false, true, 50)));
+}
+
+/// Audit point 10 — provisioning, two deletions of the owner membership,
+/// `user.deleted` and the sweep, in all 120 orders. The stored membership, the
+/// tombstone, the role and the grants are the same in every order: the
+/// earlier deletion is kept, and a deleted user holds no role and no grant.
+/// One thing depends on the order, and must: the workspace exists exactly when
+/// provisioning ran before the user and the membership were deleted.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn provisioning_two_deletions_a_user_deletion_and_the_sweep_in_every_order(admin: PgPool) {
+    use Happening::{Event, Provision, Sweep, UserDeleted};
+    let storage = restricted_storage(&admin).await;
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let late = Event("owner", false, true, 120);
+    let early = Event("admin", false, true, 110);
+    let steps = [Provision(100), late, early, UserDeleted, Sweep];
+    let mut written = 0;
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let order: Vec<Happening> = order.into_iter().map(|i| steps[i]).collect();
+        let position = |step: Happening| order.iter().position(|s| *s == step).unwrap();
+        let provisioned = position(Provision(100));
+        let expected_answer = if position(UserDeleted) < provisioned {
+            ProvisionOutcome::Deactivated
+        } else if position(late) < provisioned || position(early) < provisioned {
+            ProvisionOutcome::Superseded
+        } else {
+            ProvisionOutcome::Written
+        };
+        let workspace = expected_answer == ProvisionOutcome::Written;
+        written += i64::from(workspace);
+        let run = format!("del{n}");
+        let (answers, state) = play(&admin, &storage, &run, &order, start).await;
+        assert_eq!(answers, vec![expected_answer], "{run}: {order:?}");
+        assert_eq!(
+            state,
+            Left {
+                // The earlier deletion, in every order.
+                membership: Some((Some("admin".to_string()), false, true, 110)),
+                // With no operator there is nothing to apply the row to.
+                not_applied: i64::from(!workspace),
+                workspaces: i64::from(workspace),
+                provisioned: i64::from(workspace),
+                operator_deactivated: workspace.then_some(true),
+                roles: vec![],
+                brand_grants: 0,
+                tombstones: 1,
+            },
+            "{run}: {order:?}"
+        );
+    }
+    // Provisioning is first of the four that matter in a quarter of the orders.
+    assert_eq!(written, 30);
+}
+
+/// Handle one event the way the webhook receiver does.
+async fn receive(storage: &Storage, run: &str, step: &Step, start: chrono::DateTime<chrono::Utc>) {
+    let (membership, role, active, deleted, at) = *step;
+    let mut tx = storage.pool().begin().await.unwrap();
+    receive_event(
+        &mut tx,
+        &MembershipEvent {
+            membership_id: &format!("{run}_{membership}"),
+            workos_user_id: &format!("user_{run}"),
+            workos_org_id: "org_01",
+            role_slug: Some(role),
+            active,
+            deleted,
+            at: start + chrono::Duration::seconds(at),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// The operator of `run`, holding the role `owner` and one brand grant, whose
+/// WorkOS user was then deleted.
+async fn deleted_owner(admin: &PgPool, storage: &Storage, org: Uuid, run: &str) -> Uuid {
+    let operator = map_operator(admin, org, run, Some("owner")).await;
+    storage
+        .workspace_provisioning()
+        .record_deleted_user(&format!("user_{run}"))
+        .await
+        .unwrap();
+    operator
+}
+
+/// For a deleted user, store `steps` in every order and require one final
+/// role and number of brand grants. Twice: every event stored before the
+/// operator is mapped and then one sweep, and every event handled as the
+/// webhook receiver handles it for a mapped operator.
+async fn assert_every_order_for_a_deleted_user(
+    admin: &PgPool,
+    storage: &Storage,
+    org: Uuid,
+    name: &str,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+) {
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let stored = format!("{name}stored{n}");
+        for &i in &order {
+            store(admin, &stored, &steps[i], start).await;
+        }
+        let operator = deleted_owner(admin, storage, org, &stored).await;
+        reconcile_memberships(storage).await.unwrap();
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: stored in order {order:?}, then swept"
+        );
+
+        let received = format!("{name}received{n}");
+        let operator = deleted_owner(admin, storage, org, &received).await;
+        for &i in &order {
+            receive(storage, &received, &steps[i], start).await;
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: received in order {order:?}"
+        );
+        // Everything is applied, and a sweep changes nothing.
+        assert_eq!(
+            count(
+                admin,
+                "SELECT count(*) FROM workos_memberships WHERE applied_at IS NULL"
+            )
+            .await,
+            0
+        );
+        assert_eq!(reconcile_memberships(storage).await.unwrap(), 0);
+        assert_eq!(access(admin, operator).await, expected);
+    }
+}
+
+/// The tombstone rule, on stored rows — a deleted user is never given a role
+/// and never has one changed, and every removal still reaches them: a deleted
+/// or suspended membership takes the role away also when another membership
+/// of theirs is active, and a deleted one takes the brand grants with it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deleted_user_keeps_no_role_or_grant_that_a_removal_takes_away(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let active: Step = ("om_2", "viewer", true, false, 20);
+    let deleted: Step = ("om_1", "owner", false, true, 10);
+    let suspended: Step = ("om_1", "owner", false, false, 10);
+    let custom: Step = ("om_3", CUSTOM_ROLE, true, false, 30);
+    for (name, steps, expected) in [
+        // A grant alone: nothing is written, the role and the grant stay.
+        ("grant", vec![active], (Some("owner"), 1)),
+        ("unknown", vec![custom], (Some("owner"), 1)),
+        // A removal next to an active membership: the removal counts.
+        ("left", vec![deleted, active], (None, 0)),
+        ("leftmore", vec![deleted, active, custom], (None, 0)),
+        ("paused", vec![suspended, active], (None, 1)),
+        // Removals alone.
+        ("gone", vec![deleted], (None, 0)),
+        ("off", vec![suspended], (None, 1)),
+    ] {
+        assert_every_order_for_a_deleted_user(&admin, &storage, org, name, &steps, expected).await;
+    }
+}
+
+/// The one case in which the order shows for a deleted user, stated so that
+/// it cannot change unnoticed: two events of ONE membership, a suspension and
+/// a later reactivation. The suspension is applied only when it arrives while
+/// it is still the newest state of that membership. In neither order is a
+/// role given, and a role that survives is one the user held before they were
+/// deleted.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_superseded_suspension_of_a_deleted_user_counts_only_if_it_arrives_first(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let suspended: Step = ("om_1", "owner", false, false, 10);
+    let reactivated: Step = ("om_1", "admin", true, false, 20);
+
+    let first = deleted_owner(&admin, &storage, org, "suspendedfirst").await;
+    receive(&storage, "suspendedfirst", &suspended, start).await;
+    receive(&storage, "suspendedfirst", &reactivated, start).await;
+    assert_eq!(access(&admin, first).await, (None, 1));
+
+    let last = deleted_owner(&admin, &storage, org, "suspendedlast").await;
+    receive(&storage, "suspendedlast", &reactivated, start).await;
+    receive(&storage, "suspendedlast", &suspended, start).await;
+    assert_eq!(access(&admin, last).await, (Some("owner".to_string()), 1));
+
+    for run in ["suspendedfirst", "suspendedlast"] {
+        assert_eq!(
+            stored_rows(&admin, run, start).await,
+            vec![stored_row("om_1", "admin", true, false, 20)]
+        );
+    }
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
 }
