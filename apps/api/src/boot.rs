@@ -274,6 +274,18 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     // A malformed embedded catalog is a build defect: refuse to boot.
     anseo_analytics::semantic::catalog()
         .map_err(|e| anyhow::anyhow!("semantic catalog is invalid: {e}"))?;
+    // Story 66.3. Hosted mode already refused to boot on a bad mail setup;
+    // elsewhere a bad one only disables these emails.
+    let mailer = match anseo_comms::transactional::Mailer::from_env() {
+        Ok(mailer) => mailer.map(Arc::new),
+        Err(err) => {
+            tracing::warn!(event = "email.misconfigured", error = %err);
+            None
+        }
+    };
+    let state = state.with_mailer(mailer).with_workos_webhooks(
+        crate::routes::workos_webhooks::WorkOsWebhookConfig::from_env().map(Arc::new),
+    );
     let mut state = match workos {
         Some(verifier) => state.with_workos(verifier),
         None => state,

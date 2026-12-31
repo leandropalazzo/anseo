@@ -99,6 +99,11 @@ impl ResendTransport {
         })
     }
 
+    /// The configured sender.
+    pub fn from_address(&self) -> &str {
+        &self.from
+    }
+
     /// Shorten the retry delay (tests).
     pub fn with_base_backoff(mut self, backoff: Duration) -> Self {
         self.base_backoff = backoff;
@@ -120,9 +125,15 @@ impl ResendTransport {
             return Ok(None);
         };
         let require = |name: &'static str| get(name).ok_or(MailConfigError::MissingVar(name));
+        // `ANSEO_EMAIL_FROM` is the sender setting; `ANSEO_MAIL_FROM` is the
+        // Story 66.1 name, still honoured.
+        let from = match get("ANSEO_EMAIL_FROM") {
+            Some(from) => from,
+            None => require("ANSEO_MAIL_FROM")?,
+        };
         Self::new(
             &api_key,
-            require("ANSEO_MAIL_FROM")?,
+            from,
             require("ANSEO_MAIL_REPLY_TO")?,
             get("RESEND_API_BASE_URL").unwrap_or_else(|| DEFAULT_RESEND_BASE_URL.to_string()),
         )

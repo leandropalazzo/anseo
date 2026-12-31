@@ -6908,6 +6908,53 @@
         }
       }
     },
+    "/v1/webhooks/workos": {
+      "post": {
+        "operationId": "workosWebhook",
+        "summary": "Story 66.3 \u2014 WorkOS webhook receiver. Authenticated by the WorkOS-Signature HMAC-SHA256 header; no API key required. Idempotent: a duplicate delivery is acknowledged and does nothing.",
+        "parameters": [
+          {
+            "name": "WorkOS-Signature",
+            "in": "header",
+            "required": true,
+            "description": "t=<timestamp>, v1=<hex HMAC-SHA256 of \"<timestamp>.<body>\"> signed with WORKOS_WEBHOOK_SECRET.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK \u2014 event processed, ignored, or already seen."
+          },
+          "400": {
+            "description": "Bad Request \u2014 the body is not a WorkOS event."
+          },
+          "401": {
+            "description": "Unauthorized \u2014 missing, invalid, or stale WorkOS-Signature."
+          },
+          "409": {
+            "description": "Conflict \u2014 the same event is being processed by another delivery; retry later."
+          },
+          "502": {
+            "description": "Bad Gateway \u2014 the WorkOS API or the email provider failed; the event stays unprocessed so WorkOS can retry."
+          },
+          "503": {
+            "description": "Service Unavailable \u2014 WORKOS_WEBHOOK_SECRET or the email configuration is missing."
+          }
+        }
+      }
+    },
     "/v1/brands/{brand_id}/accuracy": {
       "get": {
         "operationId": "listAccuracyVerdicts",

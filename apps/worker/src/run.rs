@@ -12,6 +12,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anseo_comms::transactional::Mailer;
 use anseo_scheduler::events::{LifecycleEvent, SchedulePayload};
 use anseo_scheduler::transport::publish;
 use anseo_scheduler::webhooks::fanout::enqueue_lifecycle_event;
@@ -22,11 +23,15 @@ use anseo_storage::Storage;
 use uuid::Uuid;
 
 use crate::etl::{drain_etl_jobs, in_project_org, run_migration};
+use crate::notifications::{deliver_credit_thresholds, deliver_outbox, reconcile_memberships};
 use crate::verification::{HickoryTxtResolver, REVERIFY_INTERVAL};
 use crate::{DEFAULT_ETL_CITATION_LIMIT, DEFAULT_ETL_DAYS, DEFAULT_ETL_MAX_JOBS_PER_SWEEP};
 
 /// Seconds between poll sweeps. Mirrors the legacy binary constant.
 pub const POLL_INTERVAL_SECONDS: u64 = 5;
+
+/// Story 66.3 — minimum interval between email delivery sweeps.
+pub const EMAIL_SWEEP_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Story 47.1 — minimum interval between site-analytics maintenance runs
 /// (nightly rollup + retention). Daily cadence, same as re-verification.
@@ -109,6 +114,20 @@ pub async fn run_poll_loop(
     // Story 60.3 — pending-refund reconciliation sweep (crash-recovery).
     let mut last_pending_refund_recon: Option<Instant> = None;
 
+    // Story 66.3 — billing and welcome email, hosted deployments only.
+    let hosted = hosted_from_auth_provider(std::env::var("ANSEO_AUTH_PROVIDER").ok().as_deref());
+    let mailer = match hosted.then(Mailer::from_env).transpose() {
+        Ok(mailer) => mailer.flatten(),
+        Err(err) => {
+            tracing::error!(event = "email.misconfigured", error = %err, "email is disabled");
+            None
+        }
+    };
+    let mut last_email_sweep: Option<Instant> = None;
+    // Story 66.3 — memberships stored before mapping, hosted deployments only.
+    // Independent of the mail settings: syncing access must not need email.
+    let mut last_membership_sweep: Option<Instant> = None;
+
     tokio::pin!(shutdown);
 
     let mut poll = tokio::time::interval(Duration::from_secs(POLL_INTERVAL_SECONDS));
@@ -131,11 +150,47 @@ pub async fn run_poll_loop(
                 maybe_run_monthly_renewal(storage, &mut last_monthly_renewal).await;
                 maybe_run_scheduled_cancellation_downgrade(storage, &mut last_cancellation_downgrade).await;
                 maybe_run_pending_refund_reconciliation(storage, &mut last_pending_refund_recon).await;
+                maybe_reconcile_memberships(storage, hosted, &mut last_membership_sweep).await;
+                if let Some(mailer) = &mailer {
+                    maybe_deliver_email(storage, mailer, &mut last_email_sweep).await;
+                }
             }
         }
     }
 
     Ok(())
+}
+
+/// Story 66.3 — send due credit, dunning and welcome email.
+async fn maybe_deliver_email(storage: &Storage, mailer: &Mailer, last_run: &mut Option<Instant>) {
+    if last_run.is_some_and(|last| last.elapsed() < EMAIL_SWEEP_INTERVAL) {
+        return;
+    }
+    *last_run = Some(Instant::now());
+
+    if let Err(err) = deliver_outbox(storage, mailer).await {
+        tracing::warn!(event = "email.outbox_sweep_failed", error = %err);
+    }
+    if let Err(err) = deliver_credit_thresholds(storage, mailer).await {
+        tracing::warn!(event = "email.credit_sweep_failed", error = %err);
+    }
+}
+
+/// Story 66.3 AC5 — apply WorkOS memberships that arrived before their
+/// organization or operator was mapped. Runs on hosted deployments whether or
+/// not email is configured, on the same cadence as the email sweep.
+async fn maybe_reconcile_memberships(
+    storage: &Storage,
+    hosted: bool,
+    last_run: &mut Option<Instant>,
+) {
+    if !hosted || last_run.is_some_and(|last| last.elapsed() < EMAIL_SWEEP_INTERVAL) {
+        return;
+    }
+    *last_run = Some(Instant::now());
+    if let Err(err) = reconcile_memberships(storage).await {
+        tracing::warn!(event = "workos.membership_reconcile_failed", error = %err);
+    }
 }
 
 /// Daily DNS re-verification cadence (Story 43.2 AC-5). Runs the storage job

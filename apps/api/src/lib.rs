@@ -200,6 +200,11 @@ pub struct AppState {
     /// Story 66.6 — self-serve workspace provisioning. Disabled by default.
     #[cfg(feature = "workos")]
     pub provisioning: provisioning::Provisioning,
+    /// Story 66.3 — WorkOS webhook receiver. `None` (no
+    /// `WORKOS_WEBHOOK_SECRET`) answers 503.
+    pub workos_webhooks: Option<Arc<routes::workos_webhooks::WorkOsWebhookConfig>>,
+    /// Story 66.3 — hosted transactional email. `None` sends nothing.
+    pub mailer: Option<Arc<anseo_comms::transactional::Mailer>>,
 }
 
 impl AppState {
@@ -245,6 +250,8 @@ impl AppState {
             readiness_failure: None,
             #[cfg(feature = "workos")]
             provisioning: Default::default(),
+            workos_webhooks: None,
+            mailer: None,
         }
     }
 
@@ -295,6 +302,21 @@ impl AppState {
     #[cfg(feature = "workos")]
     pub fn with_provisioning(mut self, provisioning: provisioning::Provisioning) -> Self {
         self.provisioning = provisioning;
+        self
+    }
+
+    /// Accept signed WorkOS webhooks (Story 66.3).
+    pub fn with_workos_webhooks(
+        mut self,
+        config: Option<Arc<routes::workos_webhooks::WorkOsWebhookConfig>>,
+    ) -> Self {
+        self.workos_webhooks = config;
+        self
+    }
+
+    /// Set the transactional mailer (Story 66.3).
+    pub fn with_mailer(mut self, mailer: Option<Arc<anseo_comms::transactional::Mailer>>) -> Self {
+        self.mailer = mailer;
         self
     }
 
@@ -680,6 +702,8 @@ pub fn router_with(
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
         .merge(routes::site_events::v1_router())
+        // Story 66.3 — WorkOS webhooks, authorized by their signature.
+        .merge(routes::workos_webhooks::public_router())
         // Story 69.2 — public share view, authorized by its token alone.
         .merge(routes::dashboards::public_router());
     let v1_public_surface = merge_family(

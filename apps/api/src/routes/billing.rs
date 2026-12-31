@@ -8,7 +8,9 @@
 //! access `/v1/billing/*`; it has zero brand-data capability.
 
 use anseo_billing::checkout::SessionLineItem;
-use anseo_billing::webhook_parser::{parse_webhook_event, EventData, PaymentIntentData};
+use anseo_billing::webhook_parser::{
+    parse_webhook_event, EventData, InvoiceData, PaymentIntentData,
+};
 use anseo_billing::{
     compute_overage, plan_inclusions, plan_limits, BillingError, CheckoutInterval, CreditPackSku,
     Plan,
@@ -397,8 +399,9 @@ async fn stripe_webhook(
             handle_payment_intent_failed(&state, &mut tx, org_id, pi).await?;
         }
         // D7: Route these events through the same handlers as stripe_webhook_global.
-        EventData::InvoicePaymentFailed(_invoice) => {
-            handle_invoice_payment_failed(&state, &mut tx, org_id).await?;
+        EventData::InvoicePaymentFailed(invoice) => {
+            handle_invoice_payment_failed(&state, &mut tx, org_id, invoice, &parsed.event_id)
+                .await?;
         }
         EventData::AsyncPaymentSucceeded(session) => {
             handle_checkout_completed(
@@ -646,8 +649,9 @@ async fn stripe_webhook_global(
             )
             .await?;
         }
-        EventData::InvoicePaymentFailed(_invoice) => {
-            handle_invoice_payment_failed(&state, &mut tx, org_id).await?;
+        EventData::InvoicePaymentFailed(invoice) => {
+            handle_invoice_payment_failed(&state, &mut tx, org_id, invoice, &parsed.event_id)
+                .await?;
         }
         EventData::AsyncPaymentSucceeded(session) => {
             handle_checkout_completed(
@@ -1876,6 +1880,8 @@ async fn handle_invoice_payment_failed(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     org_id: Uuid,
+    invoice: &InvoiceData,
+    event_id: &str,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     state
         .storage
@@ -1883,6 +1889,36 @@ async fn handle_invoice_payment_failed(
         .enter_dunning_grace(tx, org_id)
         .await
         .map_err(|e| internal(e.to_string()))?;
+
+    // Story 66.3 — queue the dunning email with the state change; the worker
+    // sends it. Self-host deployments send none.
+    if state.auth_provider.is_workos() {
+        let grace_started: Option<chrono::DateTime<Utc>> =
+            sqlx::query_scalar("SELECT grace_started_at FROM org_entitlements WHERE org_id = $1")
+                .bind(org_id)
+                .fetch_optional(&mut **tx)
+                .await
+                .map_err(|e| internal(e.to_string()))?
+                .flatten();
+        let grace_end = grace_started.unwrap_or_else(Utc::now)
+            + chrono::Duration::days(anseo_billing::DUNNING_GRACE_DAYS);
+        anseo_storage::repositories::email_outbox::emit_in_tx(
+            tx,
+            org_id,
+            anseo_storage::repositories::email_outbox::INVOICE_PAYMENT_FAILED,
+            event_id,
+            &serde_json::json!({
+                "amount_due": invoice.amount_due,
+                "currency": invoice.currency,
+                "attempt_count": invoice.attempt_count,
+                "next_payment_attempt": invoice.next_payment_attempt,
+                "invoice_url": invoice.hosted_invoice_url,
+                "grace_period_end": grace_end.timestamp(),
+            }),
+        )
+        .await
+        .map_err(|e| internal(e.to_string()))?;
+    }
 
     tracing::info!(
         event = "webhook.invoice_payment_failed_grace",

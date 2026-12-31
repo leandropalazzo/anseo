@@ -604,6 +604,7 @@ version = "0.6.0"
 dependencies = [
  "anseo-analytics",
  "anseo-billing",
+ "anseo-comms",
  "anseo-core",
  "anseo-plugin-host",
  "anseo-providers",
@@ -616,12 +617,14 @@ dependencies = [
  "reqwest",
  "serde_json",
  "sqlx",
+ "thiserror 1.0.69",
  "tokio",
  "tracing",
  "tracing-bunyan-formatter",
  "tracing-subscriber",
  "ulid",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

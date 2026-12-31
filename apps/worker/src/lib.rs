@@ -14,6 +14,7 @@
 
 pub mod dispatch;
 pub mod etl;
+pub mod notifications;
 pub mod run;
 pub mod verification;
 

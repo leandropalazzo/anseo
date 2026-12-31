@@ -55,5 +55,6 @@ pub mod suite;
 pub mod test_seed;
 pub mod verification;
 pub mod visibility;
+pub mod workos_webhooks;
 #[cfg(feature = "workos")]
 pub mod workspaces;

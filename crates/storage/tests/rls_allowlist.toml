@@ -24,3 +24,7 @@ reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provi
 [[entry]]
 table  = "operator_notifications"
 reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provisioning_sagas and operator_notifications (adds ENABLE ROW LEVEL SECURITY; FORCE and two policies are already defined by 20260619120000). Remove this entry in the same change."
+
+[[entry]]
+table  = "workos_memberships"
+reason = "Story 66.3: WorkOS membership state keyed by external ids (workos_org_id is the identity provider's id, not an Anseo tenant). Written only by the signature-verified webhook, before any tenant is resolved, and read only to order deliveries; authorization reads operator_org_roles, which is under row security. Holds no tenant content."

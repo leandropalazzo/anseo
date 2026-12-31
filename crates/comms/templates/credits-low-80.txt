@@ -1,0 +1,19 @@
+{{org_name}} has used {{usage_percent}}% of its Run Credits
+
+Hi {{first_name}}, your organization is approaching its Run Credit limit. Runs continue as normal until the remaining credits are used.
+
+Plan:                    {{plan_name}}
+Credits used:            {{credits_used}} of {{credits_available}}
+Credits remaining:       {{credits_remaining}}
+Included credits reset:  {{period_end}}
+
+To keep scheduled runs going, you can add a Credit Pack. Credit Pack credits are valid for 90 days from purchase.
+
+Add Run Credits: {{topup_url}}
+Billing settings: {{billing_url}}
+
+---
+You are receiving this service notice because you manage billing or own the {{org_name}} organization on Anseo.
+Questions? Write to support@anseo.ai.
+{{legal_entity_name}} · {{registered_address}}
+Privacy: https://anseo.ai/privacy · Terms: https://anseo.ai/terms

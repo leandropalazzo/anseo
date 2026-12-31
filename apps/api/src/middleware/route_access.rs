@@ -416,6 +416,7 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
             | "/v1/site-events"
             | "/v1/verify/:token"
             | "/v1/webhooks/stripe"
+            | "/v1/webhooks/workos"
             | "/v1/orgs/:org_id/billing/stripe-webhook",
         ) => rule(Public, NONE),
         _ => Option::None,
