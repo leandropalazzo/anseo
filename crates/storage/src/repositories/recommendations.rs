@@ -194,7 +194,7 @@ impl<'a> RecommendationsRepo<'a> {
     /// numerator and denominator filter on `plugin_source IS NULL` so
     /// plugin-emitted Kinds are *quarantined* out of the metric — they still
     /// surface to users via the list/MCP path, they just never move the
-    /// adoption number (a plugin can't game OpenGEO's own success metric).
+    /// adoption number (a plugin can't game Anseo's own success metric).
     ///
     /// "Surfaced ∨ later" = any row that has been shown to a user
     /// (`surfaced`/`acknowledged`/`acted`/`measured`/`dismissed`); rows still

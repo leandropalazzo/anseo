@@ -67,7 +67,7 @@ async fn run_summary_invalid_since_with_bogus_key_returns_401_or_400() {
         .oneshot(
             Request::builder()
                 .uri("/v1/prompts/run-summary?since=not-a-date")
-                .header(API_KEY_HEADER, "ogeo_invalid_dummy_key_for_shape_test")
+                .header(API_KEY_HEADER, "anseo_invalid_dummy_key_for_shape_test")
                 .body(Body::empty())
                 .unwrap(),
         )

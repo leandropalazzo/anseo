@@ -42,7 +42,7 @@ export function StepFirstRun({ onNext }: StepFirstRunProps) {
         </div>
         <CodeBlock
           lang="bash"
-          code={'ogeo prompt run --prompt "best vector database for production RAG"'}
+          code={'anseo prompt run --prompt "best vector database for production RAG"'}
         />
         <div
           className="min-h-[160px] border border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[12px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.7] text-[color:var(--text)]"

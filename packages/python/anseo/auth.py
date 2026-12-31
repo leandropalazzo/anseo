@@ -10,7 +10,7 @@ keeps every other ``AuthenticatedClient`` keyword pass-through.
 Use this instead of constructing ``AuthenticatedClient`` directly:
 
     from anseo.auth import AnseoClient
-    client = AnseoClient(base_url="http://127.0.0.1:8080", api_key="ogeo_...")
+    client = AnseoClient(base_url="http://127.0.0.1:8080", api_key="anseo_...")
 
 This file is hand-written and lives alongside the auto-generated
 package. It survives ``make sdks`` regeneration.

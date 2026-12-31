@@ -68,7 +68,7 @@ async fn citations_summary_accepts_project_header_silently() {
         .oneshot(
             Request::builder()
                 .uri("/v1/citations/summary")
-                .header("X-Anseo-Project", "OpenGEO")
+                .header("X-Anseo-Project", "Anseo")
                 .body(Body::empty())
                 .unwrap(),
         )
