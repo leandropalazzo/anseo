@@ -31,8 +31,12 @@ export const DASHBOARD_KICKER =
 export const DASHBOARD_H2 =
   "font-display m-0 break-words text-[23px] font-normal leading-[1.1] min-[761px]:text-[36px]";
 
-const BOARD_CONTROL =
-  "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-[8px] rounded-[var(--radius-sm)] border px-[16px] py-[8px] font-semibold disabled:cursor-not-allowed disabled:opacity-60";
+const BOARD_CONTROL_BASE =
+  "inline-flex min-h-[44px] cursor-pointer items-center justify-center gap-[8px] rounded-[var(--radius-sm)] border py-[8px] font-semibold disabled:cursor-not-allowed disabled:opacity-60";
+
+// `.btn` has 16 px side padding and `.btn--sm` has 11 px.
+const BOARD_CONTROL = `${BOARD_CONTROL_BASE} px-[16px]`;
+const BOARD_CONTROL_SMALL = `${BOARD_CONTROL_BASE} px-[11px]`;
 
 // The boards' `.btn` fill. The border darkens on hover, as the two fills are close.
 export const BOARD_BUTTON = `${BOARD_CONTROL} border-[color:var(--border)] bg-[color:var(--bg-elev-2)] text-[14px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev)] enabled:hover:border-[color:var(--border-strong)]`;
@@ -40,10 +44,13 @@ export const BOARD_BUTTON = `${BOARD_CONTROL} border-[color:var(--border)] bg-[c
 export const BOARD_BUTTON_PRIMARY = `${BOARD_CONTROL} border-[color:var(--accent)] bg-[color:var(--accent)] text-[14px] text-[color:var(--accent-ink)]`;
 
 /** Library card actions: full touch height with the boards' small button text. */
-export const BOARD_BUTTON_SMALL = `${BOARD_CONTROL} border-[color:var(--border)] bg-[color:var(--bg-elev-2)] text-[12px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev)] enabled:hover:border-[color:var(--border-strong)]`;
+export const BOARD_BUTTON_SMALL = `${BOARD_CONTROL_SMALL} border-[color:var(--border)] bg-[color:var(--bg-elev-2)] text-[12px] text-[color:var(--text)] hover:bg-[color:var(--bg-elev)] enabled:hover:border-[color:var(--border-strong)]`;
 
-export const BOARD_BUTTON_SMALL_DANGER = `${BOARD_CONTROL} border-[color:var(--danger)] bg-transparent text-[12px] text-[color:var(--danger)]`;
+export const BOARD_BUTTON_SMALL_DANGER = `${BOARD_CONTROL_SMALL} border-[color:var(--danger)] bg-transparent text-[12px] text-[color:var(--danger)]`;
 
+// The board's `.sel` uses `--border`, which is under 1.4:1 against the field
+// and the page. A text field has no fill or label of its own to mark its edge,
+// so it keeps `--border-strong`, which meets the 3:1 non-text minimum.
 export const BOARD_INPUT =
   "min-h-[44px] min-w-0 max-w-full rounded-[var(--radius-sm)] border border-[color:var(--border-strong)] bg-[color:var(--bg-elev)] px-[12px] py-[6px] text-[14px] font-normal text-[color:var(--text)]";
 
@@ -58,6 +65,13 @@ export const PILL = `${PILL_BASE} border-[color:var(--border)] bg-[color:color-m
 // The soft accent is layered over the card surface so the accent text keeps AA
 // contrast when the pill sits on a tinted banner.
 export const PILL_ACCENT = `${PILL_BASE} border-[color:color-mix(in_oklch,var(--accent)_45%,transparent)] bg-[color:var(--bg-elev)] bg-[image:linear-gradient(var(--accent-soft),var(--accent-soft))] text-[color:var(--accent)]`;
+
+// The boards' `.pill--ok`, `.pill--warn` and `.pill--danger` status tones.
+export const PILL_OK = `${PILL_BASE} border-[color:color-mix(in_oklch,var(--ok)_40%,transparent)] bg-[color:color-mix(in_oklch,var(--ok)_12%,transparent)] text-[color:var(--ok)]`;
+
+export const PILL_WARN = `${PILL_BASE} border-[color:color-mix(in_oklch,var(--warn)_40%,transparent)] bg-[color:color-mix(in_oklch,var(--warn)_12%,transparent)] text-[color:var(--warn)]`;
+
+export const PILL_DANGER = `${PILL_BASE} border-[color:color-mix(in_oklch,var(--danger)_40%,transparent)] bg-[color:color-mix(in_oklch,var(--danger)_12%,transparent)] text-[color:var(--danger)]`;
 
 export function Heading({
   kicker,

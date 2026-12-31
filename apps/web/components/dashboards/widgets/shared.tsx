@@ -80,10 +80,18 @@ export function DeltaBadge({ kpi, variant = "badge" }: { kpi: Kpi; variant?: "ba
   );
 }
 
+/**
+ * Spread onto a container whose side padding the data table may cancel: 20 px,
+ * or 14 px on an edit-mode card. The table runs to the panel edges only inside
+ * such a container. Anywhere else, such as the Ask drawer's recipe card, it
+ * stays inside its container.
+ */
+export const TABLE_BLEED = { "data-table-bleed": "" } as const;
+
 export function DataTable({ table, caption }: { table: WidgetTable; caption: string }) {
   return (
     <div
-      className="-mx-[20px] max-w-none overflow-x-auto [[data-edit]_&]:-mx-[14px]"
+      className="-mx-[20px] max-w-none overflow-x-auto [[data-edit]_&]:-mx-[14px] [&:not([data-table-bleed]_*)]:mx-0"
       tabIndex={0}
       role="region"
       aria-label={`${caption}, scrollable table`}

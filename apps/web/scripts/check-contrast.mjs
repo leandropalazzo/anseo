@@ -45,6 +45,19 @@ const PAIRS = [
   // UI-only: focus ring and structural border on canvas.
   ["--accent",      "--bg",        WCAG_AA_UI,   "focus/accent on bg"],
   ["--border-strong", "--bg",      WCAG_AA_UI,   "structural border on bg"],
+  // Dashboard boards (Story 69.7). Faint text is used for notes, axis labels
+  // and table headers on the page, on cards and on the tinted edit banner.
+  ["--text-faint",  "--bg",        WCAG_AA_TEXT, "faint text on bg"],
+  ["--text-faint",  "--bg-elev",   WCAG_AA_TEXT, "faint text on bg-elev"],
+  ["--text-faint",  "--bg-elev-2", WCAG_AA_TEXT, "faint text on bg-elev-2"],
+  // Text fields and selects are drawn on cards and drawers.
+  ["--border-strong", "--bg-elev", WCAG_AA_UI,   "form control border on bg-elev"],
+  // Status pills: the tone's own colour as text on a 12% tint of itself over
+  // the card. The fifth entry is the tint. The app mixes in OKLCH; the sRGB
+  // composite used here differs from it by well under the margin measured.
+  ["--ok",          "--bg-elev",   WCAG_AA_TEXT, "ok pill text on its tint", 0.12],
+  ["--warn",        "--bg-elev",   WCAG_AA_TEXT, "warn pill text on its tint", 0.12],
+  ["--danger",      "--bg-elev",   WCAG_AA_TEXT, "danger pill text on its tint", 0.12],
   // Provider color swatches are intentionally NOT checked here:
   // UX-DR mandates color is always paired with the █ density glyph
   // (see <ProviderDot> in components/ui/provider-dot.tsx), so identity
@@ -189,7 +202,7 @@ function check(themeBlocks, themeName) {
     console.error(`x theme '${themeName}' has no token block`);
     return 1;
   }
-  for (const [fgToken, bgToken, target, label] of PAIRS) {
+  for (const [fgToken, bgToken, target, label, tint] of PAIRS) {
     const fgRaw = tokens[fgToken];
     const bgRaw = tokens[bgToken];
     if (!fgRaw || !bgRaw) {
@@ -210,6 +223,10 @@ function check(themeBlocks, themeName) {
     if (bg[3] < 1) {
       const body = parseColor(tokens["--bg"] ?? "#000000");
       bg = composite(bg, body);
+    }
+    // A tinted pair measures the foreground on a wash of itself over bg.
+    if (tint !== undefined) {
+      bg = composite([fg[0], fg[1], fg[2], tint], bg);
     }
     // fg may be a translucent overlay (e.g. --border) — composite over bg.
     const fgFlat = fg[3] < 1 ? composite(fg, bg) : fg;

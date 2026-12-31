@@ -101,12 +101,12 @@ export function ShareExportPanel({
         {dashboard.name}
       </Title>
       <div className="flex flex-wrap gap-[24px]">
-        <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[12px]">
+        <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-[12px]">
           <span className="text-[12px] font-semibold">Who can open it</span>
           <p className="m-0 text-[color:var(--text-muted)]">
             Signed-in members of your organization. Anyone holding a read-only share link can also view it.
           </p>
-          <span data-testid="dashboard-link" className="break-all font-[family-name:var(--font-mono)] text-[12px] text-[color:var(--text-muted)]">
+          <span data-testid="dashboard-link" className="break-all font-[family-name:var(--font-mono)] text-[12px] text-[color:var(--text-faint)]">
             {url}
           </span>
           <div className="flex flex-wrap gap-[8px]">
@@ -120,7 +120,7 @@ export function ShareExportPanel({
             )}
           </div>
         </div>
-        <div className="flex min-w-0 flex-[1_1_280px] flex-col gap-[12px]">
+        <div className="flex min-w-0 flex-[1_1_320px] flex-col gap-[12px]">
           <span className="text-[12px] font-semibold">Export the current view</span>
           <div className="flex flex-wrap gap-[8px]">
             <button type="button" className={BOARD_BUTTON} disabled={busy} ref={reportButton} onClick={() => void openReport()}>
@@ -133,7 +133,7 @@ export function ShareExportPanel({
               Dashboard definition
             </button>
           </div>
-          <span className="text-[12px] text-[color:var(--text-muted)]">
+          <span data-testid="export-note" className="text-[12px] text-[color:var(--text-faint)]">
             Exports use the date range, domain and provider filter saved on this dashboard.
           </span>
         </div>

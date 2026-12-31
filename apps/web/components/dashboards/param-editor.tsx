@@ -76,7 +76,8 @@ export function ParamEditor({
                       key={option}
                       className={
                         board
-                          ? `relative inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-sm)] border px-[16px] text-[14px] font-semibold focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[color:var(--accent)] ${selected.includes(option) ? "border-[color:var(--accent)] bg-[color:var(--accent)] text-[color:var(--accent-ink)]" : "border-[color:var(--border)] bg-[color:var(--bg-elev)] text-[color:var(--text)]"}`
+                          ? // The board's `.btn`: tinted when off, primary when on.
+                            `relative inline-flex min-h-[44px] items-center justify-center rounded-[var(--radius-sm)] border px-[16px] text-[14px] font-semibold focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[color:var(--accent)] ${selected.includes(option) ? "border-[color:var(--accent)] bg-[color:var(--accent)] text-[color:var(--accent-ink)]" : "border-[color:var(--border)] bg-[color:var(--bg-elev-2)] text-[color:var(--text)]"}`
                           : "flex items-center gap-[4px]"
                       }
                     >

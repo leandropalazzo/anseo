@@ -5,12 +5,13 @@ import {
   providerLabel,
   type WidgetViewProps,
 } from "@/components/dashboards/widgets/shared";
-import { Pill, type PillTone } from "@/components/ui/pill";
+import { PILL, PILL_DANGER, PILL_OK, PILL_WARN } from "@/components/dashboards/ui";
 
-const TONES: Readonly<Record<string, PillTone>> = {
-  contradicted: "danger",
-  unsupported: "warn",
-  supported: "ok",
+// The board's status pills: 12 px mono, 3 px by 8 px padding, rounded.
+const TONES: Readonly<Record<string, string>> = {
+  contradicted: PILL_DANGER,
+  unsupported: PILL_WARN,
+  supported: PILL_OK,
 };
 
 export function ClaimGapListWidget({ spec }: WidgetViewProps) {
@@ -22,7 +23,7 @@ export function ClaimGapListWidget({ spec }: WidgetViewProps) {
 
   return (
     <div>
-      <dl className="m-0 mb-[8px] flex flex-wrap gap-[16px]">
+      <dl className="m-0 mb-[14px] flex flex-wrap gap-[16px]">
         {spec.kpi_summary.map((kpi) => (
           <div key={kpi.metric_id} className="flex items-baseline gap-[6px]">
             <dt className="text-[color:var(--text-muted)]">{kpi.label}</dt>
@@ -32,7 +33,8 @@ export function ClaimGapListWidget({ spec }: WidgetViewProps) {
           </div>
         ))}
       </dl>
-      <ul className="m-0 list-none p-0">
+      {/* 12 px under each item plus this 2 px gap is the board's 14 px panel gap. */}
+      <ul className="m-0 flex list-none flex-col gap-[2px] p-0">
         {spec.table.rows.map((row, i) => {
           const status = support >= 0 ? String(row[support] ?? "") : "";
           return (
@@ -40,7 +42,11 @@ export function ClaimGapListWidget({ spec }: WidgetViewProps) {
               key={i}
               className="flex flex-col items-start gap-[6px] border-t border-[color:var(--border)] pb-[12px] pt-[12px] text-[13px]"
             >
-              {status && <Pill tone={TONES[status] ?? "neutral"}>{humanize(status)}</Pill>}
+              {status && (
+                <span data-testid="claim-status" data-tone={status in TONES ? status : "neutral"} className={TONES[status] ?? PILL}>
+                  {humanize(status)}
+                </span>
+              )}
               <p className="m-0 break-words">{formatCell(row[claim] ?? null)}</p>
               {(provider >= 0 || (fact >= 0 && row[fact] !== null)) && (
                 <p className="m-0 flex flex-wrap items-center gap-[8px] text-[color:var(--text-muted)]">

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { TABLE_BLEED } from "@/components/dashboards/widgets/shared";
 import { WidgetBody } from "@/components/dashboards/widgets/widget-card";
 
 import { initialParams, ParamEditor } from "@/components/dashboards/param-editor";
@@ -251,7 +252,7 @@ export function AddWidgetDialog({
             <p className={DASHBOARD_KICKER}>3 · Preview</p>
             <div className={`${CARD} flex min-w-0 flex-col gap-[14px] p-[20px]`}>
               {!recipe && <p className="m-0 text-[color:var(--text-muted)]">The preview appears once you choose a recipe.</p>}
-              {recipe && <h3 className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold">{title.trim() || recipe.title}</h3>}
+              {recipe && <h3 className="m-0 break-words font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">{title.trim() || recipe.title}</h3>}
               {previewState === "loading" && <p role="status" className="m-0 text-[color:var(--text-muted)]">Loading preview…</p>}
               {previewState === "error" && (
                 <div className="flex flex-col items-start gap-[6px]">
@@ -262,7 +263,7 @@ export function AddWidgetDialog({
                 </div>
               )}
               {preview && previewState !== "loading" && (
-                <div data-testid="add-widget-preview-body" className="min-w-0">
+                <div data-testid="add-widget-preview-body" {...TABLE_BLEED} className="min-w-0">
                   <WidgetBody widgetType={type ?? widgetTypeFor(preview.chart_type)} state={{ spec: preview }} compare={compare} title={title.trim() || recipe?.title} />
                 </div>
               )}

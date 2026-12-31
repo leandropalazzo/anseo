@@ -336,7 +336,7 @@ export function DashboardWorkspace({ dashboardId }: { dashboardId: string }) {
       )}
 
       {editingLayout && (
-        <div data-testid="edit-mode-banner" className="flex flex-wrap items-center gap-[8px] rounded-[var(--radius)] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] px-[16px] py-[12px]">
+        <div data-testid="edit-mode-banner" className="flex flex-wrap items-center gap-[8px] rounded-[var(--radius)] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] px-[16px] py-[12px] text-[13px]">
           <span className={PILL_ACCENT}>Edit mode</span>
           <span>Panels snap to a 12-column grid.</span>
         </div>

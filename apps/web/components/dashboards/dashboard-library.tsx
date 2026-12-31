@@ -207,9 +207,12 @@ export function DashboardLibrary() {
         </p>
       )}
 
-      <section aria-label="Your dashboards" className="flex flex-col gap-[10px]">
-        <p className={DASHBOARD_KICKER}>Your dashboards</p>
-        <h2 className={DASHBOARD_H2}>Made by your team</h2>
+      {/* As on the board: 12 px between kicker and headline, 20 px before the content. */}
+      <section aria-label="Your dashboards" className="flex flex-col gap-[20px]">
+        <div data-testid="section-heading" className="flex flex-col gap-[12px]">
+          <p className={DASHBOARD_KICKER}>Your dashboards</p>
+          <h2 className={DASHBOARD_H2}>Made by your team</h2>
+        </div>
         <label className={`${BOARD_FIELD} max-w-[360px]`}>
           Search dashboards
           <input type="search" className={BOARD_INPUT} value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -236,11 +239,13 @@ export function DashboardLibrary() {
                   {d.is_pinned ? "Pinned" : "Not pinned"}
                 </span>
               </div>
-              <p className="m-0 text-[12px] text-[color:var(--text-muted)]">
+              <p data-testid="dashboard-meta" className="m-0 text-[12px] text-[color:var(--text-faint)]">
                 {d.is_pinned ? "Pinned · " : ""}
                 {d.widget_count} {d.widget_count === 1 ? "panel" : "panels"} · edited {formatEdited(d.updated_at)}
               </p>
-              {d.description && <p className="m-0 text-[color:var(--text-muted)]">{d.description}</p>}
+              {d.description && (
+                <p className="m-0 text-[13px] leading-[1.55] text-[color:var(--text-muted)]">{d.description}</p>
+              )}
               {canWrite && (shareLocked(d) || duplicateLocked(d)) && (
                 <p id={`billing-note-${d.id}`} role="status" className="m-0 text-[color:var(--text-muted)]">
                   {lockedNote(d)}
@@ -311,14 +316,19 @@ export function DashboardLibrary() {
 
       {canWrite && templates.length > 0 && (
         <section aria-label="Start from template" className="flex flex-col gap-[20px] border-t border-[color:var(--border)] pt-[32px]">
-          <p className={DASHBOARD_KICKER}>Starter templates</p>
-          <h2 className={DASHBOARD_H2}>Begin with a proven layout</h2>
+          <div data-testid="section-heading" className="flex flex-col gap-[12px]">
+            <p className={DASHBOARD_KICKER}>Starter templates</p>
+            <h2 className={DASHBOARD_H2}>Begin with a proven layout</h2>
+          </div>
           <ul className="m-0 grid list-none grid-cols-1 gap-[20px] p-0 md:grid-cols-2 xl:grid-cols-4">
             {templates.map((t) => (
               <li key={t.template_id} data-testid={`template-${t.template_id}`} className={`${CARD} flex flex-col gap-[14px] p-[20px]`}>
                 <TemplateThumbnail templateId={t.template_id} />
                 <h3 className="m-0 font-[family-name:var(--font-body)] text-[15px] font-semibold leading-[1.35]">{t.name}</h3>
-                <p className="m-0 text-[color:var(--text-muted)]">{t.description}</p>
+                {/* The board's template text: `.sub` at 13 px. The copy is the API's. */}
+                <p data-testid="template-description" className="m-0 max-w-[68ch] flex-1 text-[13px] leading-[1.55] text-[color:var(--text-muted)]">
+                  {t.description}
+                </p>
                 <button type="button" className={`${BOARD_BUTTON} mt-auto w-full`} disabled={busy} aria-label={`Use template ${t.name}`} onClick={() => void open({ template_id: t.template_id })}>
                   Use template
                 </button>

@@ -91,8 +91,9 @@ export function GlobalFilterBar({
   };
 
   return (
-    <section aria-label="Global filters" className="flex min-w-0 flex-col gap-[12px]">
-      <div className="flex flex-wrap items-end gap-[12px]">
+    // The board puts 20 px between filter controls.
+    <section aria-label="Global filters" className="flex min-w-0 flex-col gap-[20px]">
+      <div data-testid="filter-controls" className="flex flex-wrap items-end gap-[20px]">
         <div role="group" aria-label="Date range" className={BOARD_FIELD}>
           <span>Date range</span>
           <div className="flex flex-wrap gap-[8px]">
@@ -125,7 +126,7 @@ export function GlobalFilterBar({
           </div>
         )}
         <form
-          className="flex items-end gap-[6px]"
+          className="flex items-end gap-[8px]"
           onSubmit={(event) => {
             event.preventDefault();
             applyDomain();
