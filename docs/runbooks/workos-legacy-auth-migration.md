@@ -145,12 +145,18 @@ WorkOS delivers them in, in the API and in the worker sweep alike:
   than `active`, or an active status with one of the five slugs counts. A
   deletion is final for that membership id. An older event of this kind that
   arrives after a newer event with an unknown slug still counts.
+- Ties are settled by a fixed rule, so the stored state of a membership id is
+  also the same in every delivery order: at the same event time a status
+  other than `active` wins, then the role later in the order `owner`, `admin`,
+  `operator`, `billing`, `viewer` (any other slug ranks below these), then
+  the greater slug text (a missing slug last); of several deletions the
+  earliest is kept.
 - The member's role is the role of the newest active membership with one of
   the five slugs.
 - With no such membership, a membership that is deleted or no longer active
   in WorkOS removes the role. A deletion also removes the member's brand
-  grants, including when the member was added again and that event arrived
-  first; a suspension keeps them.
+  grants, once per membership id, including when the member was added again
+  and that event arrived first; a suspension keeps them.
 - A member for whom only unknown slugs were ever received keeps the role
   already held, if any.
 

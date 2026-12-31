@@ -45,6 +45,9 @@ def _parse_response(
     if response.status_code == 409:
         return None
 
+    if response.status_code == 500:
+        return None
+
     if response.status_code == 502:
         return None
 

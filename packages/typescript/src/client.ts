@@ -2542,6 +2542,11 @@ export type workosWebhookResponse409 = {
   status: 409
 }
 
+export type workosWebhookResponse500 = {
+  data: void
+  status: 500
+}
+
 export type workosWebhookResponse502 = {
   data: void
   status: 502
@@ -2555,7 +2560,7 @@ export type workosWebhookResponse503 = {
 export type workosWebhookResponseSuccess = (workosWebhookResponse200) & {
   headers: Headers;
 };
-export type workosWebhookResponseError = (workosWebhookResponse400 | workosWebhookResponse401 | workosWebhookResponse409 | workosWebhookResponse502 | workosWebhookResponse503) & {
+export type workosWebhookResponseError = (workosWebhookResponse400 | workosWebhookResponse401 | workosWebhookResponse409 | workosWebhookResponse500 | workosWebhookResponse502 | workosWebhookResponse503) & {
   headers: Headers;
 };
 

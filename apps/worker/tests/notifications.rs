@@ -818,3 +818,215 @@ async fn every_order_of_one_set_of_stored_events_gives_one_role(admin: PgPool) {
     )
     .await;
 }
+
+/// A stored membership: the membership (without the run prefix), role slug,
+/// active, deleted, and the event time in seconds after the scenario starts.
+type StoredRow = (String, Option<String>, bool, bool, i64);
+
+async fn stored_rows(
+    admin: &PgPool,
+    run: &str,
+    start: chrono::DateTime<chrono::Utc>,
+) -> Vec<StoredRow> {
+    let rows: Vec<StoredRow> = sqlx::query_as(
+        "SELECT membership_id, role_slug, active, deleted, \
+                round(extract(epoch FROM last_event_at - $2))::bigint \
+         FROM workos_memberships WHERE workos_user_id = $1 ORDER BY membership_id",
+    )
+    .bind(format!("user_{run}"))
+    .bind(start)
+    .fetch_all(admin)
+    .await
+    .unwrap();
+    let prefix = format!("{run}_");
+    rows.into_iter()
+        .map(|(id, role, active, deleted, at)| {
+            let membership = id.strip_prefix(&prefix).unwrap().to_string();
+            (membership, role, active, deleted, at)
+        })
+        .collect()
+}
+
+fn stored_row(membership: &str, role: &str, active: bool, deleted: bool, at: i64) -> StoredRow {
+    let role = Some(role.to_string());
+    (membership.to_string(), role, active, deleted, at)
+}
+
+/// Store `steps` in every order, each order for a member of its own, with a
+/// sweep after every event. Every order must give the `expected` role and
+/// brand grants and the same stored rows (role slug, active, deleted, event
+/// time). Each event stored again must change neither. Returns the rows.
+async fn assert_every_order_stores_one_state(
+    admin: &PgPool,
+    storage: &Storage,
+    org: Uuid,
+    name: &str,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+) -> Vec<StoredRow> {
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    let mut first: Option<Vec<StoredRow>> = None;
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let run = format!("{name}rows{n}");
+        let operator = map_operator(admin, org, &run, None).await;
+        for &i in &order {
+            store(admin, &run, &steps[i], start).await;
+            reconcile_memberships(storage).await.unwrap();
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: order {order:?}"
+        );
+        let rows = stored_rows(admin, &run, start).await;
+        for &i in order.iter().rev() {
+            store(admin, &run, &steps[i], start).await;
+            // Nothing changed, so the sweep has nothing to apply.
+            assert_eq!(reconcile_memberships(storage).await.unwrap(), 0);
+            assert_eq!(access(admin, operator).await, expected);
+            assert_eq!(
+                stored_rows(admin, &run, start).await,
+                rows,
+                "{name}: order {order:?}, then event {i} again"
+            );
+        }
+        match &first {
+            None => first = Some(rows),
+            Some(first) => assert_eq!(&rows, first, "{name}: order {order:?}"),
+        }
+    }
+    first.expect("a set has at least one order")
+}
+
+/// Audit round 7, D1, through the worker — events of one membership that tie
+/// on the event time, and deletions that differ, leave the same stored row,
+/// role and brand grants in whatever order they were stored.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn tied_stored_events_give_the_same_state_in_every_order(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let owner: Step = ("om_1", "owner", true, false, 10);
+    let suspended_owner: Step = ("om_1", "owner", false, false, 20);
+    let suspended_viewer: Step = ("om_1", "viewer", false, false, 20);
+    let custom: Step = ("om_1", CUSTOM_ROLE, true, false, 30);
+    let agency: Step = ("om_1", "agency", true, false, 30);
+
+    // Two suspensions with the same time: the role later in the list is kept.
+    let steps = [owner, suspended_owner, suspended_viewer];
+    let rows =
+        assert_every_order_stores_one_state(&admin, &storage, org, "tsus", &steps, (None, 1)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, false, 20)]);
+    assert_every_order(&admin, &storage, org, "tsus", None, &steps, (None, 1)).await;
+
+    // Two unknown slugs with the same time, and nothing else known about that
+    // membership: the greater slug is kept, and neither touches the role.
+    let steps = [custom, agency, ("om_2", "billing", true, false, 5)];
+    let expected = (Some("billing"), 1);
+    let rows =
+        assert_every_order_stores_one_state(&admin, &storage, org, "tunk", &steps, expected).await;
+    assert_eq!(
+        rows,
+        vec![
+            stored_row("om_1", CUSTOM_ROLE, true, false, 30),
+            stored_row("om_2", "billing", true, false, 5),
+        ]
+    );
+    assert_every_order(&admin, &storage, org, "tunk", None, &steps, expected).await;
+
+    // Two deletions with different times and slugs: the earliest is kept, and
+    // the brand grants are gone in every order.
+    let steps = [
+        owner,
+        ("om_1", "owner", false, true, 50),
+        ("om_1", "viewer", false, true, 40),
+    ];
+    let rows =
+        assert_every_order_stores_one_state(&admin, &storage, org, "tdel", &steps, (None, 0)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, true, 40)]);
+    assert_every_order(&admin, &storage, org, "tdel", None, &steps, (None, 0)).await;
+
+    // All the same-time ties together, around a known role: 120 orders.
+    let steps = [owner, suspended_owner, suspended_viewer, custom, agency];
+    let rows =
+        assert_every_order_stores_one_state(&admin, &storage, org, "tmix", &steps, (None, 1)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, false, 20)]);
+}
+
+/// Audit round 7, D1, through the worker — the sweep counts members, and a
+/// deletion removes the brand grants once per membership id: grants given
+/// after the first deletion was applied survive a second, different deletion
+/// event for the same membership id, also when that one replaces the row.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_second_stored_deletion_keeps_grants_given_after_the_first(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    // The webhook sets received_at on the member's rows with every delivery.
+    let received = || async {
+        sqlx::query("UPDATE workos_memberships SET received_at = now() + interval '1 second'")
+            .execute(&admin)
+            .await
+            .unwrap();
+    };
+
+    // Two memberships of one member, both pending: one member is applied.
+    store(&admin, "ada", &("om_1", "owner", true, false, 10), start).await;
+    store(&admin, "ada", &("om_2", "viewer", true, false, 5), start).await;
+    let operator = map_operator(&admin, org, "ada", None).await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    let owner = (Some("owner".to_string()), 1);
+    assert_eq!(access(&admin, operator).await, owner);
+
+    // The first membership is deleted: the grants go, the other role stays.
+    store(&admin, "ada", &("om_1", "owner", false, true, 30), start).await;
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    assert_eq!(
+        access(&admin, operator).await,
+        (Some("viewer".to_string()), 0)
+    );
+
+    // A grant is given, then an earlier deletion of the same membership
+    // arrives. It replaces the stored row, and the grant survives the sweep.
+    sqlx::query("INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)")
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(&admin)
+        .await
+        .unwrap();
+    let after = (Some("viewer".to_string()), 1);
+    store(&admin, "ada", &("om_1", "admin", false, true, 20), start).await;
+    received().await;
+    reconcile_memberships(&storage).await.unwrap();
+    assert_eq!(
+        stored_rows(&admin, "ada", start).await,
+        vec![
+            stored_row("om_1", "admin", false, true, 20),
+            stored_row("om_2", "viewer", true, false, 5),
+        ]
+    );
+    assert_eq!(access(&admin, operator).await, after);
+
+    // A later deletion changes nothing.
+    store(&admin, "ada", &("om_1", "billing", false, true, 40), start).await;
+    received().await;
+    reconcile_memberships(&storage).await.unwrap();
+    assert_eq!(
+        stored_rows(&admin, "ada", start).await[0],
+        stored_row("om_1", "admin", false, true, 20)
+    );
+    assert_eq!(access(&admin, operator).await, after);
+}

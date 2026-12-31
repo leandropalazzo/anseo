@@ -3,26 +3,55 @@
 //! The webhook receiver and the worker sweep both go through this module, so
 //! the rule cannot differ between them:
 //!
-//! 1. [`record_event`] keeps, per WorkOS membership, the newest event that says
-//!    something about the role: a deletion (final), a membership that is not
-//!    active, or an active membership with a known role. An active membership
-//!    whose role slug is not an Anseo role says nothing about the role. It is
-//!    stored only while nothing else is known about that membership, and it
-//!    never replaces or outdates an event that does say something.
-//! 2. [`apply_role`] sets `operator_org_roles` from the stored rows alone, never
-//!    from the event being handled. A deletion also removes the member's brand
-//!    grants, once, whatever else is stored.
+//! 1. [`record_event`] keeps one row per WorkOS membership id: the event that
+//!    ranks highest among those received for that id. The ranking is a total
+//!    order on the stored values (`role_slug`, `active`, `deleted`,
+//!    `last_event_at`), compared in this sequence:
 //!
-//! The stored rows, and so the role and the grants, depend on which events were
-//! received and not on the order in which they arrived.
+//!    | Step | Compared | The higher one |
+//!    |---|---|---|
+//!    | 1 | Class | A deletion, then an event that informs the role (not active, or active with a known role), then one that does not (active with an unknown or missing role slug) |
+//!    | 2 | Event time | The later one. Between two deletions, the earlier one |
+//!    | 3 | Status | Not active |
+//!    | 4 | Role | The one later in [`KNOWN_ROLES`]. A slug that is not in the list, or a missing one, is below all of them |
+//!    | 5 | Slug text | A slug over a missing one, then the greater in byte order |
+//!
+//!    So a deletion is final for its membership id, and an event that does not
+//!    inform the role is stored only while nothing else is known about that
+//!    membership: it never replaces or outdates an event that does. An event
+//!    that is equal to the stored row in all four values writes nothing.
+//!    Event times are compared as Postgres stores them, in microseconds.
+//! 2. [`apply_role`] sets `operator_org_roles` from the stored rows alone, never
+//!    from the event being handled. A deleted membership also removes the
+//!    member's brand grants, once per membership id, whatever else is stored.
+//!
+//! The four stored values of a membership id, and so the role and the grants,
+//! depend on which events were received for it and not on the order in which
+//! they arrived. The other columns are outside this statement:
+//! `workos_user_id` and `workos_org_id` are written by the first event of a
+//! membership id and never change (in WorkOS a membership belongs to one user
+//! and one organization), and `received_at` and `applied_at` are bookkeeping
+//! for the worker sweep.
+//!
+//! The table comment in migration `20261229038000` is older than this rule.
+//! What holds: the row is the highest-ranked event, which is not always the
+//! latest one (a later event with an unknown slug does not replace an event
+//! that informs the role, and the earliest deletion is kept); the receiver
+//! sets `received_at` on every row of the member, not only on the event's own
+//! row; and `applied_at` is written here, by the receiver and by the worker
+//! alike, when the rows were last applied to `operator_org_roles`.
 
 use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-/// The WorkOS role slugs that name an Anseo role (`org_role`), from the most
-/// to the least privileged. The order only settles two different roles for one
-/// membership that carry the same event time: the less privileged one wins.
+/// The WorkOS role slugs that name an Anseo role (`org_role`).
+///
+/// The order is a chosen one and is used only to break ties in
+/// [`record_event`] (step 4 of the ranking): the slug later in the list wins.
+/// Between two of the five, `owner` loses every such tie and `viewer` wins
+/// every one, but the list is not a ranking by privilege: `operator` and
+/// `billing` have different rights, and neither includes the other.
 pub const KNOWN_ROLES: [&str; 5] = ["owner", "admin", "operator", "billing", "viewer"];
 
 pub fn is_known_role(slug: &str) -> bool {
@@ -45,8 +74,9 @@ pub struct MembershipEvent<'a> {
 }
 
 impl MembershipEvent<'_> {
-    /// Whether the event says anything about the member's role. Only an active
-    /// membership with an unknown (or missing) role slug does not.
+    /// Whether the event says anything about the member's role. Only an event
+    /// that is not a deletion, for an active membership with an unknown (or
+    /// missing) role slug, does not.
     pub fn informs_role(&self) -> bool {
         self.deleted || !self.active || self.role_slug.is_some_and(is_known_role)
     }
@@ -66,58 +96,88 @@ pub async fn lock_member(
     Ok(())
 }
 
-/// Fold one event into the stored state of its membership.
+/// The sort key of a membership row, as an SQL row value over the columns of
+/// `row` (`m`, the stored row, or `EXCLUDED`, the event). `$8` is
+/// [`KNOWN_ROLES`]. Every element is non-null, and two rows have the same key
+/// only when `role_slug`, `active`, `deleted` and `last_event_at` are all
+/// equal, so the comparison is a total order. The module doc describes it.
+/// `EXTRACT(EPOCH ...)` is exact here: it is `numeric` with microseconds on
+/// Postgres 14 and later, and the deployments are pinned to Postgres 16.
+fn sort_key(row: &str) -> String {
+    format!(
+        "ROW(CASE WHEN {row}.deleted THEN 2 \
+                  WHEN NOT {row}.active \
+                       OR array_position($8::text[], {row}.role_slug) IS NOT NULL THEN 1 \
+                  ELSE 0 END, \
+             CASE WHEN {row}.deleted THEN -EXTRACT(EPOCH FROM {row}.last_event_at) \
+                  ELSE EXTRACT(EPOCH FROM {row}.last_event_at) END, \
+             NOT {row}.active, \
+             COALESCE(array_position($8::text[], {row}.role_slug), 0), \
+             {row}.role_slug IS NOT NULL, \
+             COALESCE({row}.role_slug, '') COLLATE \"C\")"
+    )
+}
+
+/// Fold one event into the stored row of its membership id: the event replaces
+/// the row when it ranks strictly higher, and writes nothing otherwise. The
+/// ranking, in this sequence (the module doc has the table):
 ///
-/// - A deletion is final: nothing replaces it.
-/// - Among events that inform the role, the newer one wins. At the same event
-///   time a membership that is not active wins, then the less privileged role.
-/// - An event that does not inform the role is stored only when the row holds
-///   no informing event (and then the newer one is kept, for the warning). An
-///   informing event replaces such a row whatever the two event times are.
+/// 1. A deletion is above an event that informs the role
+///    ([`MembershipEvent::informs_role`]), which is above one that does not.
+///    So nothing but another deletion replaces a deletion, and an informing
+///    event replaces a non-informing one whatever the two event times are.
+/// 2. The later event time wins. Between two deletions the earlier one wins:
+///    a membership id is deleted once, so the first deletion is kept and a
+///    later one adds nothing.
+/// 3. At the same event time, not active wins over active.
+/// 4. Then the role later in [`KNOWN_ROLES`] wins; a slug that is not in the
+///    list, or a missing one, is below all of them.
+/// 5. Then a slug wins over a missing one, and the greater slug in byte order.
 ///
-/// A row that changes is marked as not applied (`applied_at` is cleared), which
-/// is how [`apply_role`] sees a deletion exactly once.
+/// An event equal to the stored row in role slug, status, deletion and event
+/// time changes nothing, whatever its event id is.
+///
+/// A row that changes is marked as not applied (`applied_at` is cleared), with
+/// one exception: when a deletion replaces a deletion, `applied_at` stays as
+/// it is. [`apply_role`] removes the brand grants for a deleted row that is
+/// not applied, so this is how a membership id removes them exactly once, and
+/// the role does not depend on which deletion is stored.
 pub async fn record_event(
     tx: &mut Transaction<'_, Postgres>,
     event: &MembershipEvent<'_>,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query(
+    let sql = format!(
         "INSERT INTO workos_memberships AS m \
              (membership_id, workos_user_id, workos_org_id, role_slug, active, deleted, last_event_at) \
          VALUES ($1, $2, $3, $4, $5, $6, $7) \
          ON CONFLICT (membership_id) DO UPDATE SET \
              role_slug = EXCLUDED.role_slug, active = EXCLUDED.active, \
              deleted = EXCLUDED.deleted, last_event_at = EXCLUDED.last_event_at, \
-             applied_at = NULL \
-         WHERE NOT m.deleted AND (EXCLUDED.deleted OR CASE \
-             WHEN m.active AND NOT COALESCE(m.role_slug = ANY ($9::text[]), FALSE) \
-                 THEN $8 OR EXCLUDED.last_event_at > m.last_event_at \
-             WHEN NOT $8 THEN FALSE \
-             WHEN EXCLUDED.last_event_at <> m.last_event_at \
-                 THEN EXCLUDED.last_event_at > m.last_event_at \
-             WHEN m.active AND EXCLUDED.active \
-                 THEN array_position($9::text[], EXCLUDED.role_slug) \
-                    > array_position($9::text[], m.role_slug) \
-             ELSE NOT EXCLUDED.active END)",
-    )
-    .bind(event.membership_id)
-    .bind(event.workos_user_id)
-    .bind(event.workos_org_id)
-    .bind(event.role_slug)
-    .bind(event.active)
-    .bind(event.deleted)
-    .bind(event.at)
-    .bind(event.informs_role())
-    .bind(&KNOWN_ROLES[..])
-    .execute(&mut **tx)
-    .await?;
+             applied_at = CASE WHEN m.deleted THEN m.applied_at END \
+         WHERE {new} > {stored}",
+        new = sort_key("EXCLUDED"),
+        stored = sort_key("m"),
+    );
+    sqlx::query(&sql)
+        .bind(event.membership_id)
+        .bind(event.workos_user_id)
+        .bind(event.workos_org_id)
+        .bind(event.role_slug)
+        .bind(event.active)
+        .bind(event.deleted)
+        .bind(event.at)
+        .bind(&KNOWN_ROLES[..])
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 
 /// What the stored memberships of one member of one organization say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoleDecision {
-    /// The newest active membership with a known role.
+    /// The role of the first active membership with a known role, in the
+    /// order [`apply_role`] reads them: newest event first, and at the same
+    /// event time the lower membership id first.
     Grant(String),
     /// No active membership has a known role, and at least one membership was
     /// deleted or is not active.
@@ -148,8 +208,9 @@ impl StoredMembership {
     }
 }
 
-/// The decision for `memberships`, ordered newest event first. An active
-/// membership with an unknown role slug takes no part in it.
+/// The decision for `memberships`, in the order they are given ([`apply_role`]
+/// gives them newest event first). An active membership with an unknown role
+/// slug takes no part in it.
 pub fn decide(memberships: &[StoredMembership]) -> RoleDecision {
     if let Some(role) = memberships.iter().find_map(StoredMembership::grants) {
         return RoleDecision::Grant(role.to_string());
@@ -174,8 +235,9 @@ pub struct RoleSync {
 ///
 /// A deleted membership that has not been applied yet also removes the
 /// member's brand grants: the member left, so a later re-add starts without
-/// them, including when the re-add was delivered first. A suspended membership
-/// keeps its grants.
+/// them, including when the re-add was delivered first. This happens once per
+/// membership id: [`record_event`] does not mark a deleted row as not applied
+/// again. A suspended membership keeps its grants.
 pub async fn apply_role(
     tx: &mut Transaction<'_, Postgres>,
     workos_user_id: &str,

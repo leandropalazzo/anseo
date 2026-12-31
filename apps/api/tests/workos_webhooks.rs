@@ -983,3 +983,196 @@ async fn user_deletion_session_revocation_and_unknown_events(admin: PgPool) {
     );
     assert!(mail(&app.resend).await.is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Delivery order, tie cases (audit round 7, D1): the stored rows too
+// ---------------------------------------------------------------------------
+
+/// A stored membership: the membership (without the run prefix), role slug,
+/// active, deleted, and the event time in seconds after the scenario starts.
+type StoredRow = (String, Option<String>, bool, bool, i64);
+
+async fn stored_rows(admin: &PgPool, run: &str, start: chrono::DateTime<Utc>) -> Vec<StoredRow> {
+    let rows: Vec<StoredRow> = sqlx::query_as(
+        "SELECT membership_id, role_slug, active, deleted, \
+                round(extract(epoch FROM last_event_at - $2))::bigint \
+         FROM workos_memberships WHERE workos_user_id = $1 ORDER BY membership_id",
+    )
+    .bind(format!("user_{run}"))
+    .bind(start)
+    .fetch_all(admin)
+    .await
+    .unwrap();
+    let prefix = format!("{run}_");
+    rows.into_iter()
+        .map(|(id, role, active, deleted, at)| {
+            let membership = id.strip_prefix(&prefix).unwrap().to_string();
+            (membership, role, active, deleted, at)
+        })
+        .collect()
+}
+
+/// Deliver `steps` in every order, each order to a member of its own. Every
+/// order must give the `expected` role and brand grants and the same stored
+/// rows (role slug, active, deleted, event time). Each event delivered again
+/// under a new event id must change neither. Returns the rows.
+async fn assert_every_order_stores_one_state(
+    app: &App,
+    admin: &PgPool,
+    org: Uuid,
+    name: &str,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+) -> Vec<StoredRow> {
+    let start = Utc::now() - TimeDelta::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    let mut first: Option<Vec<StoredRow>> = None;
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let run = format!("{name}{n}");
+        let operator = scenario_member(admin, org, &run, None).await;
+        for &i in &order {
+            let event = step_event(&run, &format!("{run}_e{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &event).await.0, StatusCode::OK);
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: delivery order {order:?}"
+        );
+        let rows = stored_rows(admin, &run, start).await;
+        for &i in order.iter().rev() {
+            let again = step_event(&run, &format!("{run}_again{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &again).await.0, StatusCode::OK);
+            assert_eq!(
+                access(admin, operator).await,
+                expected,
+                "{name}: order {order:?}, then event {i} again"
+            );
+            assert_eq!(
+                stored_rows(admin, &run, start).await,
+                rows,
+                "{name}: order {order:?}, then event {i} again"
+            );
+        }
+        match &first {
+            None => first = Some(rows),
+            Some(first) => assert_eq!(&rows, first, "{name}: delivery order {order:?}"),
+        }
+    }
+    first.expect("a set has at least one order")
+}
+
+fn stored_row(membership: &str, role: &str, active: bool, deleted: bool, at: i64) -> StoredRow {
+    let role = Some(role.to_string());
+    (membership.to_string(), role, active, deleted, at)
+}
+
+/// Audit round 7, D1 — events of one membership that tie on the event time,
+/// and deletions that differ, leave the same stored row, role and brand grants
+/// in every delivery order.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn tied_events_store_the_same_state_in_every_order(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let owner: Step = ("om_1", "created", "owner", "active", 10);
+    let suspended_owner: Step = ("om_1", "updated", "owner", "inactive", 20);
+    let suspended_viewer: Step = ("om_1", "updated", "viewer", "inactive", 20);
+    let custom: Step = ("om_1", "updated", CUSTOM_ROLE, "active", 30);
+    let agency: Step = ("om_1", "updated", "agency", "active", 30);
+
+    // Two suspensions with the same time: the role later in the list is kept.
+    let steps = [owner, suspended_owner, suspended_viewer];
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tsus", &steps, (None, 1)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, false, 20)]);
+
+    // Two unknown slugs with the same time, and nothing else known about that
+    // membership: the greater slug is kept, and neither touches the role.
+    let steps = [custom, agency, ("om_2", "created", "billing", "active", 5)];
+    let expected = (Some("billing"), 1);
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tunk", &steps, expected).await;
+    assert_eq!(
+        rows,
+        vec![
+            stored_row("om_1", CUSTOM_ROLE, true, false, 30),
+            stored_row("om_2", "billing", true, false, 5),
+        ]
+    );
+
+    // Two deletions with different times and slugs: the earliest is kept, and
+    // the brand grants are gone in every order.
+    let steps = [
+        owner,
+        ("om_1", "deleted", "owner", "active", 50),
+        ("om_1", "deleted", "viewer", "active", 40),
+    ];
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tdel", &steps, (None, 0)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, true, 40)]);
+
+    // All the same-time ties together, around a known role: 120 orders.
+    let steps = [owner, suspended_owner, suspended_viewer, custom, agency];
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tmix", &steps, (None, 1)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, false, 20)]);
+}
+
+/// Audit round 7, D1 — a deletion removes the brand grants once per membership
+/// id. A second, different deletion event for the same membership id replaces
+/// the stored row when it is the earlier one, and removes nothing: grants
+/// given after the first deletion was applied survive it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_second_deletion_keeps_grants_given_after_the_first(admin: PgPool) {
+    let (org, operator) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let ok = |event: Value| {
+        let app = &app;
+        async move { assert_eq!(deliver(app, &event).await.0, StatusCode::OK) }
+    };
+    let grant = || async {
+        sqlx::query(
+            "INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)",
+        )
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(&admin)
+        .await
+        .unwrap();
+    };
+    let deleted_slug = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT role_slug FROM workos_memberships WHERE membership_id = 'om_1' AND deleted",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+
+    grant().await;
+    ok(membership("g1", "created", "owner", "active", 100)).await;
+    let owner = (Some("owner".to_string()), 1);
+    assert_eq!(access(&admin, operator).await, owner);
+    ok(membership("g2", "deleted", "owner", "active", 50)).await;
+    assert_eq!(access(&admin, operator).await, (None, 0));
+
+    // The member is added again (a new membership id) and is given a grant.
+    let mut readded = membership("g3", "created", "viewer", "active", 30);
+    readded["data"]["id"] = json!("om_2");
+    ok(readded).await;
+    grant().await;
+    let after = (Some("viewer".to_string()), 1);
+    assert_eq!(access(&admin, operator).await, after);
+
+    // An earlier deletion of the first membership arrives late. It is the one
+    // that is kept, and the grant survives.
+    ok(membership("g4", "deleted", "admin", "active", 60)).await;
+    assert_eq!(deleted_slug().await.as_deref(), Some("admin"));
+    assert_eq!(access(&admin, operator).await, after);
+    // Later deletions change nothing.
+    ok(membership("g5", "deleted", "billing", "active", 40)).await;
+    ok(membership("g6", "deleted", "admin", "active", 55)).await;
+    assert_eq!(deleted_slug().await.as_deref(), Some("admin"));
+    assert_eq!(access(&admin, operator).await, after);
+}

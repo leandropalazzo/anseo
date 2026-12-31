@@ -27,4 +27,4 @@ reason = "Tracked by the upcoming P1 RLS follow-up story covering both org_provi
 
 [[entry]]
 table  = "workos_memberships"
-reason = "Story 66.3: WorkOS membership state keyed by external ids (workos_org_id is the identity provider's id, not an Anseo tenant). Written only by the signature-verified webhook, before any tenant is resolved, and read only to order deliveries; authorization reads operator_org_roles, which is under row security. Holds no tenant content."
+reason = "Story 66.3: WorkOS membership state keyed by external ids (workos_org_id is the identity provider's id, not an Anseo tenant). The signature-verified webhook writes the membership state before any tenant is resolved; the webhook and the worker sweep both set applied_at when they apply it. The member's row in operator_org_roles is derived from these rows, and the member's brand_grants rows are removed when a membership is deleted; both tables are under row security, and the write to them is scoped to the resolved organization. Authorization reads operator_org_roles, not this table. Holds no tenant content."

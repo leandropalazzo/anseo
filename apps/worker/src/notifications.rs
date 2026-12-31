@@ -531,17 +531,20 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
     Ok(closed)
 }
 
-/// Apply WorkOS memberships that arrived before their organization or operator
-/// was mapped. Returns how many memberships were applied.
+/// Apply the stored WorkOS memberships of members whose organization and
+/// operator are both mapped. Returns the number of members (one user in one
+/// organization, however many memberships they have) whose stored memberships
+/// say to grant a role or to remove it.
 ///
-/// A membership is applied once both are mapped, and again only when a newer
-/// event for the same user and organization arrived after it was applied. The
-/// role comes from `anseo_storage::repositories::workos_memberships`, the rule
-/// the webhook receiver uses: it depends on which events were stored, not on
-/// their order. An active membership whose role is not an Anseo role is logged
-/// and takes no part in it; a member with nothing but such memberships is not
-/// counted, and keeps the role already held, if any. Memberships that were
-/// already mapped when their event arrived are applied by the webhook itself.
+/// A member is taken up when one of their memberships is not marked as
+/// applied, or when the webhook received an event for them after one of their
+/// memberships was last applied. The role comes from
+/// `anseo_storage::repositories::workos_memberships`, the rule the webhook
+/// receiver uses: it depends on which events were stored, not on their order.
+/// An active membership whose role is not an Anseo role is logged and takes no
+/// part in it; a member with nothing but such memberships is not counted, and
+/// keeps the role already held, if any. A member who was already mapped when
+/// an event arrived has it applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
     let pending: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT m.membership_id, m.workos_user_id, m.workos_org_id \

@@ -529,17 +529,20 @@ async fn invitation_email(
 /// Record the event in the membership's stored state, then set
 /// `operator_org_roles` from every stored membership of this user and
 /// organization (`anseo_storage::repositories::workos_memberships`, shared
-/// with the worker sweep). The result depends on which events were received,
-/// not on the order in which they arrived:
+/// with the worker sweep). The stored state of each membership id, the role
+/// and the brand grants depend on which events were received, not on the
+/// order in which they arrived:
 ///
 /// - an active membership whose role slug is not an Anseo role carries no
 ///   information about the role. It is logged, and it never grants, changes or
-///   removes a role, nor hides an older event that does;
-/// - a deleted membership is final, and otherwise the newest event that does
-///   carry information wins for its membership;
+///   removes a role, nor hides an event that does, older or newer;
+/// - for each membership id the highest-ranked event is kept (the ranking is
+///   in `record_event`): a deletion is final, and otherwise the newest event
+///   that carries information wins, with fixed rules for equal event times;
 /// - the newest active membership with a known role sets the role. With none,
-///   a deleted or inactive membership removes it. A deletion also removes the
-///   member's brand grants.
+///   a deleted or inactive membership removes it, and with nothing but unknown
+///   slugs the role stays as it is. A deletion also removes the member's brand
+///   grants, once per membership id.
 async fn sync_membership(
     state: &AppState,
     event: &Event,
@@ -605,8 +608,9 @@ async fn sync_membership(
         match sync.decision {
             RoleDecision::Grant(_) => "membership_synced",
             RoleDecision::Remove => "membership_removed",
-            // Not reached: an event that informs the role is stored, so the
-            // stored memberships are never all unknown here.
+            // Not reached: after an event that informs the role, the row of
+            // its membership holds an informing event (this one or one that
+            // ranks higher), so the stored memberships are never all unknown.
             RoleDecision::Keep => "membership_role_unknown",
         }
     };
