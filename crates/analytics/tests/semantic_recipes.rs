@@ -1469,6 +1469,207 @@ async fn the_trend_is_daily_per_provider_with_gaps_and_filters(pool: PgPool) {
     ));
 }
 
+/// The trend recipe at the fixed clock under a row cap of `cap` per query.
+async fn trend_capped(
+    pool: &PgPool,
+    ctx: RunContext,
+    cap: usize,
+    parameters: Value,
+) -> Result<RunOutcome, RecipeError> {
+    run_recipe_at(
+        &Storage::from_pool(pool.clone()),
+        EngineConfig {
+            row_cap: cap,
+            ..EngineConfig::default()
+        },
+        ctx,
+        TREND,
+        &parameters,
+        at(TODAY),
+    )
+    .await
+}
+
+/// A refused trend: `RowLimit`, never a widget.
+async fn assert_trend_refused(pool: &PgPool, ctx: RunContext, cap: usize, parameters: Value) {
+    match trend_capped(pool, ctx, cap, parameters.clone()).await {
+        Err(RecipeError::RowLimit) => {}
+        Ok(outcome) => panic!(
+            "cap {cap}, {parameters}: expected RowLimit, got a result with truncated = {} and \
+             rows {}",
+            outcome.widget.provenance.truncated,
+            serde_json::to_value(&outcome.widget.table.rows).expect("serialize")
+        ),
+        Err(other) => panic!("cap {cap}, {parameters}: expected RowLimit, got {other}"),
+    }
+}
+
+/// The daily query returns one row per measured day and provider of the
+/// current period and one row per provider of the previous period. A cut
+/// result would show measured days as gaps and lose the previous period, so a
+/// result over the row cap is refused, never cut. A shorter window or a
+/// `providers` filter brings it under the cap.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn a_trend_over_the_row_cap_is_refused_not_cut(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    let both: &[&str] = &["Acme", "Globex"];
+    for (day, provider, mentions) in [
+        // Previous period of the four-day window: one row per provider.
+        ("2026-06-24", "openai", both),
+        ("2026-06-25", "anthropic", &["Globex"][..]),
+        // Current period: four measured days of openai, two of anthropic.
+        ("2026-06-27", "openai", both),
+        ("2026-06-28", "openai", &["Acme"][..]),
+        ("2026-06-29", "openai", &["Globex"][..]),
+        ("2026-06-30", "openai", both),
+        ("2026-06-29", "anthropic", &["Acme"][..]),
+        ("2026-06-30", "anthropic", both),
+        // A successful run without a tracked mention: counted, not measured.
+        ("2026-06-28", "anthropic", &[][..]),
+    ] {
+        run(&pool, &a, day, provider, "ok", mentions, &[]).await;
+    }
+    let four_days = json!({"window_days": 4});
+
+    // Six current rows fit six rows; the two previous-period rows, which sort
+    // last, do not: refused.
+    assert_trend_refused(&pool, a.ctx(), 6, four_days.clone()).await;
+    // One row over the cap (8 = 7 + 1) is refused too.
+    assert_trend_refused(&pool, a.ctx(), 7, four_days.clone()).await;
+
+    // Exactly at the cap (8 rows, cap 8) the result is complete.
+    let outcome = trend_capped(&pool, a.ctx(), 8, four_days.clone())
+        .await
+        .expect("a trend at the cap runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Eight daily rows and one runs row per provider.
+    assert_eq!(outcome.widget.provenance.row_count, 10, "{w}");
+    assert_eq!(
+        measured(&w, "openai"),
+        days(&[
+            ("2026-06-27", 50.0),
+            ("2026-06-28", 100.0),
+            ("2026-06-29", 0.0),
+            ("2026-06-30", 50.0)
+        ]),
+        "{w}"
+    );
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-29", 100.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        w["table"]["rows"],
+        json!([["anthropic", 3, 2, 3, 66.6667], ["openai", 4, 3, 6, 50.0]]),
+        "{w}"
+    );
+    // 5 of 9 now, 1 of 3 in the previous period.
+    assert_eq!(
+        kpi(&w, "share_of_voice"),
+        (Some(55.5556), Some(22.2223)),
+        "{w}"
+    );
+    // The default cap gives the same widget.
+    assert_eq!(w, trend(&pool, a.ctx(), four_days.clone()).await);
+
+    // A shorter window under the cap that refused four days: complete.
+    let outcome = trend_capped(&pool, a.ctx(), 6, json!({"window_days": 2}))
+        .await
+        .expect("a shorter trend runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Four current rows, one previous row (openai) and two runs rows.
+    assert_eq!(outcome.widget.provenance.row_count, 7, "{w}");
+    assert_eq!(
+        measured(&w, "openai"),
+        days(&[("2026-06-29", 0.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-29", 100.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        w["table"]["rows"],
+        json!([
+            ["anthropic", 2, 2, 3, 66.6667],
+            ["openai", 2, 1, 3, 33.3333]
+        ]),
+        "{w}"
+    );
+    // 3 of 6 now, 2 of 3 in the previous two days.
+    assert_eq!(
+        kpi(&w, "share_of_voice"),
+        (Some(50.0), Some(-16.6667)),
+        "{w}"
+    );
+
+    // A `providers` filter under the same cap and the same four days: complete.
+    let outcome = trend_capped(
+        &pool,
+        a.ctx(),
+        6,
+        json!({"window_days": 4, "providers": ["anthropic"]}),
+    )
+    .await
+    .expect("a filtered trend runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Two current rows, one previous row and one runs row.
+    assert_eq!(outcome.widget.provenance.row_count, 4, "{w}");
+    assert_eq!(w["series"].as_array().map(Vec::len), Some(1), "{w}");
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-29", 100.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        w["table"]["rows"],
+        json!([["anthropic", 3, 2, 3, 66.6667]]),
+        "{w}"
+    );
+    // 2 of 3 now, 0 of 1 in the previous period.
+    assert_eq!(
+        kpi(&w, "share_of_voice"),
+        (Some(66.6667), Some(66.6667)),
+        "{w}"
+    );
+}
+
+/// The runs query returns one row per provider with a successful run, also
+/// for providers whose runs mention no tracked entity. It is refused over the
+/// row cap like the daily query, also when the daily query fits.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn a_trend_whose_provider_totals_exceed_the_row_cap_is_refused(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    run(&pool, &a, "2026-06-29", "openai", "ok", &["Acme"], &[]).await;
+    run(&pool, &a, "2026-06-29", "anthropic", "ok", &[], &[]).await;
+    run(&pool, &a, "2026-06-30", "gemini", "ok", &[], &[]).await;
+    let two_days = json!({"window_days": 2});
+
+    // One daily row fits two rows; the three runs rows do not.
+    assert_trend_refused(&pool, a.ctx(), 2, two_days.clone()).await;
+
+    let outcome = trend_capped(&pool, a.ctx(), 3, two_days)
+        .await
+        .expect("a trend at the cap runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    assert_eq!(outcome.widget.provenance.row_count, 4, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([
+            ["anthropic", 1, 0, 0, null],
+            ["gemini", 1, 0, 0, null],
+            ["openai", 1, 1, 1, 100.0]
+        ]),
+        "{w}"
+    );
+}
+
 /// One audit of `target` at `day` with the given `report`.
 async fn audit_report(pool: &PgPool, org: &Org, target: &str, day: &str, report: Value) {
     sqlx::query(

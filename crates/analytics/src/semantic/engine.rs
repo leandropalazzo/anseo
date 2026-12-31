@@ -362,12 +362,14 @@ async fn execute(
         for t in &recipe.templates {
             let sql = template(catalog, &format!("{}.{}", recipe.recipe_id, t.id))?;
             let (rows, cut) = fetch_capped(tx, sql, &binds, &t.binds, config.row_cap).await?;
+            // These recipes are only correct when complete. A parity status
+            // is derived from all the evidence of a domain, so a cut result
+            // could state a wrong status or count. A cut trend would show
+            // measured days as gaps and lose the previous period.
+            if cut && [shape::PARITY, shape::SOV_TREND].contains(&recipe.recipe_id.as_str()) {
+                return Err(RecipeError::RowLimit);
+            }
             if recipe.recipe_id == shape::PARITY {
-                // A parity status is derived from all the evidence of a
-                // domain, so a cut result could state a wrong status or count.
-                if cut {
-                    return Err(RecipeError::RowLimit);
-                }
                 // The citations query keeps only the host keys of the audited
                 // hosts. The URL parser decides which keys those are: the
                 // hosts of the audits, then every cited key SQL cannot decide.

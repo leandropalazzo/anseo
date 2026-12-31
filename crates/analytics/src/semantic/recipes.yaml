@@ -233,7 +233,8 @@ recipes:
       voice is defined as in provider_sov_comparison: runs mentioning the brand
       divided by the sum of runs mentioning each tracked entity (brand and
       competitors), for that provider and day. A day without successful runs, or
-      whose runs mention no tracked entity, is a gap rather than zero.
+      whose runs mention no tracked entity, is a gap rather than zero. A result
+      that would exceed the row limit is refused and never cut.
     topics: [share of voice, trends, providers]
     synonyms: [sov trend, share of voice over time, daily share of voice, visibility trend]
     output_shape: Line chart of daily share of voice with one series per provider and a table of per-provider totals.

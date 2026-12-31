@@ -14,6 +14,7 @@ pub(crate) type Rows = BTreeMap<String, Vec<Value>>;
 
 /// The apex / www parity recipe, which the engine runs in two dependent steps.
 pub(crate) const PARITY: &str = "apex_www_parity_evidence";
+pub(crate) const SOV_TREND: &str = "provider_sov_trend";
 
 /// Maximum breakdown entries offered to the LLM projection.
 const BREAKDOWN_LIMIT: usize = 8;
@@ -65,7 +66,7 @@ fn axes(recipe: &Recipe) -> Axes {
             axis("provider", "Provider", "category"),
             axis("sov", "Share of voice", "percent"),
         ),
-        "provider_sov_trend" => (
+        SOV_TREND => (
             axis("day", "Day (UTC)", "date"),
             axis("sov", "Share of voice", "percent"),
         ),
@@ -141,7 +142,7 @@ pub(crate) fn shape(recipe: &Recipe, params: &Validated, brand: &str, rows: &Row
         ),
         "provider_sov_comparison" => share_of_voice(&mut out, brand, get("sov")),
         "readiness_vs_citation_correlation" => readiness(&mut out, get("readiness")),
-        "provider_sov_trend" => sov_trend(&mut out, params, get("daily"), get("runs")),
+        SOV_TREND => sov_trend(&mut out, params, get("daily"), get("runs")),
         PARITY => parity(
             &mut out,
             get("audits"),
