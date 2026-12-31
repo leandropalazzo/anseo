@@ -13,7 +13,8 @@
     "recipe_id": {
       "enum": [
         "citation_drop_diagnostics", "provider_sov_comparison", "readiness_vs_citation_correlation",
-        "credit_burn_and_margin_forecast", "claim_fact_check_gaps", "citation_source_domain_gaps"
+        "credit_burn_and_margin_forecast", "claim_fact_check_gaps", "citation_source_domain_gaps",
+        "provider_sov_trend", "apex_www_parity_evidence"
       ]
     },
     "recipe_version": { "type": "integer", "minimum": 1 },

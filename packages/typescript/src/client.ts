@@ -155,6 +155,11 @@ export type askAnalyticsResponse404 = {
   status: 404
 }
 
+export type askAnalyticsResponse422 = {
+  data: Error
+  status: 422
+}
+
 export type askAnalyticsResponse429 = {
   data: AnalyticsFairUseError
   status: 429
@@ -178,7 +183,7 @@ export type askAnalyticsResponse503 = {
 export type askAnalyticsResponseSuccess = (askAnalyticsResponse200) & {
   headers: Headers;
 };
-export type askAnalyticsResponseError = (askAnalyticsResponse400 | askAnalyticsResponse401 | askAnalyticsResponse403 | askAnalyticsResponse404 | askAnalyticsResponse429 | askAnalyticsResponse500 | askAnalyticsResponse502 | askAnalyticsResponse503) & {
+export type askAnalyticsResponseError = (askAnalyticsResponse400 | askAnalyticsResponse401 | askAnalyticsResponse403 | askAnalyticsResponse404 | askAnalyticsResponse422 | askAnalyticsResponse429 | askAnalyticsResponse500 | askAnalyticsResponse502 | askAnalyticsResponse503) & {
   headers: Headers;
 };
 
@@ -716,6 +721,11 @@ export type runAnalyticsRecipeResponse404 = {
   status: 404
 }
 
+export type runAnalyticsRecipeResponse422 = {
+  data: Error
+  status: 422
+}
+
 export type runAnalyticsRecipeResponse500 = {
   data: Error
   status: 500
@@ -729,7 +739,7 @@ export type runAnalyticsRecipeResponse503 = {
 export type runAnalyticsRecipeResponseSuccess = (runAnalyticsRecipeResponse200) & {
   headers: Headers;
 };
-export type runAnalyticsRecipeResponseError = (runAnalyticsRecipeResponse400 | runAnalyticsRecipeResponse401 | runAnalyticsRecipeResponse403 | runAnalyticsRecipeResponse404 | runAnalyticsRecipeResponse500 | runAnalyticsRecipeResponse503) & {
+export type runAnalyticsRecipeResponseError = (runAnalyticsRecipeResponse400 | runAnalyticsRecipeResponse401 | runAnalyticsRecipeResponse403 | runAnalyticsRecipeResponse404 | runAnalyticsRecipeResponse422 | runAnalyticsRecipeResponse500 | runAnalyticsRecipeResponse503) & {
   headers: Headers;
 };
 

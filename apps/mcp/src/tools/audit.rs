@@ -1,5 +1,5 @@
 //! Roadmap Epic 32 Story 4 — `audit` tool. Wires to POST /v1/audit, the same
-//! in-tree citation-readiness engine the CLI (`ogeo audit`) and the `/audit`
+//! in-tree citation-readiness engine the CLI (`anseo audit`) and the `/audit`
 //! dashboard use (CLI ⇄ Web ⇄ MCP parity).
 
 use super::{parse_schema, Tool};

@@ -1,7 +1,7 @@
 //! Stories 14.2 / 14.3 / 14.4 — analytics route auth + shape coverage.
 //!
 //! Verifies that the three new routes:
-//! - Are gated by the same `X-OpenGEO-API-Key` middleware as the rest of
+//! - Are gated by the same `X-Anseo-API-Key` middleware as the rest of
 //!   the `/v1` surface (missing header → 401).
 //! - Reject malformed inputs at 400 before any DB hit (heatmap with no
 //!   `brand`, volatility with empty selectors).

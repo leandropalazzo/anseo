@@ -66,7 +66,7 @@ async fn seed_project(pool: &PgPool, org: Option<Uuid>) {
             anseo_core::project_id_for_name(BRAND),
             BRAND,
             &anseo_core::api_key::sha256_hex(key),
-            &key[5..13],
+            &key[6..14],
         )
         .await
         .expect("api key");
@@ -402,8 +402,19 @@ async fn limits_are_enforced(pool: PgPool) {
     create(&app, json!({"name": "x"})).await;
 }
 
-/// Template widgets whose specified recipes Story 69.1 does not register.
-const UNAVAILABLE_TITLES: [&str; 2] = ["SoV Trend by Provider", "Apex / www Parity Evidence"];
+/// A recipe id this deployment does not register.
+const RETIRED_RECIPE: &str = "retired_recipe";
+
+/// Point a stored widget at [`RETIRED_RECIPE`], as after a recipe is removed.
+async fn retire_widget(pool: &PgPool, widget_id: &str) {
+    let updated = sqlx::query("UPDATE dashboard_widgets SET recipe_id = $1 WHERE id = $2::uuid")
+        .bind(RETIRED_RECIPE)
+        .bind(widget_id)
+        .execute(pool)
+        .await
+        .expect("retire recipe");
+    assert_eq!(updated.rows_affected(), 1);
+}
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn unavailable_template_widgets_stay_editable(pool: PgPool) {
@@ -430,8 +441,9 @@ async fn unavailable_template_widgets_stay_editable(pool: PgPool) {
             widget["params"]["brand_id"]
                 .as_str()
                 .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
-            "unregistered template widget stores the project brand"
+            "template widget stores the project brand"
         );
+        retire_widget(&pool, id(widget)).await;
         let widget_url = url(&dashboard, &format!("/widgets/{}", id(widget)));
 
         let edit = json!({
@@ -452,7 +464,7 @@ async fn unavailable_template_widgets_stay_editable(pool: PgPool) {
             let (status, body) = call(&app, "PATCH", &widget_url, Some(bad.clone())).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
         }
-        let add = json!({"recipe_id": recipe, "widget_type": "kpi"});
+        let add = json!({"recipe_id": RETIRED_RECIPE, "widget_type": "kpi"});
         let (status, body) = call(&app, "POST", &url(&dashboard, "/widgets"), Some(add)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(body["error"], "unknown_recipe");
@@ -706,15 +718,7 @@ async fn templates_instantiate_and_render(pool: PgPool) {
         let (status, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
         assert_eq!(status, StatusCode::OK, "{data}");
         for widget in data["widgets"].as_array().expect("data") {
-            let spec = &widget["widget"];
-            if UNAVAILABLE_TITLES.contains(&widget["title"].as_str().unwrap_or_default()) {
-                assert_eq!(spec["status"], "source_unavailable", "{widget}");
-                assert_eq!(spec["series"], json!([]));
-                assert_eq!(spec["kpi_summary"], json!([]));
-                assert_eq!(spec["table"], json!({"columns": [], "rows": []}));
-            } else {
-                assert_eq!(spec["status"], "empty", "{widget}");
-            }
+            assert_eq!(widget["widget"]["status"], "empty", "{widget}");
         }
     }
     let (status, body) = call(
@@ -2365,6 +2369,11 @@ async fn unregistered_widget_brand_gates_share_but_not_duplicate(pool: PgPool) {
     let operator = member_app(&pool, org, "operator", false).await;
     let dashboard = create(&owner, json!({"template_id": "multi_llm_sov"})).await;
     let widgets = dashboard["widgets"].as_array().expect("widgets");
+    let kept = widgets
+        .iter()
+        .find(|w| w["recipe_id"] == "provider_sov_trend")
+        .expect("trend widget");
+    retire_widget(&pool, id(kept)).await;
     for widget in widgets
         .iter()
         .filter(|w| w["recipe_id"] != "provider_sov_trend")
@@ -2523,4 +2532,131 @@ async fn empty_session_override_clears_saved_filters_and_is_not_persisted(pool: 
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{conflict}");
     assert_eq!(conflict["error"], "invalid_global_filters", "{conflict}");
+}
+
+// ---------------------------------------------------------------------------
+// Story 69.5 — share-of-voice trend and apex / www parity
+// ---------------------------------------------------------------------------
+
+const TREND: &str = "provider_sov_trend";
+const PARITY: &str = "apex_www_parity_evidence";
+
+/// Widgets of dashboards instantiated while the two recipes were unregistered
+/// hold recipe version 1, a window and the brand. They render without changes.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn template_widgets_stored_before_the_recipes_existed_render_data(pool: PgPool) {
+    let org = seed(&pool).await;
+    let app = app(&pool, org);
+    let prompt: Uuid = sqlx::query_scalar(
+        "INSERT INTO prompts (id, project_id, name, text, org_id) \
+         VALUES ($1, $2, 'best-tools', 'best tools?', $3) RETURNING id",
+    )
+    .bind(Uuid::new_v4())
+    .bind(brand_uuid())
+    .bind(org)
+    .fetch_one(&pool)
+    .await
+    .expect("prompt");
+    seed_run(&pool, org, prompt, 1, 3).await;
+    // In the previous 30-day period, so the trend has a comparison.
+    seed_run(&pool, org, prompt, 35, 1).await;
+    sqlx::query(
+        "INSERT INTO audit_runs (id, project_id, target, overall_score, pages_crawled, report, \
+         org_id) VALUES ($1, $2, 'https://docs.example', 50, 1, '{}'::jsonb, $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(brand_uuid())
+    .bind(org)
+    .execute(&pool)
+    .await
+    .expect("audit");
+
+    for (template, recipe, days) in [
+        ("multi_llm_sov", TREND, 30),
+        ("technical_readiness_apex_parity", PARITY, 90),
+    ] {
+        let dashboard = create(&app, json!({"template_id": template})).await;
+        // The stored shape of the earlier release, written directly.
+        let updated = sqlx::query(
+            "UPDATE dashboard_widgets SET recipe_version = 1, \
+             params = jsonb_build_object('window_days', $3::int, 'brand_id', $4::text) \
+             WHERE dashboard_id = $1::uuid AND recipe_id = $2",
+        )
+        .bind(id(&dashboard))
+        .bind(recipe)
+        .bind(days)
+        .bind(brand_uuid().to_string())
+        .execute(&pool)
+        .await
+        .expect("legacy widget");
+        assert_eq!(updated.rows_affected(), 1, "{recipe}");
+
+        let (status, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+        assert_eq!(status, StatusCode::OK, "{data}");
+        let spec = &data["widgets"]
+            .as_array()
+            .expect("data")
+            .iter()
+            .find(|w| w["widget"]["recipe_id"] == recipe)
+            .expect("widget")["widget"];
+        assert_eq!(spec["status"], "ok", "{spec}");
+        assert_eq!(spec["recipe_version"], 1);
+        if recipe == TREND {
+            assert_eq!(
+                spec["table"]["rows"],
+                json!([["openai", 1, 1, 1, 100.0]]),
+                "{spec}"
+            );
+            assert_eq!(spec["kpi_summary"][0]["delta"].as_f64(), Some(0.0));
+            let filters = json!({"global_filters": {"compare": "none"}});
+            let (status, body) = call(&app, "PATCH", &url(&dashboard, ""), Some(filters)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let (_, data) = call(&app, "GET", &url(&dashboard, "/data"), None).await;
+            let uncompared = &data["widgets"]
+                .as_array()
+                .expect("data")
+                .iter()
+                .find(|w| w["widget"]["recipe_id"] == TREND)
+                .expect("widget")["widget"];
+            assert_eq!(uncompared["kpi_summary"][0]["delta"], Value::Null);
+            assert_eq!(uncompared["series"], spec["series"]);
+        } else {
+            assert_eq!(spec["table"]["rows"][0][0], "docs.example", "{spec}");
+            assert_eq!(spec["table"]["rows"][0][7], 4, "{spec}");
+        }
+    }
+}
+
+/// Run a recipe with its defaults. The run route takes only a JSON content type.
+async fn run_analytics_recipe(app: &Router, recipe: &str) -> (StatusCode, Value) {
+    let request = Request::post(format!("/v1/analytics/recipes/{recipe}/run"))
+        .header("x-anseo-api-key", org_admin::PROJECT_KEY)
+        .header("x-anseo-project", BRAND)
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"parameters": {}}).to_string()))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("infallible");
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 1 << 22).await.expect("body");
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn trend_and_parity_runs_need_a_brand_grant(pool: PgPool) {
+    let org = seed(&pool).await;
+    for role in ["operator", "viewer"] {
+        let granted = member_app(&pool, org, role, true).await;
+        let ungranted = member_app(&pool, org, role, false).await;
+        for recipe in [TREND, PARITY] {
+            let (status, answer) = run_analytics_recipe(&granted, recipe).await;
+            assert_eq!(status, StatusCode::OK, "{role} {recipe}: {answer}");
+            assert_eq!(answer["recipe_id"], recipe);
+            let (status, answer) = run_analytics_recipe(&ungranted, recipe).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role} {recipe}: {answer}");
+            assert_eq!(answer["error"], "brand_forbidden", "{role} {recipe}");
+        }
+    }
 }

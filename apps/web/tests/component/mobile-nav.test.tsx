@@ -46,7 +46,7 @@ describe("mobile menu", () => {
 
   it("opens the command palette and keeps the dev-mode link", () => {
     vi.stubGlobal("fetch", async () => json({ count: 0 }));
-    vi.stubEnv("NEXT_PUBLIC_OGEO_DEV_MODE", "1");
+    vi.stubEnv("NEXT_PUBLIC_ANSEO_DEV_MODE", "1");
     const openPalette = vi.fn();
     render(<Topbar onOpenPalette={openPalette} />);
     const menu = screen.getByTestId("mobile-nav") as HTMLDetailsElement;

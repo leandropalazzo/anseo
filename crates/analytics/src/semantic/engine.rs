@@ -68,6 +68,9 @@ pub enum RecipeError {
     NotFound(&'static str),
     #[error("recipe exceeded the statement timeout")]
     Timeout,
+    /// A recipe whose result is only correct when complete met the row cap.
+    #[error("recipe result exceeded the row limit")]
+    RowLimit,
     #[error(transparent)]
     Catalog(#[from] CatalogError),
     #[error("recipe execution failed: {0}")]
@@ -127,6 +130,7 @@ struct Binds {
     to: DateTime<Utc>,
     providers: Option<Vec<String>>,
     domain: Option<String>,
+    cited_host_keys: Vec<String>,
 }
 
 type PgQuery<'q> = sqlx::query::Query<'q, Postgres, sqlx::postgres::PgArguments>;
@@ -142,10 +146,46 @@ impl Binds {
                 Bind::To => query.bind(self.to),
                 Bind::Providers => query.bind(self.providers.clone()),
                 Bind::Domain => query.bind(self.domain.clone()),
+                Bind::CitedHostKeys => query.bind(self.cited_host_keys.clone()),
             };
         }
         query
     }
+}
+
+/// Parity-recipe ownership: audit targets and project site URLs of the
+/// organization, read like the recipe reads them.
+async fn parity_owns_domain(
+    tx: &mut Transaction<'static, Postgres>,
+    org_id: Uuid,
+    domain: &str,
+) -> Result<bool, RecipeError> {
+    let targets = sqlx::query(
+        "SELECT to_jsonb(t) AS row FROM (SELECT a.target FROM audit_runs a \
+         JOIN projects pj ON pj.id = a.project_id \
+         WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1 AND a.org_id = $1) AS t",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let site_urls = sqlx::query(
+        "SELECT to_jsonb(p) AS row FROM (SELECT pj.site_url FROM projects pj \
+         WHERE pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1 \
+         AND pj.site_url IS NOT NULL) AS p",
+    )
+    .bind(org_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let json = |rows: Vec<sqlx::postgres::PgRow>| {
+        rows.iter()
+            .map(|r| r.try_get::<Value, _>("row"))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(shape::parity_owns_domain(
+        domain,
+        &json(targets)?,
+        &json(site_urls)?,
+    ))
 }
 
 /// Run one template under the row cap, returning each row as a JSON object.
@@ -270,7 +310,7 @@ async fn execute(
     let brand_id = recipe
         .brand_scoped
         .then(|| validated.brand_id.unwrap_or(ctx.default_brand));
-    let binds = Binds {
+    let mut binds = Binds {
         org_id: ctx.org_id,
         project_id: brand_id.unwrap_or(ctx.default_brand),
         previous_from: validated.previous_from(),
@@ -278,6 +318,7 @@ async fn execute(
         to: validated.to(),
         providers: validated.providers.clone(),
         domain: validated.domain.clone(),
+        cited_host_keys: Vec::new(),
     };
 
     let unavailable = missing_sources(tx, &recipe.sources).await?;
@@ -301,16 +342,49 @@ async fn execute(
 
     if unavailable.is_empty() {
         if let Some(domain) = &validated.domain {
-            sqlx::query(template(catalog, "shared.domain_ownership")?)
+            let shared_owned = sqlx::query(template(catalog, "shared.domain_ownership")?)
                 .bind(ctx.org_id)
                 .bind(domain)
                 .fetch_optional(&mut **tx)
                 .await?
-                .ok_or(RecipeError::NotFound("domain"))?;
+                .is_some();
+            // The parity recipe lists domains read with the URL parser, so a
+            // domain it lists can fail the shared check, which splits the
+            // stored target as text. It then checks the organization's audit
+            // targets and site URLs with the recipe's own host parsing.
+            let owned = shared_owned
+                || (recipe.recipe_id == shape::PARITY
+                    && parity_owns_domain(tx, ctx.org_id, domain).await?);
+            if !owned {
+                return Err(RecipeError::NotFound("domain"));
+            }
         }
         for t in &recipe.templates {
             let sql = template(catalog, &format!("{}.{}", recipe.recipe_id, t.id))?;
             let (rows, cut) = fetch_capped(tx, sql, &binds, &t.binds, config.row_cap).await?;
+            // These recipes are only correct when complete. A parity status
+            // is derived from all the evidence of a domain, so a cut result
+            // could state a wrong status or count. A cut trend would show
+            // measured days as gaps and lose the previous period.
+            if cut && [shape::PARITY, shape::SOV_TREND].contains(&recipe.recipe_id.as_str()) {
+                return Err(RecipeError::RowLimit);
+            }
+            if recipe.recipe_id == shape::PARITY {
+                // The citations query keeps only the host keys of the audited
+                // hosts. The URL parser decides which keys those are: the
+                // hosts of the audits, then every cited key SQL cannot decide.
+                match t.id.as_str() {
+                    "audits" => {
+                        binds.cited_host_keys =
+                            shape::parity_audited_hosts(&rows, validated.domain.as_deref());
+                    }
+                    "cited_hosts" => {
+                        binds.cited_host_keys =
+                            shape::parity_cited_host_keys(&binds.cited_host_keys, &rows);
+                    }
+                    _ => {}
+                }
+            }
             hashes.push(hex(&Sha256::digest(sql.as_bytes())));
             row_count += rows.len() as u64;
             truncated |= cut;

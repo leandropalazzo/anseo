@@ -260,7 +260,7 @@ fn day_matches(cadence: &CalendarCadence, anchor: NaiveDate, date: NaiveDate) ->
 }
 
 /// Returns true when `now` is within `debounce_minutes` of `last_manual_run`.
-/// Used by FR-25 debounce: a manual `ogeo prompt run` within 5 min of a
+/// Used by FR-25 debounce: a manual `anseo prompt run` within 5 min of a
 /// scheduled tick suppresses the tick (`debounced` status, zero Provider
 /// calls).
 pub fn is_debounced(

@@ -1,9 +1,9 @@
-//! `ogeo audit <url>` — Epic 32 citation-readiness audit surface.
+//! `anseo audit <url>` — Epic 32 citation-readiness audit surface.
 
 use std::time::Duration;
 
 use anseo_audit::{crawl_and_audit, evaluate_gate, AuditOptions, FailOn, GateSummary};
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::{Args, ValueEnum};
 
 #[derive(Debug, Args)]
@@ -35,7 +35,7 @@ pub enum AuditOutputFormat {
     Json,
 }
 
-pub async fn run(args: AuditArgs) -> Result<(), OpenGeoError> {
+pub async fn run(args: AuditArgs) -> Result<(), AnseoError> {
     let options = AuditOptions {
         max_pages: args.max_pages,
         timeout: Duration::from_millis(args.timeout_ms),
@@ -44,7 +44,7 @@ pub async fn run(args: AuditArgs) -> Result<(), OpenGeoError> {
 
     let report = crawl_and_audit(&args.target, options)
         .await
-        .map_err(|e| OpenGeoError::Data(e.to_string()))?;
+        .map_err(|e| AnseoError::Data(e.to_string()))?;
     let gate = (!fail_on.is_empty()).then(|| evaluate_gate(&report, &fail_on));
     let report = match gate.clone() {
         Some(gate) => report.with_gate(gate),
@@ -54,7 +54,7 @@ pub async fn run(args: AuditArgs) -> Result<(), OpenGeoError> {
     match args.format {
         AuditOutputFormat::Json => {
             let json = serde_json::to_string_pretty(&report)
-                .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+                .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
             println!("{json}");
         }
         AuditOutputFormat::Report => print_report(&report),
@@ -65,7 +65,7 @@ pub async fn run(args: AuditArgs) -> Result<(), OpenGeoError> {
             if args.format == AuditOutputFormat::Report {
                 print_gate_summary_json(&gate)?;
             }
-            return Err(OpenGeoError::VisibilityCheckFailed(format!(
+            return Err(AnseoError::VisibilityCheckFailed(format!(
                 "audit gate failed for {} finding(s)",
                 gate.failed_findings.len()
             )));
@@ -76,7 +76,7 @@ pub async fn run(args: AuditArgs) -> Result<(), OpenGeoError> {
 }
 
 fn print_report(report: &anseo_audit::AuditReport) {
-    println!("OpenGEO audit report");
+    println!("Anseo audit report");
     println!("Target: {}", report.target);
     println!("Overall score: {}/100", report.overall_score);
     println!("Pages crawled: {}", report.pages.len());
@@ -107,9 +107,8 @@ fn print_report(report: &anseo_audit::AuditReport) {
     }
 }
 
-fn print_gate_summary_json(gate: &GateSummary) -> Result<(), OpenGeoError> {
-    let json =
-        serde_json::to_string(gate).map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+fn print_gate_summary_json(gate: &GateSummary) -> Result<(), AnseoError> {
+    let json = serde_json::to_string(gate).map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     eprintln!("{json}");
     Ok(())
 }

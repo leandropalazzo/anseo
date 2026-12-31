@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn search_filters_by_topic_and_limit_and_returns_nothing_for_nonsense() {
         let all = search_recipes(None, None, None).unwrap();
-        assert_eq!(ids(&all).len(), 6);
+        assert_eq!(ids(&all).len(), 8);
         let credits = search_recipes(None, Some("credits"), None).unwrap();
         assert_eq!(ids(&credits), ["credit_burn_and_margin_forecast"]);
         assert_eq!(ids(&search_recipes(None, None, Some(2)).unwrap()).len(), 2);

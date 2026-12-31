@@ -181,7 +181,7 @@ impl BenchmarkPayload {
 pub enum RedactorError {
     #[error(
         "operator consented to terms version `{consented}` but the current \
-         terms are `{TERMS_VERSION}`; ask them to run `ogeo benchmark optin` \
+         terms are `{TERMS_VERSION}`; ask them to run `anseo benchmark optin` \
          to re-consent before contributing"
     )]
     StaleConsent { consented: String },

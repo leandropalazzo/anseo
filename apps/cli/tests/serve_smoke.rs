@@ -1,4 +1,4 @@
-//! Smoke tests for `ogeo serve` (Story 37.1).
+//! Smoke tests for `anseo serve` (Story 37.1).
 //!
 //! These exercise argument parsing via the real binary. The managed-child
 //! Postgres path is intentionally covered by the dedicated
@@ -38,7 +38,17 @@ fn serve_help_documents_ephemeral_port_for_smoke_tests() {
 
 /// The CLI under test never reaches the OS keychain: its secret store falls
 /// back to the age-file and in-memory legs.
+///
+/// It also never inherits `DATABASE_URL`. A test run usually sets that
+/// variable for the database tests of other crates. With it, every
+/// `anseo init` spawned by the smoke tests would run its preflight (only
+/// `init` runs it) against that one shared database, and every
+/// `anseo prompt run` would store its rows there, so parallel tests could
+/// fail on each other (sentinel mismatch, duplicate prompt name). The spawned
+/// binary gets a database in `preflight_db.rs` instead: a private one per
+/// test, for the preflight and for the rows of `prompt run`.
 fn with_keyring_disabled(mut cmd: Command) -> Command {
     cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
+    cmd.env_remove("DATABASE_URL");
     cmd
 }

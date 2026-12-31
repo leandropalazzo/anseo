@@ -3966,7 +3966,7 @@
     }
   },
   "info": {
-    "description": "Phase 2 v1 surface \u2014 read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `ogeo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header \u2014 Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate).",
+    "description": "Phase 2 v1 surface \u2014 read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `anseo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header \u2014 Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate).",
     "title": "Anseo Public REST API",
     "version": "0.3.1"
   },
@@ -4034,6 +4034,16 @@
               }
             },
             "description": "project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`recipe_row_limit`: the answer needs a recipe result that must be complete and exceeds the row limit. Ask about a shorter date range or another parameter the message names."
           },
           "429": {
             "content": {
@@ -4702,6 +4712,16 @@
               }
             },
             "description": "Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "recipe_row_limit: a result that must be complete exceeds the row limit and is never returned cut. Narrow the date range or another parameter the message names."
           },
           "500": {
             "content": {

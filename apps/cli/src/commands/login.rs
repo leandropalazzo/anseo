@@ -1,11 +1,11 @@
-//! `ogeo login <provider>` — capture and persist a provider API key (FR-7, FR-8, FR-11).
+//! `anseo login <provider>` — capture and persist a provider API key (FR-7, FR-8, FR-11).
 //!
 //! Behavior:
 //! - Accepts the API key on stdin via `rpassword::read_password()` so the
 //!   key does NOT echo to the terminal (AC: "without echoing them").
 //! - Stores it in the [`anseo_core::SecretStore`] chain (keyring → age-file).
 //! - In a non-TTY context, accepts the key from stdin without prompting —
-//!   `echo $KEY | ogeo login openai` works in scripted / CI flows.
+//!   `echo $KEY | anseo login openai` works in scripted / CI flows.
 //! - Errors NEVER contain the captured secret. We use [`anseo_core::Secret`]
 //!   inside this function and only expose to the backend write path.
 
@@ -13,7 +13,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use anseo_core::{
-    default_chain, set_provider_secret, Config, OpenGeoError, ProviderName, Secret, SecretStore,
+    default_chain, set_provider_secret, AnseoError, Config, ProviderName, Secret, SecretStore,
     SecretStoreError,
 };
 use clap::Args;
@@ -34,14 +34,14 @@ pub struct LoginArgs {
     pub project: Option<String>,
 }
 
-pub fn run(args: LoginArgs) -> Result<(), OpenGeoError> {
+pub fn run(args: LoginArgs) -> Result<(), AnseoError> {
     let provider = parse_provider(&args.provider)?;
     let project_id = resolve_project_id(&args)?;
     let store = default_chain();
     let raw = read_secret_from_user(&provider)?;
 
     if raw.is_empty() {
-        return Err(OpenGeoError::Auth(format!(
+        return Err(AnseoError::Auth(format!(
             "no key provided for `{provider}`; aborting"
         )));
     }
@@ -85,14 +85,14 @@ pub fn run(args: LoginArgs) -> Result<(), OpenGeoError> {
 /// the caller then stores the key under the legacy global namespace so a
 /// project-less setup keeps working. An explicitly-pointed `--config` that
 /// fails to load IS surfaced as an error (the user asked for that file).
-fn resolve_project_id(args: &LoginArgs) -> Result<Option<String>, OpenGeoError> {
+fn resolve_project_id(args: &LoginArgs) -> Result<Option<String>, AnseoError> {
     if let Some(explicit) = &args.project {
         return Ok(Some(explicit.clone()));
     }
     match &args.config {
         Some(path) => {
             let config = Config::from_path(path).map_err(|e| {
-                OpenGeoError::Auth(format!(
+                AnseoError::Auth(format!(
                     "could not resolve the current project from `{}`: {e}. \
                      Pass a valid `--config <path>` or `--project <id>`.",
                     path.display()
@@ -109,34 +109,34 @@ fn resolve_project_id(args: &LoginArgs) -> Result<Option<String>, OpenGeoError> 
     }
 }
 
-fn parse_provider(s: &str) -> Result<ProviderName, OpenGeoError> {
+fn parse_provider(s: &str) -> Result<ProviderName, AnseoError> {
     ProviderName::parse(s).ok_or_else(|| {
-        OpenGeoError::Auth(format!(
+        AnseoError::Auth(format!(
             "unsupported provider `{s}`; expected one of {}",
             ProviderName::all_wire_names().join(", ")
         ))
     })
 }
 
-fn read_secret_from_user(provider: &ProviderName) -> Result<String, OpenGeoError> {
+fn read_secret_from_user(provider: &ProviderName) -> Result<String, AnseoError> {
     use std::io::IsTerminal as _;
     if std::io::stdin().is_terminal() {
         let prompt = format!("API key for `{provider}` (input hidden): ");
         rpassword::prompt_password(prompt)
-            .map_err(|e| OpenGeoError::Auth(format!("failed to read API key: {e}")))
+            .map_err(|e| AnseoError::Auth(format!("failed to read API key: {e}")))
     } else {
         let mut buf = String::new();
         std::io::stdin()
             .read_to_string(&mut buf)
-            .map_err(|e| OpenGeoError::Auth(format!("failed to read API key from stdin: {e}")))?;
-        // Strip a single trailing newline — common with `echo $KEY | ogeo login`.
+            .map_err(|e| AnseoError::Auth(format!("failed to read API key from stdin: {e}")))?;
+        // Strip a single trailing newline — common with `echo $KEY | anseo login`.
         let trimmed = buf.trim_end_matches(['\n', '\r']);
         Ok(trimmed.to_string())
     }
 }
 
-fn map_store_err(err: SecretStoreError) -> OpenGeoError {
-    OpenGeoError::Auth(err.to_string())
+fn map_store_err(err: SecretStoreError) -> AnseoError {
+    AnseoError::Auth(err.to_string())
 }
 
 /// Look up a stored secret and produce the error shape FR-7/FR-8 specify:
@@ -144,7 +144,7 @@ fn map_store_err(err: SecretStoreError) -> OpenGeoError {
 ///
 /// Used by the `provider run` orchestrator (Epic 2 stories 2.4/2.5) so all
 /// missing-key surfaces share one phrasing.
-pub fn resolve_provider_secret(provider: ProviderName) -> Result<Secret, OpenGeoError> {
+pub fn resolve_provider_secret(provider: ProviderName) -> Result<Secret, AnseoError> {
     let env_var = match provider {
         ProviderName::Openai => "OPENAI_API_KEY",
         ProviderName::Anthropic => "ANTHROPIC_API_KEY",
@@ -154,7 +154,7 @@ pub fn resolve_provider_secret(provider: ProviderName) -> Result<Secret, OpenGeo
         ProviderName::Mistral => "MISTRAL_API_KEY",
         ProviderName::Openrouter => "OPENROUTER_API_KEY",
         ProviderName::Plugin(_) => {
-            return Err(OpenGeoError::Auth(format!(
+            return Err(AnseoError::Auth(format!(
                 "`{provider}` is a plugin provider; it does not use first-party login"
             )));
         }
@@ -168,9 +168,9 @@ pub fn resolve_provider_secret(provider: ProviderName) -> Result<Secret, OpenGeo
     let store = default_chain();
     match store.get(&provider.as_wire_str()) {
         Ok(s) => Ok(s),
-        Err(SecretStoreError::NotFound { .. }) => Err(OpenGeoError::Auth(format!(
+        Err(SecretStoreError::NotFound { .. }) => Err(AnseoError::Auth(format!(
             "no API key configured for `{provider}`; \
-             set `${env_var}` or run `ogeo login {provider}`"
+             set `${env_var}` or run `anseo login {provider}`"
         ))),
         Err(other) => Err(other.into()),
     }

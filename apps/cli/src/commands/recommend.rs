@@ -1,6 +1,6 @@
-//! `ogeo recommend …` — Story 19.7 GEO recommendation CLI verbs.
+//! `anseo recommend …` — Story 19.7 GEO recommendation CLI verbs.
 //!
-//! Storage-direct admin surface (mirrors `ogeo webhook`): every verb reads
+//! Storage-direct admin surface (mirrors `anseo webhook`): every verb reads
 //! `DATABASE_URL` and operates on the `recommendations` repo. Verbs:
 //! - `generate` — assemble live project facts, run the in-process engine, and
 //!   persist the result (dedup-aware), mirroring `POST /v1/recommendations/generate`.
@@ -16,7 +16,7 @@ use chrono::{Duration, Utc};
 use clap::Args;
 use uuid::Uuid;
 
-use anseo_core::{Config, OpenGeoError};
+use anseo_core::{AnseoError, Config};
 use anseo_recommendations::assembly::{self, ProjectFacts, PromptFacts, PromptRunFacts};
 use anseo_recommendations::lifecycle::{self, State as LifecycleState};
 use anseo_recommendations::{Engine, Recommendation};
@@ -81,12 +81,12 @@ pub struct MarkActedArgs {
 
 // ---- generate -----------------------------------------------------------
 
-pub async fn run_generate(args: GenerateArgs) -> Result<(), OpenGeoError> {
+pub async fn run_generate(args: GenerateArgs) -> Result<(), AnseoError> {
     let yaml = std::fs::read_to_string(&args.config).map_err(|e| {
-        OpenGeoError::Config(format!("could not read {}: {e}", args.config.display()))
+        AnseoError::Config(format!("could not read {}: {e}", args.config.display()))
     })?;
     let config = Config::from_yaml_str(&yaml).map_err(|e| {
-        OpenGeoError::Config(format!("could not parse {}: {e}", args.config.display()))
+        AnseoError::Config(format!("could not parse {}: {e}", args.config.display()))
     })?;
     let storage = connect_storage().await?;
     let project_id =
@@ -175,7 +175,7 @@ pub async fn run_generate(args: GenerateArgs) -> Result<(), OpenGeoError> {
 
 // ---- list ---------------------------------------------------------------
 
-pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub async fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     let project_uuid = project_uuid_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let rows = storage
@@ -210,7 +210,7 @@ pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
 
 // ---- show ---------------------------------------------------------------
 
-pub async fn run_show(args: ShowArgs) -> Result<(), OpenGeoError> {
+pub async fn run_show(args: ShowArgs) -> Result<(), AnseoError> {
     let project_uuid = project_uuid_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let rec_id = parse_uuid(&args.id)?;
@@ -221,17 +221,17 @@ pub async fn run_show(args: ShowArgs) -> Result<(), OpenGeoError> {
         .await
         .map_err(internal)?
         .filter(|r| r.project_id == project_uuid)
-        .ok_or_else(|| OpenGeoError::Config(format!("recommendation `{}` not found", args.id)))?;
+        .ok_or_else(|| AnseoError::Config(format!("recommendation `{}` not found", args.id)))?;
 
     let json = serde_json::to_string_pretty(&row_to_json(&row))
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     println!("{json}");
     Ok(())
 }
 
 // ---- transitions: ack / dismiss / mark-acted ----------------------------
 
-pub async fn run_ack(args: AckArgs) -> Result<(), OpenGeoError> {
+pub async fn run_ack(args: AckArgs) -> Result<(), AnseoError> {
     transition_cli(
         &args.config,
         &args.id,
@@ -242,7 +242,7 @@ pub async fn run_ack(args: AckArgs) -> Result<(), OpenGeoError> {
     .await
 }
 
-pub async fn run_dismiss(args: DismissArgs) -> Result<(), OpenGeoError> {
+pub async fn run_dismiss(args: DismissArgs) -> Result<(), AnseoError> {
     transition_cli(
         &args.config,
         &args.id,
@@ -253,7 +253,7 @@ pub async fn run_dismiss(args: DismissArgs) -> Result<(), OpenGeoError> {
     .await
 }
 
-pub async fn run_mark_acted(args: MarkActedArgs) -> Result<(), OpenGeoError> {
+pub async fn run_mark_acted(args: MarkActedArgs) -> Result<(), AnseoError> {
     transition_cli(
         &args.config,
         &args.id,
@@ -270,7 +270,7 @@ async fn transition_cli(
     to: LifecycleState,
     evidence_url: Option<&str>,
     note: Option<&str>,
-) -> Result<(), OpenGeoError> {
+) -> Result<(), AnseoError> {
     let project_uuid = project_uuid_from_config(config)?;
     let storage = connect_storage().await?;
     let rec_id = parse_uuid(id)?;
@@ -281,23 +281,23 @@ async fn transition_cli(
         .await
         .map_err(internal)?
         .filter(|r| r.project_id == project_uuid)
-        .ok_or_else(|| OpenGeoError::Config(format!("recommendation `{id}` not found")))?;
+        .ok_or_else(|| AnseoError::Config(format!("recommendation `{id}` not found")))?;
 
     let from = parse_state(&row.state).ok_or_else(|| {
-        OpenGeoError::Internal(anyhow::anyhow!("stored state `{}` is not valid", row.state))
+        AnseoError::Internal(anyhow::anyhow!("stored state `{}` is not valid", row.state))
     })?;
 
     let mut warnings = Vec::new();
     let new_state = if to == LifecycleState::Acted {
         let result = lifecycle::mark_acted(from, note, evidence_url)
-            .map_err(|e| OpenGeoError::Config(format!("illegal transition: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("illegal transition: {e}")))?;
         for w in result.warnings {
             warnings.push(w.kind.to_string());
         }
         result.state
     } else {
         lifecycle::transition(from, to)
-            .map_err(|e| OpenGeoError::Config(format!("illegal transition: {e}")))?
+            .map_err(|e| AnseoError::Config(format!("illegal transition: {e}")))?
     };
 
     storage
@@ -305,7 +305,7 @@ async fn transition_cli(
         .update_state(rec_id, project_uuid, new_state.as_str())
         .await
         .map_err(internal)?
-        .ok_or_else(|| OpenGeoError::Config(format!("recommendation `{id}` not found")))?;
+        .ok_or_else(|| AnseoError::Config(format!("recommendation `{id}` not found")))?;
 
     println!(
         "Recommendation `{id}`: {} -> {}.",
@@ -320,33 +320,32 @@ async fn transition_cli(
 
 // ---- helpers ------------------------------------------------------------
 
-fn internal(e: anseo_storage::Error) -> OpenGeoError {
-    OpenGeoError::Internal(anyhow::anyhow!(e))
+fn internal(e: anseo_storage::Error) -> AnseoError {
+    AnseoError::Internal(anyhow::anyhow!(e))
 }
 
-fn parse_uuid(s: &str) -> Result<Uuid, OpenGeoError> {
-    Uuid::parse_str(s).map_err(|_| OpenGeoError::Config(format!("`{s}` is not a valid UUID")))
+fn parse_uuid(s: &str) -> Result<Uuid, AnseoError> {
+    Uuid::parse_str(s).map_err(|_| AnseoError::Config(format!("`{s}` is not a valid UUID")))
 }
 
-fn project_uuid_from_config(path: &std::path::Path) -> Result<Uuid, OpenGeoError> {
+fn project_uuid_from_config(path: &std::path::Path) -> Result<Uuid, AnseoError> {
     let yaml = std::fs::read_to_string(path)
-        .map_err(|e| OpenGeoError::Config(format!("could not read {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not read {}: {e}", path.display())))?;
     let cfg = Config::from_yaml_str(&yaml)
-        .map_err(|e| OpenGeoError::Config(format!("could not parse {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not parse {}: {e}", path.display())))?;
     Ok(Uuid::from_bytes(cfg.project_id().into_ulid().to_bytes()))
 }
 
-async fn connect_storage() -> Result<Storage, OpenGeoError> {
-    let url = std::env::var("DATABASE_URL").map_err(|_| {
-        OpenGeoError::Config("DATABASE_URL is required for `ogeo recommend`".into())
-    })?;
+async fn connect_storage() -> Result<Storage, AnseoError> {
+    let url = std::env::var("DATABASE_URL")
+        .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo recommend`".into()))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     storage
         .migrate()
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     Ok(storage)
 }
 
