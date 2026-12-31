@@ -13,7 +13,8 @@
 # Modes:
 #   (default)     tracked files as they are in the work tree   (used by CI)
 #   --staged      the content about to be committed            (used by pre-commit)
-#   --self-test   prove the check on planted cases in a throwaway repo
+#   --self-test   prove the check, and the pre-commit hook's use of --staged,
+#                 on planted cases in a throwaway repo
 #
 # Exit 0 = clean, 1 = violation, 2 = usage/environment error.
 
@@ -190,6 +191,48 @@ self_test() {
 
   set_allowlist "$ok_entry"
   expect 0 "clean again"
+
+  # The two modes must judge different content when the index and the work
+  # tree disagree. Nothing is re-staged here, unlike expect().
+  expect_run() { # <expected-rc> <label> <command...>
+    local want="$1" label="$2" rc=0
+    shift 2
+    (cd "$tmp" && "$@") >"$tmp/.git/out" 2>&1 || rc=$?
+    if [ "$rc" -ne "$want" ]; then
+      echo "SELF-TEST FAIL: $label: expected exit $want, got $rc" >&2
+      cat "$tmp/.git/out" >&2
+      exit 1
+    fi
+    echo "self-test ok: $label -> exit $want"
+  }
+
+  # The real pre-commit hook and the checks it calls, run inside the throwaway
+  # repo from a subdirectory, so the hook's own arguments are what is proven.
+  local hook
+  hook="$(dirname "$self")/../.githooks/pre-commit"
+  [ -f "$hook" ] || { echo "SELF-TEST FAIL: pre-commit hook not found at $hook" >&2; exit 1; }
+  mkdir -p "$tmp/.githooks"
+  cp "$hook" "$tmp/.githooks/pre-commit"
+  cp "$self" "$(dirname "$self")/check-no-docs-internal.sh" "$tmp/scripts/"
+  git -C "$tmp" add -A
+  run_hook() { (cd src && bash ../.githooks/pre-commit); }
+  expect_run 0 "pre-commit hook on a clean index" run_hook
+
+  # (a) Staged hit, then the work-tree copy is cleaned without re-staging.
+  printf '%s\n' "run $old init" >"$tmp/src/planted.txt"
+  git -C "$tmp" add src/planted.txt
+  echo "clean" >"$tmp/src/planted.txt"
+  expect_run 1 "staged hit with a clean work-tree copy (--staged)" bash "$self" --staged
+  expect_run 0 "staged hit with a clean work-tree copy (work tree, not what gets committed)" bash "$self"
+  expect_run 1 "pre-commit hook blocks a staged hit with a clean work-tree copy" run_hook
+
+  # (b) Clean staged content, then an unstaged work-tree edit adds a hit.
+  git -C "$tmp" add src/planted.txt
+  printf '%s\n' "run $old init" >"$tmp/src/planted.txt"
+  expect_run 0 "unstaged hit over a clean staged copy (--staged)" bash "$self" --staged
+  expect_run 1 "unstaged hit over a clean staged copy (work tree)" bash "$self"
+  expect_run 0 "pre-commit hook allows a clean staged commit despite an unstaged hit" run_hook
+
   echo "self-test: all cases passed."
 }
 

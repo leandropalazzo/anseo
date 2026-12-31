@@ -7,6 +7,7 @@
 crates/core/src/legacy_compat.rs  # the only Rust compatibility module: old key prefix, headers, env names, paths and stable hash inputs, with their tests
 apps/web/lib/legacy-compat.ts  # the only web compatibility module: old env flags and the old onboarding localStorage key
 infra/standalone/compose.yml  # the public-bind preflight must still refuse the previous well-known dev bootstrap key
+analytics/internal/scripts/check_pii.py  # the PII guard must still detect API keys issued with the previous key prefix; a standalone Python script cannot import the Rust module
 
 # Compatibility tests that spell the old inputs
 apps/web/lib/legacy-compat.test.ts  # proves the old env flags and onboarding key are still honored

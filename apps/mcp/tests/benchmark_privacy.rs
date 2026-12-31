@@ -33,7 +33,14 @@ fn privacy_floor_request_carries_no_local_identifiers() {
         headers.get(reqwest::header::AUTHORIZATION).is_none(),
         "benchmark request must NOT carry an Authorization header"
     );
-    for forbidden in ["x-anseo-project", "project-id", "x-project"] {
+    // Both the current project header and the pre-rename one the API still
+    // accepts (header lookups are case-insensitive).
+    for forbidden in [
+        "x-anseo-project",
+        anseo_core::legacy_compat::LEGACY_PROJECT_HEADER,
+        "project-id",
+        "x-project",
+    ] {
         assert!(
             headers.get(forbidden).is_none(),
             "benchmark request must NOT carry the `{forbidden}` header"
