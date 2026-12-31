@@ -70,6 +70,16 @@ fn yes_without_key_exits_nonzero_and_names_the_env_vars() {
     }
     assert!(stderr.contains("anseo login <provider>"), "{stderr}");
     assert!(stderr.contains("--skip-benchmark"), "{stderr}");
+    // The fresh scaffold still has the placeholder brand, and a key stored
+    // with `anseo login` belongs to the brand name: the message puts the
+    // brand before the key (audit round 2, D2).
+    let brand_first = stderr
+        .find("First set brand.name in anseo.yaml")
+        .unwrap_or_else(|| panic!("no brand-first advice: {stderr}"));
+    assert!(
+        brand_first < stderr.find("anseo login <provider>").unwrap(),
+        "{stderr}"
+    );
     assert_eq!(
         output_text(&output.stdout),
         "",
@@ -292,6 +302,7 @@ fn json_verdict_with_no_successful_cell_is_one_object_and_exit_2() {
         "failures",
         "storage",
         "placeholder_brand",
+        "placeholder_prompts",
         "config",
     ] {
         assert!(doc.get(key).is_some(), "key `{key}` missing: {doc}");
@@ -301,10 +312,12 @@ fn json_verdict_with_no_successful_cell_is_one_object_and_exit_2() {
     assert_eq!(doc["source"], "live");
     assert_eq!(doc["brand"], "Acme");
     assert_eq!(doc["placeholder_brand"], false);
+    assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
     assert_eq!(
         doc["config"],
         serde_json::json!({
             "brand_written": false,
+            "prompts_written": [],
             "providers_added": [],
             "providers_to_add": [],
         })
@@ -555,6 +568,22 @@ fn scaffolded_readme_explains_the_first_benchmark() {
     );
     assert!(readme.contains("--skip-benchmark"), "{readme}");
     assert!(readme.contains("asks for your brand name"), "{readme}");
+    // Audit round 2: the example prompt is not a question (D1), and the
+    // brand comes before the stored key (D2).
+    assert!(
+        readme.contains("for a first question while a prompt still holds the example"),
+        "{readme}"
+    );
+    assert!(
+        readme.contains("is marked as not being a real result"),
+        "{readme}"
+    );
+    assert!(
+        readme.contains("set `brand.name` before you run `anseo login <provider>`"),
+        "{readme}"
+    );
+    // No pointer to a file that a scaffolded project does not have.
+    assert!(!readme.contains("docs/config/"), "{readme}");
     assert!(
         readme.contains("`anseo prompt run` runs only the providers listed there"),
         "{readme}"

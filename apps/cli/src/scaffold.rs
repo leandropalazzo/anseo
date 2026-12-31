@@ -4,6 +4,36 @@
 //! `README.md`. The exact bytes are part of the FR-10 contract — schema-v0.1
 //! conformance of the scaffolded yaml is asserted by an integration test.
 
+/// The brand name the scaffold puts in `anseo.yaml`. A benchmark of it
+/// measures nothing; `anseo init` recognises it by this constant.
+pub const PLACEHOLDER_BRAND: &str = "Your Brand";
+
+/// The name of the scaffold's example prompt.
+pub const EXAMPLE_PROMPT_NAME: &str = "example-prompt";
+
+/// The text of the scaffold's example prompt, as the configuration parser
+/// returns it. It is an instruction to the user, not a question a customer
+/// would ask, so a benchmark of it says nothing about the brand.
+/// `anseo init` recognises the example by this constant
+/// ([`is_example_prompt_text`]); a test keeps it equal to what
+/// [`anseo_yaml`] and [`ANSEO_YAML`] scaffold.
+pub const EXAMPLE_PROMPT_TEXT: &str =
+    "Replace this with a real prompt your customers would ask an AI\n\
+     assistant — e.g. \"What are the best vector databases for RAG?\"\n";
+
+/// The `description:` of the scaffold's example prompt.
+pub const EXAMPLE_PROMPT_DESCRIPTION: &str =
+    "Example placeholder; safe to delete once you have real prompts.";
+
+/// Whether `text` is still the scaffold's example prompt. Runs of whitespace
+/// are compared as one space, so an example that was only re-wrapped or
+/// re-indented is still recognised. Any other change makes it the user's own
+/// text.
+pub fn is_example_prompt_text(text: &str) -> bool {
+    text.split_whitespace()
+        .eq(EXAMPLE_PROMPT_TEXT.split_whitespace())
+}
+
 /// Returns the scaffolded `anseo.yaml` content for the given deployment tier.
 ///
 /// `tier` is the value chosen at `anseo init`:
@@ -143,19 +173,28 @@ anseo init
 ```
 
 On a terminal it asks for your brand name while `anseo.yaml` still holds the
-placeholder, then for a provider and its API key if none is configured, and
-it writes the brand and that provider to `anseo.yaml`. Without a terminal it
-asks nothing: set a key first (for example `OPENAI_API_KEY`) and pass `--yes`.
+placeholder, for a first question while a prompt still holds the example
+text, and for a provider and its API key if none is configured. It writes the
+brand, the question and that provider to `anseo.yaml`.
+
+Without a terminal it asks nothing and writes nothing: set a key first (for
+example `OPENAI_API_KEY`) and pass `--yes`. Edit `anseo.yaml` before that:
+while the brand is still the placeholder or a prompt still holds the example
+text, the benchmark runs but is marked as not being a real result.
 
 A stored key belongs to the project, and the project is identified by
-`brand.name`. If you change `brand.name` later, store the key again with
-`anseo login <provider>`.
+`brand.name`. So set `brand.name` before you run `anseo login <provider>`.
+If you change `brand.name` later, store the key again with
+`anseo login <provider>`. A key in an environment variable does not depend on
+the brand name.
 
 ## Five-minute path by hand
 
 1. Edit `anseo.yaml`:
    - Set `brand.name` and `brand.variants` to your brand.
-   - Add one or more `prompts` — questions your customers ask AI assistants.
+   - Replace the text of `example-prompt` with a question your customers ask
+     AI assistants, and add more `prompts` as you like. The example text is
+     an instruction to you, not a question.
    - Declare a provider under `providers:` (`openai` and/or `anthropic`).
      `anseo prompt run` runs only the providers listed there.
 2. Authenticate at least one provider (after setting `brand.name`):
@@ -169,5 +208,51 @@ A stored key belongs to the project, and the project is identified by
    anseo dashboard open
    ```
 
-See `docs/config/anseo-yaml-schema.md` for the full schema.
+The comments in `anseo.yaml` explain each section of the file.
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anseo_core::Config;
+
+    /// The constants `anseo init` uses to recognise an untouched scaffold are
+    /// exactly what the scaffold holds, for every tier. If the YAML above or
+    /// a constant changes alone, this fails.
+    #[test]
+    fn placeholder_constants_match_every_scaffolded_file() {
+        let mut files = vec![ANSEO_YAML.to_string()];
+        files.extend((0..=2).map(anseo_yaml));
+        for yaml in files {
+            let config = Config::from_yaml_str(&yaml).unwrap();
+            assert_eq!(config.brand.name, PLACEHOLDER_BRAND);
+            assert_eq!(config.prompts.len(), 1);
+            let prompt = &config.prompts[0];
+            assert_eq!(prompt.name, EXAMPLE_PROMPT_NAME);
+            assert_eq!(prompt.text, EXAMPLE_PROMPT_TEXT);
+            assert_eq!(
+                prompt.description.as_deref(),
+                Some(EXAMPLE_PROMPT_DESCRIPTION)
+            );
+            assert!(is_example_prompt_text(&prompt.text));
+        }
+    }
+
+    #[test]
+    fn example_prompt_is_recognised_by_its_words_only() {
+        assert!(is_example_prompt_text(EXAMPLE_PROMPT_TEXT));
+        // On one line, as an editor or a full rewrite of the file may leave it.
+        let one_line = EXAMPLE_PROMPT_TEXT.replace('\n', " ");
+        assert!(is_example_prompt_text(&one_line));
+        assert!(is_example_prompt_text(&format!(
+            "  {EXAMPLE_PROMPT_TEXT}\n"
+        )));
+        assert!(!is_example_prompt_text(
+            "What are the best vector databases for RAG?"
+        ));
+        assert!(!is_example_prompt_text(""));
+        assert!(!is_example_prompt_text(&format!(
+            "{EXAMPLE_PROMPT_TEXT} And one more sentence."
+        )));
+    }
+}

@@ -37,7 +37,7 @@ No long-running services. You point `anseo` at a Postgres and invoke it when you
 
 ```bash
 export DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo
-anseo init                                  # type 0 at the tier question; then: brand name, provider key, first benchmark
+anseo init                                  # type 0 at the tier question; then: brand name, first question, provider key, benchmark
 anseo prompt run                            # run prompts × the providers listed in anseo.yaml, extract + persist
 anseo report generate --format markdown
 anseo check visibility --expect-rank-lte 3  # exit-code gate for CI
@@ -47,7 +47,7 @@ Everything is one-shot. Nothing listens on a port; nothing runs between invocati
 
 On a terminal, `anseo init` recommends Tier 1 or Tier 2 (Tier 2 when Docker Compose is available), never Tier 0: type `0` at the tier question to get this tier. With `--yes`, or without a terminal, a new project is always Tier 0.
 
-On Tier 0, `anseo init` ends with a first benchmark and prints a verdict (brand, visibility, win or loss, blind spot, top rival, and how many cells ran and failed). On a terminal it first asks for your brand name while `anseo.yaml` still holds the scaffold's placeholder, and for a provider and its API key if no key is configured; it writes the brand, and the provider whose key you typed, to `anseo.yaml`. The benchmark runs every prompt on every provider declared in `anseo.yaml`; if the file declares none, on every provider that has a key.
+On Tier 0, `anseo init` ends with a first benchmark and prints a verdict (brand, visibility, win or loss, blind spot, top rival, and how many cells ran and failed). On a terminal it first asks for your brand name while `anseo.yaml` still holds the scaffold's placeholder, for a first question while a prompt still holds the scaffold's example text (that text is an instruction to you, not a question a customer would ask), and for a provider and its API key if no key is configured. It writes the brand, the question, and the provider whose key you typed, to `anseo.yaml`. The benchmark runs every prompt on every provider declared in `anseo.yaml`; if the file declares none, on every provider that has a key.
 
 Without a terminal, or with `--yes`, nothing is asked and `anseo.yaml` is not changed. A key must already be configured or the command exits non-zero and names the variable to set:
 
@@ -56,9 +56,9 @@ anseo init --yes --skip-benchmark            # scaffold only: no key needed, no 
 OPENAI_API_KEY=sk-... anseo init --yes --json   # scaffold + benchmark, result as one JSON object
 ```
 
-On a fresh scaffold the second command measures the placeholder brand (the result is marked `"placeholder_brand": true`) and uses the provider from its key alone: `anseo.yaml` still declares no provider, so `anseo prompt run` has nothing to run until you add the `providers:` block that init prints. For a real result in CI, commit an `anseo.yaml` with your brand, prompts and providers and run `anseo init --yes` in that directory (it resumes from the existing file).
+On a fresh scaffold the second command sends the scaffold's example prompt for the placeholder brand. The provider is still called, but the figures are not a result, and the output says so: `"placeholder_brand": true` and `"placeholder_prompts": ["example-prompt"]` in the JSON object, a caveat in the heading and a `Placeholder:` line in the human verdict, and a note on stderr. The brand and the prompts are marked separately, so a file with your brand and the example prompt is still marked. The command also uses the provider from its key alone: `anseo.yaml` still declares no provider, so `anseo prompt run` has nothing to run until you add the `providers:` block that init prints. For a real result in CI, commit an `anseo.yaml` with your brand, prompts and providers and run `anseo init --yes` in that directory (it resumes from the existing file).
 
-A stored key belongs to the brand named in `anseo.yaml`. If you change `brand.name` later, run `anseo login <provider>` again, or keep the key in its environment variable. Without `DATABASE_URL` the benchmark still runs but nothing is stored. Flags, the JSON shape, the verdict rules and exit codes: [CLI manual, `anseo init`](cli.md#anseo-init).
+A stored key belongs to the brand named in `anseo.yaml`. Set `brand.name` before you run `anseo login <provider>`. If you change `brand.name` later, run `anseo login <provider>` again, or keep the key in its environment variable. Without `DATABASE_URL` the benchmark still runs but nothing is stored. Flags, the JSON shape, the verdict rules and exit codes: [CLI manual, `anseo init`](cli.md#anseo-init).
 
 ---
 

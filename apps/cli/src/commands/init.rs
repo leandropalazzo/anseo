@@ -15,8 +15,8 @@
 //!    [`crate::t0_benchmark`]), unless `--skip-benchmark` is given.
 //!
 //! **Output streams:** everything a person reads while init works goes to
-//! stderr: progress, the questions (tier, overwrite, brand, provider,
-//! providers list; the hidden key prompt is written to the terminal itself by
+//! stderr: progress, the questions (tier, overwrite, brand, first question,
+//! provider, providers list; the hidden key prompt is written to the terminal itself by
 //! `rpassword`) and the output of the child processes init starts. Stdout
 //! carries only the Tier 0 verdict, or, with `--json`, exactly one JSON object
 //! whatever init's outcome (verdict, skip or error). An invalid command line
@@ -72,9 +72,9 @@ pub struct InitArgs {
     pub no_overwrite: bool,
 
     /// Non-interactive mode: ask nothing. Skips the tier prompt and defaults
-    /// to Tier 0 (solo CLI); on Tier 0 no brand, key or provider question is
-    /// asked, so a provider key must already be configured unless
-    /// --skip-benchmark is given. Implies --force for existing files unless
+    /// to Tier 0 (solo CLI); on Tier 0 no brand, prompt, key or provider
+    /// question is asked and anseo.yaml is not edited, so a provider key must
+    /// already be configured unless --skip-benchmark is given. Implies --force for existing files unless
     /// --no-overwrite is also set.
     #[arg(long)]
     pub yes: bool,
@@ -105,8 +105,8 @@ pub struct InitArgs {
     #[arg(long)]
     pub json: bool,
 
-    /// Tier 0: finish after the scaffold without asking for a brand name or
-    /// a provider key and without calling a provider. No effect on Tier 1
+    /// Tier 0: finish after the scaffold without asking for a brand name, a
+    /// first question or a provider key and without calling a provider. No effect on Tier 1
     /// and 2, which have no inline benchmark.
     #[arg(long)]
     pub skip_benchmark: bool,
@@ -546,8 +546,8 @@ fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> 
     if args.skip_benchmark {
         eprintln!(
             "Benchmark skipped (--skip-benchmark). Next: set your brand, prompts and a provider \
-             in anseo.yaml, store the provider's key with `anseo login <provider>`, then run \
-             `anseo prompt run`. Or run `anseo init` again without --skip-benchmark to do the \
+             in anseo.yaml; after that (a stored key belongs to the brand name) store the \
+             provider's key with `anseo login <provider>`; then run `anseo prompt run`. Or run `anseo init` again without --skip-benchmark to do the \
              first benchmark here."
         );
         return Ok(t0_benchmark::skipped_json(0, SkipReason::SkipBenchmark));
@@ -566,8 +566,8 @@ fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> 
     )
 }
 
-/// Whether Tier 0 may ask for the brand name, a provider key or a change to
-/// `anseo.yaml`: only when a person is at the terminal and did not pass
+/// Whether Tier 0 may ask for the brand name, a first question, a provider
+/// key or a change to `anseo.yaml`: only when a person is at the terminal and did not pass
 /// `--yes`. Otherwise nothing is asked and a missing key is an error.
 fn questions_allowed(yes: bool, stdin_is_terminal: bool) -> bool {
     stdin_is_terminal && !yes
