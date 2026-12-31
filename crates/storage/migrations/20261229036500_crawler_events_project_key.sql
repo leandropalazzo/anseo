@@ -10,14 +10,19 @@
 -- so the new index cannot fail on data the old key accepted. No row is changed.
 --
 -- Locks: the index build blocks writes to crawler_events (not reads) while it
--- runs; the constraint swap after it is a catalog change. On a large table an
+-- runs; the constraint swap after it takes a short full lock. On a large table an
 -- operator can avoid the write block by running this one statement by hand
 -- before the upgrade, outside a transaction:
 --
 --   CREATE UNIQUE INDEX CONCURRENTLY crawler_events_project_source_raw_unique
 --       ON crawler_events (project_id, source_adapter, raw_event_id);
 --
--- The migration then adopts that index. An index of that name with other
+-- The migration then adopts that index. A concurrent build that fails leaves
+-- an invalid index of that name behind: run
+--
+--   DROP INDEX crawler_events_project_source_raw_unique;
+--
+-- and start the build again, or the migration stops. An index of that name with other
 -- columns stops the migration here; an invalid, non-unique or partial one is
 -- refused by ADD CONSTRAINT ... USING INDEX. Grants, ownership and row
 -- security of the table are not touched.

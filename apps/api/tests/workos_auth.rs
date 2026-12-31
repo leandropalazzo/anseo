@@ -5985,3 +5985,123 @@ async fn crawler_adapters_are_separate_per_project(admin: PgPool) {
     assert_eq!(crawler_rows(&admin, a.project).await, 6);
     assert_eq!(crawler_rows(&admin, b.project).await, 5);
 }
+
+/// The event id must not tell more about the client address than the row
+/// stores. Through the real route: in `truncated` and `hashed` mode the stored
+/// id is not a hash of the posted line, no guess of the hidden last number can
+/// be confirmed from it, and two lines that differ only in that hidden number
+/// are equal records (one row across posts, two rows inside one post).
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn crawler_event_id_tells_nothing_new_about_the_client_address(admin: PgPool) {
+    use sha2::{Digest, Sha256};
+
+    let run = Uuid::new_v4().simple().to_string();
+    let first = tenant_fixture(&admin, &format!("pa{}", &run[..10])).await;
+    let mut tenants = Vec::new();
+    for index in 0..3 {
+        let name = format!("brand-p{index}{}", &run[..10]);
+        tenants.push(Tenant {
+            org: first.org,
+            workos_org: first.workos_org.clone(),
+            brand: name.clone(),
+            prompt: first.prompt,
+            project: add_project(&admin, first.org, &name).await,
+        });
+    }
+    tenants.insert(0, first);
+    let mut keys = Vec::new();
+    for tenant in &tenants {
+        keys.push(api_key(&admin, tenant).await);
+    }
+    let api = router(legacy_state(&admin));
+
+    let line = |last: u8| {
+        format!(
+            "203.0.113.{last} - - [31/May/2026:09:00:00 +0000] \"GET /privacy HTTP/1.1\" 200 512 \
+             \"-\" \"Mozilla/5.0 (compatible; GPTBot/1.0)\""
+        )
+    };
+    let raw_hash = |last: u8| hex::encode(Sha256::digest(line(last).as_bytes()));
+    // Posts as tenant `who`; returns `ingested`.
+    let post = |who: usize, mode: &'static str, lines: Vec<String>| {
+        let (api, key, brand) = (&api, &keys[who], &tenants[who].brand);
+        async move {
+            let body = json!({ "lines": lines, "privacy_mode": mode });
+            let uri = "/v1/crawlers/ingest";
+            let (status, text) =
+                call_with_key(api, "POST", uri, key, Some(brand), Some(body)).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            json_body(&text)["ingested"].as_u64().unwrap()
+        }
+    };
+    // The stored rows of tenant `who`: id, raw, truncated and hashed address.
+    type Row = (String, Option<String>, Option<String>, Option<String>);
+    let rows = |who: usize| {
+        let (admin, project) = (&admin, tenants[who].project);
+        async move {
+            sqlx::query_as::<_, Row>(
+                "SELECT raw_event_id, client_ip, client_ip_truncated, client_ip_hash \
+                   FROM crawler_events WHERE project_id = $1 ORDER BY raw_event_id",
+            )
+            .bind(project)
+            .fetch_all(admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    let mut wrong: Vec<String> = Vec::new();
+
+    // Truncated mode, two projects, lines that differ only in the hidden number.
+    assert_eq!(post(0, "truncated", vec![line(99)]).await, 1);
+    assert_eq!(post(1, "truncated", vec![line(7)]).await, 1);
+    let (stored, other) = (rows(0).await, rows(1).await);
+    let (id, raw, truncated, _) = &stored[0];
+    assert_eq!(
+        (raw.as_deref(), truncated.as_deref()),
+        (None, Some("203.0.113.0"))
+    );
+    let confirmed: Vec<u8> = (0..=255u8).filter(|n| id.contains(&raw_hash(*n))).collect();
+    if !confirmed.is_empty() {
+        wrong.push(format!(
+            "truncated: the stored id confirms the hidden last number {confirmed:?}"
+        ));
+    }
+    if id != &other[0].0 {
+        wrong.push("truncated: the id changes with the hidden part of the address".into());
+    }
+    // Across posts the two lines are one record; inside one post they are two.
+    let again = post(0, "truncated", vec![line(7)]).await;
+    if again != 0 {
+        wrong.push(format!(
+            "truncated: a line equal in all stored content was stored again ({again})"
+        ));
+    }
+    let both = post(2, "truncated", vec![line(99), line(7)]).await;
+    if both != 2 {
+        wrong.push(format!(
+            "truncated: two hits in one post stored {both} rows, want 2"
+        ));
+    }
+
+    // Hashed mode (the default): the id is not a hash of the line either.
+    assert_eq!(post(3, "hashed", vec![line(99)]).await, 1);
+    let hashed = rows(3).await;
+    let (hashed_id, raw, _, hash) = &hashed[0];
+    assert!(raw.is_none() && hash.is_some());
+    if hashed_id.contains(&raw_hash(99)) {
+        wrong.push("hashed: the stored id is the unsalted SHA-256 of the line".into());
+    }
+    // The same line under another mode is another record.
+    let other_mode = post(3, "truncated", vec![line(99)]).await;
+    if other_mode != 1 {
+        wrong.push(format!(
+            "the same line in another mode stored {other_mode} rows, want 1"
+        ));
+    }
+    assert!(
+        wrong.is_empty(),
+        "the crawler event id tells more than the row stores:\n  {}",
+        wrong.join("\n  ")
+    );
+}

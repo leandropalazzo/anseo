@@ -26,8 +26,8 @@ async fn postgres_sink_is_idempotent_and_metrics_are_verified_only(pool: PgPool)
         CidrRange::parse("203.0.113.0/24").unwrap(),
     )]);
     let raw = RawCrawlerHit {
-        raw_event_id: "nginx:1".into(),
-        ts: Utc::now() - Duration::hours(1),
+        raw_event_id: Some("nginx:1".into()),
+        ts: Some(Utc::now() - Duration::hours(1)),
         user_agent: "GPTBot".into(),
         path: "/docs".into(),
         status: 200,
@@ -84,8 +84,8 @@ async fn postgres_sink_is_idempotent_and_metrics_are_verified_only(pool: PgPool)
     assert_eq!(other_metrics.bots[0].hits, 1);
 
     let spoofed = RawCrawlerHit {
-        raw_event_id: "nginx:2".into(),
-        ts: Utc::now() - Duration::minutes(30),
+        raw_event_id: Some("nginx:2".into()),
+        ts: Some(Utc::now() - Duration::minutes(30)),
         user_agent: "GPTBot".into(),
         path: "/private".into(),
         status: 404,

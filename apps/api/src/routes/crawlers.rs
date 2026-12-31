@@ -175,11 +175,13 @@ fn parse_privacy_mode(raw: Option<&str>) -> PrivacyMode {
 /// project's crawler-event sink. The "fire it up from the UI" path: paste a
 /// slice of your server logs and they appear in `/v1/crawlers/metrics`.
 ///
-/// Each line is stored once per project. Its event id is a hash of the line
-/// plus a counter for equal lines in the same request, so posting the same
-/// lines again stores nothing new, two equal lines in one request are two
-/// hits, and other lines are always stored, whatever any project posted
-/// before.
+/// Each hit is stored once per project. Its event id is a hash of what the
+/// row stores of it (time, bot, path, status and the client address in the
+/// form the privacy mode leaves) plus a counter for equal hits in the same
+/// request. The posted line itself is not hashed, so the id tells nothing
+/// about the address that the row does not store. Posting the same lines
+/// again stores nothing new, two equal hits in one request are two hits, and
+/// other hits are always stored, whatever any project posted before.
 async fn ingest_handler(
     Extension(AuthenticatedProject(project_id)): Extension<AuthenticatedProject>,
     State(state): State<AppState>,
@@ -208,14 +210,17 @@ async fn ingest_handler(
             skipped += 1;
             continue;
         }
-        match AccessLogAdapter::parse_line_in_batch(&mut ids, line, format, None, "api_ingest") {
+        match AccessLogAdapter::parse_stored_line(line, format, None, "api_ingest") {
             Some(hit) => {
                 let ip_verified = hit
                     .client_ip
                     .as_deref()
                     .map(|ip| verifier.verify_user_agent_ip(&hit.user_agent, ip))
                     .unwrap_or(false);
-                match hit.normalize(project_id, privacy_mode, &salt, ip_verified) {
+                // The event id is made here, after privacy processing.
+                let event =
+                    hit.normalize_in_batch(&mut ids, project_id, privacy_mode, &salt, ip_verified);
+                match event {
                     Some(event) => events.push(event),
                     None => skipped += 1, // non-crawler user-agent
                 }

@@ -5,17 +5,26 @@ use anseo_core::ProjectId;
 use async_trait::async_trait;
 use chrono::{DateTime, TimeZone, Utc};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::bot_identity::BotRangeVerifier;
-use crate::model::{CrawlerIngestError, PrivacyMode, RawCrawlerHit};
+use crate::model::{ContentIds, CrawlerIngestError, PrivacyMode, RawCrawlerHit};
 use crate::sink::IngestSink;
 
 #[async_trait]
 pub trait IngestAdapter {
     fn source_adapter(&self) -> &'static str;
 
+    /// The records to store. A record without an id of its own has
+    /// `raw_event_id: None`; [`Self::ingest`] gives it a content id.
     async fn read_hits(&mut self) -> Result<Vec<RawCrawlerHit>, CrawlerIngestError>;
+
+    /// The records of the same source that an earlier pass already returned
+    /// (the lines of a log file before its cursor), as of the last
+    /// [`Self::read_hits`]. They are not stored again. They are only counted,
+    /// so a record equal to one of them gets the next counter in its id.
+    fn take_earlier_hits(&mut self) -> Vec<RawCrawlerHit> {
+        Vec::new()
+    }
 
     async fn ingest<S: IngestSink + Sync>(
         &mut self,
@@ -26,6 +35,11 @@ pub trait IngestAdapter {
         privacy_salt: &str,
     ) -> Result<u64, CrawlerIngestError> {
         let hits = self.read_hits().await?;
+        let mut ids = ContentIds::new();
+        for hit in self.take_earlier_hits() {
+            // Counted in `ids`, not stored.
+            let _ = hit.normalize_in_batch(&mut ids, project_id, privacy_mode, privacy_salt, false);
+        }
         let mut events = Vec::new();
         for hit in hits {
             let ip_verified = hit
@@ -33,44 +47,17 @@ pub trait IngestAdapter {
                 .as_deref()
                 .map(|ip| verifier.verify_user_agent_ip(&hit.user_agent, ip))
                 .unwrap_or(false);
-            if let Some(event) = hit.normalize(project_id, privacy_mode, privacy_salt, ip_verified)
-            {
+            if let Some(event) = hit.normalize_in_batch(
+                &mut ids,
+                project_id,
+                privacy_mode,
+                privacy_salt,
+                ip_verified,
+            ) {
                 events.push(event);
             }
         }
         sink.insert_events(&events).await
-    }
-}
-
-/// Event ids for records that carry no id of their own.
-///
-/// The id is `{source_adapter}:sha256:{hash of the record}:{n}`, where `n`
-/// counts the equal records that came earlier in the same batch. So:
-///
-/// - the id does not depend on where the record stands in the batch;
-/// - the same batch sent again gives the same ids, and the sink stores nothing
-///   twice;
-/// - two equal records in one batch get `:0` and `:1`, and both are stored.
-///
-/// Use one value per batch (one request, one file, one payload list). The
-/// sink's key also holds the project, so ids of different projects never meet.
-#[derive(Debug, Default)]
-pub struct ContentIds {
-    seen: HashMap<[u8; 32], u64>,
-}
-
-impl ContentIds {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// The id of the next record with this content.
-    pub fn next_id(&mut self, source_adapter: &str, content: &[u8]) -> String {
-        let hash: [u8; 32] = Sha256::digest(content).into();
-        let earlier = self.seen.entry(hash).or_insert(0);
-        let id = format!("{source_adapter}:sha256:{}:{earlier}", hex::encode(hash));
-        *earlier += 1;
-        id
     }
 }
 
@@ -109,6 +96,8 @@ pub struct AccessLogAdapter {
     custom_pattern: Option<String>,
     cursor: AdapterCursor,
     cursor_path: Option<PathBuf>,
+    /// The hits before the cursor, as of the last read.
+    earlier_hits: Vec<RawCrawlerHit>,
 }
 
 impl AccessLogAdapter {
@@ -119,6 +108,7 @@ impl AccessLogAdapter {
             custom_pattern: None,
             cursor: AdapterCursor::default(),
             cursor_path: None,
+            earlier_hits: Vec::new(),
         }
     }
 
@@ -141,7 +131,7 @@ impl AccessLogAdapter {
     /// Parses one line and names it by its position: `{source_adapter}:{line_no}`
     /// unless a custom pattern supplies an `{id}`. A position says nothing
     /// about the content, so a second batch reuses the ids of the first. Use
-    /// [`Self::parse_line_in_batch`] for anything that is stored.
+    /// [`Self::parse_stored_line`] for anything that is stored.
     pub fn parse_line(
         line_no: u64,
         line: &str,
@@ -149,27 +139,26 @@ impl AccessLogAdapter {
         custom_pattern: Option<&str>,
         source_adapter: &str,
     ) -> Option<RawCrawlerHit> {
-        let fallback_id = format!("{source_adapter}:{line_no}");
+        let fallback_id = Some(format!("{source_adapter}:{line_no}"));
         parse_with_fallback_id(fallback_id, line, format, custom_pattern, source_adapter)
     }
 
-    /// Parses one line of a batch. The event id comes from the line's content
-    /// (see [`ContentIds`]) unless a custom pattern supplies an `{id}`. Call it
-    /// for every line of the batch, in order, with the same `ids`.
-    pub fn parse_line_in_batch(
-        ids: &mut ContentIds,
+    /// Parses one line that is going to be stored. The hit has no event id
+    /// unless a custom pattern supplies an `{id}`; it gets its content id in
+    /// [`RawCrawlerHit::normalize_in_batch`], after privacy processing. The
+    /// raw line is never hashed.
+    pub fn parse_stored_line(
         line: &str,
         format: AccessLogFormat,
         custom_pattern: Option<&str>,
         source_adapter: &str,
     ) -> Option<RawCrawlerHit> {
-        let fallback_id = ids.next_id(source_adapter, line.trim().as_bytes());
-        parse_with_fallback_id(fallback_id, line, format, custom_pattern, source_adapter)
+        parse_with_fallback_id(None, line, format, custom_pattern, source_adapter)
     }
 }
 
 fn parse_with_fallback_id(
-    fallback_id: String,
+    fallback_id: Option<String>,
     line: &str,
     format: AccessLogFormat,
     custom_pattern: Option<&str>,
@@ -192,45 +181,46 @@ impl IngestAdapter for AccessLogAdapter {
     async fn read_hits(&mut self) -> Result<Vec<RawCrawlerHit>, CrawlerIngestError> {
         let content = tokio::fs::read_to_string(&self.path).await?;
         let mut hits = Vec::new();
+        let mut earlier_hits = Vec::new();
         let mut next = self.cursor.next_line;
-        // Equal lines are counted from the top of the file, also the lines the
-        // cursor skips, so a line keeps its id whether the file is read in one
-        // pass or in several.
-        let mut ids = ContentIds::new();
         for (idx, line) in content.lines().enumerate() {
             let line_no = idx as u64;
-            let fallback_id = ids.next_id(self.source_adapter(), line.trim().as_bytes());
-            if line_no < self.cursor.next_line {
-                continue;
-            }
-            next = line_no + 1;
-            if let Some(hit) = parse_with_fallback_id(
-                fallback_id,
+            let hit = Self::parse_stored_line(
                 line,
                 self.format,
                 self.custom_pattern.as_deref(),
                 self.source_adapter(),
-            ) {
-                hits.push(hit);
+            );
+            // Equal records are counted from the top of the file, also the
+            // lines the cursor skips, so a line keeps its id whether the file
+            // is read in one pass or in several.
+            if line_no < self.cursor.next_line {
+                earlier_hits.extend(hit);
+                continue;
             }
+            next = line_no + 1;
+            hits.extend(hit);
         }
+        self.earlier_hits = earlier_hits;
         self.cursor.next_line = next;
         if let Some(path) = &self.cursor_path {
             self.cursor.save(path).await?;
         }
         Ok(hits)
     }
+
+    fn take_earlier_hits(&mut self) -> Vec<RawCrawlerHit> {
+        std::mem::take(&mut self.earlier_hits)
+    }
 }
 
 fn parse_common_or_combined(
-    fallback_id: String,
+    fallback_id: Option<String>,
     line: &str,
     source_adapter: &str,
 ) -> Option<RawCrawlerHit> {
     let ip = line.split_whitespace().next()?.to_string();
-    let ts = parse_between(line, '[', ']')
-        .and_then(parse_access_log_ts)
-        .unwrap_or_else(Utc::now);
+    let ts = parse_between(line, '[', ']').and_then(parse_access_log_ts);
     let request = parse_nth_quoted(line, 0)?;
     let user_agent = parse_nth_quoted(line, 2).unwrap_or_default();
     let mut request_parts = request.split_whitespace();
@@ -255,7 +245,7 @@ fn parse_common_or_combined(
 }
 
 fn parse_custom(
-    fallback_id: String,
+    fallback_id: Option<String>,
     line: &str,
     pattern: &str,
     source_adapter: &str,
@@ -275,13 +265,9 @@ fn parse_custom(
     let ts = map
         .get("ts")
         .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|dt| dt.with_timezone(&Utc))
-        .unwrap_or_else(Utc::now);
+        .map(|dt| dt.with_timezone(&Utc));
     Some(RawCrawlerHit {
-        raw_event_id: map
-            .get("id")
-            .map(|s| (*s).to_string())
-            .unwrap_or(fallback_id),
+        raw_event_id: map.get("id").map(|s| (*s).to_string()).or(fallback_id),
         ts,
         user_agent: map.get("ua").or_else(|| map.get("user_agent"))?.to_string(),
         path: map.get("path")?.to_string(),
@@ -337,14 +323,10 @@ macro_rules! json_adapter {
             }
 
             async fn read_hits(&mut self) -> Result<Vec<RawCrawlerHit>, CrawlerIngestError> {
-                let mut ids = ContentIds::new();
                 Ok(self
                     .payloads
                     .iter()
-                    .filter_map(|v| {
-                        let fallback_id = ids.next_id($source, canonical_json(v).as_bytes());
-                        $parser(fallback_id, v, $source)
-                    })
+                    .filter_map(|v| $parser(v, $source))
                     .collect())
             }
         }
@@ -365,48 +347,16 @@ json_adapter!(FastlyAdapter, "fastly", parse_cdn_json);
 json_adapter!(CloudFrontAdapter, "cloudfront", parse_cdn_json);
 json_adapter!(Ga4Adapter, "ga4", parse_ga4_json);
 
-/// The payload as text with object keys in sorted order, so the same payload
-/// hashes the same however its keys were ordered on the wire.
-fn canonical_json(v: &Value) -> String {
-    fn write(v: &Value, out: &mut String) {
-        match v {
-            Value::Object(map) => {
-                let mut keys: Vec<&String> = map.keys().collect();
-                keys.sort();
-                out.push('{');
-                for (i, key) in keys.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&Value::String(key.clone()).to_string());
-                    out.push(':');
-                    write(&map[key], out);
-                }
-                out.push('}');
-            }
-            Value::Array(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write(item, out);
-                }
-                out.push(']');
-            }
-            scalar => out.push_str(&scalar.to_string()),
-        }
-    }
-    let mut out = String::new();
-    write(v, &mut out);
-    out
-}
+// The JSON parsers read a fixed set of fields. A record without an id of its
+// own gets a content id from the stored form of those fields (see
+// `ContentIds`); no other field of the payload, and no raw payload text, is
+// hashed.
 
-fn parse_cdn_json(fallback_id: String, v: &Value, source: &str) -> Option<RawCrawlerHit> {
+fn parse_cdn_json(v: &Value, source: &str) -> Option<RawCrawlerHit> {
     let ts = read_ts(v, &["ts", "timestamp", "datetime", "time"])?;
     Some(RawCrawlerHit {
-        raw_event_id: read_string(v, &["id", "ray_id", "request_id"]).unwrap_or(fallback_id),
-        ts,
+        raw_event_id: read_string(v, &["id", "ray_id", "request_id"]),
+        ts: Some(ts),
         user_agent: read_string(v, &["user_agent", "UserAgent", "client_user_agent"])?,
         path: read_string(v, &["path", "Path", "uri", "url"])?,
         status: read_u16(v, &["status", "Status", "status_code"]).unwrap_or(0),
@@ -416,11 +366,11 @@ fn parse_cdn_json(fallback_id: String, v: &Value, source: &str) -> Option<RawCra
     })
 }
 
-fn parse_ga4_json(fallback_id: String, v: &Value, source: &str) -> Option<RawCrawlerHit> {
+fn parse_ga4_json(v: &Value, source: &str) -> Option<RawCrawlerHit> {
     let ts = read_ts(v, &["ts", "timestamp", "event_timestamp"])?;
     Some(RawCrawlerHit {
-        raw_event_id: read_string(v, &["event_id", "id"]).unwrap_or(fallback_id),
-        ts,
+        raw_event_id: read_string(v, &["event_id", "id"]),
+        ts: Some(ts),
         user_agent: read_string(v, &["user_agent", "ua"])?,
         path: read_string(v, &["page_path", "path", "page_location"])?,
         status: read_u16(v, &["status"]).unwrap_or(200),
@@ -466,7 +416,7 @@ mod tests {
         let line = r#"203.0.113.9 - - [31/May/2026:09:00:00 +0000] "GET /docs HTTP/1.1" 200 42 "-" "GPTBot/1.0""#;
         let hit = AccessLogAdapter::parse_line(7, line, AccessLogFormat::Combined, None, "nginx")
             .expect("hit");
-        assert_eq!(hit.raw_event_id, "nginx:7");
+        assert_eq!(hit.raw_event_id.as_deref(), Some("nginx:7"));
         assert_eq!(hit.path, "/docs");
         assert_eq!(hit.status, 200);
         assert_eq!(
@@ -486,7 +436,7 @@ mod tests {
             "custom",
         )
         .expect("hit");
-        assert_eq!(hit.raw_event_id, "evt-1");
+        assert_eq!(hit.raw_event_id.as_deref(), Some("evt-1"));
         assert_eq!(hit.region.as_deref(), Some("NL"));
         assert_eq!(hit.user_agent, "ClaudeBot");
     }
@@ -518,22 +468,61 @@ mod tests {
         id.rsplit_once(':').expect("counter").0
     }
 
+    /// The event a hit of a batch is stored as.
+    fn stored(ids: &mut ContentIds, hit: RawCrawlerHit) -> crate::model::NormalizedCrawlerEvent {
+        hit.normalize_in_batch(ids, ProjectId::new(), PrivacyMode::Hashed, "salt", false)
+            .expect("bot")
+    }
+
+    /// The stored ids of one batch of lines, as the API route makes them.
     fn batch_ids(lines: &[&str]) -> Vec<String> {
         let mut ids = ContentIds::new();
         lines
             .iter()
             .map(|line| {
-                AccessLogAdapter::parse_line_in_batch(
-                    &mut ids,
+                let hit = AccessLogAdapter::parse_stored_line(
                     line,
                     AccessLogFormat::Combined,
                     None,
                     "api_ingest",
                 )
-                .expect("hit")
-                .raw_event_id
+                .expect("hit");
+                stored(&mut ids, hit).raw_event_id
             })
             .collect()
+    }
+
+    /// Keeps what an adapter would store.
+    #[derive(Default)]
+    struct Capture(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl IngestSink for Capture {
+        async fn insert_events(
+            &self,
+            events: &[crate::model::NormalizedCrawlerEvent],
+        ) -> Result<u64, CrawlerIngestError> {
+            let mut ids = self.0.lock().unwrap();
+            ids.extend(events.iter().map(|e| e.raw_event_id.clone()));
+            Ok(events.len() as u64)
+        }
+    }
+
+    /// The ids of the events the adapter stores in one `ingest`.
+    async fn ingested_ids<A: IngestAdapter + Send>(mut adapter: A) -> Vec<String> {
+        let sink = Capture::default();
+        let verifier = BotRangeVerifier::default();
+        adapter
+            .ingest(
+                &sink,
+                ProjectId::new(),
+                &verifier,
+                PrivacyMode::Hashed,
+                "salt",
+            )
+            .await
+            .unwrap();
+        sink.0.into_inner().unwrap()
     }
 
     #[test]
@@ -546,7 +535,7 @@ mod tests {
         // Line endings and outer blanks of a pasted log do not change the id.
         let pasted = format!("  {LINE_A}\r");
         assert_eq!(batch_ids(&[pasted.as_str()])[0], first[0]);
-        assert!(first[0].starts_with("api_ingest:sha256:"), "{}", first[0]);
+        assert!(first[0].starts_with("api_ingest:c1:"), "{}", first[0]);
         assert!(first[0].ends_with(":0"), "{}", first[0]);
     }
 
@@ -563,24 +552,24 @@ mod tests {
     #[test]
     fn a_custom_pattern_id_wins_over_the_content_id() {
         let mut ids = ContentIds::new();
-        let hit = AccessLogAdapter::parse_line_in_batch(
-            &mut ids,
+        let hit = AccessLogAdapter::parse_stored_line(
             "evt-1 2026-05-31T09:00:00Z 203.0.113.9 /pricing 500 NL ClaudeBot",
             AccessLogFormat::Custom,
             Some("{id} {ts} {ip} {path} {status} {region} {ua}"),
             "custom",
         )
         .expect("hit");
-        assert_eq!(hit.raw_event_id, "evt-1");
-        let no_id = AccessLogAdapter::parse_line_in_batch(
-            &mut ids,
+        assert_eq!(stored(&mut ids, hit).raw_event_id, "evt-1");
+        let no_id = AccessLogAdapter::parse_stored_line(
             "2026-05-31T09:00:00Z /pricing ClaudeBot",
             AccessLogFormat::Custom,
             Some("{ts} {path} {ua}"),
             "custom",
         )
         .expect("hit");
-        assert!(no_id.raw_event_id.starts_with("custom:sha256:"));
+        assert!(stored(&mut ids, no_id)
+            .raw_event_id
+            .starts_with("custom:c1:"));
     }
 
     async fn file_ids(path: &Path, cursor: Option<&Path>) -> Vec<String> {
@@ -588,8 +577,7 @@ mod tests {
         if let Some(cursor) = cursor {
             adapter = adapter.with_cursor_file(cursor).await.unwrap();
         }
-        let hits = adapter.read_hits().await.unwrap();
-        hits.into_iter().map(|h| h.raw_event_id).collect()
+        ingested_ids(adapter).await
     }
 
     #[tokio::test]
@@ -618,7 +606,7 @@ mod tests {
         let unique: std::collections::HashSet<&String> = stepwise.iter().collect();
         assert_eq!(unique.len(), 3, "{stepwise:?}");
         assert_eq!(file_ids(&log, None).await, stepwise);
-        assert!(stepwise.iter().all(|id| id.starts_with("web_log:sha256:")));
+        assert!(stepwise.iter().all(|id| id.starts_with("web_log:c1:")));
 
         // A rotated log starts at line 0 again. Its ids follow its content.
         let rotated = dir.path().join("access.log.1");
@@ -631,11 +619,7 @@ mod tests {
     #[tokio::test]
     async fn json_adapters_keep_source_ids_and_hash_the_rest() {
         async fn ids(payloads: Vec<Value>) -> Vec<String> {
-            let hits = CloudflareLogpushAdapter::from_payloads(payloads)
-                .read_hits()
-                .await
-                .unwrap();
-            hits.into_iter().map(|h| h.raw_event_id).collect()
+            ingested_ids(CloudflareLogpushAdapter::from_payloads(payloads)).await
         }
         let with_id = serde_json::json!({
             "ray_id": "ray-1", "timestamp": "2026-05-31T09:00:00Z",
@@ -660,10 +644,7 @@ mod tests {
         ])
         .await;
         assert_eq!(first[0], "ray-1");
-        assert!(
-            first[1].starts_with("cloudflare_logpush:sha256:"),
-            "{first:?}"
-        );
+        assert!(first[1].starts_with("cloudflare_logpush:c1:"), "{first:?}");
         assert!(
             first[1].ends_with(":0") && first[2].ends_with(":1"),
             "{first:?}"
@@ -682,12 +663,10 @@ mod tests {
             ]
         );
 
-        let ga4 = Ga4Adapter::from_payloads(vec![serde_json::json!({
+        let ga4 = ingested_ids(Ga4Adapter::from_payloads(vec![serde_json::json!({
             "timestamp": "2026-05-31T09:00:00Z", "user_agent": "GPTBot", "page_path": "/",
-        })])
-        .read_hits()
-        .await
-        .unwrap();
-        assert!(ga4[0].raw_event_id.starts_with("ga4:sha256:"));
+        })]))
+        .await;
+        assert!(ga4[0].starts_with("ga4:c1:"));
     }
 }
