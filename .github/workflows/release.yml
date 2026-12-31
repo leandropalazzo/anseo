@@ -620,7 +620,7 @@ jobs:
           - target: aarch64-unknown-linux-musl
             os: ubuntu-latest
           - target: x86_64-apple-darwin
-            os: macos-13          # last free Intel runner
+            os: macos-15-intel    # Intel runner for x86_64 (replaces retired macOS 13)
           - target: aarch64-apple-darwin
             os: macos-14          # M1 runner
     env:
