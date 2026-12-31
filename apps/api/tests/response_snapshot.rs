@@ -10,6 +10,9 @@
 //! cargo test -p anseo-api --test response_snapshot -- --include-ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 #[path = "support/response_snapshot.rs"]
 mod response_snapshot;
 #[path = "support/route_table.rs"]
@@ -23,7 +26,7 @@ fn build_app(pool: &sqlx::PgPool, project_id: anseo_core::ProjectId) -> axum::Ro
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     router(AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+        Arc::new(restricted::app_storage(pool)),
         project_id,
         events,
         Arc::new(response_snapshot::SNAPSHOT_BRAND.to_string()),
@@ -63,7 +66,7 @@ async fn responses_match_committed_snapshot(pool: sqlx::PgPool) {
             pid,
             "snapshot",
             &anseo_core::api_key::sha256_hex(plain),
-            &plain[5..13],
+            &plain[6..14],
         )
         .await
         .unwrap();

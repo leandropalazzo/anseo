@@ -19,6 +19,7 @@ mod org_admin;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use org_admin::restricted;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -216,10 +217,15 @@ async fn duplicate_payment_events_are_idempotent(pool: sqlx::PgPool) {
     let purchase_type = "credit_pack";
 
     // Set the app.org GUC so the RLS policy on stripe_payment_dedup allows
-    // the inserts (the table is protected by org_id).
+    // the inserts (the table is protected by org_id). One connection, because
+    // the setting belongs to the session.
+    let mut app = restricted::app_pool(&pool)
+        .acquire()
+        .await
+        .expect("connect");
     sqlx::query("SELECT set_config('app.org', $1, false)")
         .bind(org_id.to_string())
-        .execute(&pool)
+        .execute(&mut *app)
         .await
         .expect("set app.org GUC");
 
@@ -231,7 +237,7 @@ async fn duplicate_payment_events_are_idempotent(pool: sqlx::PgPool) {
     .bind(org_id)
     .bind(&payment_key)
     .bind(purchase_type)
-    .execute(&pool)
+    .execute(&mut *app)
     .await
     .expect("first insert")
     .rows_affected();
@@ -245,7 +251,7 @@ async fn duplicate_payment_events_are_idempotent(pool: sqlx::PgPool) {
     .bind(org_id)
     .bind(&payment_key)
     .bind(purchase_type)
-    .execute(&pool)
+    .execute(&mut *app)
     .await
     .expect("second insert")
     .rows_affected();
@@ -319,7 +325,7 @@ async fn price_id_reverse_mapping_drives_plan_upsert(pool: sqlx::PgPool) {
     );
 
     // Verify upsert_subscription stores the price_id-derived plan correctly.
-    let storage = anseo_storage::Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
     let org_id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
             .fetch_one(&pool)
@@ -386,9 +392,7 @@ async fn price_id_reverse_mapping_drives_plan_upsert(pool: sqlx::PgPool) {
 /// second event, so `grant_monthly_credits_in_tx` is never called twice.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn checkout_invoice_id_dedup_prevents_double_credit_grant(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
-
-    let storage = Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
     let org_id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
             .fetch_one(&pool)
@@ -593,7 +597,7 @@ fn live_app_state(
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        Arc::clone(&storage),
+        Arc::new(restricted::app_storage(storage.pool())),
         ProjectId::new(),
         events,
         Arc::new("default".to_string()),
@@ -870,7 +874,7 @@ async fn http_duplicate_event_does_not_duplicate_db_row(pool: sqlx::PgPool) {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        storage,
+        Arc::new(restricted::app_storage(storage.pool())),
         ProjectId::new(),
         events,
         Arc::new("default".to_string()),
@@ -1900,9 +1904,7 @@ async fn d7_ignored_event_not_committed_to_stripe_events(pool: sqlx::PgPool) {
 /// interval set by an earlier `handle_checkout_completed`.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn d4_billing_interval_preserved_via_coalesce_on_null_update(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
-
-    let storage = Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
     let org_id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
             .fetch_one(&pool)
@@ -2319,7 +2321,7 @@ fn live_app_state_full(
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        Arc::clone(&storage),
+        Arc::new(restricted::app_storage(storage.pool())),
         ProjectId::new(),
         events,
         Arc::new("default".to_string()),

@@ -79,9 +79,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: "cli:run",
         label: "Run prompt",
         kind: "cli",
-        cmd: "ogeo run --prompt vector-db",
+        cmd: "anseo run --prompt vector-db",
         run: () => {
-          void navigator.clipboard?.writeText("ogeo run --prompt vector-db");
+          void navigator.clipboard?.writeText("anseo run --prompt vector-db");
           close();
         },
       },
@@ -89,9 +89,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: "cli:schedule",
         label: "List schedules",
         kind: "cli",
-        cmd: "ogeo schedule list",
+        cmd: "anseo schedule list",
         run: () => {
-          void navigator.clipboard?.writeText("ogeo schedule list");
+          void navigator.clipboard?.writeText("anseo schedule list");
           close();
         },
       },
@@ -99,9 +99,9 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
         id: "cli:benchmark",
         label: "Run benchmark",
         kind: "cli",
-        cmd: "ogeo benchmark",
+        cmd: "anseo benchmark",
         run: () => {
-          void navigator.clipboard?.writeText("ogeo benchmark");
+          void navigator.clipboard?.writeText("anseo benchmark");
           close();
         },
       },

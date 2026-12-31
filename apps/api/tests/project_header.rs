@@ -21,9 +21,13 @@
 //! - (offline) project_header_guard returns 401 when the API key is absent,
 //!   never leaking project resolution before auth (AC #2 ordering invariant).
 
-use anseo_api::extractors::{resolve_project, ResolveError, PROJECT_HEADER};
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
+use anseo_api::extractors::{resolve_project, ProjectScope, ResolveError, PROJECT_HEADER};
 use anseo_core::{project_id_for_name, BrandConfig};
 use anseo_storage::repositories::projects::ProjectRepo;
+use anseo_storage::tenant::with_org;
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -51,7 +55,21 @@ async fn fresh_storage() -> Option<(Storage, PgPool)> {
         .execute(&pool)
         .await
         .expect("reset projects");
-    Some((storage, pool))
+    Some((restricted::app_storage(&pool), pool))
+}
+
+/// Resolve inside the default organization's scope, as an API request with a
+/// self-host key does.
+async fn resolve(
+    storage: &Storage,
+    explicit: Option<&str>,
+    header: Option<&str>,
+) -> Result<ProjectScope, ResolveError> {
+    let org = sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+        .fetch_one(storage.pool())
+        .await
+        .expect("default organization");
+    with_org(org, resolve_project(storage, explicit, header)).await
 }
 
 async fn seed_project(pool: &PgPool, name: &str) -> anseo_core::ProjectId {
@@ -75,7 +93,7 @@ async fn header_resolves_matching_project() {
     let name = format!("acme-{}", uuid::Uuid::new_v4());
     let id = seed_project(&pool, &name).await;
 
-    let scope = resolve_project(&storage, None, Some(&name))
+    let scope = resolve(&storage, None, Some(&name))
         .await
         .expect("resolves");
     assert_eq!(scope.id(), id);
@@ -95,8 +113,8 @@ async fn two_projects_stay_isolated() {
     let id_b = seed_project(&pool, &b).await;
     assert_ne!(id_a, id_b);
 
-    let scope_a = resolve_project(&storage, None, Some(&a)).await.unwrap();
-    let scope_b = resolve_project(&storage, None, Some(&b)).await.unwrap();
+    let scope_a = resolve(&storage, None, Some(&a)).await.unwrap();
+    let scope_b = resolve(&storage, None, Some(&b)).await.unwrap();
     // Each header resolves to ITS OWN project id — never the sibling's.
     assert_eq!(scope_a.id(), id_a);
     assert_eq!(scope_b.id(), id_b);
@@ -111,7 +129,7 @@ async fn unknown_project_header_is_not_found() {
     let Some((storage, _pool)) = fresh_storage().await else {
         return;
     };
-    let err = resolve_project(&storage, None, Some("does-not-exist-anywhere"))
+    let err = resolve(&storage, None, Some("does-not-exist-anywhere"))
         .await
         .expect_err("unknown header must not resolve");
     assert_eq!(err, ResolveError::NotFound);
@@ -128,13 +146,13 @@ async fn sole_active_fallback_resolves_without_header() {
     let id = seed_project(&pool, &name).await;
 
     // No explicit, no header -> legacy sole-active-project fallback.
-    let scope = resolve_project(&storage, None, None)
+    let scope = resolve(&storage, None, None)
         .await
         .expect("sole-active resolves");
     assert_eq!(scope.id(), id);
 
     // The `"default"` sentinel routes through the same fallback.
-    let via_default = resolve_project(&storage, None, Some("default"))
+    let via_default = resolve(&storage, None, Some("default"))
         .await
         .expect("default sentinel resolves to sole-active");
     assert_eq!(via_default.id(), id);
@@ -152,7 +170,7 @@ async fn fallback_is_ambiguous_with_two_projects() {
 
     // Two active projects + no header -> ambiguous -> NotFound (never a
     // silent pick of one project's data over the other's).
-    let err = resolve_project(&storage, None, None)
+    let err = resolve(&storage, None, None)
         .await
         .expect_err("ambiguous fallback must not resolve");
     assert_eq!(err, ResolveError::NotFound);

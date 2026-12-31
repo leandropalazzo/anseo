@@ -38,7 +38,7 @@ use anseo_core::{project_id_for_name, ProjectId as CoreProjectId};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{header::HeaderMap, request::Parts, HeaderName, StatusCode};
+use axum::http::{header::HeaderMap, request::Parts, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -161,21 +161,10 @@ pub async fn resolve_project(
     }
 }
 
-/// Canonical project header (`X-Anseo-Project`, lowercased for `from_static`).
-fn project_header_name() -> HeaderName {
-    HeaderName::from_static("x-anseo-project")
-}
-
-/// Deprecated pre-rename project header, still accepted for back-compat.
-fn legacy_project_header_name() -> HeaderName {
-    HeaderName::from_static("x-opengeo-project")
-}
-
-/// The project named by the request, if any.
+/// The project named by the request, if any. The pre-rename header is still
+/// accepted when [`PROJECT_HEADER`] is absent.
 pub(crate) fn project_header_value(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(project_header_name())
-        .or_else(|| headers.get(legacy_project_header_name()))
+    anseo_core::legacy_compat::header_with_fallback(headers, PROJECT_HEADER)
         .and_then(|v| v.to_str().ok())
         .map(str::to_owned)
 }

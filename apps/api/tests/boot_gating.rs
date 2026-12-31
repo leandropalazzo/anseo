@@ -1,6 +1,10 @@
 //! Story 70.3 — the server binary refuses to start on a bad auth setup, and
 //! starts on a complete one.
 
+#[cfg(feature = "workos")]
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -66,7 +70,7 @@ async fn a_complete_workos_configuration_boots(pool: sqlx::PgPool) {
     let mut server = Running(
         Command::new(env!("CARGO_BIN_EXE_anseo-api"))
             .env_clear()
-            .env("DATABASE_URL", database.as_str())
+            .env("DATABASE_URL", restricted::app_url(database.as_str()))
             .env("ANSEO_API_BIND", format!("127.0.0.1:{port}"))
             .env("ANSEO_DISABLE_KEYRING", "1")
             .env("ANSEO_AUTH_PROVIDER", "workos")

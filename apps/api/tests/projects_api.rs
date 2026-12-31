@@ -10,6 +10,9 @@
 //!   cargo test -p anseo-api --test projects_api -- --ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -105,7 +108,7 @@ async fn live_app() -> Option<(axum::Router, String)> {
         .expect("seed home project");
     let key = gen_key();
     ApiKeyRepo::new(&pool)
-        .insert(home, "test", &key.sha256_hash, "ogeo_tst")
+        .insert(home, "test", &key.sha256_hash, "anseotst")
         .await
         .expect("seed key");
 
@@ -118,7 +121,12 @@ async fn live_app() -> Option<(axum::Router, String)> {
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, home, events, Arc::new("home".to_string()));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        home,
+        events,
+        Arc::new("home".to_string()),
+    );
     Some((router(state), key.plaintext))
 }
 

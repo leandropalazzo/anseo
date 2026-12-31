@@ -1,27 +1,27 @@
 //! API key generation + verification for the Phase 2 REST surface
 //! (Story 12.1).
 //!
-//! Wire format: `ogeo_<32 chars random base62>` (37 chars total). The `ogeo_`
-//! literal is matched in constant time by the auth middleware so a typo'd
-//! key fails fast without a database round-trip. The trailing 32 chars are
+//! Wire format: `anseo_<32 chars random base62>` (38 chars total). The
+//! prefix is checked by the auth middleware so a typo'd key fails fast
+//! without a database round-trip. Keys issued under the pre-rename prefix
+//! stay valid (see [`crate::legacy_compat`]). The trailing 32 chars are
 //! the secret material; the first 8 of those become the row's `prefix`
 //! (safe to display) and the full 32 chars are sha256-hashed for the
 //! `sha256_hash` column. The plaintext is never persisted.
 //!
-//! Wire header: `X-OpenGEO-API-Key: ogeo_…`. This is the canonical Story 12.1
+//! Wire header: `X-Anseo-API-Key: anseo_…`. This is the canonical Story 12.1
 //! surface per the Phase 2 architecture's A-13. A legacy
 //! `Authorization: Bearer …` extractor is kept exported because internal
 //! tooling already uses it; the public REST API accepts only the
-//! `X-OpenGEO-API-Key` form.
+//! `X-Anseo-API-Key` form.
 
 use sha2::{Digest, Sha256};
 
-/// Stable prefix every issued key carries. Used by the auth middleware to
+/// Prefix every newly issued key carries. Used by the auth middleware to
 /// reject non-Anseo authorization values without a DB lookup.
-/// NOTE: The `ogeo_` prefix is intentionally preserved for backward compatibility
-/// with already-issued keys. New keys will continue to use `ogeo_` until a
-/// future migration changes the prefix.
-pub const KEY_PREFIX: &str = "ogeo_";
+/// Keys issued before the rename carry another prefix, which
+/// [`looks_like_key`] still accepts.
+pub const KEY_PREFIX: &str = "anseo_";
 
 /// Canonical HTTP header carrying the Phase 2 REST API key (A-13).
 pub const API_KEY_HEADER: &str = "X-Anseo-API-Key";
@@ -29,9 +29,9 @@ pub const API_KEY_HEADER: &str = "X-Anseo-API-Key";
 /// Deprecated pre-rename header name. The old header is accepted by the auth
 /// middleware for one release for back-compat with pre-rename clients.
 #[deprecated(since = "0.7.0", note = "use X-Anseo-API-Key instead")]
-pub const API_KEY_HEADER_LEGACY: &str = "X-OpenGEO-API-Key";
+pub const API_KEY_HEADER_LEGACY: &str = crate::legacy_compat::LEGACY_API_KEY_HEADER;
 
-/// Length of the random portion (after `ogeo_`). 32 base62 chars give
+/// Length of the random portion (after `anseo_`). 32 base62 chars give
 /// log2(62) * 32 ≈ 190 bits of entropy — well above the 128-bit floor for
 /// a long-lived secret.
 pub const RANDOM_LEN: usize = 32;
@@ -39,7 +39,7 @@ pub const RANDOM_LEN: usize = 32;
 /// Length of the displayed prefix (first chars of the random portion).
 pub const DISPLAY_PREFIX_LEN: usize = 8;
 
-/// Generated key material returned to the caller of `ogeo api key create`.
+/// Generated key material returned to the caller of `anseo api key create`.
 /// `plaintext` is shown ONCE; `sha256_hash` + `display_prefix` are what the
 /// caller persists.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,10 +85,10 @@ pub fn sha256_hex(plaintext: &str) -> String {
 }
 
 /// Verify the wire-shape of an Authorization header value: must start with
-/// `ogeo_` and the random portion must be exactly `RANDOM_LEN` base62
-/// chars. Cheaper than a DB hit; rejects clearly malformed input early.
+/// an accepted prefix and the random portion must be exactly `RANDOM_LEN`
+/// base62 chars. Cheaper than a DB hit; rejects clearly malformed input early.
 pub fn looks_like_key(plaintext: &str) -> bool {
-    let Some(random) = plaintext.strip_prefix(KEY_PREFIX) else {
+    let Some(random) = crate::legacy_compat::strip_key_prefix(plaintext) else {
         return false;
     };
     random.len() == RANDOM_LEN && random.chars().all(|c| c.is_ascii_alphanumeric())
@@ -153,7 +153,7 @@ fn fill_random(buf: &mut [u8]) {
 pub enum VerifyOutcome {
     /// Token verified; `project_id` is the scope the request runs against.
     Authorized { project_id: uuid::Uuid },
-    /// Wire shape didn't match `ogeo_<32 alnum>`. Always 401 — never log
+    /// Wire shape didn't match `anseo_<32 alnum>`. Always 401 — never log
     /// the token.
     MalformedToken,
     /// Wire shape matched but the hash isn't in the active key set.
@@ -201,7 +201,7 @@ pub fn extract_bearer(header_value: Option<&str>) -> Option<&str> {
     }
 }
 
-/// Extract the API-key token from the `X-OpenGEO-API-Key` header value.
+/// Extract the API-key token from the `X-Anseo-API-Key` header value.
 /// Returns `None` for missing/empty. No scheme prefix — the header carries
 /// the bare key.
 pub fn extract_api_key(header_value: Option<&str>) -> Option<&str> {
@@ -250,12 +250,12 @@ mod tests {
         let h = sha256_hex(&plaintext);
         assert_eq!(h.len(), 64, "sha256 hex output must be 64 chars");
         // The full vector below is for the current shape
-        // (KEY_PREFIX="ogeo_", RANDOM_LEN=32). If either constant changes
+        // (KEY_PREFIX="anseo_", RANDOM_LEN=32). If either constant changes
         // intentionally, regenerate via `echo -n <plaintext> | shasum -a 256`.
-        if plaintext == "ogeo_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" {
+        if plaintext == "anseo_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" {
             assert_eq!(
                 h,
-                "dbe19df3056750e6452460fdfc8ead79b04828b64167631cbf5bf9c560e8f5d4"
+                "30186fb5ff52318d3cddde71e4754f7d234c792ccefdf8dae5a4db3c7eca4b81"
             );
         }
     }
@@ -263,19 +263,19 @@ mod tests {
     #[test]
     fn looks_like_key_rejects_wrong_prefix() {
         assert!(!looks_like_key("sk-abc123"));
-        assert!(!looks_like_key("OGEO_AAA"));
+        assert!(!looks_like_key("ANSEO_AAA"));
         assert!(!looks_like_key(""));
     }
 
     #[test]
     fn looks_like_key_rejects_wrong_length() {
-        assert!(!looks_like_key("ogeo_short"));
+        assert!(!looks_like_key("anseo_short"));
         assert!(!looks_like_key(&format!(
-            "ogeo_{}",
+            "anseo_{}",
             "A".repeat(RANDOM_LEN + 5)
         )));
         // Prefix-only — random portion empty — must reject.
-        assert!(!looks_like_key("ogeo_"));
+        assert!(!looks_like_key("anseo_"));
     }
 
     #[test]
@@ -310,9 +310,9 @@ mod tests {
 
     #[test]
     fn extract_api_key_returns_token_for_x_anseo_api_key_header() {
-        assert_eq!(extract_api_key(Some("ogeo_abc123")), Some("ogeo_abc123"));
+        assert_eq!(extract_api_key(Some("anseo_abc123")), Some("anseo_abc123"));
         // No scheme prefix; whitespace trimmed.
-        assert_eq!(extract_api_key(Some("  ogeo_abc  ")), Some("ogeo_abc"));
+        assert_eq!(extract_api_key(Some("  anseo_abc  ")), Some("anseo_abc"));
     }
 
     #[test]

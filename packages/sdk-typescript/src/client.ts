@@ -28,7 +28,7 @@ const INGEST_PATH = "/v1/ingest/run";
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 // Canonical auth + project headers (post-rename). The API also accepts the
-// legacy `x-opengeo-*` spellings, but new clients send the canonical names.
+// pre-rename spellings, but new clients send the canonical names.
 const API_KEY_HEADER = "x-anseo-api-key";
 const PROJECT_HEADER = "x-anseo-project";
 
@@ -142,9 +142,6 @@ export class AnseoApiError extends Error {
     this.code = code;
   }
 }
-
-/** Backwards-compatible alias for the pre-40.3 name. */
-export const OpenGeoApiError = AnseoApiError;
 
 function toIso(value: Date | string | undefined): string | undefined {
   if (value === undefined) return undefined;

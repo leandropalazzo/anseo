@@ -758,7 +758,7 @@ mod tests {
     use anseo_providers::{
         MockProvider, PreFlightDecision, PreFlightError, PreFlightHook, ProviderRegistry,
     };
-    use anseo_storage::{repositories::credits::DebitReceipt, Storage};
+    use anseo_storage::repositories::credits::DebitReceipt;
     use std::collections::HashMap;
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
@@ -978,38 +978,48 @@ mod tests {
 
         // ---- Claim one tick per credential_mode ----
         use crate::worker::{claim_tick, ClaimOutcome};
+        use anseo_storage::tenant::with_org;
         use chrono::Utc;
 
         let tick_ts_base = Utc::now();
+        let app = crate::restricted::app_pool(&pool);
 
-        let tick_id_byo = match claim_tick(&pool, schedule_id, tick_ts_base, "d3a-worker-byo")
-            .await
-            .expect("claim byo tick")
+        let tick_id_byo = match with_org(
+            org_id,
+            claim_tick(&app, schedule_id, tick_ts_base, "d3a-worker-byo"),
+        )
+        .await
+        .expect("claim byo tick")
         {
             ClaimOutcome::Claimed { tick_id } => tick_id,
             ClaimOutcome::AlreadyClaimed => panic!("unexpected AlreadyClaimed for byo tick"),
         };
 
         let tick_ts_auto = tick_ts_base + chrono::Duration::milliseconds(1);
-        let tick_id_auto = match claim_tick(&pool, schedule_id, tick_ts_auto, "d3a-worker-auto")
-            .await
-            .expect("claim auto tick")
+        let tick_id_auto = match with_org(
+            org_id,
+            claim_tick(&app, schedule_id, tick_ts_auto, "d3a-worker-auto"),
+        )
+        .await
+        .expect("claim auto tick")
         {
             ClaimOutcome::Claimed { tick_id } => tick_id,
             ClaimOutcome::AlreadyClaimed => panic!("unexpected AlreadyClaimed for auto tick"),
         };
 
         let tick_ts_managed = tick_ts_base + chrono::Duration::milliseconds(2);
-        let tick_id_managed =
-            match claim_tick(&pool, schedule_id, tick_ts_managed, "d3a-worker-managed")
-                .await
-                .expect("claim managed tick")
-            {
-                ClaimOutcome::Claimed { tick_id } => tick_id,
-                ClaimOutcome::AlreadyClaimed => {
-                    panic!("unexpected AlreadyClaimed for managed tick")
-                }
-            };
+        let tick_id_managed = match with_org(
+            org_id,
+            claim_tick(&app, schedule_id, tick_ts_managed, "d3a-worker-managed"),
+        )
+        .await
+        .expect("claim managed tick")
+        {
+            ClaimOutcome::Claimed { tick_id } => tick_id,
+            ClaimOutcome::AlreadyClaimed => {
+                panic!("unexpected AlreadyClaimed for managed tick")
+            }
+        };
 
         // ---- Shared fixtures ----
         let base_config = Config::from_yaml_str(
@@ -1017,7 +1027,7 @@ mod tests {
         )
         .expect("parse base config");
         let empty_registry: ProviderRegistry = HashMap::new();
-        let storage = Storage::from_pool(pool.clone());
+        let storage = crate::restricted::app_storage(&pool);
 
         // ===== Case 1: credential_mode = "byo_key" =====
         {
@@ -1035,14 +1045,17 @@ mod tests {
             let (hook, _has_byo, resolve_calls, pre_flight_calls, byok_calls) =
                 make_byo_hook("byo-response");
 
-            let result = super::run_tick(
-                &storage,
-                &base_config,
-                &empty_registry,
-                &due,
-                tick_id_byo,
-                Some(org_id),
-                Some(hook),
+            let result = with_org(
+                org_id,
+                super::run_tick(
+                    &storage,
+                    &base_config,
+                    &empty_registry,
+                    &due,
+                    tick_id_byo,
+                    Some(org_id),
+                    Some(hook),
+                ),
             )
             .await
             .expect("run_tick byo_key must not error");
@@ -1096,14 +1109,17 @@ mod tests {
             let (hook, has_byo_calls, resolve_calls, pre_flight_calls, byok_calls) =
                 make_byo_hook("byo-response-auto");
 
-            let result = super::run_tick(
-                &storage,
-                &base_config,
-                &empty_registry,
-                &due,
-                tick_id_auto,
-                Some(org_id),
-                Some(hook),
+            let result = with_org(
+                org_id,
+                super::run_tick(
+                    &storage,
+                    &base_config,
+                    &empty_registry,
+                    &due,
+                    tick_id_auto,
+                    Some(org_id),
+                    Some(hook),
+                ),
             )
             .await
             .expect("run_tick auto must not error");
@@ -1162,14 +1178,17 @@ mod tests {
             let (hook, _has_byo, resolve_calls, pre_flight_calls, _byok) =
                 make_byo_hook("should-not-be-used");
 
-            let result = super::run_tick(
-                &storage,
-                &base_config,
-                &empty_registry,
-                &due,
-                tick_id_managed,
-                Some(org_id),
-                Some(hook),
+            let result = with_org(
+                org_id,
+                super::run_tick(
+                    &storage,
+                    &base_config,
+                    &empty_registry,
+                    &due,
+                    tick_id_managed,
+                    Some(org_id),
+                    Some(hook),
+                ),
             )
             .await
             .expect("run_tick managed must not error");

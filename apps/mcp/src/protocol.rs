@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 framing for the OpenGEO MCP server.
+//! JSON-RPC 2.0 framing for the Anseo MCP server.
 //!
 //! Hand-rolled per Phase 3 decision OQ-P3-1 (`_bmad-output/planning-artifacts/
 //! phase3-kickoff-decisions-2026-05-29.md`): no `rmcp` dep until both the MCP

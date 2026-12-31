@@ -632,7 +632,7 @@ mod tests {
 
     use anseo_core::{BrandConfig, Config, ProjectId, PromptId};
     use anseo_storage::models::PromptRow;
-    use anseo_storage::{tenant, Storage};
+    use anseo_storage::tenant;
 
     use super::*;
     use crate::AuthProvider;
@@ -645,7 +645,7 @@ mod tests {
         .fetch_one(&pool)
         .await
         .unwrap();
-        let storage = Arc::new(Storage::from_pool(pool.clone()));
+        let storage = Arc::new(crate::restricted::app_storage(&pool));
         let brand = BrandConfig {
             name: "tenantbrand".into(),
             variants: Vec::new(),

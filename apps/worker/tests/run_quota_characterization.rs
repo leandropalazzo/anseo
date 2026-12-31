@@ -11,6 +11,9 @@
 //!   cargo test -p anseo-worker --test run_quota_characterization --ignored
 //! ```
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::sync::Arc;
 
 use anseo_core::{
@@ -20,7 +23,6 @@ use anseo_core::{
     Config, ProviderName,
 };
 use anseo_providers::{MockProvider, ProviderRegistry};
-use anseo_storage::Storage;
 use anseo_worker::dispatch::{
     default_run_quota, fan_out_dispatch, PlanRunQuota, DEFAULT_MAX_PROJECT_CONCURRENCY,
 };
@@ -208,7 +210,7 @@ async fn count_completed_ticks(pool: &PgPool, project_uuid: Uuid) -> i64 {
 
 /// Drive one fan_out_dispatch tick with `PlanRunQuota` over all seeded projects.
 async fn dispatch_tick(pool: &PgPool) -> anseo_worker::dispatch::FanOutReport {
-    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    let storage = Arc::new(restricted::app_storage(pool));
     let quota = Arc::new(PlanRunQuota::new(Arc::clone(&storage)));
     fan_out_dispatch(
         &storage,
@@ -419,7 +421,7 @@ async fn null_org_never_capped(pool: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn oss_types_are_not_defaults(pool: PgPool) {
     // Worker default: default_run_quota returns PlanRunQuota.
-    let storage = Arc::new(Storage::from_pool(pool));
+    let storage = Arc::new(restricted::app_storage(&pool));
     let quota = default_run_quota(Arc::clone(&storage));
     assert_eq!(
         quota.kind(),

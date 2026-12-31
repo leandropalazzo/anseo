@@ -5,15 +5,15 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 
 /// Poll `http://127.0.0.1:{port}/healthz` every 500 ms until it returns 200
 /// or `timeout` elapses.
-pub fn wait_for_health(port: u16, timeout: Duration) -> Result<(), OpenGeoError> {
+pub fn wait_for_health(port: u16, timeout: Duration) -> Result<(), AnseoError> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_millis(400))
         .build()
-        .map_err(|e| OpenGeoError::Config(format!("handoff: failed to build HTTP client: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("handoff: failed to build HTTP client: {e}")))?;
     let url = format!("http://127.0.0.1:{port}/healthz");
     let deadline = Instant::now() + timeout;
     eprintln!("  Waiting for service health at {url}...");
@@ -24,7 +24,7 @@ pub fn wait_for_health(port: u16, timeout: Duration) -> Result<(), OpenGeoError>
             }
         }
         if Instant::now() >= deadline {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "timed out waiting for anseo serve to become healthy \
                  (checked {url} for {} s)",
                 timeout.as_secs()

@@ -242,42 +242,51 @@ mod tests {
             .await
             .unwrap();
 
-        let repo = AlertRulesRepo::new(&pool);
-
-        // create
-        let created = repo
-            .create(
-                project,
-                "latency-spike",
-                "p95_latency_ms > 2000",
-                "*",
-                &["slack:#ops".to_string()],
-            )
+        let org = sqlx::query_scalar("SELECT org_id FROM projects WHERE id = $1")
+            .bind(project)
+            .fetch_one(&pool)
             .await
             .unwrap();
-        assert_eq!(created.name, "latency-spike");
-        assert_eq!(created.condition, "p95_latency_ms > 2000");
-        assert_eq!(created.target, "*");
-        assert_eq!(created.channels.0, vec!["slack:#ops".to_string()]);
-        assert_eq!(created.status, "armed");
+        let app = crate::restricted::app_pool(&pool);
+        anseo_storage::tenant::with_org(org, async {
+            let repo = AlertRulesRepo::new(&app);
 
-        // list
-        let listed = repo.list(project).await.unwrap();
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0].name, "latency-spike");
+            // create
+            let created = repo
+                .create(
+                    project,
+                    "latency-spike",
+                    "p95_latency_ms > 2000",
+                    "*",
+                    &["slack:#ops".to_string()],
+                )
+                .await
+                .unwrap();
+            assert_eq!(created.name, "latency-spike");
+            assert_eq!(created.condition, "p95_latency_ms > 2000");
+            assert_eq!(created.target, "*");
+            assert_eq!(created.channels.0, vec!["slack:#ops".to_string()]);
+            assert_eq!(created.status, "armed");
 
-        // patch -> mute
-        let muted = repo
-            .set_status(project, "latency-spike", "muted")
-            .await
-            .unwrap()
-            .expect("rule should exist");
-        assert_eq!(muted.status, "muted");
+            // list
+            let listed = repo.list(project).await.unwrap();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].name, "latency-spike");
 
-        // delete
-        let affected = repo.delete(project, "latency-spike").await.unwrap();
-        assert_eq!(affected, 1);
-        let after = repo.list(project).await.unwrap();
-        assert!(after.is_empty());
+            // patch -> mute
+            let muted = repo
+                .set_status(project, "latency-spike", "muted")
+                .await
+                .unwrap()
+                .expect("rule should exist");
+            assert_eq!(muted.status, "muted");
+
+            // delete
+            let affected = repo.delete(project, "latency-spike").await.unwrap();
+            assert_eq!(affected, 1);
+            let after = repo.list(project).await.unwrap();
+            assert!(after.is_empty());
+        })
+        .await;
     }
 }

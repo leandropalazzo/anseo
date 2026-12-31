@@ -23,7 +23,7 @@ fn loopback_v6_with_zero_keys_no_test_mode_accepts() {
 fn non_loopback_with_zero_keys_refuses() {
     let err = check_bind_acceptable("0.0.0.0:8080", false, 0).unwrap_err();
     assert!(err.contains("no active API keys"));
-    assert!(err.contains("ogeo api key create"));
+    assert!(err.contains("anseo api key create"));
 }
 
 #[test]
@@ -79,11 +79,21 @@ fn bootstrap_key_material_derives_hash_and_prefix_for_valid_key() {
 }
 
 #[test]
+fn bootstrap_key_material_accepts_a_pre_rename_key() {
+    use anseo_core::api_key::sha256_hex;
+    use anseo_core::legacy_compat::LEGACY_KEY_PREFIX;
+    let plaintext = format!("{LEGACY_KEY_PREFIX}{}", "B".repeat(32));
+    let (hash, prefix) = bootstrap_key_material(&plaintext).unwrap();
+    assert_eq!(hash, sha256_hex(&plaintext));
+    assert_eq!(prefix, "BBBBBBBB");
+}
+
+#[test]
 fn bootstrap_key_material_rejects_malformed_shape() {
     // Wrong prefix, too short, and empty must all be refused so a typo'd
     // env value fails loudly instead of seeding an unusable key.
-    for bad in ["sk-not-ours", "ogeo_short", "", "ogeo_"] {
+    for bad in ["sk-not-ours", "anseo_short", "", "anseo_"] {
         let err = bootstrap_key_material(bad).unwrap_err();
-        assert!(err.contains("ogeo_<32 base62>"), "unexpected msg: {err}");
+        assert!(err.contains("anseo_<32 base62>"), "unexpected msg: {err}");
     }
 }

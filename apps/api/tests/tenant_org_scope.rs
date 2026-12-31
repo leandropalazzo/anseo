@@ -1,6 +1,9 @@
 //! Story 70.2 — API writes carry the owning organization, and API requests are
 //! isolated under a NOSUPERUSER NOBYPASSRLS non-owner role.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::sync::Arc;
@@ -37,7 +40,7 @@ fn router_over(pool: &PgPool, boot_brand: &str) -> axum::Router {
     anseo_core::forbid_keyring();
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     router(AppState::new(
-        Arc::new(Storage::from_pool(pool.clone())),
+        Arc::new(restricted::app_storage(pool)),
         anseo_core::project_id_for_name(boot_brand),
         events,
         Arc::new(boot_brand.to_string()),
@@ -164,6 +167,13 @@ async fn import_tenant(pool: &PgPool, app: &axum::Router, brand: &'static str) -
 }
 
 async fn restricted(pool: &PgPool) -> PgPool {
+    if let Some(login) = restricted::app_login(pool) {
+        return sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(login)
+            .await
+            .expect("restricted login");
+    }
     sqlx::raw_sql(&format!(
         "DO $$ BEGIN CREATE ROLE {ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
          EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \

@@ -28,13 +28,17 @@
 //!   cargo test -p anseo-api --test legacy_upgrade -- --ignored
 //! ```
 
-use anseo_api::extractors::resolve_project;
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
+use anseo_api::extractors::{resolve_project, ProjectScope, ResolveError};
 use anseo_core::{
     get_provider_secret, project_id_for_name, prompt_id_for, set_provider_secret, BrandConfig,
     InMemoryStore, Secret, SecretStore, SecretStoreError,
 };
 use anseo_storage::models::PromptRow;
 use anseo_storage::repositories::projects::ProjectRepo;
+use anseo_storage::tenant::with_org;
 use anseo_storage::Storage;
 use sqlx::PgPool;
 
@@ -58,7 +62,25 @@ async fn fresh_storage() -> Option<(Storage, PgPool)> {
         .execute(&pool)
         .await
         .expect("reset projects");
-    Some((storage, pool))
+    Some((restricted::app_storage(&pool), pool))
+}
+
+/// Resolve inside the default organization's scope, as an API request with a
+/// self-host key does.
+async fn resolve(
+    storage: &Storage,
+    explicit: Option<&str>,
+    header: Option<&str>,
+) -> Result<ProjectScope, ResolveError> {
+    in_default_org(storage, resolve_project(storage, explicit, header)).await
+}
+
+async fn in_default_org<F: std::future::Future>(storage: &Storage, request: F) -> F::Output {
+    let org = sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+        .fetch_one(storage.pool())
+        .await
+        .expect("default organization");
+    with_org(org, request).await
 }
 
 async fn seed_project(pool: &PgPool, name: &str) -> anseo_core::ProjectId {
@@ -116,7 +138,7 @@ async fn legacy_single_project_resolves_without_header() {
     // Multi-project resolution path, NO explicit value and NO
     // `X-Anseo-Project` header — exactly how a pre-upgrade single-project
     // client calls the API. The sole-active fallback (36.2) must resolve it.
-    let scope = resolve_project(&storage, None, None)
+    let scope = resolve(&storage, None, None)
         .await
         .expect("sole-active fallback must resolve a single-project deployment with no header");
     assert_eq!(
@@ -129,9 +151,7 @@ async fn legacy_single_project_resolves_without_header() {
     // Its data is reachable THROUGH the resolved scope: read the prompt back
     // scoped to the resolved id. A wrong resolution (e.g. an empty default
     // project) would return zero prompts here.
-    let prompts = storage
-        .prompts()
-        .list_by_project(scope.id())
+    let prompts = in_default_org(&storage, storage.prompts().list_by_project(scope.id()))
         .await
         .expect("list prompts for resolved project");
     assert_eq!(
@@ -155,7 +175,7 @@ async fn legacy_default_sentinel_resolves_to_sole_project() {
     let brand = format!("legacy-default-{}", uuid::Uuid::new_v4());
     let project_id = seed_project(&pool, &brand).await;
 
-    let scope = resolve_project(&storage, None, Some("default"))
+    let scope = resolve(&storage, None, Some("default"))
         .await
         .expect("\"default\" sentinel must resolve to the sole project");
     assert_eq!(scope.id(), project_id);

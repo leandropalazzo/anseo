@@ -8,12 +8,16 @@
 
 #![cfg(feature = "live_db_tests")]
 
+#[path = "../../storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::time::Duration;
 
 use anseo_core::{api_key::sha256_hex, ProjectId};
 use anseo_scheduler::webhooks::poller::poll_once;
 use anseo_scheduler::webhooks::signer::{verify, SIGNATURE_HEADER};
 use anseo_scheduler::webhooks::tick::DispatchResult;
+use anseo_storage::tenant::with_org;
 use anseo_storage::Storage;
 use chrono::Utc;
 use serde_json::json;
@@ -22,6 +26,13 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+async fn default_org(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+        .fetch_one(pool)
+        .await
+        .expect("default organization")
+}
 
 async fn fresh_storage() -> Storage {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL required");
@@ -138,9 +149,14 @@ async fn p0_127_signature_round_trip_through_dispatcher_against_live_consumer() 
         .expect("insert delivery");
 
     let http = reqwest::Client::new();
-    let results = poll_once(&storage, &http, 10, Duration::from_secs(5))
-        .await
-        .expect("poll_once");
+    let results = poll_once(
+        &restricted::app_storage(storage.pool()),
+        &http,
+        10,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("poll_once");
     assert_eq!(results, vec![DispatchResult::Delivered]);
 
     let cap = captured.lock().unwrap();
@@ -193,9 +209,14 @@ async fn p1_128_retry_ladder_advances_attempt_and_next_attempt_at_on_5xx() {
         .expect("insert");
 
     let http = reqwest::Client::new();
-    let results = poll_once(&storage, &http, 10, Duration::from_secs(5))
-        .await
-        .expect("poll");
+    let results = poll_once(
+        &restricted::app_storage(storage.pool()),
+        &http,
+        10,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("poll");
     assert_eq!(results, vec![DispatchResult::Retrying]);
 
     // Row should now be 'failed' (retryable) with next_attempt_at set.
@@ -256,9 +277,14 @@ async fn p1_129_auto_disable_after_five_consecutive_permanent_failures() {
             .expect("insert");
     }
 
-    let results = poll_once(&storage, &http, 10, Duration::from_secs(5))
-        .await
-        .expect("poll");
+    let results = poll_once(
+        &restricted::app_storage(storage.pool()),
+        &http,
+        10,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("poll");
     assert_eq!(results.len(), 5);
     // The last dispatch should report the auto-disable transition.
     assert!(
@@ -378,9 +404,14 @@ async fn p1_130_failure_isolation_per_webhook_target() {
 
     let http = reqwest::Client::new();
     let started = std::time::Instant::now();
-    let results = poll_once(&storage, &http, 10, Duration::from_secs(5))
-        .await
-        .expect("poll");
+    let results = poll_once(
+        &restricted::app_storage(storage.pool()),
+        &http,
+        10,
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("poll");
     let elapsed = started.elapsed();
 
     // Both rows resolved in one sweep — order isn't guaranteed but
@@ -439,41 +470,45 @@ async fn story_12_1_api_key_insert_lookup_revoke_round_trip() {
         .await
         .expect("project");
 
-    let key = anseo_core::api_key::generate();
-    let hash = sha256_hex(&key.plaintext);
-    storage
-        .api_keys()
-        .insert(project_id, "ci-bot", &hash, &key.display_prefix)
-        .await
-        .expect("insert");
+    let org = default_org(storage.pool()).await;
+    let app = restricted::app_storage(storage.pool());
+    with_org(org, async {
+        let key = anseo_core::api_key::generate();
+        let hash = sha256_hex(&key.plaintext);
+        app.api_keys()
+            .insert(project_id, "ci-bot", &hash, &key.display_prefix)
+            .await
+            .expect("insert");
 
-    // Lookup hits.
-    let found = storage
-        .api_keys()
-        .lookup_active_project(&hash)
-        .await
-        .expect("lookup");
-    assert_eq!(found, Some(project_id));
+        // Lookup hits.
+        let found = app
+            .api_keys()
+            .lookup_active_project(&hash)
+            .await
+            .expect("lookup");
+        assert_eq!(found, Some(project_id));
 
-    // Count-for-project = 1.
-    let count = storage
-        .api_keys()
-        .count_active_for_project(project_id)
-        .await
-        .expect("count");
-    assert_eq!(count, 1);
+        // Count-for-project = 1.
+        let count = app
+            .api_keys()
+            .count_active_for_project(project_id)
+            .await
+            .expect("count");
+        assert_eq!(count, 1);
 
-    // Revoke + lookup should miss.
-    let revoked = storage
-        .api_keys()
-        .revoke(project_id, "ci-bot", Some("rotation"))
-        .await
-        .expect("revoke");
-    assert!(revoked);
-    let found_after_revoke = storage
-        .api_keys()
-        .lookup_active_project(&hash)
-        .await
-        .expect("lookup after revoke");
-    assert_eq!(found_after_revoke, None);
+        // Revoke + lookup should miss.
+        let revoked = app
+            .api_keys()
+            .revoke(project_id, "ci-bot", Some("rotation"))
+            .await
+            .expect("revoke");
+        assert!(revoked);
+        let found_after_revoke = app
+            .api_keys()
+            .lookup_active_project(&hash)
+            .await
+            .expect("lookup after revoke");
+        assert_eq!(found_after_revoke, None);
+    })
+    .await;
 }

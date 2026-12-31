@@ -24,9 +24,9 @@ pub enum CrawlerIngestError {
     ClickHouseStatus { status: u16, body: String },
 }
 
-impl From<CrawlerIngestError> for anseo_core::OpenGeoError {
+impl From<CrawlerIngestError> for anseo_core::AnseoError {
     fn from(err: CrawlerIngestError) -> Self {
-        anseo_core::OpenGeoError::Internal(anyhow::anyhow!(err))
+        anseo_core::AnseoError::Internal(anyhow::anyhow!(err))
     }
 }
 

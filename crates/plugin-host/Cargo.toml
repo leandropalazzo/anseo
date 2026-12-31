@@ -13,6 +13,7 @@ publish = false
 signing-tools = ["dep:rand", "ed25519-dalek/rand_core"]
 
 [dependencies]
+anseo-core = { path = "../core" }
 anseo-plugin-manifest = { path = "../plugin-manifest" }
 ed25519-dalek = { workspace = true }
 sha2 = { workspace = true }

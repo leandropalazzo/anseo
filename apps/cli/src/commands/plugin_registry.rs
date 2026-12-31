@@ -1,7 +1,7 @@
 //! Story 17.5 — filesystem view of a plugin registry.
 //!
 //! A registry is a directory tree (the GitHub-backed registry is the same tree
-//! served over `raw.githubusercontent.com`; `ogeo plugin` fetches it into a
+//! served over `raw.githubusercontent.com`; `anseo plugin` fetches it into a
 //! local cache and then reads it through this same [`FsRegistry`], so the
 //! resolver logic is transport-agnostic and offline-testable):
 //!
@@ -89,7 +89,7 @@ impl FsRegistry {
         toml::from_str(&raw).map_err(|e| PluginError::Registry(format!("parse index.toml: {e}")))
     }
 
-    /// `ogeo plugin search <query>` — substring match over id + description.
+    /// `anseo plugin search <query>` — substring match over id + description.
     pub fn search(&self, query: &str) -> Result<Vec<IndexEntry>, PluginError> {
         let q = query.to_lowercase();
         Ok(self

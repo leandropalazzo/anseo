@@ -3,9 +3,9 @@
 //! bind-acceptability guard, and build the [`AppState`] + router.
 //!
 //! Hoisted out of `apps/api/src/main.rs` so the exact same assembly is reused
-//! **in-process** by `ogeo serve` (Story 37.1), which boots the API and the
+//! **in-process** by `anseo serve` (Story 37.1), which boots the API and the
 //! worker in a single binary. The standalone `anseo-api` binary and the
-//! folded `ogeo serve` supervisor share one implementation instead of
+//! folded `anseo serve` supervisor share one implementation instead of
 //! duplicating ~150 lines of seeding/guard logic.
 
 use std::sync::Arc;
@@ -62,12 +62,12 @@ impl BootedParts {
 }
 
 /// Options for [`build_api`]. Mirrors the env-var reads the binary used to do
-/// inline so callers (the binary, `ogeo serve`) can pass values explicitly.
+/// inline so callers (the binary, `anseo serve`) can pass values explicitly.
 pub struct ApiBootConfig {
     pub database_url: String,
     pub bind_addr: String,
     pub config_path: String,
-    /// Story 37.1 — when `ogeo serve` boots the API in-process it injects
+    /// Story 37.1 — when `anseo serve` boots the API in-process it injects
     /// supervisor metadata so `GET /v1/serve/status` can report the active
     /// tier and component liveness. `None` for standalone `anseo-api` binary.
     pub serve_info: Option<std::sync::Arc<ServeInfo>>,
@@ -159,9 +159,25 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     let default_org: uuid::Uuid = sqlx::query_scalar("SELECT default_org_id()")
         .fetch_one(storage.pool())
         .await?;
+    // Story 70.5 — under the restricted runtime role the brand overlay and the
+    // key count must still cover every organization. Self-host roles, which
+    // bypass row security or own the tables, keep the plain queries.
+    let restricted = storage.identity().current_db_role().await?.is_restricted();
+    let explicit_project = std::env::var("ANSEO_PROJECT_ID").is_ok() || loaded_config.is_some();
+    let lookups = if restricted {
+        BootLookups::AcrossOrgs { explicit_project }
+    } else {
+        BootLookups::Direct
+    };
     let seeded = anseo_storage::tenant::with_org(
         default_org,
-        load_and_seed(&storage, project_id, configured_project, loaded_config),
+        load_and_seed(
+            &storage,
+            lookups,
+            project_id,
+            configured_project,
+            loaded_config,
+        ),
     )
     .await?;
     let SeededProject {
@@ -279,17 +295,35 @@ struct SeededProject {
     active_keys: i64,
 }
 
+/// How boot reads the stored brand and counts active keys.
+#[derive(Clone, Copy)]
+enum BootLookups {
+    /// Self-host: the role bypasses row security or owns the tables. Plain
+    /// queries see every row, or only the default organization's rows when
+    /// FORCE ROW LEVEL SECURITY binds the owner.
+    Direct,
+    /// The restricted runtime role (Story 70.5). `explicit_project` is set when
+    /// `ANSEO_PROJECT_ID` or `anseo.yaml` names the boot project.
+    AcrossOrgs { explicit_project: bool },
+}
+
 /// Apply the stored brand over `anseo.yaml`, then seed the bootstrap key and
 /// the declared prompts.
 async fn load_and_seed(
     storage: &Storage,
+    lookups: BootLookups,
     mut project_id: anseo_core::ProjectId,
     mut configured_project: String,
     mut loaded_config: Option<anseo_core::Config>,
 ) -> Result<SeededProject, Box<dyn std::error::Error>> {
     // DB-authoritative brand config: once a project row exists, its
     // name/variants/competitors win over the bootstrap `anseo.yaml`.
-    if let Some(brand) = storage.projects().get_single_brand().await? {
+    let brand = match lookups {
+        BootLookups::Direct => storage.projects().get_single_brand().await?,
+        BootLookups::AcrossOrgs { .. } => storage.projects().boot_get_single_brand().await?,
+    };
+    let stored_brand = brand.is_some();
+    if let Some(brand) = brand {
         project_id = anseo_core::project_id_for_name(&brand.name);
         configured_project = brand.name.clone();
         if let Some(cfg) = loaded_config.as_mut() {
@@ -309,10 +343,20 @@ async fn load_and_seed(
     let loaded_config = loaded_config.map(Arc::new);
 
     // Story 12.1 NFR — boot-time bind acceptability check.
-    let mut active_keys = storage
-        .api_keys()
-        .count_active_for_project(project_id)
-        .await?;
+    let mut active_keys = match lookups {
+        BootLookups::Direct => {
+            storage
+                .api_keys()
+                .count_active_for_project(project_id)
+                .await?
+        }
+        BootLookups::AcrossOrgs { explicit_project } => {
+            // With no project named and none resolved from the database, the
+            // deployment is multi-tenant: any organization's key counts.
+            let boot_project = (explicit_project || stored_brand).then_some(project_id);
+            storage.api_keys().boot_count_active(boot_project).await?
+        }
+    };
     if active_keys == 0 {
         if let Ok(plaintext) = std::env::var("ANSEO_BOOTSTRAP_API_KEY") {
             let plaintext = plaintext.trim();
@@ -345,6 +389,13 @@ async fn load_and_seed(
                     project = %project_id,
                     "seeded bootstrap API key from ANSEO_BOOTSTRAP_API_KEY (project had no active keys)"
                 );
+                if anseo_core::legacy_compat::is_well_known_dev_bootstrap_default(plaintext) {
+                    tracing::warn!(
+                        event = "service.bootstrap_key_well_known",
+                        "the bootstrap API key is a published dev default; \
+                         set your own ANSEO_BOOTSTRAP_API_KEY before exposing this stack"
+                    );
+                }
                 active_keys = 1;
             }
         }
@@ -439,7 +490,7 @@ pub async fn db_role_readiness(
 /// Bind the booted API to its validated socket and serve until `shutdown`
 /// resolves, then drain in-flight requests (axum graceful shutdown).
 ///
-/// Keeps `axum` confined to this crate so `ogeo serve` (which has no axum dep)
+/// Keeps `axum` confined to this crate so `anseo serve` (which has no axum dep)
 /// can drive the HTTP server through a plain future-based seam.
 pub async fn serve_with_shutdown(
     booted: BootedApi,
@@ -456,7 +507,7 @@ pub async fn serve_with_shutdown(
 /// channel so SSE subscribers see worker lifecycle events. Restarts on error
 /// with a 5s backoff so a transient DB blip never permanently disables SSE.
 ///
-/// Public so `ogeo serve` reuses the exact same bridge when it runs the API and
+/// Public so `anseo serve` reuses the exact same bridge when it runs the API and
 /// worker in one process.
 pub fn spawn_notify_bridge(
     database_url: String,

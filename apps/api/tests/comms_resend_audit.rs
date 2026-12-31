@@ -1,6 +1,9 @@
 //! Story 66.1 AC6 — a Resend send, successful or not, lands in the comms audit
 //! log without the API key.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::resend::ResendTransport;
@@ -10,6 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn outcome_is_audited(pool: PgPool) {
+    let runtime = restricted::app_pool(&pool);
     for (status, outcome) in [(200, "sent"), (422, "failed")] {
         let server = MockServer::start().await;
         Mock::given(wiremock::matchers::method("POST"))
@@ -27,7 +31,7 @@ async fn outcome_is_audited(pool: PgPool) {
         .unwrap();
         let recipient = recipient_hash(&email);
 
-        let result = Dispatcher::new(&pool, &transport)
+        let result = Dispatcher::new(&runtime, &transport)
             .send_transactional(&recipient, "verification_revoked", None, &message)
             .await
             .unwrap();

@@ -7,6 +7,10 @@ pub mod transport;
 pub mod webhooks;
 pub mod worker;
 
+#[cfg(test)]
+#[path = "../../storage/tests/support/restricted.rs"]
+mod restricted;
+
 use anseo_core::{Config, ProviderName, ScheduleConfig};
 use anseo_providers::cost::{project_monthly_cost, CostProjection};
 use thiserror::Error;

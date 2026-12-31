@@ -1,4 +1,4 @@
-//! `ogeo dashboard open` — FR-16.
+//! `anseo dashboard open` — FR-16.
 //!
 //! Opens the local Dashboard in the user's default browser. Phase 1 defers the
 //! "start the web server if not running" half of the AC to Story 4.5 — when
@@ -6,7 +6,7 @@
 //! on `docker compose up` (Story 1.4) being the path that brings the web
 //! container online.
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::Args;
 
 #[derive(Debug, Args)]
@@ -22,7 +22,7 @@ pub struct OpenArgs {
     pub print: bool,
 }
 
-pub fn run(args: OpenArgs) -> Result<(), OpenGeoError> {
+pub fn run(args: OpenArgs) -> Result<(), AnseoError> {
     let url = resolve_url(args.url);
     if args.print {
         println!("{url}");
@@ -46,35 +46,35 @@ fn resolve_url(arg: Option<String>) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn open_in_browser(url: &str) -> Result<(), OpenGeoError> {
+fn open_in_browser(url: &str) -> Result<(), AnseoError> {
     std::process::Command::new("open")
         .arg(url)
         .status()
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("failed to spawn `open`: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("failed to spawn `open`: {e}")))?;
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-fn open_in_browser(url: &str) -> Result<(), OpenGeoError> {
+fn open_in_browser(url: &str) -> Result<(), AnseoError> {
     std::process::Command::new("xdg-open")
         .arg(url)
         .status()
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("failed to spawn `xdg-open`: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("failed to spawn `xdg-open`: {e}")))?;
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
-fn open_in_browser(url: &str) -> Result<(), OpenGeoError> {
+fn open_in_browser(url: &str) -> Result<(), AnseoError> {
     std::process::Command::new("cmd")
         .args(["/C", "start", "", url])
         .status()
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("failed to spawn `start`: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("failed to spawn `start`: {e}")))?;
     Ok(())
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-fn open_in_browser(_url: &str) -> Result<(), OpenGeoError> {
-    Err(OpenGeoError::Internal(anyhow::anyhow!(
-        "unsupported platform for `ogeo dashboard open`; use `--print` and open the URL yourself"
+fn open_in_browser(_url: &str) -> Result<(), AnseoError> {
+    Err(AnseoError::Internal(anyhow::anyhow!(
+        "unsupported platform for `anseo dashboard open`; use `--print` and open the URL yourself"
     )))
 }

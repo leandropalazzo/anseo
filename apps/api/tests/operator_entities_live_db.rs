@@ -4,7 +4,7 @@
 //! with a live DB. Run via:
 //!
 //! ```text
-//! ANSEO_OPERATOR_API_KEY=ogeo_operator_test_key_value_0000 \
+//! ANSEO_OPERATOR_API_KEY=anseo_operator_test_key_value_0000 \
 //! DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo \
 //!   cargo test -p anseo-api --test operator_entities_live_db -- --ignored
 //! ```
@@ -13,6 +13,9 @@
 //! revoke/override transitions; override empty-reason → 400; erase two-step
 //! (no token → token + nothing deleted; token → rows gone, kek_destroyed:false
 //! when no mapping); 401/403 with no key / tenant key on every route.
+
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
 
 use std::sync::Arc;
 
@@ -28,7 +31,7 @@ use chrono::Utc;
 use sqlx::PgPool;
 use tower::ServiceExt;
 
-const OPERATOR_KEY: &str = "ogeo_operator_test_key_value_0000";
+const OPERATOR_KEY: &str = "anseo_operator_test_key_value_0000";
 const OPERATOR_HEADER: &str = "X-Anseo-API-Key";
 
 async fn setup() -> (axum::Router, String, PgPool) {
@@ -67,7 +70,12 @@ async fn setup() -> (axum::Router, String, PgPool) {
 
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
-    let state = AppState::new(storage, project_id, events, Arc::new("default".to_string()));
+    let state = AppState::new(
+        Arc::new(restricted::app_storage(storage.pool())),
+        project_id,
+        events,
+        Arc::new("default".to_string()),
+    );
     (router(state), tenant.plaintext, pool)
 }
 
@@ -503,5 +511,5 @@ async fn revoke_pending_entity_is_conflict_and_does_not_flip_status() {
     )
     .await;
     assert_eq!(s, StatusCode::OK);
-    assert_eq!(body["entity"]["claim_status"], "pending");
+    assert_eq!(body["claim_status"], "pending");
 }

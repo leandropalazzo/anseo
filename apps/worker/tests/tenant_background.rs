@@ -3,6 +3,9 @@
 //! Every job here runs on a pool that is NOSUPERUSER NOBYPASSRLS, so a job that
 //! forgot its scope would read nothing and write nothing.
 
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -17,7 +20,7 @@ use anseo_storage::Storage;
 use anseo_worker::dispatch::{
     fan_out_dispatch, fan_out_hosted_dispatch, BillingCreditGate, DEFAULT_MAX_PROJECT_CONCURRENCY,
 };
-use anseo_worker::etl::{in_project_org, ClaimedEtlJob};
+use anseo_worker::etl::{enqueue_etl_job, in_project_org, run_pending_etl_jobs, ClaimedEtlJob};
 use sqlx::{Executor, PgPool};
 use uuid::Uuid;
 
@@ -89,6 +92,13 @@ async fn tenant_in(pool: &PgPool, brand: &str, org: Uuid, binding: Option<Uuid>)
 }
 
 async fn restricted(pool: &PgPool) -> PgPool {
+    if let Some(login) = restricted::app_login(pool) {
+        return sqlx::postgres::PgPoolOptions::new()
+            .max_connections(4)
+            .connect_with(login)
+            .await
+            .expect("restricted login");
+    }
     sqlx::raw_sql(&format!(
         "DO $$ BEGIN CREATE ROLE {ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
          EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$; \
@@ -504,4 +514,64 @@ async fn work_without_an_owning_organization_fails_closed(pool: PgPool) {
     .await
     .expect("job in its organization");
     assert_eq!(current_org(), None);
+}
+
+/// Queued ETL jobs are claimed, run and completed for every organization, and
+/// each job reads and writes the rows of its own organization only.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn queued_etl_jobs_run_in_their_organization(pool: PgPool) {
+    let a = tenant(&pool, "Acme").await;
+    let b = tenant(&pool, "Initech").await;
+    let runtime = restricted(&pool).await;
+    for t in [&a, &b] {
+        enqueue_etl_job(&runtime, t.project).await.expect("enqueue");
+    }
+
+    let storage = Storage::from_pool(runtime.clone());
+    let runner = |job: ClaimedEtlJob| {
+        let storage = &storage;
+        async move {
+            // Everything the job can see, not only what it asks for.
+            let visible: Vec<Uuid> = sqlx::query_scalar("SELECT project_id FROM prompts")
+                .fetch_all(storage.tenant_pool())
+                .await
+                .map_err(|e| e.to_string())?;
+            if visible != [job.project_id] {
+                return Err(format!("job for {} sees {visible:?}", job.project_id));
+            }
+            sqlx::query(
+                "INSERT INTO prompts (id, project_id, name, text, org_id) \
+                 SELECT gen_random_uuid(), id, 'etl-output', 't', org_id FROM projects",
+            )
+            .execute(storage.tenant_pool())
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    };
+    let processed = run_pending_etl_jobs(&runtime, 10, runner)
+        .await
+        .expect("sweep");
+    assert_eq!(processed, 2);
+
+    for t in [&a, &b] {
+        let jobs: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "SELECT status, error, finished_at IS NOT NULL FROM etl_jobs WHERE project_id = $1",
+        )
+        .bind(t.project)
+        .fetch_all(&pool)
+        .await
+        .expect("jobs");
+        assert_eq!(jobs, [("done".to_string(), None, true)]);
+        let written: Vec<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT project_id, org_id FROM prompts WHERE name = 'etl-output' AND project_id = $1",
+        )
+        .bind(t.project)
+        .fetch_all(&pool)
+        .await
+        .expect("output");
+        assert_eq!(written, [(t.project, t.org)]);
+    }
+    let again = run_pending_etl_jobs(&runtime, 10, runner).await;
+    assert_eq!(again.expect("empty queue"), 0);
 }

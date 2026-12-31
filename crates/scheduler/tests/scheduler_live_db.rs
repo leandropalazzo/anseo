@@ -5,6 +5,9 @@
 
 #![cfg(feature = "live_db_tests")]
 
+#[path = "../../storage/tests/support/restricted.rs"]
+mod restricted;
+
 use anseo_core::ProjectId;
 use anseo_scheduler::events::{LifecycleEvent, SchedulePayload};
 use anseo_scheduler::transport::{listen, publish};
@@ -12,11 +15,19 @@ use anseo_scheduler::worker::{
     anchor_next_tick, claim_tick, event_channel, reap_orphans, ClaimOutcome, REAPER_IDLE_SECONDS,
 };
 use anseo_scheduler::{parse_cadence, ScheduleValidationError};
+use anseo_storage::tenant::with_org;
 use anseo_storage::Storage;
 use chrono::{TimeZone, Utc};
 use sqlx::PgPool;
 use std::time::Duration;
 use uuid::Uuid;
+
+async fn default_org(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+        .fetch_one(pool)
+        .await
+        .expect("default organization")
+}
 
 async fn fresh_storage() -> Storage {
     let url = std::env::var("DATABASE_URL").expect("DATABASE_URL required");
@@ -67,12 +78,15 @@ async fn p0_102_at_most_once_two_workers_race_same_tick() {
     let tick_ts = Utc.with_ymd_and_hms(2026, 6, 15, 8, 0, 0).unwrap();
 
     // Spawn two concurrent claims with distinct claimed_by values.
-    let pool_a = pool.clone();
-    let pool_b = pool.clone();
-    let handle_a =
-        tokio::spawn(async move { claim_tick(&pool_a, schedule_id, tick_ts, "worker-a").await });
-    let handle_b =
-        tokio::spawn(async move { claim_tick(&pool_b, schedule_id, tick_ts, "worker-b").await });
+    let org = default_org(&pool).await;
+    let pool_a = restricted::app_pool(&pool);
+    let pool_b = pool_a.clone();
+    let handle_a = tokio::spawn(async move {
+        with_org(org, claim_tick(&pool_a, schedule_id, tick_ts, "worker-a")).await
+    });
+    let handle_b = tokio::spawn(async move {
+        with_org(org, claim_tick(&pool_b, schedule_id, tick_ts, "worker-b")).await
+    });
 
     let outcome_a = handle_a
         .await
@@ -154,7 +168,9 @@ async fn p0_103_rollforward_reaper_marks_orphan_with_full_payload() {
     .expect("insert orphaned tick");
 
     // Run the reaper.
-    let reaped = reap_orphans(&pool).await.expect("reap_orphans");
+    let reaped = reap_orphans(&restricted::app_pool(&pool))
+        .await
+        .expect("reap_orphans");
     assert_eq!(reaped.len(), 1, "reaper must see exactly one orphan");
     let ticket = &reaped[0];
     assert_eq!(ticket.tick_id, tick_id);
@@ -201,7 +217,9 @@ async fn p0_103_reaper_leaves_fresh_claims_alone() {
     .await
     .expect("fresh claim");
 
-    let reaped = reap_orphans(&pool).await.expect("reap");
+    let reaped = reap_orphans(&restricted::app_pool(&pool))
+        .await
+        .expect("reap");
     assert!(
         !reaped.iter().any(|r| r.tick_id == tick_id),
         "fresh claim must not be reaped"
@@ -246,7 +264,7 @@ async fn arch_16_listen_notify_round_trip_publishes_lifecycle_event() {
     storage.migrate().await.expect("migrate");
 
     let (tx, mut rx) = event_channel();
-    let url_clone = url.clone();
+    let url_clone = restricted::app_url(&url);
     let listener_handle = tokio::spawn(async move {
         // listen() loops forever; we abort when the test is done.
         let _ = listen(&url_clone, tx).await;
@@ -265,7 +283,9 @@ async fn arch_16_listen_notify_round_trip_publishes_lifecycle_event() {
         tick_ts: Utc::now(),
         emitted_at: Utc::now(),
     });
-    publish(storage.pool(), &event).await.expect("publish");
+    publish(&restricted::app_pool(storage.pool()), &event)
+        .await
+        .expect("publish");
 
     // Consumer receives the event from the broadcast channel.
     let received = tokio::time::timeout(Duration::from_secs(3), rx.recv())

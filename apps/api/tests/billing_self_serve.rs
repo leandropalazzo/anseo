@@ -12,6 +12,7 @@
 #[path = "support/org_admin.rs"]
 mod org_admin;
 
+use org_admin::restricted;
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -69,7 +70,7 @@ async fn seed_project_and_key(pool: &sqlx::PgPool) -> (anseo_core::ProjectId, St
             project_id,
             &project_name,
             &anseo_core::api_key::sha256_hex(api_key),
-            &api_key[5..13],
+            &api_key[6..14],
         )
         .await
         .expect("seed api key");
@@ -140,12 +141,11 @@ async fn credits_route_is_mounted_and_auth_gated() {
 /// passes and the handler returns non-401 (e.g. 422 — no org context yet).
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn credits_route_accepts_api_key_header(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
     let (project_id, project_name) = seed_project_and_key(&pool).await;
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(project_name),
@@ -198,13 +198,12 @@ async fn checkout_route_is_mounted_and_auth_gated() {
 /// authentication so the 503 is the first handler-level rejection.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn checkout_without_billing_client_returns_503(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
     let (project_id, project_name) = seed_project_and_key(&pool).await;
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     // billing_client is None by default — no STRIPE_SECRET_KEY needed.
     let state = AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(project_name),
@@ -269,12 +268,11 @@ async fn credit_packs_checkout_route_is_mounted_and_auth_gated() {
 /// when billing is unconfigured.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn credit_packs_checkout_with_invalid_sku_returns_422(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
     let (project_id, project_name) = seed_project_and_key(&pool).await;
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(project_name),
@@ -326,12 +324,11 @@ async fn portal_route_is_mounted_and_auth_gated() {
 /// A seeded key passes auth; with no org context the handler returns 422.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn portal_without_customer_returns_422(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
     let (project_id, project_name) = seed_project_and_key(&pool).await;
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(project_name),
@@ -387,9 +384,7 @@ async fn portal_without_customer_returns_422(pool: sqlx::PgPool) {
 /// the email-verify handler in `routes/signup.rs` calls the grant internally.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn trial_credits_granted_on_email_verify(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
-
-    let storage = Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
 
     // Find or create an org to run the grant against.
     let org_id: uuid::Uuid =
@@ -475,7 +470,7 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
             project_id,
             &project_name,
             &anseo_core::api_key::sha256_hex(api_key),
-            &api_key[5..13],
+            &api_key[6..14],
         )
         .await
         .expect("seed key");
@@ -496,7 +491,7 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     let state = AppState::new(
-        Arc::new(storage),
+        Arc::new(restricted::app_storage(storage.pool())),
         project_id,
         events,
         Arc::new(project_name.clone()),
@@ -540,9 +535,7 @@ async fn credits_returns_balance_for_authenticated_org(pool: sqlx::PgPool) {
 /// storage layer directly.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn annual_subscription_monthly_renewal_is_applied_lazily(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
-
-    let storage = Storage::from_pool(pool.clone());
+    let storage = restricted::app_storage(&pool);
 
     let org_id: uuid::Uuid =
         sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default' LIMIT 1")
@@ -646,7 +639,6 @@ async fn annual_subscription_monthly_renewal_is_applied_lazily(pool: sqlx::PgPoo
 /// identical (BillingConfig::from_env() → BillingClient::new(cfg) → with_billing_client).
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn d1_billing_client_is_some_when_stripe_config_present(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
     let (project_id, project_name) = seed_project_and_key(&pool).await;
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
@@ -675,7 +667,7 @@ async fn d1_billing_client_is_some_when_stripe_config_present(pool: sqlx::PgPool
     let billing_client = Arc::new(anseo_billing::BillingClient::new(config));
 
     let state = AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(project_name),
@@ -726,13 +718,12 @@ async fn d1_billing_client_is_some_when_stripe_config_present(pool: sqlx::PgPool
 /// the checkout endpoint returns 503 Service Unavailable, not 500 or a panic.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn d1_billing_client_is_none_when_stripe_config_absent(pool: sqlx::PgPool) {
-    use anseo_storage::Storage;
     let (project_id, project_name) = seed_project_and_key(&pool).await;
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     // No billing client — simulates STRIPE_SECRET_KEY absent.
     let state = AppState::new(
-        Arc::new(Storage::from_pool(pool)),
+        Arc::new(restricted::app_storage(&pool)),
         project_id,
         events,
         Arc::new(project_name),

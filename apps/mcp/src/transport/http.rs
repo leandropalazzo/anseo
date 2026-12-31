@@ -7,7 +7,7 @@
 //! In-flight cap: semaphore of 32 concurrent POST /mcp requests per
 //! AD-Phase3-MCP-TransportDefault.
 //!
-//! Auth: when `require_api_key` is true the `X-OpenGEO-API-Key` header must
+//! Auth: when `require_api_key` is true the `X-Anseo-API-Key` header must
 //! match `api_key`; mismatch → 401 `{"error":"api_key_required"}`.  This
 //! enforces GA criterion mcp-9.
 
@@ -95,7 +95,7 @@ async fn handle_post(
             tracing::warn!(
                 event = "auth.refused",
                 path = "/mcp",
-                "missing or invalid X-OpenGEO-API-Key"
+                "missing or invalid X-Anseo-API-Key"
             );
             return (
                 StatusCode::UNAUTHORIZED,

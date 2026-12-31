@@ -7,6 +7,9 @@
 //! `#[path = "accuracy_support/mod.rs"] mod support;`.
 #![allow(dead_code)]
 
+#[path = "../../../../crates/storage/tests/support/restricted.rs"]
+pub mod restricted;
+
 use std::sync::Arc;
 
 use anseo_api::extractors::PROJECT_HEADER;
@@ -264,7 +267,7 @@ pub async fn seed_live() -> Seeded {
     .await;
 
     Seeded {
-        app: router(state_with_pool(pool.clone(), project_a)),
+        app: router(state_with_pool(restricted::app_pool(&pool), project_a)),
         pool,
         project_a,
         project_b,

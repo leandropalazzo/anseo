@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::error::Error;
 
-/// Operator-visible row for the CLI's `ogeo api key list` and any future
+/// Operator-visible row for the CLI's `anseo api key list` and any future
 /// dashboard surface. The `sha256_hash` column exists in the table but is
 /// intentionally absent from this struct — the hash is the DB lookup key,
 /// so exposing it in logs would let an attacker with read access to the
@@ -171,6 +171,18 @@ impl<'a> ApiKeyRepo<'a> {
         .fetch_one(self.pool)
         .await?;
         Ok(row.try_get("count")?)
+    }
+
+    /// Active keys across every organization, for the boot bind guard under a
+    /// role subject to row security (Story 70.5). `None` counts the keys of
+    /// every project.
+    pub async fn boot_count_active(&self, project_id: Option<ProjectId>) -> Result<i64, Error> {
+        Ok(
+            sqlx::query_scalar("SELECT public.boot_active_api_key_count($1)")
+                .bind(project_id)
+                .fetch_one(self.pool)
+                .await?,
+        )
     }
 
     /// Soft-revoke by name. Returns Ok(true) if a row was updated, Ok(false)

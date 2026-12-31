@@ -6,6 +6,7 @@
 #[path = "support/org_admin.rs"]
 mod org_admin;
 
+use org_admin::restricted;
 use std::sync::Arc;
 
 use anseo_api::{router, AppState};
@@ -66,7 +67,7 @@ async fn seed_project(pool: &PgPool, org: Option<Uuid>) {
             anseo_core::project_id_for_name(BRAND),
             BRAND,
             &anseo_core::api_key::sha256_hex(key),
-            &key[5..13],
+            &key[6..14],
         )
         .await
         .expect("api key");
@@ -82,7 +83,7 @@ fn state(pool: &PgPool) -> AppState {
     let (events, _rx) = anseo_scheduler::worker::event_channel();
     anseo_core::forbid_keyring();
     AppState::new(
-        Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+        Arc::new(restricted::app_storage(pool)),
         anseo_core::project_id_for_name(BRAND),
         events,
         Arc::new(BRAND.to_string()),

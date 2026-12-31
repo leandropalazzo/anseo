@@ -1,4 +1,4 @@
-//! OpenGEO background worker (FR-26, ARCH-21).
+//! Anseo background worker (FR-26, ARCH-21).
 //!
 //! Polls due Schedule ticks, claims them at-most-once against
 //! `schedule_ticks (schedule_id, tick_ts)`, publishes ARCH-17 lifecycle
@@ -10,7 +10,7 @@
 //! Compose stack; multi-host distribution is Phase 4.
 //!
 //! The poll loop itself lives in [`anseo_worker::run`] so the same
-//! implementation is reused in-process by `ogeo serve` (Story 37.1). This
+//! implementation is reused in-process by `anseo serve` (Story 37.1). This
 //! binary is the standalone entrypoint: it wires telemetry + SIGINT/SIGTERM and
 //! delegates to [`anseo_worker::run::run_poll_loop`].
 
@@ -19,6 +19,7 @@ use std::sync::Arc;
 use anseo_core::telemetry::init_tracing;
 use anseo_scheduler::worker::REAPER_IDLE_SECONDS;
 use anseo_storage::Storage;
+use anseo_worker::boot::{db_role_readiness, ensure_migrated, is_production};
 use anseo_worker::dispatch::{default_run_quota, BillingCreditGate};
 use anseo_worker::run::{load_dispatch_context, run_poll_loop, POLL_INTERVAL_SECONDS};
 use anyhow::Context;
@@ -40,17 +41,20 @@ async fn main() -> anyhow::Result<()> {
     let storage = Storage::connect(&database_url)
         .await
         .context("failed to open postgres pool")?;
-    storage
-        .migrate()
-        .await
-        .context("failed to apply migrations")?;
+    ensure_migrated(&storage).await?;
+    let production = is_production(
+        std::env::var("ANSEO_AUTH_PROVIDER").ok().as_deref(),
+        std::env::var("ANSEO_ENV").ok().as_deref(),
+    );
+    db_role_readiness(&storage, production).await?;
     let storage = Arc::new(storage);
 
     // Schedule dispatch substrate: load the base config + provider registry the
     // same way `apps/api` does so scheduled ticks drive live providers through
     // the orchestrator. Provider keys + concurrency come from `anseo.yaml`;
     // brand identity is overlaid per project each tick by the fan-out.
-    let config_path = std::env::var("ANSEO_CONFIG").unwrap_or_else(|_| "anseo.yaml".into());
+    let config_path =
+        anseo_core::legacy_compat::config_path_env().unwrap_or_else(|| "anseo.yaml".into());
     // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
     // in Unlimited when the OSS binary no longer enforces plan-based caps.
     let run_quota = default_run_quota(Arc::clone(&storage));

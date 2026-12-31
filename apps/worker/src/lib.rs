@@ -10,12 +10,17 @@
 //!
 //! Story 31-5's setup handler (`apps/api/src/routes/setup.rs`) calls
 //! [`etl::enqueue_etl_job`] to schedule a ClickHouse migration; the worker
-//! binary claims and runs those jobs in its poll loop (see [`etl::drain_etl_jobs`]).
+//! binary claims and runs those jobs in its poll loop (see [`etl::run_pending_etl_jobs`]).
 
+pub mod boot;
 pub mod dispatch;
 pub mod etl;
 pub mod run;
 pub mod verification;
+
+#[cfg(test)]
+#[path = "../../../crates/storage/tests/support/restricted.rs"]
+mod restricted;
 
 /// Default rolling window (days) for an enqueued ETL run, mirroring the CLI's
 /// `migrate-to-clickhouse` default (`apps/cli/src/commands/analytics.rs`).

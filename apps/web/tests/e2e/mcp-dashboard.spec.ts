@@ -70,7 +70,7 @@ test("@P1 empty activity log shows empty state", async ({ page }) => {
   await page.waitForLoadState("networkidle");
 
   // ActivityLog empty state shows its unique copy. (Scope to this sentence —
-  // "ogeo mcp serve" alone now also matches the ToolBrowser setup guide's
+  // "anseo mcp serve" alone now also matches the ToolBrowser setup guide's
   // CodeBlock, tripping Playwright strict mode.)
   await expect(page.getByText("No tool calls recorded yet")).toBeVisible();
 });

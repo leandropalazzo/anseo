@@ -251,7 +251,7 @@ impl Orchestrator {
                             // (e.g. missing API key). Synthesise a failed record per
                             // (prompt, provider, model) so the output covers the full
                             // matrix.
-                            handles.push(tokio::spawn({
+                            handles.push(tokio::spawn(anseo_storage::tenant::inherit_scope({
                                 let prompt_name = prompt.name.clone();
                                 let provider_name = provider_cfg.name.clone();
                                 async move {
@@ -263,7 +263,7 @@ impl Orchestrator {
                                         model,
                                     )
                                 }
-                            }));
+                            })));
                             continue;
                         }
                     };
@@ -861,7 +861,7 @@ fn unregistered_record(
         status: PromptRunStatus::Failed,
         error_kind: Some(ProviderErrorKind::ProviderUnauthorized),
         error_message: Some(format!(
-            "no client registered for `{provider_name}`; run `ogeo login {provider_name}`"
+            "no client registered for `{provider_name}`; run `anseo login {provider_name}`"
         )),
         request_id: RequestId::new(),
     }
@@ -1086,7 +1086,7 @@ providers:
                 .error_message
                 .as_ref()
                 .unwrap()
-                .contains("ogeo login anthropic"));
+                .contains("anseo login anthropic"));
         }
     }
 

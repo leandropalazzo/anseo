@@ -27,8 +27,11 @@ function exampleCall(toolId: string): string {
 const CLAUDE_DESKTOP_CONFIG = `{
   "mcpServers": {
     "anseo": {
-      "command": "ogeo",
-      "args": ["mcp", "serve"]
+      "command": "anseo-mcp",
+      "env": {
+        "ANSEO_API_KEY": "YOUR_API_KEY_HERE",
+        "ANSEO_API_URL": "http://127.0.0.1:8080"
+      }
     }
   }
 }`;
@@ -166,7 +169,7 @@ export function ToolBrowser({ tools }: { tools: McpToolInfo[] }) {
               <div className="mb-[6px] label-eyebrow text-[color:var(--text-faint)]">
                 start the server
               </div>
-              <CodeBlock lang="bash" code="ogeo mcp serve" />
+              <CodeBlock lang="bash" code="anseo mcp serve" />
             </div>
             <div>
               <div className="mb-[6px] label-eyebrow text-[color:var(--text-faint)]">

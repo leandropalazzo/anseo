@@ -1,7 +1,7 @@
 //! Story 41.2 — worker / `anseo serve` plugin **load-path** (runtime activation).
 //!
 //! Epic 17 built the plugin host, the four type adapters, the signing/trust
-//! chain, and the install pipeline (`ogeo plugin install`). But installed
+//! chain, and the install pipeline (`anseo plugin install`). But installed
 //! plugins were materialized under `<home>/plugins/<id>/<version>/` and
 //! recorded in `<home>/installed.toml` — and then *never loaded at runtime*.
 //! `build_real_registry()` and the extractor/analytics/output registries only
@@ -269,7 +269,8 @@ pub fn scan_and_load(home: &Path, policy: &LoadPolicy) -> Vec<LoadedPlugin> {
 
 /// Resolve the plugin home the loader scans, matching the install pipeline's
 /// resolution (`apps/cli/src/commands/plugin.rs::plugin_home`): `ANSEO_PLUGIN_HOME`
-/// wins, else `$XDG_CONFIG_HOME/opengeo`, else `$HOME/.config/opengeo`. Returns
+/// wins, else `$XDG_CONFIG_HOME/anseo`, else `$HOME/.config/anseo` — or the
+/// pre-rename directory when only that one holds plugins. Returns
 /// `None` when none can be resolved (no `HOME`), in which case the caller treats
 /// it as "no plugins" rather than erroring.
 pub fn resolve_plugin_home() -> Option<PathBuf> {
@@ -280,7 +281,7 @@ pub fn resolve_plugin_home() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
         .ok()?;
-    Some(base.join("opengeo"))
+    Some(anseo_core::legacy_compat::plugin_home_under(&base))
 }
 
 #[cfg(test)]
