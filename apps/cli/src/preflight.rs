@@ -400,60 +400,85 @@ mod tests {
     }
 
     /// Several `anseo` processes share one data directory. While some of them
-    /// write the sentinel, the others must read a complete UUID or no file,
-    /// never an empty or partial one. With an in-place write (truncate, then
+    /// rewrite the sentinel, the others must always read the complete UUID,
+    /// never an empty or partial file. With an in-place write (truncate, then
     /// write) a reader in this loop hits the empty file and gets
     /// "sentinel file has invalid UUID".
     #[test]
     fn concurrent_writers_never_show_a_partial_sentinel_to_readers() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
         use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // Readers keep reading until the writers have replaced the file this
+        // many times, so reads and writes really overlap however slow a disk
+        // flush is. The time limit only stops a broken run from hanging.
+        const MIN_WRITES: u32 = 200;
+        // A reader also does at least this many reads, in case the writers
+        // reach their count before it starts.
+        const MIN_READS: u32 = 1_000;
+        const TIME_LIMIT: Duration = Duration::from_secs(120);
 
         let tmp = TempDir::new().unwrap();
         let dir = Arc::new(tmp.path().join("anseo"));
         let uuid = Uuid::new_v4();
+        // The file exists before any thread starts and no thread deletes it,
+        // so every read must find it.
+        write_sentinel_in(&dir, uuid).unwrap();
+
         let stop = Arc::new(AtomicBool::new(false));
+        let writes = Arc::new(AtomicU32::new(0));
 
         let writers: Vec<_> = (0..4)
             .map(|_| {
-                let (dir, stop) = (Arc::clone(&dir), Arc::clone(&stop));
+                let (dir, stop, writes) =
+                    (Arc::clone(&dir), Arc::clone(&stop), Arc::clone(&writes));
                 std::thread::spawn(move || {
-                    let mut writes = 0u32;
                     while !stop.load(Ordering::Relaxed) {
                         write_sentinel_in(&dir, uuid).unwrap();
-                        writes += 1;
+                        writes.fetch_add(1, Ordering::Relaxed);
                     }
-                    writes
                 })
             })
             .collect();
 
+        let started = Instant::now();
         let readers: Vec<_> = (0..4)
             .map(|_| {
-                let dir = Arc::clone(&dir);
-                std::thread::spawn(move || {
-                    let mut seen = 0u32;
-                    for _ in 0..20_000 {
+                let (dir, writes) = (Arc::clone(&dir), Arc::clone(&writes));
+                std::thread::spawn(move || -> Result<u32, String> {
+                    let mut reads = 0u32;
+                    while writes.load(Ordering::Relaxed) < MIN_WRITES || reads < MIN_READS {
+                        if started.elapsed() > TIME_LIMIT {
+                            return Err(format!(
+                                "only {} of {MIN_WRITES} writes after {TIME_LIMIT:?}",
+                                writes.load(Ordering::Relaxed)
+                            ));
+                        }
                         match read_sentinel_in(&dir) {
-                            Ok(Some(found)) => {
-                                assert_eq!(found, uuid);
-                                seen += 1;
+                            Ok(Some(found)) if found == uuid => reads += 1,
+                            Ok(Some(found)) => return Err(format!("read another UUID: {found}")),
+                            Ok(None) => return Err("the sentinel file was missing".into()),
+                            Err(e) => {
+                                return Err(format!("a reader saw a partial sentinel file: {e}"))
                             }
-                            Ok(None) => {}
-                            Err(e) => panic!("a reader saw a partial sentinel file: {e}"),
                         }
                     }
-                    seen
+                    Ok(reads)
                 })
             })
             .collect();
 
-        let seen: u32 = readers.into_iter().map(|r| r.join().unwrap()).sum();
+        let results: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
         stop.store(true, Ordering::Relaxed);
-        let writes: u32 = writers.into_iter().map(|w| w.join().unwrap()).sum();
+        for writer in writers {
+            writer.join().unwrap();
+        }
 
-        // The loop really overlapped: files were written and read.
-        assert!(writes > 0, "no write happened");
-        assert!(seen > 0, "no reader ever found the file");
+        for result in &results {
+            let reads = result.as_ref().unwrap_or_else(|e| panic!("{e}"));
+            assert!(*reads >= MIN_READS, "a reader stopped early");
+        }
+        assert!(writes.load(Ordering::Relaxed) >= MIN_WRITES);
     }
 }
