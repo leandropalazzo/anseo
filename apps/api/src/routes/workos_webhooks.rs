@@ -533,9 +533,17 @@ async fn invitation_email(
 /// and the brand grants depend on which events were received, not on the
 /// order in which they arrived:
 ///
-/// - an active membership whose role slug is not an Anseo role carries no
-///   information about the role. It is logged, and it never grants, changes or
-///   removes a role, nor hides an event that does, older or newer;
+/// - an active membership whose role slug is not an Anseo role (or that has no
+///   role slug) carries no information about the role. It never grants,
+///   changes or removes a role, nor hides an event that does, older or newer.
+///   Each such event is logged as the warning `workos_webhook.unknown_role`,
+///   from the event itself and before the membership is recorded or looked
+///   up: whether or not the user and the organization are mapped, and whether
+///   or not the event changes the stored row. The warning names the event id, the
+///   membership id, the WorkOS user and organization ids and the slug. It is
+///   written each time the event is handled: not again for a repeat delivery
+///   that is answered as `duplicate`, and again when a delivery that failed is
+///   retried;
 /// - for each membership id the highest-ranked event is kept (the ranking is
 ///   in `record_event`): a deletion is final, and otherwise the newest event
 ///   that carries information wins, with fixed rules for equal event times;
@@ -562,6 +570,21 @@ async fn sync_membership(
             .created_at
             .ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_event"))?,
     };
+    // Logged here, from the event: the stored rows may never hold this slug
+    // (an event that informs the role outranks it), and the paths below do
+    // not all reach the same point.
+    let unknown_role = !received.informs_role();
+    if unknown_role {
+        tracing::warn!(
+            event = "workos_webhook.unknown_role",
+            event_id = %event.id,
+            membership_id = %received.membership_id,
+            workos_user_id = %user,
+            workos_org_id = %workos_org,
+            role_slug = received.role_slug.unwrap_or(""),
+            "membership role is not an Anseo role; it is not applied"
+        );
+    }
 
     let mut tx = state.storage.pool().begin().await?;
     workos_memberships::lock_member(&mut tx, user, workos_org).await?;
@@ -595,14 +618,7 @@ async fn sync_membership(
     };
 
     let sync = workos_memberships::apply_role(&mut tx, user, workos_org, operator, org).await?;
-    let outcome = if !received.informs_role() {
-        tracing::warn!(
-            event = "workos_webhook.unknown_role",
-            workos_user_id = %user,
-            workos_org_id = %workos_org,
-            role_slug = received.role_slug.unwrap_or(""),
-            "membership role is not an Anseo role; it is not applied"
-        );
+    let outcome = if unknown_role {
         "membership_role_unknown"
     } else {
         match sync.decision {

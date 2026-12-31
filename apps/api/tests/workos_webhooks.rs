@@ -10,6 +10,7 @@ use anseo_api::{router, AppState};
 use anseo_comms::resend::ResendTransport;
 use anseo_comms::transactional::{FooterConfig, Mailer};
 use anseo_core::ProjectId;
+use anseo_storage::repositories::workos_memberships::{self, RoleDecision};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -1175,4 +1176,212 @@ async fn a_second_deletion_keeps_grants_given_after_the_first(admin: PgPool) {
     ok(membership("g6", "deleted", "admin", "active", 55)).await;
     assert_eq!(deleted_slug().await.as_deref(), Some("admin"));
     assert_eq!(access(&admin, operator).await, after);
+}
+
+// ---------------------------------------------------------------------------
+// The unknown-role warning (audit round 8, D1): from the event, on every path
+// ---------------------------------------------------------------------------
+
+/// The `workos_webhook.unknown_role` lines logged for one event id. The log is
+/// shared by the whole binary, so the event ids used here are this test's own.
+fn unknown_role_warnings(logs: &Logs, event_id: &str) -> Vec<String> {
+    logs.text()
+        .lines()
+        .filter(|line| line.contains("workos_webhook.unknown_role") && line.contains(event_id))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The one warning for `event_id`, with every field an operator needs to find
+/// the membership in WorkOS, and nothing else about the member.
+fn assert_unknown_role_warning(logs: &Logs, event_id: &str, run: &str, slug: &str) {
+    let warnings = unknown_role_warnings(logs, event_id);
+    assert_eq!(warnings.len(), 1, "{event_id}: {warnings:?}");
+    let warning = &warnings[0];
+    assert!(warning.contains("WARN"), "{warning}");
+    for field in [
+        format!("event_id={event_id} "),
+        format!("membership_id={run}_om_1 "),
+        format!("workos_user_id=user_{run} "),
+        "workos_org_id=org_01 ".to_string(),
+        // The slug is quoted, so an empty one shows.
+        format!("role_slug=\"{slug}\""),
+    ] {
+        assert!(warning.contains(&field), "no {field}: {warning}");
+    }
+    assert!(!warning.contains("@acme.test"), "{warning}");
+    for secret in SECRETS {
+        assert!(!warning.contains(secret), "{warning}");
+    }
+}
+
+/// Audit round 8, D1 — an unknown role slug is logged when the member is not
+/// mapped yet, in both delivery orders around a known role, although the
+/// stored row never holds the slug. Once the member is mapped, the last known
+/// role is granted.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_is_logged_before_the_member_is_mapped(admin: PgPool) {
+    const SLUG: &str = "unmapped_warned_slug";
+    let logs = logs();
+    let app = app(&admin).await;
+    let start = Utc::now() - TimeDelta::hours(1);
+    let steps: [Step; 2] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", SLUG, "active", 20),
+    ];
+    // Neither the organization nor the users exist yet.
+    let runs = [("d1fwd", [0, 1]), ("d1rev", [1, 0])];
+    for (run, order) in runs {
+        for i in order {
+            let id = format!("{run}_e{i}");
+            let event = step_event(run, &id, &steps[i], start);
+            assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+            assert_eq!(outcome(&admin, &id).await, "membership_recorded_unmapped");
+        }
+        assert_unknown_role_warning(logs, &format!("{run}_e1"), run, SLUG);
+        // The known role logs no such warning.
+        assert!(unknown_role_warnings(logs, &format!("{run}_e0")).is_empty());
+        // The stored row holds the known role in both orders, not the slug.
+        assert_eq!(
+            stored_rows(&admin, run, start).await,
+            vec![stored_row("om_1", "owner", true, false, 10)],
+            "{run}"
+        );
+    }
+    assert_eq!(
+        count(&admin, "SELECT count(*) FROM operator_org_roles").await,
+        0
+    );
+
+    // The member is mapped, and the stored state is applied by the function
+    // the worker sweep calls for a member mapped after the events arrived.
+    let (org, _) = member_fixture(&admin).await;
+    for (run, _) in runs {
+        let operator = scenario_member(&admin, org, run, None).await;
+        let user = format!("user_{run}");
+        let mut tx = admin.begin().await.unwrap();
+        workos_memberships::lock_member(&mut tx, &user, "org_01")
+            .await
+            .unwrap();
+        let sync = workos_memberships::apply_role(&mut tx, &user, "org_01", operator, org)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(sync.decision, RoleDecision::Grant("owner".into()), "{run}");
+        // The slug is not stored, so only the receiver could have logged it.
+        assert!(sync.unknown_roles.is_empty(), "{run}: {sync:?}");
+        assert_eq!(role(&admin, operator).await.as_deref(), Some("owner"));
+    }
+}
+
+/// Audit round 8, D1 — the warning for a mapped member is the same line, with
+/// the same fields, and the outcome is unchanged.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_is_logged_for_a_mapped_member(admin: PgPool) {
+    const SLUG: &str = "mapped_warned_slug";
+    let logs = logs();
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let start = Utc::now() - TimeDelta::hours(1);
+    let steps: [Step; 2] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", SLUG, "active", 20),
+    ];
+    for (run, order) in [("d1mfwd", [0, 1]), ("d1mrev", [1, 0])] {
+        let operator = scenario_member(&admin, org, run, None).await;
+        for i in order {
+            let event = step_event(run, &format!("{run}_e{i}"), &steps[i], start);
+            assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        }
+        assert_eq!(
+            outcome(&admin, &format!("{run}_e0")).await,
+            "membership_synced"
+        );
+        assert_eq!(
+            outcome(&admin, &format!("{run}_e1")).await,
+            "membership_role_unknown"
+        );
+        assert_unknown_role_warning(logs, &format!("{run}_e1"), run, SLUG);
+        assert!(unknown_role_warnings(logs, &format!("{run}_e0")).is_empty());
+        assert_eq!(role(&admin, operator).await.as_deref(), Some("owner"));
+    }
+
+    // A membership without a role is warned about too, with an empty slug.
+    let operator = scenario_member(&admin, org, "d1mnone", None).await;
+    let mut without = step_event("d1mnone", "d1mnone_e0", &steps[1], start);
+    without["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("role")
+        .unwrap();
+    assert_eq!(deliver(&app, &without).await.0, StatusCode::OK);
+    assert_unknown_role_warning(logs, "d1mnone_e0", "d1mnone", "");
+    assert_eq!(role(&admin, operator).await, None);
+
+    // Suspended or deleted with the same slug: that informs the role, so it
+    // is not an unknown-role warning.
+    let operator = scenario_member(&admin, org, "d1moff", None).await;
+    let informing: [Step; 2] = [
+        ("om_1", "updated", SLUG, "inactive", 30),
+        ("om_1", "deleted", SLUG, "active", 40),
+    ];
+    for (i, step) in informing.iter().enumerate() {
+        let id = format!("d1moff_e{i}");
+        let event = step_event("d1moff", &id, step, start);
+        assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        assert_eq!(outcome(&admin, &id).await, "membership_removed");
+        assert!(unknown_role_warnings(logs, &id).is_empty());
+    }
+    assert_eq!(role(&admin, operator).await, None);
+}
+
+/// Audit round 8, D1 — the warning is written when an event is handled. A
+/// repeat delivery of a processed event id is answered as a duplicate and
+/// warns nothing more; the same content under a new event id is a new event
+/// and has its own warning. Mapped or not makes no difference.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_repeat_delivery_does_not_repeat_the_unknown_role_warning(admin: PgPool) {
+    const SLUG: &str = "repeat_warned_slug";
+    let logs = logs();
+    let app = app(&admin).await;
+    let start = Utc::now() - TimeDelta::hours(1);
+    let step: Step = ("om_1", "updated", SLUG, "active", 20);
+    let deliver_twice_then_again = |run: &'static str| {
+        let app = &app;
+        async move {
+            let first = format!("{run}_first");
+            let event = step_event(run, &first, &step, start);
+            assert_eq!(deliver(app, &event).await.0, StatusCode::OK);
+            assert_unknown_role_warning(logs, &first, run, SLUG);
+            for _ in 0..2 {
+                let (status, response) = deliver(app, &event).await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(response.contains("duplicate"), "{response}");
+            }
+            assert_unknown_role_warning(logs, &first, run, SLUG);
+
+            // The same content as a new event: nothing is written to the
+            // stored row, and the event is still warned about.
+            let second = format!("{run}_second");
+            let again = step_event(run, &second, &step, start);
+            assert_eq!(deliver(app, &again).await.0, StatusCode::OK);
+            assert_unknown_role_warning(logs, &second, run, SLUG);
+            assert_unknown_role_warning(logs, &first, run, SLUG);
+        }
+    };
+
+    // Not mapped yet.
+    deliver_twice_then_again("d1dupu").await;
+    assert_eq!(
+        outcome(&admin, "d1dupu_second").await,
+        "membership_recorded_unmapped"
+    );
+    // Mapped.
+    let (org, _) = member_fixture(&admin).await;
+    scenario_member(&admin, org, "d1dupm", None).await;
+    deliver_twice_then_again("d1dupm").await;
+    assert_eq!(
+        outcome(&admin, "d1dupm_second").await,
+        "membership_role_unknown"
+    );
 }

@@ -541,10 +541,15 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
 /// memberships was last applied. The role comes from
 /// `anseo_storage::repositories::workos_memberships`, the rule the webhook
 /// receiver uses: it depends on which events were stored, not on their order.
-/// An active membership whose role is not an Anseo role is logged and takes no
-/// part in it; a member with nothing but such memberships is not counted, and
-/// keeps the role already held, if any. A member who was already mapped when
-/// an event arrived has it applied by the webhook itself.
+/// A stored active membership whose role is not an Anseo role takes no part in
+/// it, and is logged as `email.membership_unknown_role` each time its member
+/// is applied here; a member with nothing but such memberships is not counted,
+/// and keeps the role already held, if any. The sweep reads stored rows only
+/// and never sees an event: an unknown slug that was received but is not
+/// stored (an event that informs the role outranks it) is logged by the
+/// webhook receiver alone, as `workos_webhook.unknown_role`, when the event
+/// arrives. A member who was already mapped when an event arrived has it
+/// applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
     let pending: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT m.membership_id, m.workos_user_id, m.workos_org_id \

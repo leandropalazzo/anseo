@@ -132,11 +132,30 @@ Point a WorkOS webhook at `https://<api host>/v1/webhooks/workos` for
 In WorkOS, create the role slugs `owner`, `admin`, `billing`, `operator` and
 `viewer`. The default `member` role is refused with 403.
 
-An active membership whose role slug is not one of those five is logged as a
-warning (`workos_webhook.unknown_role` in the API, `email.membership_unknown_role`
-in the worker sweep) and is not applied: it creates no role, and it never
-removes or changes the role the member already has. It carries no information
-about the role, so it also never hides another event that does.
+An active membership whose role slug is not one of those five, or that has no
+role slug, is not applied: it creates no role, and it never removes or changes
+the role the member already has. It carries no information about the role, so
+it also never hides another event that does. It is logged as a warning in two
+places:
+
+- `workos_webhook.unknown_role`, in the API log, for each such membership
+  event the webhook handles. It does not matter whether the user and the
+  organization are mapped yet, or whether the event changes what is stored.
+  The line has the event id, the membership id, the WorkOS user id, the WorkOS
+  organization id and the slug (empty when the membership has no role). A
+  repeat delivery of an event that was already processed is answered as
+  `duplicate` and logs nothing more. A delivery that failed and is retried
+  logs the line again. This is the only complete record of unknown slugs: a
+  slug that arrives before or after a known role for the same membership is
+  never stored.
+- `email.membership_unknown_role`, in the worker log, when the sweep applies a
+  member whose stored memberships include one with such a slug. That is the
+  case only while nothing else is known about that membership. The line has
+  the WorkOS user id, the WorkOS organization id and the slug.
+
+So the same slug can appear in both logs: in the API log from the event, and
+in the worker log from the stored row, each time the sweep applies that
+member. Both lines mean the same thing: check the member's role in WorkOS.
 
 The role always follows from the membership events received, whatever order
 WorkOS delivers them in, in the API and in the worker sweep alike:
