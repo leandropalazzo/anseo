@@ -14,6 +14,10 @@
 //! - [`scrub_database_secrets`] and [`scrub_tool_output`] decide whether a
 //!   text that came from somewhere else (the driver, or the error output of
 //!   `pg_dump` / `psql`) can be shown.
+//! - [`redact_argument`], [`redact_arguments`], [`shown_argument`] and
+//!   [`redact_error_for_arguments`] keep a connection string that was given
+//!   in the wrong place (a plain argument, a path, the value of another
+//!   option) out of usage errors and command errors.
 //!
 //! # What may be shown from a connection string
 //!
@@ -70,6 +74,38 @@
 //!
 //! An error text from the driver, the server or a database tool is shown
 //! unchanged, or not at all. See [`scrub_database_secrets`].
+//!
+//! # The forms of a secret that are searched in a text
+//!
+//! The secrets of a connection string are the password, the value of every
+//! parameter that is not shown, the whole pair and the name of every parameter
+//! whose name is not shown, and the fragment. In a URL each of them is
+//! searched in these forms:
+//!
+//! - exactly as the user wrote it;
+//! - as the URL parser writes it (it re-encodes a space, `"`, `<`, `>` and
+//!   characters that are not ASCII);
+//! - percent-decoded, where an escape that is not valid stays as written;
+//! - decoded as a form value (`+` is a space);
+//! - decoded only up to the first, the second, ... escape;
+//! - each of these as Rust or C code quotes it (`"` and `\` escaped).
+//!
+//! In a key-value string: the value as libpq reads it, as written, the text
+//! inside the quotes, each word of it, and the same quoted forms.
+//!
+//! For the output of `pg_dump` / `psql`, which is checked line by line, one
+//! more rule applies ([`scrub_tool_output`]): when a secret part of a URL does
+//! not decode cleanly (a `%` without two hexadecimal digits, or escapes that
+//! give a control character such as a line end, or bytes that are not UTF-8),
+//! the connection string counts as not parsed, and all of the tool's output
+//! is replaced by one fixed line.
+//!
+//! # A connection string in the wrong place
+//!
+//! An argument looks like a connection string
+//! ([`looks_like_connection_string`]) when it holds `password=`, or `://`
+//! after a scheme that names `postgres`. Such an argument is never shown as it
+//! is: it is shown in its redacted form, or as [`UNPARSEABLE_DATABASE_URL`].
 
 use std::fmt;
 
@@ -171,8 +207,8 @@ pub enum Scrubbed {
 ///
 /// The secrets are the password, the value of every parameter that is not
 /// shown, the name of every parameter whose name is not shown, and the
-/// fragment; each as written, percent-decoded, and as Rust or C code would
-/// quote it. First the whole connection string is replaced by its redacted
+/// fragment; each in the forms the module documentation lists (as written,
+/// as the parser writes it, decoded, and quoted). First the whole connection string is replaced by its redacted
 /// form wherever `text` quotes it. If a secret is still there, the answer is
 /// [`Scrubbed::HoldsSecret`].
 ///
@@ -185,34 +221,136 @@ pub enum Scrubbed {
 /// `postgres://anseo:anseo@localhost/anseo` the server's `database "anseo"
 /// does not exist` is shown, and it is the same text for every password.
 pub fn scrub_database_secrets(text: &str, raw_url: &str) -> Scrubbed {
-    let Some(analysis) = Analysis::of(raw_url) else {
-        return Scrubbed::NotParsed;
-    };
-    let shown = text.replace(raw_url.trim(), &analysis.redacted);
-    let holds_secret = analysis
-        .secrets
-        .iter()
-        .filter(|secret| !secret.is_empty() && !analysis.shown_values.contains(secret))
-        .any(|secret| shown.contains(secret.as_str()));
-    if holds_secret {
-        Scrubbed::HoldsSecret
-    } else {
-        Scrubbed::Clean(shown)
+    match Analysis::of(raw_url) {
+        Some(analysis) => analysis.scrub(text, raw_url),
+        None => Scrubbed::NotParsed,
     }
 }
 
 /// [`scrub_database_secrets`] for the output of another program that parsed
-/// the connection string itself (`pg_dump`, `psql`).
+/// the connection string itself (`pg_dump`, `psql`). `text` is one line of
+/// that output.
 ///
-/// Also answers [`Scrubbed::NotParsed`] for a URL with more than one `@`. This
-/// module ends the user and password part at the last `@`; libpq may cut at
-/// another one and quote a piece of the password that is not the whole
-/// password.
+/// Also answers [`Scrubbed::NotParsed`] in two cases where the forms such a
+/// program can print are not a known set:
+///
+/// - A URL with more than one `@`. This module ends the user and password
+///   part at the last `@`; libpq may cut at another one and quote a piece of
+///   the password that is not the whole password.
+/// - A URL with a secret part that does not decode cleanly: a `%` that is not
+///   followed by two hexadecimal digits, or escapes that decode to a control
+///   character or to bytes that are not UTF-8. A program decodes such a part
+///   as far as it can, or prints a line end in the middle of it, so that one
+///   line holds only a piece of the secret.
 pub fn scrub_tool_output(text: &str, raw_url: &str) -> Scrubbed {
     if raw_url.contains("://") && raw_url.matches('@').count() > 1 {
         return Scrubbed::NotParsed;
     }
-    scrub_database_secrets(text, raw_url)
+    match Analysis::of(raw_url) {
+        Some(analysis) if analysis.secrets_decode_cleanly => analysis.scrub(text, raw_url),
+        _ => Scrubbed::NotParsed,
+    }
+}
+
+/// Whether `text` looks like a database connection string: it has
+/// `password=` in it (a key-value string, or a URL with that parameter), or
+/// it has `://` after a scheme that names `postgres` (`postgres://`,
+/// `postgresql://`, `jdbc:postgresql://`, `postgresql+driver://`). Letter case
+/// does not count.
+///
+/// This is the test for values that are not meant to be a connection string
+/// (a command-line argument, a path). It does not say that the text can be
+/// parsed; [`redact_database_url`] decides that.
+pub fn looks_like_connection_string(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("password=")
+        || lower
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.contains("postgres"))
+}
+
+/// The text to show for a command-line argument, or `None` when the argument
+/// is shown as it is.
+///
+/// An argument that looks like a connection string
+/// ([`looks_like_connection_string`]) is shown in its redacted form
+/// ([`redact_database_url`]), which is [`UNPARSEABLE_DATABASE_URL`] when it
+/// cannot be parsed. In `--name=value` only the value is looked at and
+/// replaced.
+pub fn redact_argument(argument: &str) -> Option<String> {
+    if let Some((name, value)) = argument.split_once('=') {
+        if name.starts_with('-') && looks_like_connection_string(value) {
+            return Some(format!("{name}={}", redact_database_url(value)));
+        }
+    }
+    looks_like_connection_string(argument).then(|| redact_database_url(argument))
+}
+
+/// A value the user gave (a path, a name) in the form that is safe to put
+/// into a message: unchanged, or redacted when it looks like a connection
+/// string. See [`redact_argument`].
+pub fn shown_argument(argument: &str) -> String {
+    redact_argument(argument).unwrap_or_else(|| argument.to_string())
+}
+
+/// The command-line arguments with every connection string redacted, or
+/// `None` when no argument looks like one. The first entry (the program name)
+/// is never changed. An argument that is not Unicode and looks like a
+/// connection string becomes [`UNPARSEABLE_DATABASE_URL`].
+///
+/// A usage error is built again from this list before it is printed, so the
+/// printed text comes from redacted arguments only.
+pub fn redact_arguments(arguments: &[std::ffi::OsString]) -> Option<Vec<std::ffi::OsString>> {
+    let mut changed = false;
+    let shown = arguments
+        .iter()
+        .enumerate()
+        .map(|(index, argument)| {
+            if index == 0 {
+                return argument.clone();
+            }
+            let redacted = match argument.to_str() {
+                Some(text) => redact_argument(text),
+                None => looks_like_connection_string(&argument.to_string_lossy())
+                    .then(|| UNPARSEABLE_DATABASE_URL.to_string()),
+            };
+            match redacted {
+                Some(text) => {
+                    changed = true;
+                    text.into()
+                }
+                None => argument.clone(),
+            }
+        })
+        .collect();
+    changed.then_some(shown)
+}
+
+/// The text of an error of a command, checked against the command-line
+/// arguments that look like a connection string.
+///
+/// A command can name an argument in its error, as it is or in another form
+/// (a path that was joined or cleaned). So for each such argument the text
+/// goes through [`redact_database_error`]: the argument is replaced by its
+/// redacted form where it is quoted as a whole; a text that still holds one
+/// of its secrets becomes [`HIDDEN_SECRET_DETAIL`]; and when the argument
+/// cannot be parsed, its secrets are not known and the text becomes
+/// [`HIDDEN_ERROR_DETAIL`]. Without such an argument the text is unchanged.
+pub fn redact_error_for_arguments(text: &str, arguments: &[std::ffi::OsString]) -> String {
+    let mut shown = text.to_string();
+    for argument in arguments.iter().skip(1) {
+        let argument = argument.to_string_lossy();
+        let value = match argument.split_once('=') {
+            Some((name, value)) if name.starts_with('-') && looks_like_connection_string(value) => {
+                value
+            }
+            _ => argument.as_ref(),
+        };
+        if looks_like_connection_string(value) {
+            shown = redact_database_error(&shown, value);
+        }
+    }
+    shown
 }
 
 /// The text of a database connection error that is safe to show.
@@ -295,6 +433,10 @@ struct Analysis {
     /// The values the redacted form shows: user, host, port, database name and
     /// the values of safe parameters.
     shown_values: Vec<String>,
+    /// Whether every secret part of a URL decodes cleanly; see
+    /// [`decodes_cleanly`]. Always true for a key-value string, where `%` is
+    /// a character like any other.
+    secrets_decode_cleanly: bool,
 }
 
 impl Analysis {
@@ -311,6 +453,21 @@ impl Analysis {
             Self::of_key_value(raw)
         } else {
             None
+        }
+    }
+
+    /// Check `text` for the secrets; see [`scrub_database_secrets`].
+    fn scrub(&self, text: &str, raw_url: &str) -> Scrubbed {
+        let shown = text.replace(raw_url.trim(), &self.redacted);
+        let holds_secret = self
+            .secrets
+            .iter()
+            .filter(|secret| !secret.is_empty() && !self.shown_values.contains(secret))
+            .any(|secret| shown.contains(secret.as_str()));
+        if holds_secret {
+            Scrubbed::HoldsSecret
+        } else {
+            Scrubbed::Clean(shown)
         }
     }
 
@@ -338,6 +495,8 @@ impl Analysis {
 
         let mut secrets = Vec::new();
         let mut shown_values = Vec::new();
+        // The secret parts exactly as the user wrote them.
+        let mut written_secrets: Vec<&str> = Vec::new();
         for value in [user, host, database] {
             push_url_text(&mut shown_values, value);
         }
@@ -362,11 +521,26 @@ impl Analysis {
         redacted.push_str(url.path());
 
         if let Some(query) = url.query() {
+            // The parser re-encodes a space, `"`, `<`, `>` and characters
+            // that are not ASCII. A tool that quotes a piece of the query
+            // quotes what the user wrote, so each pair is read in both forms.
+            // The parser leaves `&` and `=` alone, so the pairs line up.
+            let written_query = written_query(raw)?;
+            if written_query.split('&').count() != query.split('&').count() {
+                return None;
+            }
             let mut shown = Vec::new();
-            for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            for (pair, written_pair) in query.split('&').zip(written_query.split('&')) {
+                if pair.is_empty() {
+                    continue;
+                }
                 let (name, value) = match pair.split_once('=') {
                     Some((name, value)) => (name, Some(value)),
                     None => (pair, None),
+                };
+                let (written_name, written_value) = match written_pair.split_once('=') {
+                    Some((name, value)) => (name, Some(value)),
+                    None => (written_pair, None),
                 };
                 if is_listed(SAFE_PARAMETERS, name) {
                     // A safe name without a plain value: refuse everything.
@@ -383,6 +557,10 @@ impl Analysis {
                     // which parameter it is, the value is masked.
                     Some(value) if is_listed(SECRET_PARAMETERS, name) => {
                         push_url_text(&mut secrets, value);
+                        if let Some(written_value) = written_value {
+                            push_url_text(&mut secrets, written_value);
+                            written_secrets.push(written_value);
+                        }
                         shown.push(format!("{name}={REDACTED}"));
                     }
                     // A name this module does not know, or a bare word: it
@@ -393,6 +571,12 @@ impl Analysis {
                         if let Some(value) = value {
                             push_url_text(&mut secrets, value);
                         }
+                        push_url_text(&mut secrets, written_pair);
+                        push_url_text(&mut secrets, written_name);
+                        if let Some(written_value) = written_value {
+                            push_url_text(&mut secrets, written_value);
+                        }
+                        written_secrets.push(written_pair);
                         shown.push(REDACTED.to_string());
                     }
                 }
@@ -409,18 +593,21 @@ impl Analysis {
         }
         if let Some((_, written)) = raw.split_once('#') {
             push_url_text(&mut secrets, written);
+            written_secrets.push(written);
         }
         // The raw text of the password, as the user wrote it. The parser may
         // have re-encoded it (for example `@` to `%40`), and a tool that quotes
         // the connection string quotes what the user wrote.
         if let Some(written) = written_password(raw) {
             push_url_text(&mut secrets, written);
+            written_secrets.push(written);
         }
 
         Some(Self {
             redacted,
             secrets,
             shown_values,
+            secrets_decode_cleanly: written_secrets.iter().all(|part| decodes_cleanly(part)),
         })
     }
 
@@ -550,6 +737,7 @@ impl Analysis {
             redacted: shown.join(" "),
             secrets,
             shown_values,
+            secrets_decode_cleanly: true,
         })
     }
 }
@@ -610,12 +798,20 @@ fn push_text(texts: &mut Vec<String>, text: &str) {
     texts.push(quoted[1..quoted.len() - 1].to_string());
 }
 
-/// Record a text out of a URL: as written, percent-decoded, and decoded as a
-/// form value (where `+` is a space), each as [`push_text`] records it.
+/// Record a text out of a URL in every form it can be printed in: as
+/// written; percent-decoded; decoded as a form value (where `+` is a space);
+/// and decoded only up to each escape, which is what a reader has in hand when
+/// it stops half way. Each form as [`push_text`] records it.
 fn push_url_text(texts: &mut Vec<String>, written: &str) {
     push_text(texts, written);
     push_text(texts, &percent_decode(written));
     push_text(texts, &percent_decode(&written.replace('+', " ")));
+    let escapes = (0..written.len())
+        .filter(|&at| escape_at(written.as_bytes(), at).is_some())
+        .count();
+    for count in 1..escapes {
+        push_text(texts, &percent_decode_first(written, count));
+    }
 }
 
 /// The password exactly as written in a URL: between the first `:` of the
@@ -630,22 +826,48 @@ fn written_password(raw: &str) -> Option<&str> {
     Some(user_info.split_once(':')?.1)
 }
 
+/// The query exactly as written in a URL: between the first `?` and the
+/// first `#` after it.
+fn written_query(raw: &str) -> Option<&str> {
+    let after_scheme = &raw[raw.find("://")? + 3..];
+    let before_fragment = after_scheme
+        .split_once('#')
+        .map_or(after_scheme, |(before, _)| before);
+    Some(before_fragment.split_once('?')?.1)
+}
+
+/// The byte of the percent escape that starts at `at`: a `%` and two
+/// hexadecimal digits.
+fn escape_at(bytes: &[u8], at: usize) -> Option<u8> {
+    if bytes.get(at) != Some(&b'%') {
+        return None;
+    }
+    let digits = bytes.get(at + 1..at + 3)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u8::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+
 /// Percent-decode `text`. An escape that is not valid stays as written; bytes
 /// that are not UTF-8 are replaced, because the result is only used to search
 /// in text and to check its form.
 fn percent_decode(text: &str) -> String {
+    percent_decode_first(text, usize::MAX)
+}
+
+/// Percent-decode the first `count` escapes of `text` and leave the rest as
+/// written.
+fn percent_decode_first(text: &str, count: usize) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
+    let mut decoded = 0;
     let mut i = 0;
     while i < bytes.len() {
-        let escape = (bytes[i] == b'%')
-            .then(|| bytes.get(i + 1..i + 3))
-            .flatten()
-            .and_then(|hex| std::str::from_utf8(hex).ok())
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
-        match escape {
+        match escape_at(bytes, i).filter(|_| decoded < count) {
             Some(byte) => {
                 out.push(byte);
+                decoded += 1;
                 i += 3;
             }
             None => {
@@ -655,6 +877,29 @@ fn percent_decode(text: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether a secret part of a URL has one decoded form: every `%` starts a
+/// valid escape, and the decoded bytes are UTF-8 text without a control
+/// character. Only then are the written form and the decoded forms all that a
+/// tool can print on one line.
+fn decodes_cleanly(written: &str) -> bool {
+    let bytes = written.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            match escape_at(bytes, i) {
+                Some(byte) => out.push(byte),
+                None => return false,
+            }
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).is_ok_and(|decoded| !decoded.chars().any(char::is_control))
 }
 
 #[cfg(test)]
@@ -1220,6 +1465,333 @@ mod tests {
             "{} of {checked} texts show the marker:\n{}",
             failures.len(),
             failures.join("\n")
+        );
+    }
+
+    // ── Round 3, D1: a secret as the user wrote it ───────────────────────────
+
+    /// A URL parser re-encodes `"`, `<`, `>` and a space. A tool quotes the
+    /// text the user wrote. With a percent escape next to such a character,
+    /// the written text is neither the parser's text nor its decoded form.
+    #[test]
+    fn a_tool_line_that_quotes_a_secret_as_written_is_not_shown() {
+        let mixed = format!("a%20\"{MARKER}%zz");
+        let bare = format!("cd<%41{MARKER}");
+        let rows = [
+            // (connection string, what the tool quotes, the answer)
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?password={mixed}"),
+                mixed.clone(),
+                Scrubbed::NotParsed,
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?sslpassword={mixed}"),
+                mixed.clone(),
+                Scrubbed::NotParsed,
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?no_such_name={mixed}"),
+                mixed.clone(),
+                Scrubbed::NotParsed,
+            ),
+            (
+                format!("postgres://anseo:{mixed}@127.0.0.1:1/none"),
+                mixed.clone(),
+                Scrubbed::NotParsed,
+            ),
+            // No percent-decoding in the key-value form: the value is known.
+            (
+                format!("host=127.0.0.1 password='{mixed}' dbname=none"),
+                mixed.clone(),
+                Scrubbed::HoldsSecret,
+            ),
+            // Every escape is valid: the written and the decoded text are the
+            // two forms a tool can print.
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?password=ab&{bare}"),
+                bare.clone(),
+                Scrubbed::HoldsSecret,
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?password=a<%41{MARKER}"),
+                format!("a<%41{MARKER}"),
+                Scrubbed::HoldsSecret,
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?password=a<%41{MARKER}"),
+                format!("a<A{MARKER}"),
+                Scrubbed::HoldsSecret,
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?no name=a \"{MARKER}%41"),
+                format!("no name=a \"{MARKER}%41"),
+                Scrubbed::HoldsSecret,
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (url, piece, expected) in rows {
+            let line = format!("pg_dump: error: invalid percent-encoded token: \"{piece}\"\n");
+            let answer = scrub_tool_output(&line, &url);
+            if answer != expected {
+                failures.push(format!("{url:?}: {answer:?}, not {expected:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// A secret that does not decode cleanly has no known set of forms: a
+    /// tool decodes what it can and quotes the rest, or prints a line end in
+    /// the middle. Then no tool output is shown at all.
+    #[test]
+    fn tool_output_is_hidden_when_a_secret_does_not_decode_cleanly() {
+        for secret in [
+            format!("{MARKER}%zz"),
+            format!("{MARKER}%4"),
+            format!("{MARKER}%"),
+            format!("a%0A{MARKER}"),
+            format!("a%0d{MARKER}"),
+            format!("a%00{MARKER}"),
+            format!("a%09{MARKER}"),
+            format!("a%7F{MARKER}"),
+            format!("a%FF{MARKER}"),
+            format!("a%C3{MARKER}"),
+        ] {
+            for url in [
+                format!("postgres://anseo:{secret}@127.0.0.1:1/none"),
+                format!("postgres://anseo@127.0.0.1:1/none?password={secret}"),
+                format!("postgres://anseo@127.0.0.1:1/none?sslpassword={secret}"),
+                format!("postgres://anseo@127.0.0.1:1/none?options={secret}"),
+                format!("postgres://anseo@127.0.0.1:1/none?no_such_name={secret}"),
+                format!("postgres://anseo@127.0.0.1:1/none?{secret}=x"),
+                format!("postgres://anseo@127.0.0.1:1/none?password=ab&{secret}"),
+                format!("postgres://anseo@127.0.0.1:1/none#{secret}"),
+            ] {
+                assert_eq!(
+                    scrub_tool_output("pg_dump: error: connection failed\n", &url),
+                    Scrubbed::NotParsed,
+                    "{url}"
+                );
+                // The shown form and the check of a driver error do not
+                // depend on it: a driver error is checked as one text.
+                assert_no_marker(&redact_database_url(&url));
+                assert_ne!(redact_database_url(&url), UNPARSEABLE_DATABASE_URL);
+                assert_eq!(
+                    scrub_database_secrets("pool timed out", &url),
+                    Scrubbed::Clean("pool timed out".to_string()),
+                    "{url}"
+                );
+            }
+        }
+        // An escape in a part that is shown, and a clean escape in a secret,
+        // change nothing.
+        for url in [
+            "postgres://anseo:a%40b%20c%C3%A9@127.0.0.1:1/none?sslmode=re%71uire",
+            "postgres://anseo@127.0.0.1:1/none?password=a%2Bb+c&application_name=x",
+            "host=127.0.0.1 password=a%zz%0Ab dbname=none",
+        ] {
+            let line = "pg_dump: error: connection failed\n";
+            assert_eq!(
+                scrub_tool_output(line, url),
+                Scrubbed::Clean(line.to_string()),
+                "{url}"
+            );
+        }
+    }
+
+    // ── Round 3, D2: a connection string in the wrong place ──────────────────
+
+    fn os(arguments: &[&str]) -> Vec<std::ffi::OsString> {
+        arguments.iter().map(std::ffi::OsString::from).collect()
+    }
+
+    #[test]
+    fn what_looks_like_a_connection_string() {
+        for text in [
+            "postgres://anseo:pw@db.example/app",
+            "postgresql://db.example/app",
+            "POSTGRES://anseo:pw@db.example/app",
+            "jdbc:postgresql://db.example/app?user=a&password=b",
+            "postgresql+asyncpg://anseo:pw@db.example/app",
+            "postgres://anseo:pw@[::1/app",
+            "host=db.example password=pw",
+            "Host=db.example;Password=pw",
+            "password=pw",
+            "sslpassword=pw",
+        ] {
+            assert!(looks_like_connection_string(text), "{text}");
+        }
+        for text in [
+            "",
+            "backup.sql.gz",
+            "/var/backups/postgres/backup.sql.gz",
+            "https://example.invalid/postgres?x=1",
+            "mysql://anseo:pw@db.example/app",
+            "host=db.example user=anseo",
+            "postgres",
+            "acme/example@1.2.3",
+            "--no-such-flag",
+        ] {
+            assert!(!looks_like_connection_string(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_argument_that_is_a_connection_string_is_redacted() {
+        let url = format!("postgres://anseo:{MARKER}@db.example/app");
+        for (argument, shown) in [
+            (url.clone(), Some("postgres://anseo:***@db.example/app")),
+            (
+                format!("--port={url}"),
+                Some("--port=postgres://anseo:***@db.example/app"),
+            ),
+            (
+                format!("-p={url}"),
+                Some("-p=postgres://anseo:***@db.example/app"),
+            ),
+            (
+                format!("host=db.example password={MARKER}"),
+                Some("host=db.example password=***"),
+            ),
+            (
+                format!("--database-url=host=db.example password={MARKER}"),
+                Some("--database-url=host=db.example password=***"),
+            ),
+            (
+                format!("Host=db.example;Password={MARKER}"),
+                Some(UNPARSEABLE_DATABASE_URL),
+            ),
+            (
+                format!("postgres://anseo:{MARKER}@[::1/app"),
+                Some(UNPARSEABLE_DATABASE_URL),
+            ),
+            (
+                format!("--bind=postgres://anseo:{MARKER}@[::1/app"),
+                Some("--bind=<unparseable database URL>"),
+            ),
+            (
+                format!("jdbc:postgresql://db.example/app?password={MARKER}"),
+                Some(UNPARSEABLE_DATABASE_URL),
+            ),
+            // A flag this CLI does not have: the whole argument reads as a
+            // key-value string with a keyword that is not known.
+            (format!("--password={MARKER}"), Some("***")),
+            (format!("-x{url}"), Some(UNPARSEABLE_DATABASE_URL)),
+            ("backup.sql.gz".to_string(), None),
+            ("--output=backup.sql.gz".to_string(), None),
+            ("--no-such-flag".to_string(), None),
+            ("https://example.invalid/a?b=c".to_string(), None),
+            ("name=value".to_string(), None),
+        ] {
+            assert_eq!(redact_argument(&argument).as_deref(), shown, "{argument}");
+            assert_no_marker(&shown_argument(&argument));
+            if shown.is_none() {
+                assert_eq!(shown_argument(&argument), argument);
+            }
+        }
+    }
+
+    #[test]
+    fn the_argument_list_is_redacted_and_the_program_name_is_kept() {
+        let url = format!("postgres://anseo:{MARKER}@db.example/app");
+        assert_eq!(redact_arguments(&os(&["anseo", "db", "backup"])), None);
+        assert_eq!(redact_arguments(&os(&[&url])), None);
+        assert_eq!(redact_arguments(&[]), None);
+        assert_eq!(
+            redact_arguments(&os(&[&url, "db", "backup", &url, "--output", "x", &url])),
+            Some(os(&[
+                &url,
+                "db",
+                "backup",
+                "postgres://anseo:***@db.example/app",
+                "--output",
+                "x",
+                "postgres://anseo:***@db.example/app",
+            ]))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_argument_that_is_not_unicode_is_replaced_as_a_whole() {
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let mut bytes = format!("postgres://anseo:{MARKER}").into_bytes();
+        bytes.extend_from_slice(b"\xff@db.example/app");
+        let odd = std::ffi::OsString::from_vec(bytes);
+        let other = std::ffi::OsString::from_vec(b"backup\xff.sql.gz".to_vec());
+        assert_eq!(
+            redact_arguments(&[
+                "anseo".into(),
+                "db".into(),
+                "restore".into(),
+                odd,
+                other.clone()
+            ]),
+            Some(vec![
+                "anseo".into(),
+                "db".into(),
+                "restore".into(),
+                UNPARSEABLE_DATABASE_URL.into(),
+                other,
+            ])
+        );
+    }
+
+    #[test]
+    fn a_command_error_that_names_a_connection_string_argument_is_made_safe() {
+        let url = format!("postgres://anseo:{MARKER}@db.example/app");
+        let arguments = os(&["anseo", "plugin", "validate", &url, "--strict"]);
+
+        // Quoted as a whole: the redacted form takes its place.
+        assert_eq!(
+            redact_error_for_arguments(&format!("failed to read `{url}`: not found"), &arguments),
+            "failed to read `postgres://anseo:***@db.example/app`: not found"
+        );
+        // In another form: joined, cut, quoted, a double slash made single.
+        for text in [
+            format!("failed to read `postgres:/anseo:{MARKER}@db.example/app/manifest.yaml`"),
+            format!("no such plugin `postgres://anseo:{MARKER}`"),
+            format!("unknown client \"anseo:{MARKER}@db\""),
+            format!("bad value {MARKER}"),
+        ] {
+            assert_eq!(
+                redact_error_for_arguments(&text, &arguments),
+                HIDDEN_SECRET_DETAIL,
+                "{text}"
+            );
+        }
+        // Without the argument in it, the error is unchanged.
+        assert_eq!(
+            redact_error_for_arguments("configuration error: no anseo.yaml", &arguments),
+            "configuration error: no anseo.yaml"
+        );
+
+        // After `--name=`, only the value is the connection string.
+        let arguments = os(&["anseo", "serve", &format!("--bind={url}")]);
+        assert_eq!(
+            redact_error_for_arguments(&format!("cannot bind {url}"), &arguments),
+            "cannot bind postgres://anseo:***@db.example/app"
+        );
+
+        // An argument that cannot be parsed: its secrets are not known.
+        let broken = format!("postgres://anseo:{MARKER}@[::1/app");
+        let arguments = os(&["anseo", "audit", &broken]);
+        for text in [
+            format!("invalid audit target `{broken}`"),
+            "configuration error: no anseo.yaml".to_string(),
+        ] {
+            assert_eq!(
+                redact_error_for_arguments(&text, &arguments),
+                HIDDEN_ERROR_DETAIL
+            );
+        }
+
+        // No argument looks like a connection string: nothing changes, also
+        // not for a text that happens to hold a common word.
+        let arguments = os(&["anseo", "db", "restore", "password.sql.gz"]);
+        assert_eq!(
+            redact_error_for_arguments("failed to open backup `password.sql.gz`", &arguments),
+            "failed to open backup `password.sql.gz`"
         );
     }
 

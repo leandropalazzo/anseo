@@ -10,12 +10,12 @@
 //! shows no line that holds the password.
 
 use std::io::{BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anseo_core::AnseoError;
 use clap::{Args, Subcommand};
 
-use crate::redact::{scrub_tool_output, DatabaseUrl, Scrubbed};
+use crate::redact::{scrub_tool_output, shown_argument, DatabaseUrl, Scrubbed};
 
 #[derive(Debug, Subcommand)]
 pub enum DbSub {
@@ -56,7 +56,7 @@ pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
             std::fs::create_dir_all(parent).map_err(|e| {
                 AnseoError::Internal(anyhow::anyhow!(
                     "failed to create output dir `{}`: {e}",
-                    parent.display()
+                    shown_path(parent)
                 ))
             })?;
         }
@@ -83,7 +83,7 @@ pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
             std::fs::File::create(&output).map_err(|e| {
                 AnseoError::Internal(anyhow::anyhow!(
                     "failed to create `{}`: {e}",
-                    output.display()
+                    shown_path(&output)
                 ))
             })?,
         ))
@@ -102,7 +102,7 @@ pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
             status.code().unwrap_or(-1)
         )));
     }
-    eprintln!("Wrote {}", output.display());
+    eprintln!("Wrote {}", shown_path(&output));
     Ok(())
 }
 
@@ -111,7 +111,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<(), AnseoError> {
     let input = std::fs::File::open(&args.input).map_err(|e| {
         AnseoError::Data(format!(
             "failed to open backup `{}`: {e}",
-            args.input.display()
+            shown_path(&args.input)
         ))
     })?;
     let gunzip = std::process::Command::new("gunzip")
@@ -138,7 +138,7 @@ pub fn run_restore(args: RestoreArgs) -> Result<(), AnseoError> {
             status.code().unwrap_or(-1)
         )));
     }
-    eprintln!("Restored from {}", args.input.display());
+    eprintln!("Restored from {}", shown_path(&args.input));
     Ok(())
 }
 
@@ -153,6 +153,14 @@ fn resolve_database_url(arg: Option<DatabaseUrl>) -> Result<DatabaseUrl, AnseoEr
                 "DATABASE_URL not set; pass --database-url or export DATABASE_URL".into(),
             )
         })
+}
+
+/// A path the user gave, for a message. `pg_dump` and `psql` take the
+/// connection string as a plain argument, so `anseo db restore
+/// "$DATABASE_URL"` is an easy mistake: then the "path" is a connection string
+/// and is shown in its redacted form.
+fn shown_path(path: &Path) -> String {
+    shown_argument(&path.display().to_string())
 }
 
 fn default_output_path() -> PathBuf {
@@ -251,10 +259,35 @@ mod tests {
 
     #[test]
     fn tool_errors_keep_their_text_and_lose_the_password() {
+        let url = format!("postgres://anseo:a%20{MARKER}@127.0.0.1:1/none");
+        // A line that holds the password as written and one that holds it
+        // decoded (each is replaced as a whole), then a line without any
+        // secret, then a last line without a line end that quotes the whole
+        // connection string.
+        let output = format!(
+            "pg_dump: error: could not use \"a%20{MARKER}\"\n\
+             pg_dump: error: password \"a {MARKER}\" was refused\n\
+             pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
+             pg_dump: detail: {url}"
+        );
+        let hidden = "pg_dump: error output line hidden: it contains the database password or \
+                      another secret value of the connection string\n";
+        assert_eq!(
+            forwarded(&output, &url),
+            format!(
+                "{hidden}{hidden}\
+                 pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
+                 pg_dump: detail: postgres://anseo:***@127.0.0.1:1/none"
+            )
+        );
+    }
+
+    /// Round 3: a password with an escape that is not valid. What libpq
+    /// prints for it (the line holds the password) is hidden, and so is every
+    /// other line: the forms of such a password are not a known set.
+    #[test]
+    fn tool_errors_are_replaced_by_one_line_when_a_secret_does_not_decode() {
         let url = format!("postgres://anseo:{MARKER}%zz@127.0.0.1:1/none");
-        // What libpq prints for this URL (the line holds the password, so it
-        // is replaced as a whole), then a line without any secret, then a last
-        // line without a line end that quotes the whole connection string.
         let output = format!(
             "pg_dump: error: invalid percent-encoded token: \"{MARKER}%zz\"\n\
              pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
@@ -262,10 +295,8 @@ mod tests {
         );
         assert_eq!(
             forwarded(&output, &url),
-            "pg_dump: error output line hidden: it contains the database password or \
-             another secret value of the connection string\n\
-             pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
-             pg_dump: detail: postgres://anseo:***@127.0.0.1:1/none"
+            "pg_dump: error output hidden: the database connection string could not be \
+             parsed, so its password cannot be masked in the output\n"
         );
     }
 
@@ -410,6 +441,114 @@ mod tests {
             assert!(!shown.contains("S3CRET"), "{url} gives {shown}");
             assert!(!shown.is_empty(), "{url}");
         }
+    }
+
+    /// Decode the first `count` valid percent escapes of `text` and leave the
+    /// rest as written: what a decoder has in hand when it stops half way.
+    fn partly_decoded(text: &str, count: usize) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut done = 0;
+        let mut i = 0;
+        while i < bytes.len() {
+            let escape = (bytes[i] == b'%' && done < count)
+                .then(|| bytes.get(i + 1..i + 3))
+                .flatten()
+                .and_then(|hex| std::str::from_utf8(hex).ok())
+                .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+            match escape {
+                Some(byte) => {
+                    out.push(byte);
+                    done += 1;
+                    i += 3;
+                }
+                None => {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// Round 3, D1: a secret that mixes percent escapes (valid or not) with
+    /// characters a URL parser re-encodes. A tool quotes it as written, fully
+    /// decoded, or decoded up to the place where it gave up. No line with the
+    /// marker is shown, for every secret place of the connection string.
+    #[test]
+    fn no_tool_line_shows_a_secret_with_mixed_escapes() {
+        let starts = [
+            "", "a%20", "a%41", "a%2", "a%", "a%zz", "%0A", "a%0d", "a%00", "a%FF", "a%C3%A9",
+            "a+", "a%2B",
+        ];
+        let characters = [
+            "", "\"", "<", ">", " ", "`", "{", "}", "|", "^", "\u{e9}", "'", "\\", "[",
+        ];
+        let ends = ["", "%zz", "%41", "%2", "%", "%0a", "%20x"];
+        let templates = [
+            "postgres://anseo:{v}@127.0.0.1:1/none",
+            "postgres://anseo@127.0.0.1:1/none?password={v}",
+            "postgres://anseo@127.0.0.1:1/none?sslmode=disable&sslpassword={v}",
+            "postgres://anseo@127.0.0.1:1/none?options={v}&sslmode=disable",
+            "postgres://anseo@127.0.0.1:1/none?no_such_name={v}",
+            "postgres://anseo@127.0.0.1:1/none?{v}=x",
+            "postgres://anseo@127.0.0.1:1/none?password=ab&{v}",
+            "postgres://anseo@127.0.0.1:1/none#{v}",
+            "host=127.0.0.1 password='{v}' dbname=none",
+            "host=127.0.0.1 password={v}",
+        ];
+
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        for template in templates {
+            for start in starts {
+                for character in characters {
+                    for end in ends {
+                        let value = format!("{start}{character}{MARKER}{end}");
+                        let key_value = !template.contains("://");
+                        if key_value && !template.contains('\'') && value.contains([' ', '\'']) {
+                            continue; // Not one value in the unquoted form.
+                        }
+                        let written = match key_value {
+                            true => value.replace('\\', "\\\\").replace('\'', "\\'"),
+                            false => value.clone(),
+                        };
+                        let url = template.replace("{v}", &written);
+
+                        let mut pieces = vec![value.clone(), written.clone()];
+                        // Only a URL is percent-decoded. In the key-value
+                        // form a `%` is a character like any other.
+                        if !key_value {
+                            for count in 1..=value.matches('%').count() {
+                                pieces.push(partly_decoded(&value, count));
+                            }
+                        }
+                        let mut output = format!("pg_dump: error: bad \"{url}\"\n");
+                        for piece in &pieces {
+                            output.push_str(&format!(
+                                "pg_dump: error: invalid percent-encoded token: \"{piece}\"\n\
+                                 pg_dump: error: {piece}\n"
+                            ));
+                        }
+                        let shown = forwarded(&output, &url);
+                        checked += 1;
+                        if shown.contains("S3CRET") {
+                            failures.push(format!("{url:?} gives {shown:?}"));
+                        }
+                        if shown.is_empty() {
+                            failures.push(format!("{url:?} gives no line at all"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 10_000, "only {checked} strings were checked");
+        assert!(
+            failures.is_empty(),
+            "{} of {checked} strings fail; the first 20:\n{}",
+            failures.len(),
+            failures[..failures.len().min(20)].join("\n")
+        );
     }
 
     #[test]

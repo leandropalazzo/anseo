@@ -112,6 +112,29 @@ providers:
         cmd.env("PATH", format!("{}:{path}", self.bin().display()));
         cmd
     }
+
+    /// Fake `pg_dump` and `psql` that quote only one piece of the connection
+    /// string, as libpq does for a value it cannot decode. The piece comes
+    /// from a variable that only the spawned process gets. The tools live in
+    /// `directory`, which is first on the `PATH` of `cmd`.
+    fn with_tools_that_quote(&self, directory: &Path, mut cmd: Command, piece: &str) -> Command {
+        for tool in ["pg_dump", "psql"] {
+            write_executable(
+                &directory.join(tool),
+                &format!(
+                    "#!/bin/sh\n\
+                     echo \"{tool}: error: invalid percent-encoded token: \
+                     \\\"$ANSEO_TEST_QUOTED_PIECE\\\"\" >&2\n\
+                     echo \"{tool}: error: connection to server at 127.0.0.1 failed\" >&2\n\
+                     exit 1\n"
+                ),
+            );
+        }
+        let path = std::env::var("PATH").unwrap_or_default();
+        cmd.env("PATH", format!("{}:{path}", directory.display()))
+            .env("ANSEO_TEST_QUOTED_PIECE", piece);
+        cmd
+    }
 }
 
 /// Write an executable script through a child process.
@@ -1059,4 +1082,434 @@ fn db_restore_masks_the_password_of_a_key_value_connection_string() {
         "{}",
         run.describe()
     );
+}
+
+// ── Round 3, D1: a secret that a tool quotes as the user wrote it ────────────
+
+/// `pg_dump` and `psql` quote a value they cannot decode exactly as it was
+/// written. The value mixes characters that a URL parser re-encodes (`"`,
+/// `<`, a space) with percent escapes, so the written text is neither the
+/// parser's text nor its decoded form. No such line may be shown.
+#[cfg(unix)]
+#[test]
+fn db_commands_hide_a_secret_that_a_tool_quotes_as_written() {
+    let sandbox = Sandbox::new();
+    let marker = marker("written");
+    let input = sandbox.project.path().join("backup.sql.gz");
+    std::fs::write(&input, b"").unwrap();
+    let output = sandbox.project.path().join("backup-out.sql.gz");
+    let tools = sandbox.home.path().join("quoting-bin");
+    std::fs::create_dir(&tools).unwrap();
+
+    // The audit's example, then the same value in the other secret places.
+    let mixed = format!("a%20\"{marker}%zz");
+    let bare = format!("cd<%41{marker}");
+    let rows = [
+        (
+            format!("postgres://anseo@127.0.0.1:1/none?password={mixed}"),
+            mixed.clone(),
+        ),
+        (
+            format!("postgres://anseo@127.0.0.1:1/none?sslpassword={mixed}"),
+            mixed.clone(),
+        ),
+        (
+            format!("postgres://anseo:{mixed}@127.0.0.1:1/none"),
+            mixed.clone(),
+        ),
+        (
+            format!("host=127.0.0.1 port=1 password='{mixed}' dbname=none"),
+            mixed.clone(),
+        ),
+        // An unencoded `&` in the password: the rest is a bare word.
+        (
+            format!("postgres://anseo@127.0.0.1:1/none?password=ab&{bare}"),
+            bare.clone(),
+        ),
+        // A valid escape for a line end: the decoded value has two lines.
+        (
+            format!("postgres://anseo@127.0.0.1:1/none?password=a%0A{marker}"),
+            format!("a\n{marker}"),
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (url, piece) in &rows {
+        let mut backup = sandbox.with_tools_that_quote(&tools, sandbox.anseo(), piece);
+        backup
+            .args(["db", "backup", "--output"])
+            .arg(&output)
+            .env("DATABASE_URL", url);
+        let mut restore = sandbox.with_tools_that_quote(&tools, sandbox.anseo(), piece);
+        restore
+            .args(["db", "restore"])
+            .arg(&input)
+            .env("DATABASE_URL", url);
+
+        for (tool, cmd) in [("pg_dump", backup), ("psql", restore)] {
+            let run = Finished::of(cmd);
+            let what = format!("{tool} with {}", url.replace(&marker, "<marker>"));
+            failures.extend(run.password_problems(&what));
+            failures.extend(run.problem(
+                run.stderr.contains(&format!("{tool}: error output")),
+                &what,
+                "must say that error output was hidden",
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problems:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+// ── Round 3, D2: a connection string given as a plain argument ───────────────
+
+/// `pg_dump` and `psql` take the connection string as a plain argument, so
+/// `anseo db backup "$DATABASE_URL"` is an easy mistake. The usage error names
+/// the argument. A connection string is named in its redacted form, and the
+/// exit code stays 2.
+#[test]
+fn a_usage_error_does_not_echo_a_connection_string_argument() {
+    let sandbox = Sandbox::new();
+    let marker = marker("argument");
+    let url = format!("postgres://anseo:{marker}@127.0.0.1:1/none");
+    let upper = format!("POSTGRESQL://anseo:{marker}@127.0.0.1:1/none");
+    let key_value = format!("host=127.0.0.1 password={marker}");
+    let other_form = format!("Host=127.0.0.1;Password={marker}");
+    let broken = format!("postgres://anseo:{marker}@[::1/none");
+    let port_equals = format!("--port={url}");
+    let unknown_equals = format!("--no-such-option={url}");
+
+    // (arguments, what the error must still say)
+    let rows: Vec<(Vec<&str>, &str)> = vec![
+        (
+            vec!["db", "backup", &url],
+            "unexpected argument 'postgres://anseo:***@127.0.0.1:1/none'",
+        ),
+        (
+            vec!["db", "backup", &upper],
+            "unexpected argument 'postgresql://anseo:***@127.0.0.1:1/none'",
+        ),
+        (
+            vec!["db", "backup", &key_value],
+            "unexpected argument 'host=127.0.0.1 password=***'",
+        ),
+        (
+            vec!["db", "backup", &other_form],
+            "unexpected argument '<unparseable database URL>'",
+        ),
+        (
+            vec!["db", "backup", &broken],
+            "unexpected argument '<unparseable database URL>'",
+        ),
+        (
+            vec!["crawlers", &url],
+            "unexpected argument 'postgres://anseo:***@127.0.0.1:1/none'",
+        ),
+        (
+            vec![&url],
+            "unrecognized subcommand 'postgres://anseo:***@127.0.0.1:1/none'",
+        ),
+        (
+            vec!["serve", "--port", &url],
+            "invalid value 'postgres://anseo:***@127.0.0.1:1/none' for '--port",
+        ),
+        (
+            vec!["serve", &port_equals],
+            "invalid value 'postgres://anseo:***@127.0.0.1:1/none' for '--port",
+        ),
+        (vec!["crawlers", &unknown_equals], "--no-such-option"),
+        (
+            vec!["db", "backup", "--database-url", &url, &url],
+            "unexpected argument 'postgres://anseo:***@127.0.0.1:1/none'",
+        ),
+    ];
+
+    let mut failures = Vec::new();
+    for (args, expected) in &rows {
+        for log_filter in [None, Some("info"), Some("trace")] {
+            let mut cmd = sandbox.anseo();
+            cmd.args(args);
+            if let Some(filter) = log_filter {
+                cmd.env("RUST_LOG", filter);
+            }
+            let run = Finished::of(cmd);
+            let what = format!(
+                "{} (RUST_LOG {log_filter:?})",
+                args.join(" ").replace(&marker, "<marker>")
+            );
+            failures.extend(run.password_problems(&what));
+            failures.extend(run.problem(run.code == Some(2), &what, "must exit with code 2"));
+            failures.extend(run.problem(
+                run.stderr.contains(expected),
+                &what,
+                &format!("must say: {expected}"),
+            ));
+            failures.extend(run.problem(
+                run.stderr.contains("For more information, try '--help'."),
+                &what,
+                "must point to --help, as every usage error does",
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problems:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// `--help` and `--version` next to a connection string do not echo it.
+#[test]
+fn help_and_version_do_not_echo_a_connection_string_argument() {
+    let sandbox = Sandbox::new();
+    let marker = marker("helpargument");
+    let url = format!("postgres://anseo:{marker}@127.0.0.1:1/none");
+
+    for args in [
+        vec!["db", "backup", "--database-url", &url, "--help"],
+        vec!["db", "backup", &url, "--help"],
+        vec!["--help", &url],
+        vec!["--version", &url],
+        vec!["db", "restore", &url, "--version"],
+    ] {
+        let mut cmd = sandbox.anseo();
+        cmd.args(&args).env("RUST_LOG", "info");
+        let run = Finished::of(cmd);
+        run.assert_no_password(&args.join(" ").replace(&marker, "<marker>"));
+        assert!(
+            matches!(run.code, Some(0 | 2)),
+            "exit code 0 or 2 expected\n{}",
+            run.describe()
+        );
+    }
+}
+
+/// `anseo db restore "$DATABASE_URL"`: the connection string sits where the
+/// backup file belongs, and the error about the file names it. The same for
+/// `--output` of `db backup`. The exit codes are the ones of a wrong path.
+#[cfg(unix)]
+#[test]
+fn db_commands_do_not_echo_a_connection_string_given_as_a_path() {
+    let sandbox = Sandbox::new();
+    let marker = marker("path");
+    let harmless = "postgres://anseo@127.0.0.1:1/none";
+    let url = format!("postgres://anseo:{marker}@127.0.0.1:1/none");
+    let key_value = format!("host=127.0.0.1 password={marker}");
+    let broken = format!("postgres://anseo:{marker}@[::1/none");
+
+    // An argument that cannot be parsed has secrets that are not known, so
+    // the whole error text of the command is replaced.
+    for (argument, expected) in [
+        (
+            &url,
+            "error: data error: failed to open backup `postgres://anseo:***@127.0.0.1:1/none`",
+        ),
+        (
+            &key_value,
+            "error: data error: failed to open backup `host=127.0.0.1 password=***`",
+        ),
+        (&broken, DETAILS_HIDDEN_NOT_PARSED),
+    ] {
+        // All `restore` runs first: `backup --output` creates the file.
+        for log_filter in [None, Some("info")] {
+            let mut restore = sandbox.with_fake_tools(sandbox.anseo());
+            restore
+                .args(["db", "restore", argument])
+                .env("DATABASE_URL", harmless);
+            if let Some(filter) = log_filter {
+                restore.env("RUST_LOG", filter);
+            }
+            let run = Finished::of(restore);
+            run.assert_no_password("db restore <connection string>");
+            assert_eq!(run.code, Some(65), "{}", run.describe());
+            assert!(run.stderr.contains(expected), "{}", run.describe());
+        }
+        for log_filter in [None, Some("info")] {
+            let mut backup = sandbox.with_fake_tools(sandbox.anseo());
+            backup
+                .args(["db", "backup", "--output", argument])
+                .env("DATABASE_URL", harmless);
+            if let Some(filter) = log_filter {
+                backup.env("RUST_LOG", filter);
+            }
+            let run = Finished::of(backup);
+            run.assert_no_password("db backup --output <connection string>");
+            assert!(matches!(run.code, Some(0 | 65 | 70)), "{}", run.describe());
+        }
+    }
+}
+
+/// Many commands name an argument in their own error: as it is, quoted,
+/// split at a `@`, joined with a file name, or parsed as a URL and written
+/// again. A connection string put in such a place is not shown, whatever the
+/// command does with it.
+#[test]
+fn no_command_error_echoes_a_connection_string_argument() {
+    let sandbox = Sandbox::new();
+    let marker = marker("commanderror");
+    // The fake server refuses a login at once. A closed port would cost each
+    // command that connects the 30 s of the pool timeout.
+    let server = FakePostgres::start();
+    let harmless = format!("postgres://anseo@127.0.0.1:{}/none", server.port);
+    let values = [
+        format!("postgres://anseo:{marker}@127.0.0.1:1/none"),
+        format!("postgres://anseo:a \"{marker}@127.0.0.1:1/none?sslmode=disable"),
+        format!("host=127.0.0.1 password={marker}"),
+        format!("postgres://anseo:{marker}@[::1/none"),
+    ];
+    // `{}` stands for the connection string.
+    let commands: &[&[&str]] = &[
+        &["plugin", "install", "{}"],
+        &["plugin", "validate", "{}"],
+        &["plugin", "remove", "{}"],
+        &["plugin", "upgrade", "{}"],
+        &["plugin", "search", "x", "--registry", "{}"],
+        &["plugin", "sign", "{}", "--key-file", "{}"],
+        &["audit", "{}"],
+        &["mcp", "install-config", "{}"],
+        &["mcp", "tools", "--api-url", "{}"],
+        &["suite", "check", "{}"],
+        &["login", "{}"],
+        &["login", "openai", "--config", "{}"],
+        &["prompt", "add", "--name", "{}", "--text", "x"],
+        &["prompt", "list", "--config", "{}"],
+        &["prompt", "run", "--provider", "{}"],
+        &["report", "generate", "--since", "{}"],
+        &[
+            "schedule", "add", "--name", "{}", "--cron", "{}", "--prompt", "{}",
+        ],
+        &["schedule", "remove", "--name", "{}"],
+        &["recommend", "show", "--id", "{}"],
+        &[
+            "webhook",
+            "add",
+            "--name",
+            "x",
+            "--target-url",
+            "{}",
+            "--event-kinds",
+            "{}",
+        ],
+        &["project", "use", "{}"],
+        &["export", "bundle", "--output", "{}"],
+        &["db", "restore", "{}"],
+        &["serve", "--bind", "{}"],
+    ];
+
+    let mut failures = Vec::new();
+    let mut runs = 0;
+    for command in commands {
+        for value in &values {
+            for log_filter in [None, Some("info")] {
+                let args: Vec<&str> = command
+                    .iter()
+                    .map(|arg| if *arg == "{}" { value.as_str() } else { arg })
+                    .collect();
+                let mut cmd = sandbox.anseo();
+                cmd.args(&args)
+                    .env("DATABASE_URL", &harmless)
+                    .timeout(std::time::Duration::from_secs(60));
+                if let Some(filter) = log_filter {
+                    cmd.env("RUST_LOG", filter);
+                }
+                let run = Finished::of(cmd);
+                runs += 1;
+                let what = format!(
+                    "{} (RUST_LOG {log_filter:?})",
+                    args.join(" ").replace(&marker, "<marker>")
+                );
+                failures.extend(run.password_problems(&what));
+                failures.extend(run.problem(
+                    !matches!(run.code, Some(0 | 101) | None),
+                    &what,
+                    "must fail with an exit code of the CLI",
+                ));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} problems in {runs} runs:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// `report generate --since` cut its value before the last byte. With a
+/// last character that is longer than one byte this was a panic, and the
+/// panic message quotes the whole value.
+#[test]
+fn report_since_does_not_panic_with_a_connection_string() {
+    let sandbox = Sandbox::new();
+    let marker = marker("since");
+    let value = format!("postgres://anseo:{marker}@127.0.0.1:1/caf\u{e9}");
+
+    let mut cmd = sandbox.anseo();
+    cmd.args(["report", "generate", "--since", &value])
+        .env("DATABASE_URL", "postgres://anseo@127.0.0.1:1/none");
+    let run = Finished::of(cmd);
+
+    // The database name of this value is not plain, so the value cannot be
+    // parsed and the error text is the fixed one. The exit code is the one of
+    // a wrong `--since`.
+    run.assert_no_password("report generate --since");
+    assert_eq!(run.code, Some(64), "{}", run.describe());
+    assert!(
+        run.stderr
+            .contains(&format!("error: {DETAILS_HIDDEN_NOT_PARSED}")),
+        "{}",
+        run.describe()
+    );
+}
+
+/// A normal mistake is reported as before: the wrong argument is named.
+#[test]
+fn a_normal_wrong_argument_is_still_shown() {
+    let sandbox = Sandbox::new();
+
+    for (args, code, expected) in [
+        (
+            vec!["db", "backup", "extra-argument"],
+            2,
+            "error: unexpected argument 'extra-argument' found",
+        ),
+        (
+            vec!["db", "backup", "--no-such-flag"],
+            2,
+            "error: unexpected argument '--no-such-flag' found",
+        ),
+        (
+            vec!["serve", "--port", "not-a-port"],
+            2,
+            "error: invalid value 'not-a-port' for '--port",
+        ),
+        (
+            vec!["no-such-command"],
+            2,
+            "error: unrecognized subcommand 'no-such-command'",
+        ),
+        (
+            vec!["db", "restore", "no-such-backup.sql.gz"],
+            65,
+            "error: data error: failed to open backup `no-such-backup.sql.gz`",
+        ),
+        // A URL of another kind is not a database connection string.
+        (
+            vec!["db", "backup", "https://example.invalid/a?b=c"],
+            2,
+            "error: unexpected argument 'https://example.invalid/a?b=c' found",
+        ),
+    ] {
+        let mut cmd = sandbox.anseo();
+        cmd.args(&args)
+            .env("DATABASE_URL", "postgres://anseo@127.0.0.1:1/none");
+        let run = Finished::of(cmd);
+        assert_eq!(run.code, Some(code), "{}", run.describe());
+        assert!(run.stderr.contains(expected), "{}", run.describe());
+    }
 }

@@ -1,6 +1,7 @@
 //! `anseo` — Anseo command-line interface.
 
 use anseo_cli::commands::export::ExportSub;
+use anseo_cli::redact::{redact_arguments, redact_error_for_arguments};
 use anseo_cli::{
     commands, AnalyticsSub, ApiKeySub, ApiSub, BenchmarkSub, CheckSub, Cli, Command, DashboardSub,
     McpSub, PluginSub, ProjectSub, PromptSub, RecommendSub, ReportSub, ScheduleSub, SuiteSub,
@@ -15,7 +16,11 @@ fn main() {
         std::process::exit(ExitCode::InternalError.into());
     }
 
-    let cli = Cli::parse();
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let cli = match Cli::try_parse_from(&arguments) {
+        Ok(cli) => cli,
+        Err(error) => exit_with_usage_error(error, &arguments),
+    };
     // The global `--project` flag is threaded into the verbs that resolve a
     // project (ADR-004 precedence: it overrides the working-dir selector).
     let project_override = cli.project;
@@ -124,10 +129,40 @@ fn main() {
         Ok(()) => std::process::exit(ExitCode::Success.into()),
         Err(err) => {
             let code = err.exit_code();
-            eprintln!("error: {err}");
+            // A command can name one of its arguments in the error. An
+            // argument that is a connection string must not come out that way.
+            let text = redact_error_for_arguments(&err.to_string(), &arguments);
+            eprintln!("error: {text}");
             std::process::exit(code.into());
         }
     }
+}
+
+/// Print a usage error (or the help or version text) of the argument parser
+/// and exit with the parser's exit code.
+///
+/// The parser names the argument it cannot use. `pg_dump` and `psql` take the
+/// connection string as a plain argument, so `anseo db backup "$DATABASE_URL"`
+/// is an easy mistake, and the message would show the password. When an
+/// argument looks like a connection string, the first message is thrown away
+/// and the arguments are parsed once more with every such argument in its
+/// redacted form. What is printed then is built only from arguments that hold
+/// no secret. The exit code is the one of the first error.
+fn exit_with_usage_error(error: clap::Error, arguments: &[std::ffi::OsString]) -> ! {
+    let Some(shown_arguments) = redact_arguments(arguments) else {
+        error.exit();
+    };
+    match Cli::try_parse_from(shown_arguments) {
+        Err(shown_error) => {
+            let _ = shown_error.print();
+        }
+        // The redacted arguments parse. Nothing of them is echoed.
+        Ok(_) => eprintln!(
+            "error: invalid arguments; the details are hidden, because an argument is a \
+             database connection string\n\nFor more information, try '--help'."
+        ),
+    }
+    std::process::exit(error.exit_code());
 }
 
 fn run_async<F>(fut: F) -> Result<(), AnseoError>

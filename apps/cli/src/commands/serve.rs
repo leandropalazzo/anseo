@@ -101,6 +101,10 @@ fn public_bind_warning_message(addr: &str) -> String {
 /// (e.g. behind a VPN or in a firewalled private network) to continue.
 fn warn_if_public_bind(addr: &str) {
     if should_warn_public_bind(addr) {
+        // `addr` is what the user gave. It is not checked yet, so it can be
+        // anything, also a connection string put after the wrong flag.
+        let addr = crate::redact::shown_argument(addr);
+        let addr = addr.as_str();
         print!("{}", public_bind_warning_message(addr));
         tracing::warn!(
             event = "serve.public_bind",

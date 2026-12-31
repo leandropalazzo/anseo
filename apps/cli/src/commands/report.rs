@@ -148,7 +148,11 @@ fn parse_duration(s: &str) -> Result<u64, AnseoError> {
     if s.is_empty() {
         return Err(AnseoError::Config("--since must not be empty".into()));
     }
-    let (digits, suffix) = s.split_at(s.len() - 1);
+    // Split before the last character, not the last byte: a cut inside a
+    // character that is longer than one byte panics, and the panic message
+    // quotes the whole value.
+    let last = s.char_indices().last().map_or(0, |(at, _)| at);
+    let (digits, suffix) = s.split_at(last);
     let n: u64 = digits.parse().map_err(|_| {
         AnseoError::Config(format!(
             "--since `{s}` must be of the form N[s|m|h|d] (e.g. 24h, 7d)"
@@ -185,5 +189,18 @@ mod tests {
         assert!(parse_duration("forever").is_err());
         assert!(parse_duration("5x").is_err());
         assert!(parse_duration("").is_err());
+    }
+
+    /// A last character that is longer than one byte is an error like any
+    /// other, not a panic (whose message would quote the whole value).
+    #[test]
+    fn parse_duration_rejects_a_last_character_of_several_bytes() {
+        for value in [
+            "7\u{e9}",
+            "\u{e9}",
+            "postgres://anseo:pw@db.example/caf\u{e9}",
+        ] {
+            assert!(parse_duration(value).is_err(), "{value}");
+        }
     }
 }
