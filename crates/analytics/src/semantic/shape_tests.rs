@@ -4,7 +4,9 @@
 use chrono::NaiveDate;
 use serde_json::{json, Value};
 
-use super::{pearson, shape, Rows, Shaped};
+use super::{
+    parity_audited_hosts, parity_cited_host_keys, parity_owns_domain, pearson, shape, Rows, Shaped,
+};
 use crate::semantic::catalog::{catalog, Recipe};
 use crate::semantic::params::validate;
 use crate::semantic::widget::{
@@ -246,4 +248,173 @@ fn no_rows_means_empty_for_every_recipe() {
             r.recipe_id
         );
     }
+}
+
+/// The citations are limited to the apex and www host of each audited domain,
+/// as the URL parser serializes them.
+#[test]
+fn parity_audited_hosts_are_the_parsed_apex_and_www_hosts() {
+    let audits = vec![
+        json!({"target": "https://WWW.Acme.example:8443/pricing?x=1"}),
+        json!({"target": "https://MÜNCHEN.example."}),
+        json!({"target": "/tmp/page.html"}),
+        json!({"target": "page.html"}),
+        json!({"target": "file:///tmp/page.html"}),
+        json!({"target": "ftp://files.example/"}),
+    ];
+    assert_eq!(
+        parity_audited_hosts(&audits, None),
+        [
+            "acme.example",
+            "www.acme.example",
+            "www.xn--mnchen-3ya.example",
+            "xn--mnchen-3ya.example",
+        ]
+    );
+    assert_eq!(
+        parity_audited_hosts(&audits, Some("acme.example")),
+        ["acme.example", "www.acme.example"]
+    );
+    assert!(parity_audited_hosts(&audits, Some("other.example")).is_empty());
+}
+
+/// Every cited host key SQL cannot decide is read with the URL parser. A key
+/// is kept when its host is audited, whatever its spelling.
+#[test]
+fn parity_cited_host_keys_are_chosen_by_the_url_parser() {
+    let hosts = vec![
+        "www.xn--mnchen-3ya.example".to_string(),
+        "xn--mnchen-3ya.example".to_string(),
+        "acme.example".to_string(),
+        "www.acme.example".to_string(),
+    ];
+    let undecided: Vec<Value> = [
+        // Unicode, any letter case, with or without a trailing dot.
+        "münchen.example",
+        "mÜnchen.example.",
+        "www.mu\u{308}nchen.example",
+        // Full-width letters and an ideographic full stop map to ASCII.
+        "ａｃｍｅ.example",
+        "www.acme。example",
+        "acme.example.",
+        "%61cme.example",
+        // A cited URL that SQL does not cut (it holds a tab).
+        "https://ac\tme.example/pricing",
+        // Not audited, or not a host.
+        "bücher.example",
+        "192.168.0.1",
+        "acme.example:port",
+        "ftp://acme.example/",
+        "",
+    ]
+    .into_iter()
+    .map(|key| json!({ "host_key": key }))
+    .collect();
+    assert_eq!(
+        parity_cited_host_keys(&hosts, &undecided),
+        [
+            "%61cme.example",
+            "acme.example",
+            "acme.example.",
+            "https://ac\tme.example/pricing",
+            "mÜnchen.example.",
+            "münchen.example",
+            "www.acme.example",
+            "www.acme。example",
+            "www.mu\u{308}nchen.example",
+            "www.xn--mnchen-3ya.example",
+            "xn--mnchen-3ya.example",
+            "ａｃｍｅ.example",
+        ]
+    );
+}
+
+/// The SQL rule for a key it may compare without the parser, as the three
+/// parity templates write it.
+fn sql_decides(key: &str) -> bool {
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-';
+    let last = key.rsplit('.').next().unwrap_or_default();
+    let numeric = !last.is_empty() && last.chars().all(|c| c.is_ascii_digit());
+    let hex = last.strip_prefix("0x").is_some_and(|rest| {
+        rest.chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    });
+    !key.is_empty() && key.chars().all(plain) && !key.ends_with('.') && !numeric && !hex
+}
+
+/// SQL compares a key with the audited hosts without the parser only when the
+/// parser could not read another host from it: the parser returns the key
+/// itself or rejects it. Otherwise SQL would drop or keep a row wrongly.
+#[test]
+fn a_key_sql_decides_is_its_own_host_or_no_host() {
+    for key in [
+        "acme.example",
+        "www.acme.example",
+        "xn--mnchen-3ya.example",
+        "www.xn--bcher-kva.example",
+        "xn--80ak6aa92e.com",
+        "xn--a.example",
+        "xn--.example",
+        "xn---.example",
+        "xn--acme-.example",
+        "a--b.example",
+        "-acme.example",
+        "acme-.example",
+        "acme..example",
+        ".acme.example",
+        "localhost",
+        "a",
+        "1a.2b",
+        "0x.example",
+        "acme.0xg",
+        "acme.1e3x",
+        "a.b.c.d.e.f.example",
+        "123.example",
+        "---",
+        "-",
+        "..a",
+    ] {
+        assert!(sql_decides(key), "{key} is a key SQL decides");
+        let host = super::stored_host(key);
+        assert!(
+            host.is_none() || host.as_deref() == Some(key),
+            "{key} parses to {host:?}"
+        );
+    }
+    // Keys that could be another host are left to the parser.
+    for key in [
+        "acme.example.",
+        "ACME.example",
+        "münchen.example",
+        "192.168.0.1",
+        "1.2.3.0x10",
+        "2130706433",
+        "0x7f.1",
+        "a.b.0x",
+        "%61cme.example",
+        "acme.example:8443",
+        "[::1]",
+        "ac me.example",
+        "https://ac\tme.example/",
+        "",
+    ] {
+        assert!(!sql_decides(key), "{key} must go to the parser");
+    }
+}
+
+/// A local file audit gives no domain, so nobody owns one through it.
+#[test]
+fn a_local_file_audit_target_is_not_an_owned_domain() {
+    let targets = vec![
+        json!({"target": "/tmp/page.html"}),
+        json!({"target": "page.html"}),
+        json!({"target": "https://real.example/a"}),
+    ];
+    assert!(parity_owns_domain("real.example", &targets, &[]));
+    for domain in ["tmp", "page.html"] {
+        assert!(!parity_owns_domain(domain, &targets, &[]), "{domain}");
+    }
+    // A project site URL may be stored without a scheme.
+    let sites = vec![json!({"site_url": "www.site.example"})];
+    assert!(parity_owns_domain("site.example", &[], &sites));
 }

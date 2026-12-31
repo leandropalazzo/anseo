@@ -1,6 +1,6 @@
-//! `ogeo crawlers` — Roadmap Epic 31 crawler observability CLI.
+//! `anseo crawlers` — Roadmap Epic 31 crawler observability CLI.
 
-use anseo_core::{Config, OpenGeoError};
+use anseo_core::{AnseoError, Config};
 use anseo_crawler_ingest::metrics::{CrawlerMetrics, MetricsParams, MetricsStore};
 use anseo_storage::Storage;
 use clap::{Args, ValueEnum};
@@ -30,15 +30,15 @@ pub enum OutputFormat {
     Json,
 }
 
-pub async fn run(args: CrawlerArgs) -> Result<(), OpenGeoError> {
+pub async fn run(args: CrawlerArgs) -> Result<(), AnseoError> {
     let yaml = std::fs::read_to_string(&args.config).map_err(|e| {
-        OpenGeoError::Config(format!("could not read {}: {e}", args.config.display()))
+        AnseoError::Config(format!("could not read {}: {e}", args.config.display()))
     })?;
     let config = Config::from_yaml_str(&yaml).map_err(|e| {
-        OpenGeoError::Config(format!("could not parse {}: {e}", args.config.display()))
+        AnseoError::Config(format!("could not parse {}: {e}", args.config.display()))
     })?;
     let database_url = std::env::var("DATABASE_URL")
-        .map_err(|_| OpenGeoError::Config("DATABASE_URL is required for `ogeo crawlers`".into()))?;
+        .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo crawlers`".into()))?;
     let storage = Storage::connect(&database_url).await?;
     storage.migrate().await?;
     let store = MetricsStore::from_storage(&storage);
@@ -55,7 +55,7 @@ pub async fn run(args: CrawlerArgs) -> Result<(), OpenGeoError> {
         match args.format {
             OutputFormat::Json => {
                 let json = serde_json::to_string_pretty(&report)
-                    .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+                    .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
                 println!("{json}");
             }
             OutputFormat::Table => print_ratio_table(&report),
@@ -68,7 +68,7 @@ pub async fn run(args: CrawlerArgs) -> Result<(), OpenGeoError> {
     match args.format {
         OutputFormat::Json => {
             let json = serde_json::to_string_pretty(&metrics)
-                .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+                .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
             println!("{json}");
         }
         OutputFormat::Table => print_table(&metrics),

@@ -37,10 +37,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /workspace/target/release/anseo-api /usr/local/bin/anseo-api
 # `anseo` CLI on PATH so `docker compose exec api anseo …` works against the
-# running stack. The deprecated `ogeo` shim ships alongside for one release so
-# existing operator scripts keep working.
+# running stack.
 COPY --from=builder /workspace/target/release/anseo /usr/local/bin/anseo
-COPY --from=builder /workspace/target/release/ogeo /usr/local/bin/ogeo
 # Durable home for the age-encrypted provider-secrets file (compose mounts a
 # named volume at /data/config via XDG_CONFIG_HOME). Create it owned by the
 # unprivileged runtime UID so an empty named volume inherits writable

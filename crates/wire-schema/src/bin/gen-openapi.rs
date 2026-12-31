@@ -29,9 +29,9 @@ fn build_spec() -> serde_json::Value {
     let mut spec = json!({
         "openapi": "3.0.3",
         "info": {
-            "title": "OpenGEO Public REST API",
+            "title": "Anseo Public REST API",
             "version": "0.3.1",
-            "description": "Phase 2 v1 surface — read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `ogeo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header — Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate)."
+            "description": "Phase 2 v1 surface — read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `anseo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header — Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate)."
         },
         "servers": [
             {
@@ -1455,7 +1455,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "400": response("Preflight validation failed; no query ran.", "AnalyticsParameterError"),
                     "401": unauthorized,
                     "404": error("Unknown recipe, brand or domain, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project."),
-                    "503": error("Recipe time limit exceeded, or service_unavailable when a capability, brand or caller check could not be completed.")
+                    "503": error("Recipe time limit exceeded, recipe_row_limit when a result that must be complete exceeds the row limit, or service_unavailable when a capability, brand or caller check could not be completed.")
                 }
             } },
             "/v1/analytics/metrics": { "get": {

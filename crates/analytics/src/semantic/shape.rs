@@ -12,6 +12,10 @@ use super::widget::{Axes, Axis, Kpi, Series, Table};
 
 pub(crate) type Rows = BTreeMap<String, Vec<Value>>;
 
+/// The apex / www parity recipe, which the engine runs in two dependent steps.
+pub(crate) const PARITY: &str = "apex_www_parity_evidence";
+pub(crate) const SOV_TREND: &str = "provider_sov_trend";
+
 /// Maximum breakdown entries offered to the LLM projection.
 const BREAKDOWN_LIMIT: usize = 8;
 
@@ -62,7 +66,7 @@ fn axes(recipe: &Recipe) -> Axes {
             axis("provider", "Provider", "category"),
             axis("sov", "Share of voice", "percent"),
         ),
-        "provider_sov_trend" => (
+        SOV_TREND => (
             axis("day", "Day (UTC)", "date"),
             axis("sov", "Share of voice", "percent"),
         ),
@@ -138,8 +142,13 @@ pub(crate) fn shape(recipe: &Recipe, params: &Validated, brand: &str, rows: &Row
         ),
         "provider_sov_comparison" => share_of_voice(&mut out, brand, get("sov")),
         "readiness_vs_citation_correlation" => readiness(&mut out, get("readiness")),
-        "provider_sov_trend" => sov_trend(&mut out, params, get("daily"), get("runs")),
-        "apex_www_parity_evidence" => parity(&mut out, get("audits"), get("citations")),
+        SOV_TREND => sov_trend(&mut out, params, get("daily"), get("runs")),
+        PARITY => parity(
+            &mut out,
+            get("audits"),
+            get("citations"),
+            params.domain.as_deref(),
+        ),
         "credit_burn_and_margin_forecast" => {
             credits(&mut out, params, get("ledger"), get("balance"))
         }
@@ -415,19 +424,73 @@ fn sov_trend(out: &mut Shaped, params: &Validated, daily: &[Value], runs: &[Valu
     )];
 }
 
+/// Whether the organization owns a domain the parity recipe lists: one of its
+/// audit targets or project site URLs, read with the same host parsing as the
+/// recipe, at any time. Other recipes keep the shared ownership check.
+pub(crate) fn parity_owns_domain(domain: &str, targets: &[Value], site_urls: &[Value]) -> bool {
+    let listed = |host: Option<String>| host.is_some_and(|host| audited_domain(&host) == domain);
+    targets
+        .iter()
+        .any(|row| listed(web_host(text(row, "target"))))
+        || site_urls
+            .iter()
+            .any(|row| listed(stored_host(text(row, "site_url"))))
+}
+
+/// The hosts whose citations the recipe counts: the apex and the www host of
+/// each audited domain in `audits` (rows of the audits query), as the URL
+/// parser serializes them (lowercase ASCII, punycode). With `domain`, only
+/// that domain's hosts.
+pub(crate) fn parity_audited_hosts(audits: &[Value], domain: Option<&str>) -> Vec<String> {
+    let mut hosts = BTreeSet::new();
+    for row in audits {
+        let Some(target) = web_host(text(row, "target")) else {
+            continue;
+        };
+        let key = audited_domain(&target);
+        if domain.is_some_and(|wanted| wanted != key) {
+            continue;
+        }
+        hosts.insert(format!("www.{key}"));
+        hosts.insert(key.to_string());
+    }
+    hosts.into_iter().collect()
+}
+
+/// The host keys the citations query must keep, given the audited `hosts`.
+///
+/// SQL builds one host key per citation without knowing what a host is: it
+/// folds only the ASCII letters A-Z and cuts the text of an http(s) URL down
+/// to its host part. A key made only of `a-z`, `0-9`, `.` and `-`, with no
+/// trailing dot and no numeric last label, is already the host the URL parser
+/// would return (or the parser rejects it), so SQL compares it with `hosts`
+/// directly. Every other key (`undecided`, the rows of the cited-hosts query)
+/// is read here with the URL parser, and kept when its host is in `hosts`.
+/// So no database locale or collation takes part in deciding what a host is.
+pub(crate) fn parity_cited_host_keys(hosts: &[String], undecided: &[Value]) -> Vec<String> {
+    let mut keys: BTreeSet<String> = hosts.iter().cloned().collect();
+    for row in undecided {
+        let key = text(row, "host_key");
+        if stored_host(key).is_some_and(|host| hosts.contains(&host)) {
+            keys.insert(key.to_string());
+        }
+    }
+    keys.into_iter().collect()
+}
+
 /// Stored apex / www evidence of one audited domain.
 #[derive(Default)]
-struct HostEvidence<'a> {
-    targets: BTreeSet<&'a str>,
-    finals: BTreeSet<&'a str>,
+struct HostEvidence {
+    targets: BTreeSet<String>,
+    finals: BTreeSet<String>,
     redirected: bool,
     declared: i64,
     missing: i64,
-    apex: (i64, BTreeSet<&'a str>),
-    www: (i64, BTreeSet<&'a str>),
+    apex: (i64, BTreeSet<String>),
+    www: (i64, BTreeSet<String>),
 }
 
-impl HostEvidence<'_> {
+impl HostEvidence {
     /// The first status that applies, as the recipe description defines them.
     fn status(&self, domain: &str) -> &'static str {
         if self.redirected {
@@ -435,7 +498,7 @@ impl HostEvidence<'_> {
         }
         // Without a redirect every final host is the apex or the www host.
         let apex = self.apex.0 > 0 || self.finals.contains(domain);
-        let www = self.www.0 > 0 || self.finals.iter().any(|h| *h != domain);
+        let www = self.www.0 > 0 || self.finals.iter().any(|h| h != domain);
         if apex && www {
             "split_variants"
         } else if self.finals.is_empty() || self.apex.0 + self.www.0 == 0 {
@@ -457,24 +520,95 @@ impl HostEvidence<'_> {
 }
 
 /// A comma-separated cell; null when there is no evidence.
-fn list(items: &BTreeSet<&str>) -> Value {
+fn list(items: &BTreeSet<String>) -> Value {
     if items.is_empty() {
         Value::Null
     } else {
-        json!(items.iter().copied().collect::<Vec<_>>().join(", "))
+        json!(items.iter().cloned().collect::<Vec<_>>().join(", "))
     }
 }
 
-fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value]) {
-    let mut domains: BTreeMap<&str, HostEvidence<'_>> = BTreeMap::new();
+/// Host of a stored URL, or of a bare host, as the URL standard serializes it:
+/// lowercase ASCII, with an internationalized host in punycode. The scheme,
+/// userinfo, port, path, query and fragment are not part of the host. `None`
+/// when no host can be read.
+fn stored_host(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let lower = value.to_ascii_lowercase();
+    let parsed = if lower.starts_with("http://") || lower.starts_with("https://") {
+        url::Url::parse(value).ok()
+    } else if value.contains("://") {
+        None
+    } else {
+        url::Url::parse(&format!("http://{value}")).ok()
+    }?;
+    let host = parsed.host_str()?;
+    let host = host.strip_suffix('.').unwrap_or(host);
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Host of an audit target. Only an `http://` or `https://` target is a web
+/// audit; any other target is a local file (a path or a `file://` URL) and
+/// has no host. The audits query applies the same rule.
+fn web_host(value: &str) -> Option<String> {
+    let lower = value.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        stored_host(value)
+    } else {
+        None
+    }
+}
+
+/// The audited domain of a host: the host without one leading `www.`.
+fn audited_domain(host: &str) -> &str {
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value], domain: Option<&str>) {
+    let mut domains: BTreeMap<String, HostEvidence> = BTreeMap::new();
+    // The query returns the latest audit of each target host key, newest
+    // first. Equal keys always mean one host; one host can have several keys
+    // (for example Unicode and punycode spellings). So the latest audit is
+    // chosen again here, after the host is read with the URL parser.
+    let mut latest: BTreeMap<String, (String, String)> = BTreeMap::new();
     for row in audits {
-        let evidence = domains.entry(text(row, "domain")).or_default();
-        let target = text(row, "target_host");
-        evidence.targets.insert(target);
-        let host = text(row, "final_host");
-        if !host.is_empty() {
-            evidence.finals.insert(host);
+        let Some(target) = web_host(text(row, "target")) else {
+            continue;
+        };
+        let stamp = (
+            text(row, "created_at").to_string(),
+            text(row, "audit_id").to_string(),
+        );
+        let slot = latest.entry(target).or_insert_with(|| stamp.clone());
+        if stamp > *slot {
+            *slot = stamp;
+        }
+    }
+    for row in audits {
+        let Some(target) = web_host(text(row, "target")) else {
+            continue;
+        };
+        let stamp = (
+            text(row, "created_at").to_string(),
+            text(row, "audit_id").to_string(),
+        );
+        if latest.get(&target) != Some(&stamp) {
+            continue;
+        }
+        let key = audited_domain(&target).to_string();
+        if domain.is_some_and(|wanted| wanted != key) {
+            continue;
+        }
+        let evidence = domains.entry(key).or_default();
+        evidence.targets.insert(target.clone());
+        // The query cuts each final http(s) page URL down to its host key;
+        // the URL parser reads the host from it.
+        if let Some(host) = stored_host(text(row, "page_host_key")) {
             evidence.redirected |= host != target;
+            evidence.finals.insert(host);
         }
         match text(row, "canonical") {
             "declared" => evidence.declared += int(row, "pages"),
@@ -483,16 +617,25 @@ fn parity(out: &mut Shaped, audits: &[Value], citations: &[Value]) {
         }
     }
     for row in citations {
-        let Some(evidence) = domains.get_mut(text(row, "domain")) else {
+        // The query keeps only the host keys of the audited hosts. The key is
+        // taken from an http(s) cited URL, which takes precedence over the
+        // stored domain; the URL parser reads the host from it.
+        let Some(host) = stored_host(text(row, "host_key")) else {
             continue;
         };
-        let variant = if text(row, "variant") == "www" {
+        let key = audited_domain(&host);
+        let Some(evidence) = domains.get_mut(key) else {
+            continue;
+        };
+        let variant = if host == key {
+            &mut evidence.apex
+        } else if host.strip_prefix("www.") == Some(key) {
             &mut evidence.www
         } else {
-            &mut evidence.apex
+            continue;
         };
         variant.0 += int(row, "citations");
-        variant.1.insert(text(row, "provider"));
+        variant.1.insert(text(row, "provider").to_string());
     }
     out.empty = domains.is_empty();
 

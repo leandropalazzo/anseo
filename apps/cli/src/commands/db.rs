@@ -1,4 +1,4 @@
-//! `ogeo db backup` / `ogeo db restore` — FR-21 / architecture I-7.
+//! `anseo db backup` / `anseo db restore` — FR-21 / architecture I-7.
 //!
 //! Thin wrappers around `pg_dump` / `psql`. The CLI does not embed Postgres
 //! itself; it expects the binaries to be on `$PATH`. `DATABASE_URL` is read
@@ -6,14 +6,14 @@
 
 use std::path::PathBuf;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::{Args, Subcommand};
 
 #[derive(Debug, Subcommand)]
 pub enum DbSub {
     /// Produce a portable `pg_dump` archive of the local Postgres instance.
     Backup(BackupArgs),
-    /// Restore a backup written by `ogeo db backup`.
+    /// Restore a backup written by `anseo db backup`.
     Restore(RestoreArgs),
 }
 
@@ -31,7 +31,7 @@ pub struct BackupArgs {
 
 #[derive(Debug, Args)]
 pub struct RestoreArgs {
-    /// Backup file produced by `ogeo db backup`.
+    /// Backup file produced by `anseo db backup`.
     pub input: PathBuf,
 
     /// Override `DATABASE_URL`.
@@ -39,14 +39,14 @@ pub struct RestoreArgs {
     pub database_url: Option<String>,
 }
 
-pub fn run_backup(args: BackupArgs) -> Result<(), OpenGeoError> {
+pub fn run_backup(args: BackupArgs) -> Result<(), AnseoError> {
     let database_url = resolve_database_url(args.database_url.clone())?;
     let output = args.output.clone().unwrap_or_else(default_output_path);
 
     if let Some(parent) = output.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                OpenGeoError::Internal(anyhow::anyhow!(
+                AnseoError::Internal(anyhow::anyhow!(
                     "failed to create output dir `{}`: {e}",
                     parent.display()
                 ))
@@ -63,7 +63,7 @@ pub fn run_backup(args: BackupArgs) -> Result<(), OpenGeoError> {
         .arg(&database_url)
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| OpenGeoError::Data(format!("pg_dump not on PATH or failed to start: {e}")))?;
+        .map_err(|e| AnseoError::Data(format!("pg_dump not on PATH or failed to start: {e}")))?;
 
     let pg_stdout = pg_dump.stdout.expect("piped stdout");
     let mut gzip = std::process::Command::new("gzip")
@@ -71,20 +71,20 @@ pub fn run_backup(args: BackupArgs) -> Result<(), OpenGeoError> {
         .stdin(std::process::Stdio::from(pg_stdout))
         .stdout(std::process::Stdio::from(
             std::fs::File::create(&output).map_err(|e| {
-                OpenGeoError::Internal(anyhow::anyhow!(
+                AnseoError::Internal(anyhow::anyhow!(
                     "failed to create `{}`: {e}",
                     output.display()
                 ))
             })?,
         ))
         .spawn()
-        .map_err(|e| OpenGeoError::Data(format!("gzip not on PATH or failed to start: {e}")))?;
+        .map_err(|e| AnseoError::Data(format!("gzip not on PATH or failed to start: {e}")))?;
 
     let status = gzip
         .wait()
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("waiting on gzip failed: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("waiting on gzip failed: {e}")))?;
     if !status.success() {
-        return Err(OpenGeoError::Data(format!(
+        return Err(AnseoError::Data(format!(
             "backup failed (gzip exit {})",
             status.code().unwrap_or(-1)
         )));
@@ -93,10 +93,10 @@ pub fn run_backup(args: BackupArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-pub fn run_restore(args: RestoreArgs) -> Result<(), OpenGeoError> {
+pub fn run_restore(args: RestoreArgs) -> Result<(), AnseoError> {
     let database_url = resolve_database_url(args.database_url.clone())?;
     let input = std::fs::File::open(&args.input).map_err(|e| {
-        OpenGeoError::Data(format!(
+        AnseoError::Data(format!(
             "failed to open backup `{}`: {e}",
             args.input.display()
         ))
@@ -106,18 +106,18 @@ pub fn run_restore(args: RestoreArgs) -> Result<(), OpenGeoError> {
         .stdin(std::process::Stdio::from(input))
         .stdout(std::process::Stdio::piped())
         .spawn()
-        .map_err(|e| OpenGeoError::Data(format!("gunzip not on PATH or failed: {e}")))?;
+        .map_err(|e| AnseoError::Data(format!("gunzip not on PATH or failed: {e}")))?;
     let psql_stdin = gunzip.stdout.expect("piped");
     let mut psql = std::process::Command::new("psql")
         .arg(&database_url)
         .stdin(std::process::Stdio::from(psql_stdin))
         .spawn()
-        .map_err(|e| OpenGeoError::Data(format!("psql not on PATH or failed: {e}")))?;
+        .map_err(|e| AnseoError::Data(format!("psql not on PATH or failed: {e}")))?;
     let status = psql
         .wait()
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("waiting on psql failed: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("waiting on psql failed: {e}")))?;
     if !status.success() {
-        return Err(OpenGeoError::Data(format!(
+        return Err(AnseoError::Data(format!(
             "restore failed (psql exit {})",
             status.code().unwrap_or(-1)
         )));
@@ -126,12 +126,12 @@ pub fn run_restore(args: RestoreArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-fn resolve_database_url(arg: Option<String>) -> Result<String, OpenGeoError> {
+fn resolve_database_url(arg: Option<String>) -> Result<String, AnseoError> {
     if let Some(u) = arg {
         return Ok(u);
     }
     std::env::var("DATABASE_URL").map_err(|_| {
-        OpenGeoError::Config(
+        AnseoError::Config(
             "DATABASE_URL not set; pass --database-url or export DATABASE_URL".into(),
         )
     })

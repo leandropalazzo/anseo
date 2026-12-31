@@ -1,7 +1,7 @@
 //! Phase 3 Story 0.7 — `/v1/anomalies` substrate endpoint contract tests.
 //!
 //! Router-level shape coverage mirrors `analytics.rs`:
-//! - Missing `X-OpenGEO-API-Key` → 401.
+//! - Missing `X-Anseo-API-Key` → 401.
 //! - Unknown enum variants for `window` / `kind` → 400 (axum `Query` rejects
 //!   before the auth gate is reached for some routings; both 400 and 401 are
 //!   acceptable per Phase 2 precedent).

@@ -2,10 +2,11 @@
 //!
 //! Boot assembly (storage connect, brand overlay, seeding, bind guard, router)
 //! lives in [`anseo_api::boot`] so the same wiring is reused in-process by
-//! `ogeo serve` (Story 37.1). This binary is a thin wrapper: read env vars,
+//! `anseo serve` (Story 37.1). This binary is a thin wrapper: read env vars,
 //! build, bind, serve.
 
 use anseo_api::boot::{build_api, ApiBootConfig};
+use anseo_core::legacy_compat;
 use anseo_core::telemetry::init_tracing;
 
 #[tokio::main]
@@ -14,20 +15,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let database_url =
         std::env::var("DATABASE_URL").map_err(|_| anyhow::anyhow!("DATABASE_URL must be set"))?;
-    // Spec env var: `ANSEO_API_BIND` (Story 12.1 A-13). The legacy vars
-    // `OPENGEO_API_BIND`, `ANSEO_BIND_ADDR`, and `OGEO_BIND_ADDR` are honored
-    // as fallbacks so existing Compose configs keep booting until they migrate.
-    let bind_addr = std::env::var("ANSEO_API_BIND")
-        .or_else(|_| std::env::var("OPENGEO_API_BIND")) // deprecated
-        .or_else(|_| std::env::var("ANSEO_BIND_ADDR"))
-        .or_else(|_| std::env::var("OGEO_BIND_ADDR")) // deprecated
-        .unwrap_or_else(|_| "127.0.0.1:8080".into());
-    // Config file: ANSEO_CONFIG (default anseo.yaml). Also accept OPENGEO_CONFIG
-    // and OGEO_CONFIG for one-release back-compat.
-    let config_path = std::env::var("ANSEO_CONFIG")
-        .or_else(|_| std::env::var("OPENGEO_CONFIG")) // deprecated
-        .or_else(|_| std::env::var("OGEO_CONFIG")) // deprecated
-        .unwrap_or_else(|_| "anseo.yaml".into());
+    // Spec env var: `ANSEO_API_BIND` (Story 12.1 A-13), then `ANSEO_BIND_ADDR`,
+    // then the pre-rename names so existing Compose configs keep booting.
+    let bind_addr = legacy_compat::api_bind_env().unwrap_or_else(|| "127.0.0.1:8080".into());
+    // Config file: ANSEO_CONFIG (or a pre-rename name), default anseo.yaml.
+    let config_path = legacy_compat::config_path_env().unwrap_or_else(|| "anseo.yaml".into());
 
     let booted = build_api(ApiBootConfig {
         database_url,

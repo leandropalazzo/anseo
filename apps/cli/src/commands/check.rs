@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::Args;
 
 #[derive(Debug, Args)]
@@ -33,7 +33,7 @@ pub struct VisibilityArgs {
     pub config: Option<PathBuf>,
 }
 
-pub fn run(args: VisibilityArgs) -> Result<(), OpenGeoError> {
+pub fn run(args: VisibilityArgs) -> Result<(), AnseoError> {
     // Phase 1 stub: with no persistence yet (Story 3.1) we cannot evaluate.
     // Per FR-15 / PRD §11.4, "exit 2 if all configured Providers returned
     // errors". With zero providers reachable from this stub, we exit 2 so
@@ -46,7 +46,7 @@ pub fn run(args: VisibilityArgs) -> Result<(), OpenGeoError> {
         args.no_run,
         args.config,
     );
-    Err(OpenGeoError::Provider {
+    Err(AnseoError::Provider {
         kind: anseo_core::ProviderErrorKind::NetworkError,
         message: "`anseo check visibility` requires persisted Prompt Runs; \
                   ships fully in Story 3.2 once extraction lands."

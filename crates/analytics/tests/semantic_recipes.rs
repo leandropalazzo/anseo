@@ -1469,6 +1469,207 @@ async fn the_trend_is_daily_per_provider_with_gaps_and_filters(pool: PgPool) {
     ));
 }
 
+/// The trend recipe at the fixed clock under a row cap of `cap` per query.
+async fn trend_capped(
+    pool: &PgPool,
+    ctx: RunContext,
+    cap: usize,
+    parameters: Value,
+) -> Result<RunOutcome, RecipeError> {
+    run_recipe_at(
+        &Storage::from_pool(pool.clone()),
+        EngineConfig {
+            row_cap: cap,
+            ..EngineConfig::default()
+        },
+        ctx,
+        TREND,
+        &parameters,
+        at(TODAY),
+    )
+    .await
+}
+
+/// A refused trend: `RowLimit`, never a widget.
+async fn assert_trend_refused(pool: &PgPool, ctx: RunContext, cap: usize, parameters: Value) {
+    match trend_capped(pool, ctx, cap, parameters.clone()).await {
+        Err(RecipeError::RowLimit) => {}
+        Ok(outcome) => panic!(
+            "cap {cap}, {parameters}: expected RowLimit, got a result with truncated = {} and \
+             rows {}",
+            outcome.widget.provenance.truncated,
+            serde_json::to_value(&outcome.widget.table.rows).expect("serialize")
+        ),
+        Err(other) => panic!("cap {cap}, {parameters}: expected RowLimit, got {other}"),
+    }
+}
+
+/// The daily query returns one row per measured day and provider of the
+/// current period and one row per provider of the previous period. A cut
+/// result would show measured days as gaps and lose the previous period, so a
+/// result over the row cap is refused, never cut. A shorter window or a
+/// `providers` filter brings it under the cap.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn a_trend_over_the_row_cap_is_refused_not_cut(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    let both: &[&str] = &["Acme", "Globex"];
+    for (day, provider, mentions) in [
+        // Previous period of the four-day window: one row per provider.
+        ("2026-06-24", "openai", both),
+        ("2026-06-25", "anthropic", &["Globex"][..]),
+        // Current period: four measured days of openai, two of anthropic.
+        ("2026-06-27", "openai", both),
+        ("2026-06-28", "openai", &["Acme"][..]),
+        ("2026-06-29", "openai", &["Globex"][..]),
+        ("2026-06-30", "openai", both),
+        ("2026-06-29", "anthropic", &["Acme"][..]),
+        ("2026-06-30", "anthropic", both),
+        // A successful run without a tracked mention: counted, not measured.
+        ("2026-06-28", "anthropic", &[][..]),
+    ] {
+        run(&pool, &a, day, provider, "ok", mentions, &[]).await;
+    }
+    let four_days = json!({"window_days": 4});
+
+    // Six current rows fit six rows; the two previous-period rows, which sort
+    // last, do not: refused.
+    assert_trend_refused(&pool, a.ctx(), 6, four_days.clone()).await;
+    // One row over the cap (8 = 7 + 1) is refused too.
+    assert_trend_refused(&pool, a.ctx(), 7, four_days.clone()).await;
+
+    // Exactly at the cap (8 rows, cap 8) the result is complete.
+    let outcome = trend_capped(&pool, a.ctx(), 8, four_days.clone())
+        .await
+        .expect("a trend at the cap runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Eight daily rows and one runs row per provider.
+    assert_eq!(outcome.widget.provenance.row_count, 10, "{w}");
+    assert_eq!(
+        measured(&w, "openai"),
+        days(&[
+            ("2026-06-27", 50.0),
+            ("2026-06-28", 100.0),
+            ("2026-06-29", 0.0),
+            ("2026-06-30", 50.0)
+        ]),
+        "{w}"
+    );
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-29", 100.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        w["table"]["rows"],
+        json!([["anthropic", 3, 2, 3, 66.6667], ["openai", 4, 3, 6, 50.0]]),
+        "{w}"
+    );
+    // 5 of 9 now, 1 of 3 in the previous period.
+    assert_eq!(
+        kpi(&w, "share_of_voice"),
+        (Some(55.5556), Some(22.2223)),
+        "{w}"
+    );
+    // The default cap gives the same widget.
+    assert_eq!(w, trend(&pool, a.ctx(), four_days.clone()).await);
+
+    // A shorter window under the cap that refused four days: complete.
+    let outcome = trend_capped(&pool, a.ctx(), 6, json!({"window_days": 2}))
+        .await
+        .expect("a shorter trend runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Four current rows, one previous row (openai) and two runs rows.
+    assert_eq!(outcome.widget.provenance.row_count, 7, "{w}");
+    assert_eq!(
+        measured(&w, "openai"),
+        days(&[("2026-06-29", 0.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-29", 100.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        w["table"]["rows"],
+        json!([
+            ["anthropic", 2, 2, 3, 66.6667],
+            ["openai", 2, 1, 3, 33.3333]
+        ]),
+        "{w}"
+    );
+    // 3 of 6 now, 2 of 3 in the previous two days.
+    assert_eq!(
+        kpi(&w, "share_of_voice"),
+        (Some(50.0), Some(-16.6667)),
+        "{w}"
+    );
+
+    // A `providers` filter under the same cap and the same four days: complete.
+    let outcome = trend_capped(
+        &pool,
+        a.ctx(),
+        6,
+        json!({"window_days": 4, "providers": ["anthropic"]}),
+    )
+    .await
+    .expect("a filtered trend runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Two current rows, one previous row and one runs row.
+    assert_eq!(outcome.widget.provenance.row_count, 4, "{w}");
+    assert_eq!(w["series"].as_array().map(Vec::len), Some(1), "{w}");
+    assert_eq!(
+        measured(&w, "anthropic"),
+        days(&[("2026-06-29", 100.0), ("2026-06-30", 50.0)]),
+        "{w}"
+    );
+    assert_eq!(
+        w["table"]["rows"],
+        json!([["anthropic", 3, 2, 3, 66.6667]]),
+        "{w}"
+    );
+    // 2 of 3 now, 0 of 1 in the previous period.
+    assert_eq!(
+        kpi(&w, "share_of_voice"),
+        (Some(66.6667), Some(66.6667)),
+        "{w}"
+    );
+}
+
+/// The runs query returns one row per provider with a successful run, also
+/// for providers whose runs mention no tracked entity. It is refused over the
+/// row cap like the daily query, also when the daily query fits.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn a_trend_whose_provider_totals_exceed_the_row_cap_is_refused(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    run(&pool, &a, "2026-06-29", "openai", "ok", &["Acme"], &[]).await;
+    run(&pool, &a, "2026-06-29", "anthropic", "ok", &[], &[]).await;
+    run(&pool, &a, "2026-06-30", "gemini", "ok", &[], &[]).await;
+    let two_days = json!({"window_days": 2});
+
+    // One daily row fits two rows; the three runs rows do not.
+    assert_trend_refused(&pool, a.ctx(), 2, two_days.clone()).await;
+
+    let outcome = trend_capped(&pool, a.ctx(), 3, two_days)
+        .await
+        .expect("a trend at the cap runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    assert_eq!(outcome.widget.provenance.row_count, 4, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([
+            ["anthropic", 1, 0, 0, null],
+            ["gemini", 1, 0, 0, null],
+            ["openai", 1, 1, 1, 100.0]
+        ]),
+        "{w}"
+    );
+}
+
 /// One audit of `target` at `day` with the given `report`.
 async fn audit_report(pool: &PgPool, org: &Org, target: &str, day: &str, report: Value) {
     sqlx::query(
@@ -1769,6 +1970,869 @@ async fn parity_evidence_and_statuses_follow_stored_data(pool: PgPool) {
     let w = parity(&pool, a.ctx(), json!({"end_date": "2026-05-01"})).await;
     assert_eq!(w["status"], "empty");
     assert_eq!(w["table"]["rows"], json!([]));
+}
+
+/// Targets are stored as the caller wrote them. A query, fragment, userinfo or
+/// internationalized host must not make an unredirected page look redirected,
+/// and citations of the host must still count.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_reads_target_hosts_like_final_page_hosts(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    for (target, page) in [
+        (
+            "https://query.example?ref=1",
+            "https://query.example/?ref=1",
+        ),
+        ("https://fragment.example#top", "https://fragment.example/"),
+        (
+            "https://user:pw@userinfo.example/",
+            "https://userinfo.example/",
+        ),
+        ("https://münchen.example", "https://xn--mnchen-3ya.example/"),
+        (
+            "https://xn--mnchen-3ya.example/about",
+            "https://xn--mnchen-3ya.example/",
+        ),
+    ] {
+        audit_report(&pool, &a, target, "2026-06-20", report(&[(page, "pass")])).await;
+    }
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    for (domain, url, frequency) in [
+        ("query.example", Some("https://query.example/pricing"), 2),
+        ("fragment.example", None, 3),
+        (
+            "www.userinfo.example",
+            Some("https://www.userinfo.example/"),
+            4,
+        ),
+        (
+            "xn--mnchen-3ya.example",
+            Some("https://münchen.example/"),
+            5,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(cited)
+        .bind(domain)
+        .bind(url)
+        .bind(frequency)
+        .bind(a.id)
+        .execute(&pool)
+        .await
+        .expect("citation");
+    }
+
+    let w = parity(&pool, a.ctx(), json!({"end_date": "2026-06-30"})).await;
+    assert_eq!(w["status"], "ok", "{w}");
+    let rows = w["table"]["rows"].as_array().expect("rows");
+    let summary: Vec<Value> = rows
+        .iter()
+        .map(|r| json!([r[0], r[1], r[2], r[7], r[9]]))
+        .collect();
+    assert_eq!(
+        Value::Array(summary),
+        json!([
+            ["fragment.example", "consistent", "fragment.example", 3, 0],
+            ["query.example", "consistent", "query.example", 2, 0],
+            [
+                "userinfo.example",
+                "split_variants",
+                "userinfo.example",
+                0,
+                4
+            ],
+            [
+                "xn--mnchen-3ya.example",
+                "consistent",
+                "xn--mnchen-3ya.example",
+                5,
+                0
+            ],
+        ]),
+        "{w}"
+    );
+    assert!(!w.to_string().contains("user:pw"), "{w}");
+    // The two spellings of the internationalized host are one target host, so
+    // only its latest audit counts: one declared page, not two.
+    let idn = rows
+        .iter()
+        .find(|r| r[0] == "xn--mnchen-3ya.example")
+        .expect("idn row");
+    assert_eq!(
+        (idn[5].clone(), idn[6].clone()),
+        (json!(1), json!(0)),
+        "{idn}"
+    );
+
+    // Filtering by a listed domain finds it, also when the stored target was
+    // written with a query, fragment, userinfo or in Unicode.
+    for domain in [
+        "query.example",
+        "fragment.example",
+        "userinfo.example",
+        "xn--mnchen-3ya.example",
+    ] {
+        let w = parity(
+            &pool,
+            a.ctx(),
+            json!({"end_date": "2026-06-30", "domain": domain}),
+        )
+        .await;
+        let rows = w["table"]["rows"].as_array().expect("rows");
+        assert_eq!(rows.len(), 1, "{domain}: {w}");
+        assert_eq!(rows[0][0], domain, "{domain}: {w}");
+    }
+    // Another organization cannot filter by these domains.
+    let b = org(&pool, "Initech").await;
+    for domain in ["query.example", "xn--mnchen-3ya.example"] {
+        assert!(
+            matches!(
+                execute(
+                    &pool,
+                    b.ctx(),
+                    PARITY,
+                    json!({"end_date": "2026-06-30", "domain": domain})
+                )
+                .await,
+                Err(RecipeError::NotFound("domain"))
+            ),
+            "{domain}"
+        );
+    }
+}
+
+/// The latest audit of a target host is chosen after the host is normalized:
+/// a newer audit stored under another spelling of the same host supersedes an
+/// older one that ended on a different host.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_latest_audit_follows_the_normalized_target_host(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://münchen.example",
+        "2026-06-10",
+        report(&[("https://www.xn--mnchen-3ya.example/", "pass")]),
+    )
+    .await;
+    audit_report(
+        &pool,
+        &a,
+        "https://xn--mnchen-3ya.example/about",
+        "2026-06-20",
+        report(&[("https://xn--mnchen-3ya.example/", "pass")]),
+    )
+    .await;
+    audit_report(
+        &pool,
+        &a,
+        "https://dot.example.",
+        "2026-06-10",
+        report(&[("https://www.dot.example/", "pass")]),
+    )
+    .await;
+    audit_report(
+        &pool,
+        &a,
+        "https://dot.example",
+        "2026-06-20",
+        report(&[("https://dot.example/", "fail")]),
+    )
+    .await;
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    for url in ["https://xn--mnchen-3ya.example/", "https://dot.example/"] {
+        sqlx::query(
+            "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+             VALUES ($1, $2, 'unused', $3, 1, $4)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(cited)
+        .bind(url)
+        .bind(a.id)
+        .execute(&pool)
+        .await
+        .expect("citation");
+    }
+    let w = parity(&pool, a.ctx(), json!({"end_date": "2026-06-30"})).await;
+    let rows = w["table"]["rows"].as_array().expect("rows");
+    let summary: Vec<Value> = rows
+        .iter()
+        .map(|r| json!([r[0], r[1], r[2], r[3], r[5], r[6]]))
+        .collect();
+    assert_eq!(
+        Value::Array(summary),
+        json!([
+            [
+                "dot.example",
+                "consistent",
+                "dot.example",
+                "dot.example",
+                0,
+                1
+            ],
+            [
+                "xn--mnchen-3ya.example",
+                "consistent",
+                "xn--mnchen-3ya.example",
+                "xn--mnchen-3ya.example",
+                1,
+                0
+            ],
+        ]),
+        "{w}"
+    );
+}
+
+/// Citations are grouped by host before the row cap, so many cited URLs on the
+/// audited hosts do not cut the counts.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_citation_counts_survive_a_small_row_cap(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://capped.example",
+        "2026-06-20",
+        report(&[("https://capped.example/", "pass")]),
+    )
+    .await;
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    for i in 0..6 {
+        for host in ["capped.example", "www.capped.example"] {
+            sqlx::query(
+                "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+                 VALUES ($1, $2, $3, $4, 1, $5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(cited)
+            .bind(host)
+            .bind(format!("https://{host}/page-{i}?q={i}"))
+            .bind(a.id)
+            .execute(&pool)
+            .await
+            .expect("citation");
+        }
+    }
+    let outcome = run_recipe_at(
+        &Storage::from_pool(pool.clone()),
+        EngineConfig {
+            row_cap: 3,
+            ..EngineConfig::default()
+        },
+        a.ctx(),
+        PARITY,
+        &json!({"end_date": "2026-06-30"}),
+        at("2026-06-30"),
+    )
+    .await
+    .expect("parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    let row = &w["table"]["rows"][0];
+    assert_eq!(row[0], "capped.example", "{w}");
+    assert_eq!(row[1], "split_variants", "{w}");
+    assert_eq!(
+        (row[7].clone(), row[9].clone()),
+        (json!(6), json!(6)),
+        "{w}"
+    );
+}
+
+/// One citation of `domain`, with an optional cited URL.
+async fn cite(pool: &PgPool, org: &Org, run: Uuid, domain: &str, url: Option<&str>, count: i32) {
+    sqlx::query(
+        "INSERT INTO citations (id, prompt_run_id, domain, url, frequency, org_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(run)
+    .bind(domain)
+    .bind(url)
+    .bind(count)
+    .bind(org.id)
+    .execute(pool)
+    .await
+    .expect("citation");
+}
+
+/// The parity recipe at the fixed clock under a row cap of `cap` per query.
+async fn parity_capped(
+    pool: &PgPool,
+    ctx: RunContext,
+    cap: usize,
+    parameters: Value,
+) -> Result<RunOutcome, RecipeError> {
+    run_recipe_at(
+        &Storage::from_pool(pool.clone()),
+        EngineConfig {
+            row_cap: cap,
+            ..EngineConfig::default()
+        },
+        ctx,
+        PARITY,
+        &parameters,
+        at(TODAY),
+    )
+    .await
+}
+
+/// The citations query returns only the audited hosts, so cited hosts that
+/// are not audited, however many and wherever they sort, cannot push the
+/// audited hosts' rows past the row cap.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_citations_ignore_unrelated_hosts_under_a_small_row_cap(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://capped.example",
+        "2026-06-20",
+        report(&[("https://capped.example/", "pass")]),
+    )
+    .await;
+    let openai = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    let anthropic = run(&pool, &a, "2026-06-22", "anthropic", "ok", &[], &[]).await;
+    // Forty hosts that are not audited; all sort before `www.`.
+    for i in 0..40 {
+        let host = format!("a{i:02}.unrelated.example");
+        let url = format!("https://{host}/page");
+        cite(&pool, &a, openai, &host, (i % 2 == 0).then_some(&url), 7).await;
+        cite(&pool, &a, anthropic, &host, None, 7).await;
+    }
+    cite(&pool, &a, openai, "capped.example", None, 3).await;
+    cite(
+        &pool,
+        &a,
+        openai,
+        "www.capped.example",
+        Some("https://www.capped.example/a"),
+        4,
+    )
+    .await;
+    cite(&pool, &a, anthropic, "www.capped.example", None, 2).await;
+
+    let outcome = parity_capped(&pool, a.ctx(), 4, json!({}))
+        .await
+        .expect("parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // One audit row and one citation row per audited host and provider.
+    assert_eq!(outcome.widget.provenance.row_count, 4, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([[
+            "capped.example",
+            "split_variants",
+            "capped.example",
+            "capped.example",
+            "declared",
+            1,
+            0,
+            3,
+            "openai",
+            6,
+            "anthropic, openai"
+        ]]),
+        "{w}"
+    );
+    assert!(!w.to_string().contains("unrelated"), "{w}");
+}
+
+/// The audits query keeps the latest audit of each target host, with one row
+/// per final page host, newest audit first. Many audited URLs on one host and
+/// many pages per audit cannot hide the newest audit behind the row cap.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_keeps_the_newest_audit_of_a_host_under_a_small_row_cap(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    // Older audits of several URLs on one host; every page was redirected.
+    for (day, target) in [
+        ("2026-06-10", "https://many.example/a"),
+        ("2026-06-11", "https://many.example/b"),
+        ("2026-06-12", "https://MANY.example/c?x=1"),
+        ("2026-06-13", "https://many.example:443/d"),
+        ("2026-06-14", "https://user@many.example./e#f"),
+    ] {
+        let pages: Vec<String> = (0..3)
+            .map(|i| format!("https://www.many.example/{day}/{i}"))
+            .collect();
+        let pages: Vec<(&str, &str)> = pages.iter().map(|p| (p.as_str(), "fail")).collect();
+        audit_report(&pool, &a, target, day, report(&pages)).await;
+    }
+    // The newest audit is clean: thirty pages, all on the target host.
+    let pages: Vec<String> = (0..30)
+        .map(|i| format!("https://many.example/page-{i}"))
+        .collect();
+    let pages: Vec<(&str, &str)> = pages.iter().map(|p| (p.as_str(), "pass")).collect();
+    audit_report(
+        &pool,
+        &a,
+        "https://many.example/new",
+        "2026-06-20",
+        report(&pages),
+    )
+    .await;
+    let cited = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    cite(&pool, &a, cited, "many.example", None, 2).await;
+
+    let outcome = parity_capped(&pool, a.ctx(), 2, json!({}))
+        .await
+        .expect("parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // One row for the newest audit and one for the cited apex host.
+    assert_eq!(outcome.widget.provenance.row_count, 2, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([[
+            "many.example",
+            "consistent",
+            "many.example",
+            "many.example",
+            "declared",
+            30,
+            0,
+            2,
+            "openai",
+            0,
+            null
+        ]]),
+        "{w}"
+    );
+}
+
+/// `domain` restricts both queries in SQL: only that domain's rows are read,
+/// so a result that is too large without the filter fits with it. A result
+/// over the row cap is refused, never cut. A domain of another organization
+/// is not found.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_domain_filter_restricts_the_rows_read(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    let b = org(&pool, "Initech").await;
+    let cited = run(&pool, &a, "2026-06-25", "openai", "ok", &[], &[]).await;
+    for (day, host) in [
+        ("2026-06-11", "one.example"),
+        ("2026-06-12", "two.example"),
+        ("2026-06-13", "three.example"),
+        ("2026-06-14", "four.example"),
+        ("2026-06-20", "wanted.example"),
+    ] {
+        let page = format!("https://{host}/");
+        audit_report(
+            &pool,
+            &a,
+            &format!("https://{host}"),
+            day,
+            report(&[(page.as_str(), "pass")]),
+        )
+        .await;
+        cite(&pool, &a, cited, host, None, 1).await;
+        cite(&pool, &a, cited, &format!("www.{host}"), None, 2).await;
+    }
+    // A target SQL cannot compare with the filter is left to the host parser.
+    audit_report(
+        &pool,
+        &a,
+        "https://bücher.example",
+        "2026-06-15",
+        report(&[("https://xn--bcher-kva.example/", "pass")]),
+    )
+    .await;
+    cite(
+        &pool,
+        &a,
+        cited,
+        "xn--bcher-kva.example",
+        Some("https://BÜCHER.example./x"),
+        5,
+    )
+    .await;
+    audit_report(
+        &pool,
+        &b,
+        "https://tenant-b-only.example",
+        "2026-06-20",
+        report(&[("https://tenant-b-only.example/", "pass")]),
+    )
+    .await;
+
+    // Six audited hosts do not fit two rows: refused, not cut.
+    assert!(matches!(
+        parity_capped(&pool, a.ctx(), 2, json!({})).await,
+        Err(RecipeError::RowLimit)
+    ));
+
+    let outcome = parity_capped(&pool, a.ctx(), 2, json!({"domain": "www.wanted.example"}))
+        .await
+        .expect("filtered parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // Audits: the wanted host and the host left to the parser. Cited hosts
+    // left to the parser: the one Unicode spelling. Citations: the wanted
+    // domain's apex and www host.
+    assert_eq!(outcome.widget.provenance.row_count, 5, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([[
+            "wanted.example",
+            "split_variants",
+            "wanted.example",
+            "wanted.example",
+            "declared",
+            1,
+            0,
+            1,
+            "openai",
+            2,
+            "openai"
+        ]]),
+        "{w}"
+    );
+    assert_eq!(kpi(&w, "apex_citation_count").0, Some(1.0));
+    assert_eq!(kpi(&w, "www_citation_count").0, Some(2.0));
+
+    // The Unicode target is found by its punycode domain, with the citation
+    // whose URL spells the host in Unicode, upper case and a trailing dot.
+    let outcome = parity_capped(
+        &pool,
+        a.ctx(),
+        2,
+        json!({"domain": "xn--bcher-kva.example"}),
+    )
+    .await
+    .expect("filtered parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    // One audit, one cited host left to the parser, one citation row.
+    assert_eq!(outcome.widget.provenance.row_count, 3, "{w}");
+    let rows = w["table"]["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "{w}");
+    assert_eq!(
+        json!([rows[0][0], rows[0][1], rows[0][7], rows[0][9]]),
+        json!(["xn--bcher-kva.example", "consistent", 5, 0]),
+        "{w}"
+    );
+
+    for (ctx, domain) in [
+        (a.ctx(), "tenant-b-only.example"),
+        (b.ctx(), "wanted.example"),
+        (b.ctx(), "xn--bcher-kva.example"),
+    ] {
+        assert!(
+            matches!(
+                parity_capped(&pool, ctx, 2, json!({ "domain": domain })).await,
+                Err(RecipeError::NotFound("domain"))
+            ),
+            "{domain}"
+        );
+    }
+}
+
+/// Cited hosts that SQL cannot decide (here: spelled in Unicode) are read by
+/// the URL parser once per distinct host, not once per provider. Hosts that
+/// are not audited never reach the citation counts. When there are more such
+/// hosts than the row cap, the result is refused, never cut.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_undecided_cited_hosts_are_bounded_and_never_change_the_counts(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    audit_report(
+        &pool,
+        &a,
+        "https://capped.example",
+        "2026-06-20",
+        report(&[("https://capped.example/", "pass")]),
+    )
+    .await;
+    let openai = run(&pool, &a, "2026-06-21", "openai", "ok", &[], &[]).await;
+    let anthropic = run(&pool, &a, "2026-06-22", "anthropic", "ok", &[], &[]).await;
+    for i in 0..40 {
+        let url = format!("https://ünrelated-{i:02}.example/page");
+        cite(&pool, &a, openai, "unused", Some(&url), 7).await;
+        cite(&pool, &a, anthropic, "unused", Some(&url), 7).await;
+    }
+    cite(&pool, &a, openai, "CAPPED.example", None, 3).await;
+    // Full-width letters: the URL parser maps them to `www.capped.example`.
+    cite(
+        &pool,
+        &a,
+        anthropic,
+        "unused",
+        Some("https://www.ｃａｐｐｅｄ.example/a"),
+        4,
+    )
+    .await;
+
+    let outcome = parity_capped(&pool, a.ctx(), 41, json!({}))
+        .await
+        .expect("parity runs");
+    let w = serde_json::to_value(&outcome.widget).expect("serialize");
+    assert!(!outcome.widget.provenance.truncated, "{w}");
+    // One audit row, 41 distinct cited hosts left to the parser, and one
+    // citation row for each of the two audited hosts.
+    assert_eq!(outcome.widget.provenance.row_count, 44, "{w}");
+    assert_eq!(
+        w["table"]["rows"],
+        json!([[
+            "capped.example",
+            "split_variants",
+            "capped.example",
+            "capped.example",
+            "declared",
+            1,
+            0,
+            3,
+            "openai",
+            4,
+            "anthropic"
+        ]]),
+        "{w}"
+    );
+    assert!(matches!(
+        parity_capped(&pool, a.ctx(), 40, json!({})).await,
+        Err(RecipeError::RowLimit)
+    ));
+}
+
+/// Hosts spelled in upper case, in Unicode, with a trailing dot or with a tab
+/// inside the URL, for audits, final pages and citations. Returns what the
+/// parity recipe reports, with and without the `domain` filter.
+async fn parity_of_mixed_host_spellings(pool: &PgPool) -> Value {
+    let a = org(pool, "Acme").await;
+    audit_report(
+        pool,
+        &a,
+        "https://BÜCHER.example/a",
+        "2026-06-10",
+        report(&[("https://www.xn--bcher-kva.example/", "fail")]),
+    )
+    .await;
+    // The newest audit of the same host, under another spelling.
+    audit_report(
+        pool,
+        &a,
+        "https://bücher.example./b",
+        "2026-06-20",
+        report(&[("https://BÜCHER.example/x", "pass")]),
+    )
+    .await;
+    audit_report(
+        pool,
+        &a,
+        "HTTPS://Acme.Example:443/",
+        "2026-06-18",
+        report(&[("https://ACME.example/", "pass")]),
+    )
+    .await;
+    let cited = run(pool, &a, "2026-06-25", "openai", "ok", &[], &[]).await;
+    for (domain, url, count) in [
+        (
+            "xn--bcher-kva.example",
+            Some("https://BÜCHER.example./x"),
+            5,
+        ),
+        ("WWW.BÜCHER.example", None, 2),
+        ("xn--bcher-kva.example", None, 1),
+        ("unused", Some("HTTPS://ACME.example:443/pricing"), 3),
+        ("unused", Some("https://ac\tme.example/p"), 4),
+        // Cited, but not audited.
+        ("xn--l-fga.example", Some("https://ÖL.example/"), 7),
+        ("other.example", None, 9),
+    ] {
+        cite(pool, &a, cited, domain, url, count).await;
+    }
+    let all = parity_capped(pool, a.ctx(), 100, json!({}))
+        .await
+        .expect("parity runs");
+    let one = parity_capped(
+        pool,
+        a.ctx(),
+        100,
+        json!({"domain": "xn--bcher-kva.example"}),
+    )
+    .await
+    .expect("filtered parity runs");
+    json!({
+        "rows": serde_json::to_value(&all.widget.table.rows).expect("rows"),
+        "row_count": all.widget.provenance.row_count,
+        "filtered_rows": serde_json::to_value(&one.widget.table.rows).expect("rows"),
+        "filtered_row_count": one.widget.provenance.row_count,
+    })
+}
+
+/// A migrated database with its own locale, created beside the test database
+/// and dropped again by [`drop_database`].
+async fn database_with_locale(pool: &PgPool, name: &str, locale: &str) -> PgPool {
+    // `name` and `locale` are fixed text of this file, never test input.
+    sqlx::query(&format!(
+        "CREATE DATABASE {name} TEMPLATE template0 ENCODING 'UTF8' {locale}"
+    ))
+    .execute(pool)
+    .await
+    .expect("create database");
+    let options = pool.connect_options().as_ref().clone().database(name);
+    let created = PgPool::connect_with(options).await.expect("connect");
+    sqlx::migrate!("../storage/migrations")
+        .run(&created)
+        .await
+        .expect("migrate");
+    created
+}
+
+async fn drop_database(pool: &PgPool, created: PgPool, name: &str) {
+    created.close().await;
+    sqlx::query(&format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(pool)
+        .await
+        .expect("drop database");
+}
+
+/// The parity recipe reads every host with the URL parser, so its result is
+/// the same in a database whose locale folds only ASCII letters (`C`) and in
+/// one that folds all letters (ICU, or the cluster's own locale). The test
+/// creates both databases itself, so it does not depend on the cluster.
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_hosts_do_not_depend_on_the_database_locale(pool: PgPool) {
+    let suffix = Uuid::new_v4().simple().to_string();
+    let folds = |database: PgPool| async move {
+        sqlx::query_scalar::<_, bool>("SELECT lower('BÜCHER') = 'bücher'")
+            .fetch_one(&database)
+            .await
+            .expect("probe")
+    };
+    let mut results = vec![(
+        "test database",
+        folds(pool.clone()).await,
+        parity_of_mixed_host_spellings(&pool).await,
+    )];
+
+    let c_name = format!("parity_c_{suffix}");
+    let c = database_with_locale(&pool, &c_name, "LC_COLLATE 'C' LC_CTYPE 'C'").await;
+    let c_result = parity_of_mixed_host_spellings(&c).await;
+    results.push(("C locale", folds(c.clone()).await, c_result));
+    drop_database(&pool, c, &c_name).await;
+
+    let has_icu: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_collation WHERE collprovider = 'i')")
+            .fetch_one(&pool)
+            .await
+            .expect("icu");
+    if has_icu {
+        let icu_name = format!("parity_icu_{suffix}");
+        let icu = database_with_locale(
+            &pool,
+            &icu_name,
+            "LOCALE_PROVIDER icu ICU_LOCALE 'und' LC_COLLATE 'C' LC_CTYPE 'C'",
+        )
+        .await;
+        let icu_result = parity_of_mixed_host_spellings(&icu).await;
+        results.push(("ICU locale", folds(icu.clone()).await, icu_result));
+        drop_database(&pool, icu, &icu_name).await;
+    }
+
+    // The two behaviours of SQL `lower()` are really exercised.
+    let folding = |label: &str| results.iter().find(|r| r.0 == label).map(|r| r.1);
+    assert_eq!(folding("C locale"), Some(false));
+    if has_icu {
+        assert_eq!(folding("ICU locale"), Some(true));
+    }
+
+    let bucher = json!([
+        "xn--bcher-kva.example",
+        "split_variants",
+        "xn--bcher-kva.example",
+        "xn--bcher-kva.example",
+        "declared",
+        1,
+        0,
+        6,
+        "openai",
+        2,
+        "openai"
+    ]);
+    let expected = json!({
+        "rows": [
+            [
+                "acme.example",
+                "consistent",
+                "acme.example",
+                "acme.example",
+                "declared",
+                1,
+                0,
+                7,
+                "openai",
+                0,
+                null
+            ],
+            bucher,
+        ],
+        // Audits: one per target spelling (3). Cited hosts left to the
+        // parser: 4. Citations: one per kept host key (5).
+        "row_count": 12,
+        "filtered_rows": [bucher],
+        // Audits: the two spellings left to the parser. Cited hosts: 4.
+        // Citations: the three keys of the wanted domain.
+        "filtered_row_count": 9,
+    });
+    for (label, _, result) in &results {
+        assert_eq!(result, &expected, "{label}");
+    }
+}
+
+/// A self-hosted audit of a local file has no host: its path must not be
+/// listed as a domain (`/tmp/page.html` is not the domain `tmp`).
+#[sqlx::test(migrations = "../storage/migrations")]
+async fn parity_does_not_list_local_file_audits_as_domains(pool: PgPool) {
+    let a = org(&pool, "Acme").await;
+    for target in [
+        "/tmp/page.html",
+        "fixtures/page.html",
+        "page.html",
+        "./page.html",
+        "file:///tmp/page.html",
+    ] {
+        audit_report(&pool, &a, target, "2026-06-20", report(&[(target, "pass")])).await;
+    }
+    audit_report(
+        &pool,
+        &a,
+        "https://real.example",
+        "2026-06-19",
+        report(&[("https://real.example/", "pass")]),
+    )
+    .await;
+    run(
+        &pool,
+        &a,
+        "2026-06-21",
+        "openai",
+        "ok",
+        &[],
+        &[
+            ("tmp", 9),
+            ("fixtures", 9),
+            ("page.html", 9),
+            ("real.example", 1),
+        ],
+    )
+    .await;
+
+    let w = parity(&pool, a.ctx(), json!({})).await;
+    let rows = w["table"]["rows"].as_array().expect("rows");
+    let domains: Vec<&Value> = rows.iter().map(|r| &r[0]).collect();
+    assert_eq!(json!(domains), json!(["real.example"]), "{w}");
+    assert_eq!(kpi(&w, "apex_citation_count").0, Some(1.0));
+
+    // With only local file audits there is nothing to report.
+    sqlx::query("DELETE FROM audit_runs WHERE target = 'https://real.example'")
+        .execute(&pool)
+        .await
+        .expect("delete");
+    let w = parity(&pool, a.ctx(), json!({})).await;
+    assert_eq!(w["status"], "empty", "{w}");
+    assert_eq!(w["table"]["rows"], json!([]), "{w}");
 }
 
 #[sqlx::test(migrations = "../storage/migrations")]

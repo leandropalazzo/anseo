@@ -631,8 +631,8 @@ jobs:
         with:
           ref: ${{ needs.resolve.outputs.tag }}
 
-      # Re-running an OLDER reachable tag (pre-rename, when the crate was
-      # `opengeo-cli`) must not fail the train. Detect whether this ref actually
+      # Re-running an OLDER reachable tag (pre-rename, when the crate had
+      # another name) must not fail the train. Detect whether this ref actually
       # has the renamed `anseo-cli` package; if not, skip the build/upload so the
       # job succeeds (the CLI-binary leg simply produces nothing for old tags).
       - name: Detect renamed CLI package

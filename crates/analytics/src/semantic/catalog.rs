@@ -23,6 +23,7 @@ macro_rules! templates {
 /// Every server-side SQL template, keyed `<recipe_id|shared>.<template_id>`.
 const TEMPLATES: &[(&str, &str)] = templates![
     "apex_www_parity_evidence.audits",
+    "apex_www_parity_evidence.cited_hosts",
     "apex_www_parity_evidence.citations",
     "citation_drop_diagnostics.breakdown",
     "citation_drop_diagnostics.daily",
@@ -142,6 +143,9 @@ pub enum Bind {
     To,
     Providers,
     Domain,
+    /// Host keys of the audited hosts, derived by the engine from the rows of
+    /// earlier templates of the same recipe. Never a caller value.
+    CitedHostKeys,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -713,5 +717,63 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// A declared bind must restrict the rows. A condition that is true for
+    /// every value would only make the bind appear in the SQL for the lint.
+    #[test]
+    fn no_template_mentions_a_bind_in_an_always_true_condition() {
+        let c = catalog().unwrap();
+        for (name, sql) in c.templates() {
+            let flat = sql
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            for n in 1..=9 {
+                let always = format!("${n}::text is null or ${n}::text is not null");
+                assert!(!flat.contains(&always), "{name}");
+            }
+        }
+        let parity = c.recipe("apex_www_parity_evidence").unwrap();
+        let binds = |id: &str| {
+            let template = parity.templates.iter().find(|t| t.id == id).unwrap();
+            template.binds.clone()
+        };
+        // The caller's domain filters the audits; the citations are limited to
+        // the hosts of the audits that passed it.
+        assert_eq!(binds("audits").last(), Some(&Bind::Domain));
+        assert_eq!(binds("citations").last(), Some(&Bind::CitedHostKeys));
+        assert!(!binds("citations").contains(&Bind::Domain));
+        assert_eq!(binds("cited_hosts").len(), 4);
+    }
+
+    /// The parity templates must give the same rows in every database locale
+    /// and collation. They may fold only the ASCII letters, with `translate`,
+    /// and may not use a text operation whose result depends on the locale:
+    /// case folding functions, case-insensitive matching, or a character range
+    /// in a regular expression.
+    #[test]
+    fn parity_templates_use_no_locale_dependent_text_operation() {
+        let c = catalog().unwrap();
+        let mut seen = 0;
+        for (name, sql) in c.templates() {
+            if !name.starts_with("apex_www_parity_evidence.") {
+                continue;
+            }
+            seen += 1;
+            let flat = sql.to_ascii_lowercase();
+            for banned in [
+                "lower(", "upper(", "initcap(", "ilike", "~*", "collate", "a-z", "0-9", "a-f",
+                "[[:", "\\w", "\\d", "\\s",
+            ] {
+                assert!(!flat.contains(banned), "{name} uses `{banned}`");
+            }
+            assert!(
+                flat.contains("translate("),
+                "{name} must fold ASCII letters"
+            );
+        }
+        assert_eq!(seen, 3);
     }
 }

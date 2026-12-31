@@ -1,10 +1,4 @@
-WITH audited AS (
-  SELECT DISTINCT regexp_replace(split_part(split_part(regexp_replace(lower(a.target), '^[a-z]+://', ''), '/', 1), ':', 1), '^www\.', '') AS domain
-  FROM audit_runs a
-  JOIN projects pj ON pj.id = a.project_id
-  WHERE a.project_id = $2 AND pj.org_id = $1 AND COALESCE(pj.organization_id, $1) = $1
-    AND a.org_id = $1 AND a.created_at >= $3 AND a.created_at < $4
-), runs AS (
+WITH runs AS (
   SELECT r.id, r.provider_identity
   FROM prompt_runs r
   JOIN prompts p ON p.id = r.prompt_id
@@ -13,23 +7,30 @@ WITH audited AS (
     AND COALESCE(p.organization_id, $1) = $1 AND p.org_id = $1
     AND COALESCE(r.organization_id, $1) = $1 AND r.org_id = $1 AND r.status = 'ok'
     AND r.started_at >= $3 AND r.started_at < $4
-), cited AS (
-  SELECT r.provider_identity AS provider, c.frequency,
-    CASE WHEN lower(c.url) LIKE 'http://%' OR lower(c.url) LIKE 'https://%'
-      THEN split_part(split_part(split_part(split_part(
-        regexp_replace(lower(c.url), '^https?://([^/?#]*@)?', ''), '/', 1), '?', 1), '#', 1), ':', 1)
-      ELSE lower(c.domain)
-    END AS host
+), read AS (
+  SELECT r.provider_identity AS provider, c.frequency, c.url,
+    translate(c.url, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') AS url_folded,
+    regexp_replace(translate(c.domain, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'),
+      '([^.])[.]$', '\1') AS domain_key
   FROM citations c
   JOIN runs r ON r.id = c.prompt_run_id
   WHERE COALESCE(c.organization_id, $1) = $1 AND c.org_id = $1
+), split AS (
+  SELECT d.provider, d.frequency, d.domain_key,
+    CASE WHEN d.url_folded LIKE 'http://%' OR d.url_folded LIKE 'https://%'
+      THEN CASE WHEN d.url_folded ~ '[\t\n\r]' THEN d.url
+        ELSE regexp_replace(regexp_replace(regexp_replace(regexp_replace(
+          d.url_folded, '^https?:[/\\]+([^/?#\\]*@)?', ''), '[/?#\\].*$', ''), ':[0123456789]*$', ''), '([^.])[.]$', '\1')
+      END
+    END AS url_key
+  FROM read d
+), cited AS (
+  SELECT s.provider, s.frequency,
+    CASE WHEN s.url_key <> '' THEN s.url_key ELSE s.domain_key END AS host_key
+  FROM split s
 )
-SELECT d.domain,
-  CASE WHEN x.host = d.domain THEN 'apex' ELSE 'www' END AS variant,
-  x.provider,
-  SUM(x.frequency)::bigint AS citations
-FROM audited d
-JOIN cited x ON regexp_replace(x.host, '^www\.', '') = d.domain
-WHERE ($5::text IS NULL OR d.domain = $5::text)
-GROUP BY 1, 2, 3
-ORDER BY 1, 2, 3
+SELECT x.host_key, x.provider, SUM(x.frequency)::bigint AS citations
+FROM cited x
+WHERE x.host_key = ANY($5::text[])
+GROUP BY 1, 2
+ORDER BY 1, 2
