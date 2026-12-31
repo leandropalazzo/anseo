@@ -62,7 +62,9 @@ providers:
         Self { home, project }
     }
 
-    /// An `anseo` process that sees only this sandbox and no `DATABASE_URL`.
+    /// An `anseo` process that sees only this sandbox: no `DATABASE_URL`, no
+    /// log filter and no `PG*` variable of the developer's shell (the driver
+    /// reads those, so `PGSSLMODE` or `PGUSER` would change what a test sees).
     fn anseo(&self) -> Command {
         let mut cmd = Command::cargo_bin("anseo").expect("anseo binary built");
         cmd.current_dir(self.project.path())
@@ -70,7 +72,18 @@ providers:
             .env("XDG_DATA_HOME", self.home.path().join("data"))
             .env("XDG_CONFIG_HOME", self.home.path().join("config"))
             .env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1")
-            .env_remove("DATABASE_URL");
+            .env_remove("DATABASE_URL")
+            .env_remove("ANSEO_LOG")
+            .env_remove("RUST_LOG");
+        for name in anseo_core::legacy_compat::LEGACY_LOG_ENV {
+            cmd.env_remove(name);
+        }
+        // Only the names are read here; nothing is printed.
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("PG") {
+                cmd.env_remove(name);
+            }
+        }
         cmd
     }
 
@@ -139,36 +152,79 @@ impl Finished {
         )
     }
 
+    /// `Some(report)` when `ok` is false: `what` broke the rule `rule`.
+    fn problem(&self, ok: bool, what: &str, rule: &str) -> Option<String> {
+        (!ok).then(|| format!("`{what}` {rule}\n{}", self.describe()))
+    }
+
     /// The password is in neither stream, and the process did not panic.
-    fn assert_no_password(&self, what: &str) {
-        for stream in [&self.stdout, &self.stderr] {
-            assert!(
-                !stream.contains(MARKER_STEM),
-                "`{what}` printed the database password\n{}",
-                self.describe()
-            );
-        }
-        assert!(
-            !self.stderr.contains("panicked"),
-            "`{what}` panicked\n{}",
-            self.describe()
-        );
+    fn password_problems(&self, what: &str) -> Vec<String> {
+        let printed = [&self.stdout, &self.stderr]
+            .iter()
+            .any(|stream| stream.contains(MARKER_STEM));
+        [
+            self.problem(!printed, what, "printed the database password"),
+            self.problem(!self.stderr.contains("panicked"), what, "panicked"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// The command failed in the normal way: an `error:` line and one of the
     /// CLI's own exit codes (64 = configuration, 65 = data, 70 = internal).
-    fn assert_failed_cleanly(&self, what: &str) {
-        assert!(
-            matches!(self.code, Some(64 | 65 | 70)),
-            "`{what}` must fail with exit code 64, 65 or 70\n{}",
-            self.describe()
-        );
-        assert!(
-            self.stderr.contains("error: "),
-            "`{what}` must report an error\n{}",
-            self.describe()
-        );
+    fn clean_failure_problems(&self, what: &str) -> Vec<String> {
+        [
+            self.problem(
+                matches!(self.code, Some(64 | 65 | 70)),
+                what,
+                "must fail with exit code 64, 65 or 70",
+            ),
+            self.problem(
+                self.stderr.contains("error: "),
+                what,
+                "must report an error",
+            ),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
     }
+
+    fn assert_no_password(&self, what: &str) {
+        let problems = self.password_problems(what);
+        assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+    }
+
+    fn assert_failed_cleanly(&self, what: &str) {
+        let problems = self.clean_failure_problems(what);
+        assert!(problems.is_empty(), "{}", problems.join("\n\n"));
+    }
+}
+
+/// Run `check` for every row of [`DATABASE_COMMANDS`] and report the failures
+/// of all rows together, so one run shows the state of every command family.
+/// `check` gets the row number, the arguments and the command as text, and
+/// returns what is wrong.
+fn for_every_database_command(check: impl Fn(usize, &[&str], &str) -> Vec<String>) {
+    let mut failures = Vec::new();
+    let mut failed_commands = Vec::new();
+    for (index, args) in DATABASE_COMMANDS.iter().enumerate() {
+        let what = args.join(" ");
+        let problems = check(index, args, &what);
+        if !problems.is_empty() {
+            failed_commands.push(what);
+            failures.extend(problems);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} commands failed: {}\n\n{}",
+        failed_commands.len(),
+        DATABASE_COMMANDS.len(),
+        failed_commands.join(" | "),
+        failures.join("\n\n")
+    );
 }
 
 /// A fake Postgres server: every connection gets the error a real server
@@ -358,26 +414,28 @@ const DATABASE_COMMANDS: &[&[&str]] = &[
 fn no_database_command_prints_the_password() {
     let server = FakePostgres::start();
 
-    for (index, args) in DATABASE_COMMANDS.iter().enumerate() {
-        let what = args.join(" ");
+    for_every_database_command(|index, args, what| {
         let sandbox = Sandbox::new();
         let marker = marker(&format!("table{index}"));
 
         let mut cmd = sandbox.anseo();
-        cmd.args(*args).env("DATABASE_URL", server.url(&marker));
+        cmd.args(args).env("DATABASE_URL", server.url(&marker));
         let run = Finished::of(cmd);
 
-        run.assert_no_password(&what);
-        run.assert_failed_cleanly(&what);
+        let mut problems = run.password_problems(what);
+        problems.extend(run.clean_failure_problems(what));
         // The command really got as far as the database, and the server's own
         // message is still shown.
-        assert!(
-            run.stderr
-                .contains("password authentication failed for user \"anseo\""),
-            "`{what}` must fail at the database\n{}",
-            run.describe()
+        problems.extend(
+            run.problem(
+                run.stderr
+                    .contains("password authentication failed for user \"anseo\""),
+                what,
+                "must fail at the database",
+            ),
         );
-    }
+        problems
+    });
 }
 
 /// The same commands with a URL where the database driver itself quotes a
@@ -388,27 +446,350 @@ fn no_database_command_prints_the_password() {
 /// error.
 #[test]
 fn no_database_command_shows_a_driver_error_that_quotes_the_password() {
-    for (index, args) in DATABASE_COMMANDS.iter().enumerate() {
-        let what = args.join(" ");
+    for_every_database_command(|index, args, what| {
         let sandbox = Sandbox::new();
         let marker = marker(&format!("driver{index}"));
 
         let mut cmd = sandbox.anseo();
-        cmd.args(*args).env(
+        cmd.args(args).env(
             "DATABASE_URL",
             format!("postgres://anseo:12?sslmode={marker}@127.0.0.1/none"),
         );
         let run = Finished::of(cmd);
 
-        run.assert_no_password(&what);
-        run.assert_failed_cleanly(&what);
-        assert!(
-            run.stderr
-                .contains("the database URL could not be parsed, so the error details are hidden"),
-            "`{what}` must say why it shows no details\n{}",
-            run.describe()
+        let mut problems = run.password_problems(what);
+        problems.extend(run.clean_failure_problems(what));
+        problems.extend(run.problem(
+            run.stderr.contains(DETAILS_HIDDEN_NOT_PARSED),
+            what,
+            "must say why it shows no details",
+        ));
+        problems
+    });
+}
+
+/// The fixed text for an error whose connection string cannot be parsed.
+const DETAILS_HIDDEN_NOT_PARSED: &str =
+    "the database URL could not be parsed, so the error details are hidden";
+
+/// The fixed text for an error text that holds a secret of the connection
+/// string.
+const DETAILS_HIDDEN_SECRET: &str = "the error details are hidden, because they contain the \
+     database password or another secret value of the database URL";
+
+// ── D1: a "safe" parameter value that holds the password ─────────────────────
+
+/// A connection string in the `Host=...;Password=...` form of other drivers.
+/// It has `=` signs, so it looks like the key-value form, but `;` is not a
+/// separator there: everything after `Host=` would be the host. No part of it
+/// is shown. The driver rejects it before it opens a connection.
+#[test]
+fn prompt_run_does_not_echo_a_semicolon_separated_connection_string() {
+    let sandbox = Sandbox::new();
+    let marker = marker("dotnet");
+
+    let mut cmd = sandbox.anseo();
+    cmd.args(["prompt", "run", "--use-mock-provider"]).env(
+        "DATABASE_URL",
+        format!("Host=127.0.0.1;Username=anseo;Password={marker};Database=none"),
+    );
+    let run = Finished::of(cmd);
+
+    run.assert_no_password("prompt run");
+    assert_eq!(run.code, Some(70), "{}", run.describe());
+    assert!(
+        run.stderr.contains(&format!(
+            "error: internal error: connecting to <unparseable database URL>: \
+             {DETAILS_HIDDEN_NOT_PARSED}"
+        )),
+        "{}",
+        run.describe()
+    );
+}
+
+/// A URL where the password follows a safe parameter after a wrong separator.
+/// The driver reads `require;password=...` as the value of `sslmode` and
+/// quotes it in its error, before it opens a connection.
+#[test]
+fn prompt_run_does_not_echo_a_url_with_a_wrong_parameter_separator() {
+    let sandbox = Sandbox::new();
+    let marker = marker("separator");
+
+    let mut cmd = sandbox.anseo();
+    cmd.args(["prompt", "run", "--use-mock-provider"]).env(
+        "DATABASE_URL",
+        format!("postgres://anseo@127.0.0.1:1/none?sslmode=require;password={marker}"),
+    );
+    let run = Finished::of(cmd);
+
+    run.assert_no_password("prompt run");
+    assert_eq!(run.code, Some(70), "{}", run.describe());
+    assert!(
+        run.stderr.contains(&format!(
+            "error: internal error: connecting to <unparseable database URL>: \
+             {DETAILS_HIDDEN_NOT_PARSED}"
+        )),
+        "{}",
+        run.describe()
+    );
+}
+
+/// The same URL for every command family: each one printed the driver's error
+/// with the quoted value.
+#[test]
+fn no_database_command_shows_a_safe_parameter_value_that_holds_the_password() {
+    for_every_database_command(|index, args, what| {
+        let sandbox = Sandbox::new();
+        let marker = marker(&format!("safe{index}"));
+
+        let mut cmd = sandbox.anseo();
+        cmd.args(args).env(
+            "DATABASE_URL",
+            format!("postgres://anseo@127.0.0.1:1/none?sslmode=require;password={marker}"),
         );
+        let run = Finished::of(cmd);
+
+        let mut problems = run.password_problems(what);
+        problems.extend(run.clean_failure_problems(what));
+        problems.extend(run.problem(
+            run.stderr.contains(DETAILS_HIDDEN_NOT_PARSED),
+            what,
+            "must say why it shows no details",
+        ));
+        problems
+    });
+}
+
+// ── D2: the driver's own log line ────────────────────────────────────────────
+
+/// The log filters an operator can set. `RUST_LOG=info` is what the shipped
+/// compose files set. The last one names the driver's module itself.
+const LOG_FILTERS: &[(&str, &str)] = &[
+    ("RUST_LOG", "info"),
+    ("ANSEO_LOG", "trace"),
+    ("RUST_LOG", "sqlx_postgres::options::parse=trace"),
+];
+
+/// The driver logs a connection parameter it does not know, with its value,
+/// as a warning. `sslpassword` is such a parameter. With a log filter that
+/// lets warnings of the driver through, no command may print that line.
+///
+/// The URL is well formed, so the server's answer is still shown.
+#[test]
+fn no_database_command_logs_the_value_of_an_unknown_parameter() {
+    let server = FakePostgres::start();
+
+    for_every_database_command(|index, args, what| {
+        let mut problems = Vec::new();
+        for (variable, filter) in LOG_FILTERS {
+            let what = format!("{variable}={filter} {what}");
+            let sandbox = Sandbox::new();
+            let marker = marker(&format!("log{index}"));
+
+            let mut cmd = sandbox.anseo();
+            cmd.args(args).env(variable, filter).env(
+                "DATABASE_URL",
+                format!(
+                    "postgres://anseo@127.0.0.1:{}/none?sslpassword={marker}",
+                    server.port
+                ),
+            );
+            let run = Finished::of(cmd);
+
+            problems.extend(run.password_problems(&what));
+            problems.extend(run.clean_failure_problems(&what));
+            problems.extend(
+                run.problem(
+                    run.stderr
+                        .contains("password authentication failed for user \"anseo\""),
+                    &what,
+                    "must fail at the database",
+                ),
+            );
+        }
+        problems
+    });
+}
+
+/// A password with an unencoded `?`: the URL parser ends the host there, and
+/// the rest of the password becomes a query parameter that the driver does
+/// not know and logs.
+///
+/// The text before the `?` is what the driver takes as host and port. Here it
+/// is the fake server (`<user>:<password start>` reads as `127.0.0.1:<port>`),
+/// so the driver uses an address this test owns and looks up no name.
+#[test]
+fn no_database_command_logs_the_rest_of_a_password_with_a_question_mark() {
+    let server = FakePostgres::start();
+
+    for_every_database_command(|index, args, what| {
+        let mut problems = Vec::new();
+        for (variable, filter) in LOG_FILTERS {
+            let what = format!("{variable}={filter} {what}");
+            let sandbox = Sandbox::new();
+            let marker = marker(&format!("question{index}"));
+
+            let mut cmd = sandbox.anseo();
+            cmd.args(args).env(variable, filter).env(
+                "DATABASE_URL",
+                format!(
+                    "postgres://127.0.0.1:{}?x={marker}@127.0.0.1:1/none",
+                    server.port
+                ),
+            );
+            let run = Finished::of(cmd);
+
+            problems.extend(run.password_problems(&what));
+            problems.extend(run.clean_failure_problems(&what));
+            problems.extend(run.problem(
+                run.stderr.contains(DETAILS_HIDDEN_NOT_PARSED),
+                &what,
+                "must say why it shows no details",
+            ));
+        }
+        problems
+    });
+}
+
+/// The driver looks for a password in the password file (`PGPASSFILE`) when
+/// the URL has none. A line of that file with too few fields makes it log the
+/// whole line as a warning, and such a line usually still holds a password.
+/// No command may print it.
+///
+/// The file is made up, has mode 0600, and only the spawned process gets its
+/// path. The sandbox home has no `.pgpass`.
+#[test]
+fn no_database_command_logs_a_line_of_the_password_file() {
+    let server = FakePostgres::start();
+
+    for_every_database_command(|index, args, what| {
+        let mut problems = Vec::new();
+        for (variable, filter) in [
+            ("RUST_LOG", "info"),
+            ("ANSEO_LOG", "trace"),
+            ("RUST_LOG", "sqlx_postgres::options::pgpass=trace"),
+        ] {
+            let what = format!("{variable}={filter} {what}");
+            let sandbox = Sandbox::new();
+            let marker = marker(&format!("passfile{index}"));
+            let password_file = sandbox.home.path().join("made-up-pgpass");
+            // The first two fields match every host and port; the line ends
+            // inside the third field.
+            std::fs::write(&password_file, format!("# made up\n*:*:{marker}\n")).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let mode = std::fs::Permissions::from_mode(0o600);
+                std::fs::set_permissions(&password_file, mode).unwrap();
+            }
+
+            let mut cmd = sandbox.anseo();
+            cmd.args(args)
+                .env(variable, filter)
+                .env("PGPASSFILE", &password_file)
+                .env(
+                    "DATABASE_URL",
+                    format!("postgres://anseo@127.0.0.1:{}/none", server.port),
+                );
+            let run = Finished::of(cmd);
+
+            problems.extend(run.password_problems(&what));
+            problems.extend(run.clean_failure_problems(&what));
+            problems.extend(
+                run.problem(
+                    run.stderr
+                        .contains("password authentication failed for user \"anseo\""),
+                    &what,
+                    "must fail at the database",
+                ),
+            );
+        }
+        problems
+    });
+}
+
+// ── D3: a piece of the password as a parameter name ──────────────────────────
+
+/// An unencoded `&` in a `password=` parameter: what follows reads as one more
+/// parameter, and its name is a piece of the password. A name that is not a
+/// known keyword is not shown.
+#[test]
+fn prompt_run_does_not_show_a_parameter_name_it_does_not_know() {
+    let sandbox = Sandbox::new();
+    let server = FakePostgres::start();
+    let marker = marker("name");
+
+    let mut cmd = sandbox.anseo();
+    cmd.args(["prompt", "run", "--use-mock-provider"]).env(
+        "DATABASE_URL",
+        format!(
+            "postgres://anseo@127.0.0.1:{}/none?password=abc&{marker}=ghi",
+            server.port
+        ),
+    );
+    let run = Finished::of(cmd);
+
+    run.assert_no_password("prompt run");
+    assert_eq!(run.code, Some(70), "{}", run.describe());
+    let shown = format!(
+        "error: internal error: connecting to \
+         postgres://anseo@127.0.0.1:{}/none?password=***&***: ",
+        server.port
+    );
+    assert!(run.stderr.contains(&shown), "{}", run.describe());
+}
+
+// ── CF1: a short or common password ──────────────────────────────────────────
+
+/// The server's text is `password authentication failed for user "anseo"`.
+/// With the password `password`, or with a one-letter password, cutting the
+/// password out of that text would show where it was. The whole detail is
+/// replaced by a fixed text; the host and the port are still shown.
+#[test]
+fn prompt_run_shows_a_fixed_text_when_the_error_holds_the_password() {
+    let server = FakePostgres::start();
+
+    for password in ["password", "a"] {
+        let sandbox = Sandbox::new();
+        let mut cmd = sandbox.anseo();
+        cmd.args(["prompt", "run", "--use-mock-provider"])
+            .env("DATABASE_URL", server.url(password));
+        let run = Finished::of(cmd);
+
+        assert_eq!(run.code, Some(70), "{}", run.describe());
+        let line = format!(
+            "error: internal error: connecting to postgres://anseo:***@127.0.0.1:{}/none: \
+             {DETAILS_HIDDEN_SECRET}\n",
+            server.port
+        );
+        assert!(run.stderr.contains(&line), "{}", run.describe());
+        // The one `***` is the password in the URL; no text with gaps.
+        assert_eq!(run.stderr.matches("***").count(), 1, "{}", run.describe());
+        assert!(!run.stderr.contains("authentic"), "{}", run.describe());
     }
+}
+
+/// A password equal to the user name: the server's text names the user, which
+/// the shown URL names too. The text is shown whole, and it is the same text
+/// as for any other password.
+#[test]
+fn prompt_run_keeps_the_error_when_the_password_equals_the_user_name() {
+    let sandbox = Sandbox::new();
+    let server = FakePostgres::start();
+
+    let mut cmd = sandbox.anseo();
+    cmd.args(["prompt", "run", "--use-mock-provider"])
+        .env("DATABASE_URL", server.url("anseo"));
+    let run = Finished::of(cmd);
+
+    assert_eq!(run.code, Some(70), "{}", run.describe());
+    let line = format!(
+        "error: internal error: connecting to postgres://anseo:***@127.0.0.1:{}/none: \
+         error returned from database: password authentication failed for user \"anseo\"\n",
+        server.port
+    );
+    assert!(run.stderr.contains(&line), "{}", run.describe());
+    assert_eq!(run.stderr.matches("***").count(), 1, "{}", run.describe());
 }
 
 /// `anseo init` runs the preflight against `DATABASE_URL` with its own pool.
@@ -588,6 +969,10 @@ fn db_commands_hide_the_tool_output_for_a_connection_string_they_cannot_parse() 
         format!("postgres://anseo:12/{marker}@127.0.0.1/none"),
         format!("postgres://anseo:a@{marker}@127.0.0.1/none"),
         format!("host=127.0.0.1 password='{marker}"),
+        // D1: the password sits in what reads as the value of a safe keyword.
+        format!("Host=127.0.0.1;Username=anseo;Password={marker};Database=none"),
+        format!("postgres://anseo@127.0.0.1:1/none?sslmode=require;password={marker}"),
+        format!("host=127.0.0.1,password={marker} dbname=none"),
     ] {
         let mut backup = sandbox.with_fake_tools(sandbox.anseo());
         backup
@@ -609,6 +994,42 @@ fn db_commands_hide_the_tool_output_for_a_connection_string_they_cannot_parse() 
                 run.describe()
             );
         }
+    }
+}
+
+/// CF1: a one-letter password is in almost every line a tool prints. Cutting
+/// it out would leave a text with gaps that shows the password. Each such
+/// line is replaced as a whole by one fixed line.
+#[cfg(unix)]
+#[test]
+fn db_commands_replace_a_tool_line_that_holds_the_password() {
+    let sandbox = Sandbox::new();
+    let url = "postgres://anseo:a@127.0.0.1:1/none";
+    let input = sandbox.project.path().join("backup.sql.gz");
+    std::fs::write(&input, b"").unwrap();
+    let output = sandbox.project.path().join("backup-out.sql.gz");
+
+    let mut backup = sandbox.with_fake_tools(sandbox.anseo());
+    backup
+        .args(["db", "backup", "--output"])
+        .arg(&output)
+        .env("DATABASE_URL", url);
+    let mut restore = sandbox.with_fake_tools(sandbox.anseo());
+    restore
+        .args(["db", "restore"])
+        .arg(&input)
+        .env("DATABASE_URL", url);
+
+    for (tool, cmd) in [("pg_dump", backup), ("psql", restore)] {
+        let run = Finished::of(cmd);
+        let hidden = format!(
+            "{tool}: error output line hidden: it contains the database password or \
+             another secret value of the connection string\n"
+        );
+        // The fake tool prints two lines; both hold the letter.
+        assert_eq!(run.stderr.matches(&hidden).count(), 2, "{}", run.describe());
+        assert!(!run.stderr.contains("***"), "{}", run.describe());
+        assert!(!run.stderr.contains("to server"), "{}", run.describe());
     }
 }
 

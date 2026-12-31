@@ -7,7 +7,7 @@
 //! The connection string carries the database password. `pg_dump` and `psql`
 //! quote it in their error output when they cannot use it, so that output is
 //! not passed through as it is: it goes through [`forward_tool_errors`], which
-//! masks the password.
+//! shows no line that holds the password.
 
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use anseo_core::AnseoError;
 use clap::{Args, Subcommand};
 
-use crate::redact::{scrub_tool_output, DatabaseUrl};
+use crate::redact::{scrub_tool_output, DatabaseUrl, Scrubbed};
 
 #[derive(Debug, Subcommand)]
 pub enum DbSub {
@@ -180,8 +180,13 @@ fn spawn_error_forwarder(
     })
 }
 
-/// Copy the error output of `tool` line by line to `out`, with the password
-/// and the other secrets of `database_url` masked.
+/// Copy the error output of `tool` line by line to `out`, without the
+/// password and the other secrets of `database_url`.
+///
+/// A line that quotes the whole connection string gets its redacted form. A
+/// line that holds a secret in any other way is replaced as a whole by one
+/// fixed line; the secret is not cut out of it, because a line with a gap
+/// shows where a short or common password was.
 ///
 /// When the connection string cannot be parsed, its secrets are not known and
 /// no line can be made safe. Then one fixed line is written in place of all of
@@ -202,10 +207,17 @@ fn forward_tool_errors(
         }
         let text = String::from_utf8_lossy(&line);
         match scrub_tool_output(&text, database_url.expose()) {
-            Some(safe) => {
+            Scrubbed::Clean(safe) => {
                 let _ = out.write_all(safe.as_bytes());
             }
-            None if !hidden => {
+            Scrubbed::HoldsSecret => {
+                let _ = writeln!(
+                    out,
+                    "{tool}: error output line hidden: it contains the database password \
+                     or another secret value of the connection string"
+                );
+            }
+            Scrubbed::NotParsed if !hidden => {
                 hidden = true;
                 let _ = writeln!(
                     out,
@@ -213,7 +225,7 @@ fn forward_tool_errors(
                      be parsed, so its password cannot be masked in the output"
                 );
             }
-            None => {}
+            Scrubbed::NotParsed => {}
         }
     }
     let _ = out.flush();
@@ -240,8 +252,9 @@ mod tests {
     #[test]
     fn tool_errors_keep_their_text_and_lose_the_password() {
         let url = format!("postgres://anseo:{MARKER}%zz@127.0.0.1:1/none");
-        // What libpq prints for this URL, then a line without any secret, then
-        // a last line without a line end.
+        // What libpq prints for this URL (the line holds the password, so it
+        // is replaced as a whole), then a line without any secret, then a last
+        // line without a line end that quotes the whole connection string.
         let output = format!(
             "pg_dump: error: invalid percent-encoded token: \"{MARKER}%zz\"\n\
              pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
@@ -249,7 +262,8 @@ mod tests {
         );
         assert_eq!(
             forwarded(&output, &url),
-            "pg_dump: error: invalid percent-encoded token: \"***\"\n\
+            "pg_dump: error output line hidden: it contains the database password or \
+             another secret value of the connection string\n\
              pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n\
              pg_dump: detail: postgres://anseo:***@127.0.0.1:1/none"
         );
@@ -268,6 +282,133 @@ mod tests {
                 "pg_dump: error output hidden: the database connection string could not be \
                  parsed, so its password cannot be masked in the output\n"
             );
+        }
+    }
+
+    /// D1: the password sits in what reads as the value of a safe keyword.
+    #[test]
+    fn tool_errors_are_hidden_for_a_string_with_other_separators() {
+        for url in [
+            format!("Host=127.0.0.1;Username=anseo;Password={MARKER};Database=none"),
+            format!("postgres://anseo@127.0.0.1:1/none?sslmode=require;password={MARKER}"),
+            format!("host=127.0.0.1,password={MARKER} dbname=none"),
+        ] {
+            let output = format!(
+                "pg_dump: error: could not translate host name \
+                 \"127.0.0.1;Username=anseo;Password={MARKER};Database=none\" to address\n\
+                 pg_dump: error: invalid sslmode value: \"require;password={MARKER}\"\n\
+                 pg_dump: error: bad \"{url}\"\n"
+            );
+            assert_eq!(
+                forwarded(&output, &url),
+                "pg_dump: error output hidden: the database connection string could not be \
+                 parsed, so its password cannot be masked in the output\n",
+                "{url}"
+            );
+        }
+    }
+
+    /// CF1: a line that holds the password is replaced as a whole. Cutting a
+    /// short or common password out of it would show where it was.
+    #[test]
+    fn a_tool_line_that_holds_the_password_is_replaced_as_a_whole() {
+        let hidden = "pg_dump: error output line hidden: it contains the database password \
+                      or another secret value of the connection string\n";
+        for password in ["password", "a", "FATAL", "S3CRET%2DMARKER"] {
+            let url = format!("postgres://postgres:{password}@127.0.0.1:1/none");
+            let output = format!(
+                "pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed: \
+                 FATAL:  password authentication failed for user \"postgres\" S3CRET-MARKER\n\
+                 pg_dump: hint: 12 > 7\n\
+                 pg_dump: {url}\n\
+                 pg_dump: FATAL: password a S3CRET-MARKER"
+            );
+            assert_eq!(
+                forwarded(&output, &url),
+                format!(
+                    "{hidden}pg_dump: hint: 12 > 7\n\
+                     pg_dump: postgres://postgres:***@127.0.0.1:1/none\n\
+                     {hidden}"
+                ),
+                "{url}"
+            );
+        }
+    }
+
+    /// A password equal to a part that is shown anyway is no reason to hide
+    /// a line.
+    #[test]
+    fn a_tool_line_is_kept_when_the_password_equals_a_shown_value() {
+        let url = "postgres://postgres:postgres@127.0.0.1:1/none";
+        let output = "pg_dump: error: password authentication failed for user \"postgres\"\n";
+        assert_eq!(forwarded(output, url), output);
+    }
+
+    /// No line that a tool prints for these strings shows the marker. Each
+    /// row is a connection string and the piece of it that a tool quotes when
+    /// it reads the string in the same way as this CLI.
+    #[test]
+    fn no_tool_line_shows_the_marker() {
+        let rows = [
+            (
+                format!("postgres://anseo:{MARKER}@127.0.0.1:1/none"),
+                MARKER.to_string(),
+            ),
+            (
+                format!("postgres://anseo:a%20{MARKER}@127.0.0.1:1/none"),
+                format!("a {MARKER}"),
+            ),
+            (
+                format!("postgres://anseo:12?x={MARKER}@127.0.0.1:1/none"),
+                format!("{MARKER}@127.0.0.1:1/none"),
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?sslpassword={MARKER}"),
+                MARKER.to_string(),
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?password=abc&{MARKER}=ghi"),
+                MARKER.to_string(),
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none?sslmode=require;password={MARKER}"),
+                format!("require;password={MARKER}"),
+            ),
+            (
+                format!("postgres://anseo@127.0.0.1:1/none#{MARKER}"),
+                MARKER.to_string(),
+            ),
+            (
+                format!("host=127.0.0.1 password={MARKER} dbname=none"),
+                MARKER.to_string(),
+            ),
+            (
+                format!("host=127.0.0.1 password=abc {MARKER}=ghi"),
+                MARKER.to_string(),
+            ),
+            (
+                format!("host=127.0.0.1 password='a \\'{MARKER}' dbname=none"),
+                format!("a '{MARKER}"),
+            ),
+            (
+                format!("Host=127.0.0.1;Password={MARKER}"),
+                format!("127.0.0.1;Password={MARKER}"),
+            ),
+            (
+                format!("anseo:{MARKER}@127.0.0.1/none"),
+                format!("{MARKER}@127.0.0.1/none"),
+            ),
+        ];
+        for (url, piece) in &rows {
+            let output = format!(
+                "pg_dump: error: invalid connection string: \"{url}\"\n\
+                 pg_dump: error: invalid value \"{piece}\"\n\
+                 pg_dump: error: {piece}\n\
+                 pg_dump: error: connection to server at \"127.0.0.1\", port 1 failed\n"
+            );
+            let shown = forwarded(&output, url);
+            assert!(!shown.contains("S3CRET"), "{url} gives {shown}");
+            assert!(!shown.is_empty(), "{url}");
         }
     }
 
