@@ -25,7 +25,7 @@ export interface ResponseDiffProps {
   responses: ReadonlyArray<RunResponseEntry>;
   /** Live mentions for this run, used to show the extracted rank list. */
   mentions: ReadonlyArray<RunMentionEntry>;
-  /** True when the data is demo data shown under `OGEO_DEMO=1`. */
+  /** True when the data is demo data shown under `ANSEO_DEMO=1`. */
   isDemo?: boolean;
 }
 

@@ -64,6 +64,14 @@ pnpm test:e2e:hosted    # hosted sign-in, against a local mock stack
 pnpm test:e2e:real-api  # hosted sign-in, against a real `--features workos` API
 ```
 
+Playwright uses port 3000 for the dashboard and 8787 for the mock API. When
+another checkout already holds those ports, move this run to its own pair so
+it never reuses a server it did not start:
+
+```bash
+PLAYWRIGHT_WEB_PORT=3310 MOCK_API_PORT=8810 CI=1 pnpm test:e2e
+```
+
 ## Notes
 
 - YAML (`anseo.yaml`) is the source of truth for project configuration; the

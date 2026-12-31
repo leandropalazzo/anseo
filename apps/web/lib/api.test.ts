@@ -29,14 +29,12 @@ const KNOWN_MOCK_DEBT: ReadonlyArray<string> = [
   "app/(onboarding)/_components/step-brand.tsx",
   "app/(onboarding)/_components/step-first-run.tsx",
   "app/(onboarding)/_components/step-schedule-alerts.tsx",
-  "app/(onboarding)/onboarding/page.tsx",
   "app/prompts/_components/rank-trend-mini.tsx",
   "app/prompts/_components/schedule-editor.tsx",
   "app/prompts/_components/yaml-editor.tsx",
   "app/runs/_components/runs-table.tsx",
   "app/runs/page.tsx",
   "app/settings/_components/extractors.tsx",
-  "app/settings/page.tsx",
 ];
 
 function walk(dir: string): string[] {
@@ -116,9 +114,9 @@ describe("app/** mock-import guard", () => {
 
 /** The Epic-17 mock catalog identifiers that must no longer appear in source. */
 const EPIC17_MOCK_IDS: ReadonlyArray<string> = [
-  "opengeo/serp-enrichment",
+  "anseo/serp-enrichment",
   "community/markdown-export",
-  "opengeo/clickhouse-window",
+  "anseo/clickhouse-window",
   "SERP Enrichment",
   "MARKETPLACE_MOCK",
   "marketplace-mock",

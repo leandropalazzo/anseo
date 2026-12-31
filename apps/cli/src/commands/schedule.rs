@@ -1,8 +1,8 @@
-//! `ogeo schedule add|list|remove` for Phase 2 YAML v0.2 declarations.
+//! `anseo schedule add|list|remove` for Phase 2 YAML v0.2 declarations.
 
 use std::path::{Path, PathBuf};
 
-use anseo_core::{Config, OpenGeoError, ProviderName, ScheduleConfig, SCHEMA_VERSION_V0_2};
+use anseo_core::{AnseoError, Config, ProviderName, ScheduleConfig, SCHEMA_VERSION_V0_2};
 use anseo_providers::cost::DEFAULT_PROJECT_MONTHLY_CAP_USD;
 use anseo_scheduler::project_schedule_cost;
 use chrono::Utc;
@@ -69,12 +69,12 @@ pub enum ListFormat {
     Json,
 }
 
-pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
+pub fn run_add(args: AddArgs) -> Result<(), AnseoError> {
     let path = resolve_config_path(args.config);
     let mut cfg = Config::from_path(&path)?;
 
     if cfg.schedules.iter().any(|s| s.name == args.name) {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "duplicate schedule name `{}`; pick a different slug",
             args.name
         )));
@@ -90,11 +90,11 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
         projection_acknowledged_at: None,
     };
     let projection = project_schedule_cost(&schedule)
-        .map_err(|e| OpenGeoError::Config(format!("invalid schedule: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("invalid schedule: {e}")))?;
 
     if projection.cost.projected_monthly_usd > DEFAULT_PROJECT_MONTHLY_CAP_USD {
         if !args.allow_expensive {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "projected monthly cost ${:.2} exceeds cap ${:.2}; rerun with --allow-expensive to acknowledge",
                 projection.cost.projected_monthly_usd, DEFAULT_PROJECT_MONTHLY_CAP_USD
             )));
@@ -105,7 +105,7 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
     cfg.schema_version = SCHEMA_VERSION_V0_2.to_string();
     cfg.schedules.push(schedule);
     let yaml = serde_yaml::to_string(&cfg)
-        .map_err(|e| OpenGeoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
     let _round_trip = Config::from_yaml_str(&yaml)?;
     write_atomic(&path, &yaml)?;
     eprintln!(
@@ -116,7 +116,7 @@ pub fn run_add(args: AddArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-pub fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     let path = resolve_config_path(args.config);
     let cfg = Config::from_path(&path)?;
     match args.format {
@@ -138,7 +138,7 @@ pub fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
                 })
                 .collect();
             let json = serde_json::to_string_pretty(&rows).map_err(|e| {
-                OpenGeoError::Internal(anyhow::anyhow!(
+                AnseoError::Internal(anyhow::anyhow!(
                     "failed to serialize schedules as JSON: {e}"
                 ))
             })?;
@@ -149,19 +149,19 @@ pub fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-pub fn run_remove(args: RemoveArgs) -> Result<(), OpenGeoError> {
+pub fn run_remove(args: RemoveArgs) -> Result<(), AnseoError> {
     let path = resolve_config_path(args.config);
     let mut cfg = Config::from_path(&path)?;
     let before = cfg.schedules.len();
     cfg.schedules.retain(|s| s.name != args.name);
     if cfg.schedules.len() == before {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "schedule `{}` is not declared",
             args.name
         )));
     }
     let yaml = serde_yaml::to_string(&cfg)
-        .map_err(|e| OpenGeoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
     let _round_trip = Config::from_yaml_str(&yaml)?;
     write_atomic(&path, &yaml)?;
     eprintln!("Removed schedule `{}` from {}", args.name, path.display());
@@ -202,16 +202,16 @@ fn print_table(cfg: &Config) {
     }
 }
 
-fn parse_providers(values: &[String]) -> Result<Vec<ProviderName>, OpenGeoError> {
+fn parse_providers(values: &[String]) -> Result<Vec<ProviderName>, AnseoError> {
     if values.is_empty() {
-        return Err(OpenGeoError::Config(
-            "`ogeo schedule add` requires at least one --provider".into(),
+        return Err(AnseoError::Config(
+            "`anseo schedule add` requires at least one --provider".into(),
         ));
     }
     let mut out = Vec::new();
     for value in values {
         let Some(provider) = ProviderName::parse(value) else {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "unsupported provider `{value}`; expected one of {}",
                 ProviderName::all_wire_names().join(", ")
             )));
@@ -227,11 +227,11 @@ fn resolve_config_path(arg: Option<PathBuf>) -> PathBuf {
     arg.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH))
 }
 
-fn write_atomic(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
+fn write_atomic(path: &Path, contents: &str) -> Result<(), AnseoError> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() && !parent.exists() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                OpenGeoError::Config(format!(
+                AnseoError::Config(format!(
                     "failed to create parent dir `{}`: {e}",
                     parent.display()
                 ))
@@ -239,7 +239,7 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
         }
     }
     std::fs::write(path, contents)
-        .map_err(|e| OpenGeoError::Config(format!("failed to write `{}`: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("failed to write `{}`: {e}", path.display())))?;
     Ok(())
 }
 

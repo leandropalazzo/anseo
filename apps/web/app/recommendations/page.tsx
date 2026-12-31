@@ -75,7 +75,7 @@ export default async function RecommendationsPage() {
           >
             No active recommendations. Run{" "}
             <code className="font-[family-name:var(--font-mono)]">
-              ogeo recommend generate
+              anseo recommend generate
             </code>{" "}
             to produce them.
           </div>

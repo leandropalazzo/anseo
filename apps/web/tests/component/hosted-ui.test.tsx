@@ -52,7 +52,7 @@ describe("navigation", () => {
 });
 
 describe("command palette", () => {
-  const CLI = ["ogeo run --prompt vector-db", "ogeo schedule list", "ogeo benchmark"];
+  const CLI = ["anseo run --prompt vector-db", "anseo schedule list", "anseo benchmark"];
 
   const renderPalette = (hosted: boolean) =>
     render(
@@ -64,7 +64,8 @@ describe("command palette", () => {
   it("offers no self-host CLI command when hosted", () => {
     renderPalette(true);
     const palette = screen.getByRole("dialog", { name: "Command palette" });
-    expect(palette).not.toHaveTextContent(/ogeo/);
+    // The CLI name is lower case; the product name is not.
+    expect(palette).not.toHaveTextContent(/anseo/);
     expect(palette).not.toHaveTextContent(/CLI/);
     expect(screen.getByTestId("command-palette-input").getAttribute("placeholder")).not.toMatch(/CLI/);
     for (const label of ["Run prompt", "List schedules", "Run benchmark"]) {

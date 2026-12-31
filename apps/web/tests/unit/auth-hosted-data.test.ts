@@ -87,6 +87,49 @@ describe("self-host /runs", () => {
   });
 });
 
+describe("Overview and the CLI", () => {
+  const renderOverview = async () => {
+    const { default: OverviewPage } = await import("@/app/page");
+    return renderToStaticMarkup(await OverviewPage());
+  };
+
+  // A project with no runs: every list the API returns is empty, so each empty
+  // state that could name a command is on the page.
+  const noData = () => {
+    hosted.api.state.override = () => ({
+      status: 200,
+      body: { items: [], runs: [], domains: [], matrix: [], points: [] },
+    });
+  };
+
+  it("shows a hosted user no CLI card and no command", async () => {
+    await signIn("/");
+    noData();
+    const html = await renderOverview();
+    expect(html).toContain("overview-page");
+    expect(html).toContain("No runs yet");
+    expect(html).toContain("appear once a prompt run has finished");
+    expect(html).not.toContain("CLI ⇄ Web ⇄ MCP");
+    // The CLI name is lower case; the product name is not.
+    expect(html).not.toMatch(/anseo (prompt|report|run)\b/);
+    expect(html).not.toMatch(/\bCLI\b/);
+  });
+
+  it("shows a self-host user the card with the current command name", async () => {
+    const restore = stubSelfHost(hosted);
+    serve(new Headers());
+    noData();
+    const html = await renderOverview();
+    restore();
+    expect(html).toContain("CLI ⇄ Web ⇄ MCP");
+    expect(html).toContain("anseo prompt run --prompt vector-db");
+    expect(html).toContain("anseo report generate --window 7d");
+    expect(html).toContain("run a prompt (anseo prompt run) to populate KPIs");
+    expect(html).toContain("anseo prompt run · then refresh");
+    expect(html).toContain("Run a prompt (anseo prompt run) to populate the last-7-day window.");
+  });
+});
+
 describe("demo mode", () => {
   it.each([
     ["workos", false],
@@ -95,11 +138,11 @@ describe("demo mode", () => {
     [" workos\r\n", false],
     ["", true],
   ])("with auth mode %j is %j", async (mode, expected) => {
-    vi.stubEnv("OGEO_DEMO", "1");
+    vi.stubEnv("ANSEO_DEMO", "1");
     vi.stubEnv("ANSEO_WEB_AUTH_MODE", mode);
     vi.resetModules();
     const { IS_DEMO } = await import("@/lib/data-source");
-    vi.stubEnv("OGEO_DEMO", "");
+    vi.stubEnv("ANSEO_DEMO", "");
     vi.stubEnv("ANSEO_WEB_AUTH_MODE", "workos");
     vi.resetModules();
     expect(IS_DEMO).toBe(expected);

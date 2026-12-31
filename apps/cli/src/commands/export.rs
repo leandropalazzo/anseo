@@ -1,4 +1,4 @@
-//! `ogeo export bundle` — Story 27.7 self-host export.
+//! `anseo export bundle` — Story 27.7 self-host export.
 //!
 //! Emits a versioned, checksummed archive (projects, prompts, run history).
 //! Provider keys are NEVER included (AC-2: write-only invariant).
@@ -6,7 +6,7 @@
 use std::io::Write as _;
 use std::path::PathBuf;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use anseo_storage::Storage;
 use chrono::Utc;
 use clap::{Args, Subcommand};
@@ -70,22 +70,22 @@ struct BundleRun {
     created_at: chrono::DateTime<Utc>,
 }
 
-pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
+pub async fn run_bundle(args: BundleArgs) -> Result<(), AnseoError> {
     let db_url = args
         .database_url
         .or_else(|| std::env::var("DATABASE_URL").ok())
-        .ok_or_else(|| OpenGeoError::Config("DATABASE_URL not set".into()))?;
+        .ok_or_else(|| AnseoError::Config("DATABASE_URL not set".into()))?;
 
     let storage = Storage::connect(&db_url)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("{e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("{e}")))?;
 
     // Collect all projects.
     let project_rows = storage
         .projects()
         .list_projects()
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("{e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("{e}")))?;
 
     let epoch = chrono::DateTime::<Utc>::from_timestamp(0, 0).unwrap_or_default();
 
@@ -95,7 +95,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
             .prompts()
             .list_by_project(proj.id)
             .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("{e}")))?;
+            .map_err(|e| AnseoError::Internal(anyhow::anyhow!("{e}")))?;
 
         let mut bundle_prompts = Vec::with_capacity(prompt_rows.len());
         for prompt in &prompt_rows {
@@ -103,7 +103,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
                 .prompt_runs()
                 .list_by_prompt_since(prompt.id, epoch)
                 .await
-                .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("{e}")))?;
+                .map_err(|e| AnseoError::Internal(anyhow::anyhow!("{e}")))?;
 
             let runs = run_rows
                 .into_iter()
@@ -143,7 +143,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
     };
 
     let json = serde_json::to_vec(&bundle)
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("serialization: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("serialization: {e}")))?;
 
     // Checksum before compression.
     let checksum = hex::encode(Sha256::digest(&json));
@@ -151,10 +151,10 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
     // Gzip-compress.
     let mut gz = GzEncoder::new(Vec::new(), Compression::default());
     gz.write_all(&json)
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("gzip write: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("gzip write: {e}")))?;
     let compressed = gz
         .finish()
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("gzip finish: {e}")))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("gzip finish: {e}")))?;
 
     let out_path = args.output.unwrap_or_else(|| {
         PathBuf::from(format!(
@@ -163,9 +163,8 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
         ))
     });
 
-    std::fs::write(&out_path, &compressed).map_err(|e| {
-        OpenGeoError::Internal(anyhow::anyhow!("write {}: {e}", out_path.display()))
-    })?;
+    std::fs::write(&out_path, &compressed)
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("write {}: {e}", out_path.display())))?;
 
     println!("Bundle written to {}", out_path.display());
     println!("SHA-256 (uncompressed): {checksum}");

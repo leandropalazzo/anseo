@@ -1,6 +1,6 @@
 // Server-side proxy for GET /v1/serve/status (Story 37.1 supervisor health).
 // Client components (the topbar deployment indicator, the Deployment settings
-// section) cannot attach the server-only X-OpenGEO-API-Key header, so they call
+// section) cannot attach the server-only X-Anseo-API-Key header, so they call
 // this same-origin route and we forward to the backend. (Story 46.3.)
 
 import { NextResponse } from "next/server";
