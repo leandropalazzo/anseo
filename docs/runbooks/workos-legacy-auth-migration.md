@@ -224,12 +224,18 @@ the WorkOS clock.
   is not affected.
 - API clock behind WorkOS: an out-of-date event can win until the later one
   arrives, or `POST /v1/workspaces` answers 503 with `provisioning.superseded`
-  in the log until the API clock has passed the stored event. No change is
-  lost.
+  in the log until the API clock is more than 30 seconds past the time of the
+  stored event. No change is lost.
 
 The 30 seconds are a chosen margin, not a measured one. Because of it, an
 event created up to 30 seconds before the request counts as newer than what
-the request read. A 503 with `provisioning.superseded` that repeats for longer
+the request read. If that event is out of date (the membership was changed
+again in WorkOS before the request), a user who joins an organization gets
+the role of that event until the later event arrives. That role can be higher
+than the one WorkOS shows. If WorkOS never delivers the later event, the role
+stays until the membership changes in WorkOS again; compare
+`operator_org_roles` with the membership in WorkOS when in doubt.
+`docs/hosted-web-auth.md` has an example. A 503 with `provisioning.superseded` that repeats for longer
 than about a minute for the same user points to a clock that is behind, or to
 a membership that was changed in WorkOS: compare the stored row in
 `workos_memberships` with the membership in WorkOS.
@@ -287,6 +293,17 @@ the peer may be the BFF itself; the per-user limit still applies. On `apps/web`,
 set `ANSEO_WEB_CLIENT_IP_SOURCE_HEADER` to the header the hosting platform sets
 to the real client address (for example `Fly-Client-IP`) and `ANSEO_CLIENT_IP_HEADER`
 to the same header name the API reads; the BFF then forwards that one address.
+
+Log events to watch (all carry the WorkOS user id and organization id, no
+token and no email address):
+
+| Event | Level | What to do |
+|---|---|---|
+| `provisioning.workos_organization_left` | warning | A WorkOS organization for a self-created workspace was left in WorkOS by a refused request. Check `SELECT id FROM organizations WHERE workos_org_id = '<workos_org_id>'`. A row: nothing to do. No row and the user still exists in WorkOS: leave it, their next successful request binds it. No row and the user is deleted, or the organization should not stay: delete it in the WorkOS dashboard |
+| `provisioning.workos_organization_cleanup_failed` | warning | The API tried to delete the organization it had created for a user who is gone, and WorkOS did not delete it. No workspace is bound to it. Delete it in the WorkOS dashboard |
+| `provisioning.workos_organization_discarded` | info | The API deleted the organization it had created for a user who is gone. Nothing to do |
+
+`docs/hosted-web-auth.md` lists the reasons the first event carries.
 
 Limits, per API process: 5 attempts per WorkOS user and 20 per client address,
 each refilling at one a minute. A user who already has a workspace: 60 per user

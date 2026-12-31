@@ -17,16 +17,31 @@
 //!
 //! The time of that state is [`NewWorkspace::seen_at`] minus
 //! [`SEEN_AT_SAFETY_MARGIN_SECS`]. `seen_at` is the API clock, read before the
-//! WorkOS API was read. Whatever WorkOS reported after that moment includes
-//! every change made before it, so an event created before the state time is
-//! older than the state and loses against it. An event created after it is
-//! kept as newer. That is the safe side: the current time would make a real
-//! change that WorkOS made during the request look old, and it would be lost
-//! for good. The price: a stale event created after the state time (during
-//! the request, or within the margin before it) can win for a while. This
-//! code assumes that WorkOS then sends a later event for the change that made
-//! it stale, and that event replaces it when it arrives. That assumption is
-//! NOT verified against the real WorkOS API.
+//! WorkOS API was read. This code takes it that whatever WorkOS answers after
+//! that moment includes every change made before it. So an event created
+//! before the state time is older than the state and loses against it. An
+//! event created after it is kept as newer. That is the safe side: the
+//! current time would make a real change that WorkOS made during the request
+//! look old, and it would be lost for good.
+//!
+//! The price: a stale event created after the state time (during the request,
+//! or within the margin before it) wins against the state, although WorkOS
+//! had already changed the membership again before the read. For a user who
+//! joins an organization, the role of that stale event is written. It can be
+//! a HIGHER role than the one WorkOS shows now (WorkOS lowered `admin` to
+//! `viewer` 10 seconds before the join, the `admin` event has arrived and the
+//! `viewer` event has not: the user gets `admin`). The later event replaces
+//! the stale one when it arrives. If WorkOS never sends it, the stale role
+//! stays until the membership changes in WorkOS again. For the creator of a
+//! workspace, a stale event that is already stored stops the write
+//! ([`ProvisionOutcome::Superseded`]). A stale event that arrives after the
+//! commit, for a creator or for a joined user, is applied like any newer
+//! event, until the later event arrives.
+//!
+//! Assumptions of this rule that are NOT verified against the real WorkOS
+//! API: an answer of the API includes every change made before the request;
+//! an event shows the membership as it was at the event's `created_at`; and
+//! WorkOS sends a later event for every later change of a membership.
 //!
 //! ## Two clocks
 //!
@@ -43,14 +58,16 @@
 //!   covered. A deletion is never affected: it wins at any time.
 //! - **API clock behind WorkOS.** The state gets a time that is too early. A
 //!   stale event can win until the later event arrives, or a request answers
-//!   503 ([`ProvisionOutcome::Superseded`]) until the clock has passed the
-//!   stored event. No change is lost.
+//!   503 ([`ProvisionOutcome::Superseded`]) for as long as its state time is
+//!   not later than the stored event: until the API clock is more than the
+//!   margin (30 seconds) past the time of that event. No change is lost.
 //!
 //! A workspace is committed only with its creator as `owner`, and an operator
 //! is created only with at least one role. When the stored memberships say
-//! otherwise (an event newer than `seen_at` changed or removed the
-//! membership), nothing is written ([`ProvisionOutcome::Superseded`]) and the
-//! next request reads WorkOS again.
+//! otherwise (an event newer than the state time, which is `seen_at` minus
+//! the margin, changed or removed the membership), nothing is written
+//! ([`ProvisionOutcome::Superseded`]) and the next request reads WorkOS
+//! again.
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx::{PgPool, Postgres, Transaction};
@@ -76,8 +93,10 @@ const OWNER: &str = "owner";
 /// - **Larger.** An event that WorkOS created up to this many seconds before
 ///   the read counts as newer than the state. If it is stale (WorkOS changed
 ///   the membership again before the read), it wins until the later event
-///   arrives, and a request that meets it stored answers 503 for up to this
-///   long.
+///   arrives: a joining user gets its role, also when that role is higher
+///   than the one WorkOS shows now, and a request to create a workspace that
+///   meets it stored answers 503 until the API clock is more than this many
+///   seconds past the time of the event.
 /// - **Smaller.** A real change made in WorkOS just after the read is lost
 ///   when the API clock is ahead of the WorkOS clock by more than this.
 ///
@@ -104,8 +123,10 @@ pub struct NewWorkspace<'a> {
     pub slug: &'a str,
     pub name: &'a str,
     pub workos_org_id: &'a str,
-    /// The id of the user's WorkOS membership in that organization, which the
-    /// WorkOS API reported as active with the role `owner`.
+    /// The id of the user's WorkOS membership in that organization. The
+    /// caller passes it only when an answer of the WorkOS API showed it as an
+    /// active membership of this user in this organization with the role
+    /// `owner`.
     pub owner_membership_id: &'a str,
     /// The API clock before the WorkOS API was read for that membership. The
     /// state is stored with this time minus [`SEEN_AT_SAFETY_MARGIN_SECS`]
@@ -229,8 +250,9 @@ async fn insert_operator(
 /// Hand one membership read from the WorkOS API to the shared membership rule,
 /// as an event of the time `seen_at` minus [`SEEN_AT_SAFETY_MARGIN_SECS`], and
 /// return the role the member has afterwards. This is the only place that
-/// applies the margin, for a new workspace and for a join alike. `None`: the stored memberships give no role (a newer event
-/// removed the membership, or the organization is not mapped).
+/// applies the margin, for a new workspace and for a join alike. `None`: the
+/// stored memberships give no role (a newer event removed the membership, or
+/// the organization is not mapped).
 ///
 /// The caller holds the user lock and has written the operator and, for a new
 /// workspace, the organization. [`workos_memberships::receive_event`] takes
@@ -451,8 +473,10 @@ impl WorkspaceProvisioningRepo<'_> {
     /// Why no workspace can be written for the user, read under the user lock:
     /// what [`Self::create_workspace`] answers before it writes anything. A
     /// user with no operator and no tombstone is [`ProvisionOutcome::Removed`]
-    /// here: the caller asks only when the user's WorkOS organization is bound
-    /// to a workspace already, and then that workspace is not theirs.
+    /// here. The route asks in two cases. A workspace is bound to the user's
+    /// WorkOS organization already: it answers from the outcome. Or the
+    /// request stops before the locked write: it then looks only for
+    /// [`ProvisionOutcome::Deactivated`].
     pub async fn standing(&self, workos_user_id: &str) -> Result<ProvisionOutcome, Error> {
         let mut tx = self.pool.begin().await?;
         let standing = lock_user(&mut tx, workos_user_id).await?;

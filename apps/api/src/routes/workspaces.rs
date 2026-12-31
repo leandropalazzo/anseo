@@ -4,7 +4,7 @@
 //! Mounted only in a WorkOS deployment. It runs outside the tenant route flow
 //! because the caller has no Anseo identity yet: it verifies the access token
 //! itself (the same verifier as every other route) and applies its own rules.
-//! Nothing is written unless every check passes.
+//! Nothing is written to the database unless every check passes.
 //!
 //! Order: credentials, switch, rate limit, request body, Turnstile, deleted
 //! or deactivated caller, WorkOS user and verified email, existing operator,
@@ -14,6 +14,14 @@
 //! know. Both early checks read only the rows of the WorkOS user id in the
 //! caller's own verified token, so they tell a caller nothing about anyone
 //! else.
+//!
+//! To create a workspace the request first creates a WorkOS organization and
+//! an owner membership there, and no database transaction spans those calls.
+//! A request that created the organization and ends without a workspace
+//! either deletes it (the caller is deleted, deactivated or unknown to WorkOS)
+//! or keeps it for a later request and names it in the warning
+//! `provisioning.workos_organization_left`. [`leave_organization`] and
+//! [`report_kept_organization`] have the rules.
 //!
 //! The membership state read from WorkOS is stored with a time from the API
 //! clock, and membership events carry a time from the WorkOS clock. The API
@@ -45,7 +53,7 @@ use crate::middleware::workos_auth::{
     TokenRejected,
 };
 use crate::provisioning::turnstile::Challenge;
-use crate::provisioning::workos_api::{Membership, Organization, Unavailable, User, WorkosApi};
+use crate::provisioning::workos_api::{Membership, Unavailable, User, WorkosApi};
 use crate::AppState;
 
 const MAX_BODY_BYTES: usize = 8 * 1024;
@@ -276,8 +284,9 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
         display_name: display_name.as_deref(),
     };
 
-    // The API clock before the first read of WorkOS memberships. Every change
-    // WorkOS made before this moment is in what it reports from here on, so a
+    // The API clock before the first read of WorkOS memberships. This code
+    // takes it that every change WorkOS made before this moment is in what it
+    // answers from here on (NOT verified against the real WorkOS API). So a
     // membership event created earlier is older than that state, and one
     // created later is newer. The current time at the write would make a real
     // change during the request look old. Storage subtracts a safety margin
@@ -334,111 +343,234 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
 
     let name = requested_name.unwrap_or_else(|| default_name(&user));
     let provisioning = state.storage.workspace_provisioning();
-    let (organization, created) = own_organization(&enabled.workos, &claims, &name).await?;
-    let owned = owner_membership(
-        &state,
-        &enabled.workos,
-        &claims,
-        &organization,
-        &memberships,
-    )
-    .await;
-    let owner_membership_id = match owned {
-        Ok(Own::Ready(owner_membership_id)) => owner_membership_id,
-        // Nothing to create: answer from what is there, read under the
-        // user lock.
-        Ok(Own::Bound) => {
-            let outcome = provisioning
-                .standing(&claims.sub)
-                .await
-                .map_err(storage_failed)?;
-            return finish(&state, outcome, StatusCode::OK, &claims).await;
-        }
-        // The request stops before the locked write. If the user was deleted
-        // or deactivated meanwhile (read under the user lock), say so, and
-        // delete the WorkOS organization if this request created it: no
-        // retry will ever find it again. Otherwise the organization is kept
-        // on purpose, so that a retry finds it by its external id.
-        Err(refusal) => {
-            let standing = provisioning.standing(&claims.sub).await;
-            if standing.ok() != Some(ProvisionOutcome::Deactivated) {
-                return Err(refusal);
+    let own = own_organization(&enabled.workos, &claims, &name).await?;
+    // Whether the fate of the WorkOS organization was dealt with on the way:
+    // it was deleted, or a warning names it.
+    let mut settled = false;
+    let answer = async {
+        let owned = owner_membership(&state, &enabled.workos, &claims, &own.id, &memberships).await;
+        let owner_membership_id = match owned {
+            Ok(Own::Ready(owner_membership_id)) => owner_membership_id,
+            // Nothing to create: answer from what is there, read under the
+            // user lock.
+            Ok(Own::Bound) => {
+                let outcome = provisioning
+                    .standing(&claims.sub)
+                    .await
+                    .map_err(storage_failed)?;
+                return finish(&state, outcome, StatusCode::OK, &claims).await;
             }
-            if created {
-                discard_organization(&state, &enabled.workos, &organization.id, &claims).await;
+            // The request stops before the locked write. Find out whether
+            // the caller can ever come back for the organization.
+            Err(stop) => {
+                let no_owner = matches!(stop, NotOwner::NoOwnerMembership);
+                let refusal = stop.into_refusal();
+                let gone = match provisioning.standing(&claims.sub).await {
+                    // Deleted or deactivated meanwhile, read under the user
+                    // lock: every later request is refused.
+                    Ok(ProvisionOutcome::Deactivated) => account_deactivated(),
+                    // WorkOS gave no owner membership. Ask it for the user
+                    // again. Only its own "no such user" counts: the user was
+                    // deleted there and the `user.deleted` event has not
+                    // arrived yet. The answer is the one a caller WorkOS does
+                    // not know gets at the user lookup, which is also what
+                    // the next request of this caller gets until the event
+                    // arrives. An outage is not "gone".
+                    Ok(_) if no_owner => match enabled.workos.user(&claims.sub).await {
+                        Ok(None) => unauthenticated(),
+                        Ok(Some(_)) | Err(Unavailable) => return Err(refusal),
+                    },
+                    // Another refusal, or the standing could not be read:
+                    // nothing is deleted without a clear answer.
+                    Ok(_) | Err(_) => return Err(refusal),
+                };
+                settled = true;
+                leave_organization(&state, &enabled.workos, &own, &claims).await;
+                return Err(gone);
             }
-            return Err(account_deactivated());
+        };
+        let outcome = provisioning
+            .create_workspace(
+                person,
+                NewWorkspace {
+                    slug: &slugify(&name),
+                    name: &name,
+                    workos_org_id: &own.id,
+                    owner_membership_id: &owner_membership_id,
+                    seen_at,
+                    trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
+                },
+            )
+            .await
+            .map_err(storage_failed)?;
+        if outcome == ProvisionOutcome::Deactivated {
+            settled = true;
+            leave_organization(&state, &enabled.workos, &own, &claims).await;
         }
-    };
-    let outcome = provisioning
-        .create_workspace(
-            person,
-            NewWorkspace {
-                slug: &slugify(&name),
-                name: &name,
-                workos_org_id: &organization.id,
-                owner_membership_id: &owner_membership_id,
-                seen_at,
-                trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
-            },
-        )
-        .await
-        .map_err(storage_failed)?;
-    if outcome == ProvisionOutcome::Deactivated && created {
-        discard_organization(&state, &enabled.workos, &organization.id, &claims).await;
+        finish(&state, outcome, StatusCode::CREATED, &claims).await
     }
-    finish(&state, outcome, StatusCode::CREATED, &claims).await
+    .await;
+    // WorkOS got the organization during this request, the request ends with
+    // a refusal, and it neither tried to delete the organization nor named it
+    // in a warning yet: name it now, unless a workspace is bound to it.
+    if answer.is_err() && own.origin != Origin::Found && !settled {
+        report_kept_organization(&state, &own, &claims).await;
+    }
+    answer
 }
 
-/// The user was deleted or deactivated after this request passed its early
-/// check, but this request had already created their WorkOS organization.
-/// Either the locked write refused them, or the request failed before it (for
-/// example WorkOS would not create a membership for a user it no longer
-/// knows). Delete that organization, so a deleted user leaves none behind.
+/// The WorkOS organization of the caller's self-created workspace.
+struct OwnOrganization {
+    id: String,
+    origin: Origin,
+}
+
+/// How this request came to the caller's WorkOS organization.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// WorkOS had it when this request first looked for it.
+    Found,
+    /// This request created it: the answer to its creation call showed it.
+    Created,
+    /// WorkOS did not have it when this request looked, the creation call
+    /// gave no answer that showed it, and WorkOS had it afterwards. A
+    /// concurrent request of the same user created it, or this request did
+    /// and the answer was lost. The two cannot be told apart.
+    Appeared,
+}
+
+/// The one warning that names a WorkOS organization for a self-created
+/// workspace which this request leaves in WorkOS without knowing of a
+/// workspace bound to it. `reason` is:
+/// - `request_failed`: this request created it and was refused;
+/// - `creation_unconfirmed`: it appeared during this request
+///   ([`Origin::Appeared`]) and the request was refused;
+/// - `not_created_by_request`: the caller is gone, and the organization is
+///   not known to be created by this request, so it was not deleted;
+/// - `binding_unknown`: the database could not say whether a workspace is
+///   bound to it.
+fn warn_organization_left(claims: &AccessClaims, own: &OwnOrganization, reason: &'static str) {
+    tracing::warn!(
+        event = "provisioning.workos_organization_left",
+        workos_user_id = %claims.sub,
+        workos_org_id = %own.id,
+        created_by_request = own.origin == Origin::Created,
+        reason,
+        "a WorkOS organization for a self-serve workspace was left without a known workspace; see docs/hosted-web-auth.md"
+    );
+}
+
+/// WorkOS got the organization during this request (the request created it,
+/// or it appeared: see [`Origin`]) and the request ends with a refusal (for
+/// example: WorkOS gave no owner membership, the locked write was superseded,
+/// or storage failed), and nothing says that the user is gone. The
+/// organization is kept. A later request of the same user that gets as far
+/// finds it by its external id and goes on from there. If no such request
+/// comes, it stays in WorkOS, so it is named in a warning.
 ///
-/// Only ever called for an organization this request created. It is deleted
-/// only while no workspace is bound to it: a concurrent request of the same
-/// user may have found it and committed a workspace before the user was
-/// deleted. The refusal is final (a tombstone or a deactivated operator, read
-/// under the user lock), so no workspace can be bound to it afterwards.
+/// Nothing is logged when a workspace is bound to it: a concurrent request of
+/// the same user committed one, or this request did and failed after its
+/// commit. When that cannot be read, the warning says so.
+async fn report_kept_organization(state: &AppState, own: &OwnOrganization, claims: &AccessClaims) {
+    let reason = match mapped_org(state, &own.id).await {
+        Ok(Some(_)) => return,
+        Ok(None) if own.origin == Origin::Created => "request_failed",
+        Ok(None) => "creation_unconfirmed",
+        Err(_) => "binding_unknown",
+    };
+    warn_organization_left(claims, own, reason);
+}
+
+/// The caller cannot come back for their WorkOS organization: they were
+/// deleted or deactivated after this request passed its early check (a
+/// tombstone or a deactivated operator, read under the user lock), or WorkOS
+/// answered that it does not know the user any more. Delete the organization
+/// if this request created it; otherwise name it in a warning.
 ///
-/// Best effort: the request is refused either way. A failed delete leaves an
-/// empty WorkOS organization with no workspace and is logged for cleanup.
-async fn discard_organization(
+/// Rules:
+/// - An organization with a workspace bound to it is never touched: a
+///   concurrent request of the same user may have committed one.
+/// - Only an organization this request created ([`Origin::Created`]) is
+///   deleted. Any other one (left by an earlier attempt, created by a
+///   concurrent request, or created by this request with a lost answer) is
+///   kept and named in the warning `provisioning.workos_organization_left`.
+/// - Best effort: the request is refused either way. A failed delete leaves
+///   the organization and is logged as
+///   `provisioning.workos_organization_cleanup_failed`.
+///
+/// After a tombstone or a deactivation no workspace can be bound to the
+/// organization afterwards, because the locked write refuses the user. After
+/// "no such user" from WorkOS alone that is not so: a concurrent request of
+/// the same user that already holds an owner membership can still commit, and
+/// its workspace is then bound to an organization that WorkOS no longer has.
+/// The user is deleted in WorkOS in that case, so the operator is deactivated
+/// when `user.deleted` arrives.
+async fn leave_organization(
     state: &AppState,
     workos: &WorkosApi,
-    workos_org_id: &str,
+    own: &OwnOrganization,
     claims: &AccessClaims,
 ) {
-    match mapped_org(state, workos_org_id).await {
+    match mapped_org(state, &own.id).await {
         Ok(None) => {}
-        // Bound to a workspace, or not known: keep it.
-        Ok(Some(_)) | Err(_) => return,
+        Ok(Some(_)) => return,
+        // Not known whether a workspace is bound: keep it, and say so.
+        Err(_) => return warn_organization_left(claims, own, "binding_unknown"),
     }
-    match workos.delete_organization(workos_org_id).await {
+    if own.origin != Origin::Created {
+        return warn_organization_left(claims, own, "not_created_by_request");
+    }
+    match workos.delete_organization(&own.id).await {
         Ok(()) => tracing::info!(
             event = "provisioning.workos_organization_discarded",
             workos_user_id = %claims.sub,
-            workos_org_id,
+            workos_org_id = %own.id,
         ),
         Err(Unavailable) => tracing::warn!(
             event = "provisioning.workos_organization_cleanup_failed",
             workos_user_id = %claims.sub,
-            workos_org_id,
-            "the WorkOS organization created for a deleted user was not deleted; delete it in WorkOS"
+            workos_org_id = %own.id,
+            "the WorkOS organization created for a user who is gone was not deleted; delete it in WorkOS"
         ),
     }
 }
 
 /// What [`owner_membership`] found.
 enum Own {
-    /// The id of the user's membership in their WorkOS organization, which
-    /// WorkOS reported as active with the role `owner`. No workspace is bound
-    /// to the organization.
+    /// The id of the user's membership in their WorkOS organization. A WorkOS
+    /// answer showed it as an active membership of this user in this
+    /// organization with the role `owner`: the listing at the start of the
+    /// request, the answer to the creation or to the role change, or the one
+    /// listing after such an answer. No workspace is bound to the
+    /// organization.
     Ready(String),
     /// A workspace is bound to the organization already, and an operator is
     /// mapped to the user: a concurrent request committed.
     Bound,
+}
+
+/// Why [`owner_membership`] gave no owner membership.
+enum NotOwner {
+    /// The answer is about the caller's standing, or storage failed.
+    Refused(Refusal),
+    /// WorkOS did not create the membership or did not change its role, and
+    /// its listing shows no active owner membership either (or failed).
+    NoOwnerMembership,
+}
+
+impl NotOwner {
+    fn into_refusal(self) -> Refusal {
+        match self {
+            NotOwner::Refused(refusal) => refusal,
+            NotOwner::NoOwnerMembership => unavailable(),
+        }
+    }
+}
+
+impl From<Refusal> for NotOwner {
+    fn from(refusal: Refusal) -> Self {
+        NotOwner::Refused(refusal)
+    }
 }
 
 /// One active WorkOS membership in an organization Anseo knows.
@@ -533,42 +665,77 @@ async fn invitations(
 }
 
 /// The WorkOS organization of this user's self-created workspace, and whether
-/// this request created it. Its external id is derived from the user, so a
-/// retry after a failed attempt finds it again.
+/// this request created it. Its external id is derived from the user id, so a
+/// later request of the same user finds it again.
 async fn own_organization(
     workos: &WorkosApi,
     claims: &AccessClaims,
     name: &str,
-) -> Result<(Organization, bool), Refusal> {
+) -> Result<OwnOrganization, Refusal> {
     let external_id = format!("anseo-selfserve:{}", claims.sub);
-    Ok(
-        match workos.organization_by_external_id(&external_id).await? {
-            Some(organization) => (organization, false),
-            None => workos.create_organization(name, &external_id).await?,
+    let (organization, origin) = match workos.organization_by_external_id(&external_id).await? {
+        Some(organization) => (organization, Origin::Found),
+        None => match workos.create_organization(name, &external_id).await? {
+            (organization, true) => (organization, Origin::Created),
+            (organization, false) => (organization, Origin::Appeared),
         },
-    )
+    };
+    Ok(OwnOrganization {
+        id: organization.id,
+        origin,
+    })
 }
 
-/// The membership in `organization`, when WorkOS reports it as active with the
-/// role `owner`.
-fn active_owner(list: &[Membership], organization: &Organization) -> Option<String> {
+/// The id of the membership in `list` that is this user's membership in the
+/// organization, when it is active with the role `owner`.
+fn active_owner(list: &[Membership], claims: &AccessClaims, workos_org_id: &str) -> Option<String> {
     list.iter()
-        .find(|m| m.organization_id == organization.id)
+        .find(|m| m.user_id == claims.sub && m.organization_id == workos_org_id)
         .filter(|m| m.status == "active" && m.role.as_ref().is_some_and(|r| r.slug == OWNER))
         .map(|m| m.id.clone())
 }
 
-/// Make the user the owner of `organization` in WorkOS, unless a workspace is
-/// bound to it already. `memberships` is what WorkOS listed for the user at
-/// the start of the request.
+/// The owner membership after a call that should have produced it: the
+/// creation of the membership, or the change of its role. The answer to that
+/// call counts only when it says everything itself: this user, this
+/// organization, active, the role `owner`. A success status alone proves
+/// nothing, and which fields the real WorkOS API returns is NOT verified.
+///
+/// When the call failed (a concurrent request may have created the membership
+/// first) or its answer does not show that, WorkOS is asked once what is
+/// there now. Anything but an active owner membership stops the request with
+/// 503 and nothing written; a later request starts from the membership WorkOS
+/// lists then and gets the answer for it.
+async fn confirmed_owner(
+    workos: &WorkosApi,
+    claims: &AccessClaims,
+    workos_org_id: &str,
+    answer: Result<Membership, Unavailable>,
+) -> Result<String, NotOwner> {
+    let answered = answer
+        .ok()
+        .and_then(|m| active_owner(&[m], claims, workos_org_id));
+    if let Some(id) = answered {
+        return Ok(id);
+    }
+    let listed = workos
+        .memberships(&claims.sub)
+        .await
+        .map_err(|Unavailable| NotOwner::NoOwnerMembership)?;
+    active_owner(&listed, claims, workos_org_id).ok_or(NotOwner::NoOwnerMembership)
+}
+
+/// Make the user the owner of their WorkOS organization, unless a workspace
+/// is bound to it already. `memberships` is what WorkOS listed for the user
+/// at the start of the request.
 async fn owner_membership(
     state: &AppState,
     workos: &WorkosApi,
     claims: &AccessClaims,
-    organization: &Organization,
+    workos_org_id: &str,
     memberships: &[Membership],
-) -> Result<Own, Refusal> {
-    if mapped_org(state, &organization.id).await?.is_some() {
+) -> Result<Own, NotOwner> {
+    if mapped_org(state, workos_org_id).await?.is_some() {
         // A concurrent request may have committed since this one looked for the
         // operator. Both rows commit together, so look again: the caller then
         // answers with that workspace and writes nothing.
@@ -584,42 +751,28 @@ async fn owner_membership(
         }
         // Bound, with no operator: the workspace is no longer theirs. Do not
         // restore their WorkOS membership.
-        return Err(membership_removed());
+        return Err(membership_removed().into());
     }
     let held = memberships
         .iter()
-        .find(|m| m.organization_id == organization.id);
+        .find(|m| m.user_id == claims.sub && m.organization_id == workos_org_id);
     let owner_membership_id = match held {
         None => {
-            // The answer to the creation counts only when it says all three
-            // things itself: active, this organization, the role `owner`.
-            // Which fields the real WorkOS API returns here is NOT verified,
-            // so nothing is assumed about a missing or different field.
             let created = workos
-                .create_membership(&claims.sub, &organization.id, OWNER)
-                .await
-                .ok()
-                .and_then(|created| active_owner(&[created], organization));
-            match created {
-                Some(id) => id,
-                // The creation failed (a concurrent request may have added the
-                // membership first), or its answer does not show an active
-                // owner. Ask WorkOS once what is there now. Anything but an
-                // active owner membership stops the request with 503 and
-                // nothing written; the next request starts from the
-                // membership WorkOS lists and gets the answer for it.
-                None => active_owner(&workos.memberships(&claims.sub).await?, organization)
-                    .ok_or_else(unavailable)?,
-            }
+                .create_membership(&claims.sub, workos_org_id, OWNER)
+                .await;
+            confirmed_owner(workos, claims, workos_org_id, created).await?
         }
         Some(m) if m.status == "active" => {
-            if m.role.as_ref().is_none_or(|r| r.slug != OWNER) {
-                workos.set_membership_role(&m.id, OWNER).await?;
+            if m.role.as_ref().is_some_and(|r| r.slug == OWNER) {
+                m.id.clone()
+            } else {
+                let changed = workos.set_membership_role(&m.id, OWNER).await;
+                confirmed_owner(workos, claims, workos_org_id, changed).await?
             }
-            m.id.clone()
         }
-        Some(m) if m.status == "pending" => return Err(invitation_pending()),
-        Some(_) => return Err(membership_removed()),
+        Some(m) if m.status == "pending" => return Err(invitation_pending().into()),
+        Some(_) => return Err(membership_removed().into()),
     };
     Ok(Own::Ready(owner_membership_id))
 }

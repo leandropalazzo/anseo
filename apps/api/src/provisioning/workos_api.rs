@@ -2,6 +2,16 @@
 //!
 //! Every failure is one [`Unavailable`]: the caller writes nothing and answers
 //! 503. Errors are logged without URLs, which can carry an email address.
+//!
+//! An answer is used only for what it says itself. Each call checks that the
+//! answer is about what was asked for: the user id of a user and of every
+//! listed membership, the email of every listed invitation, the external id of
+//! an organization. An answer that is about something else is a failure. The
+//! callers check the rest (status, organization and role of a membership).
+//!
+//! NOT verified against the real WorkOS API from this repository: the paths,
+//! the query parameters, the request bodies and the field names in this file.
+//! The tests run against a local fake that was written from the same reading.
 
 use chrono::{DateTime, Utc};
 use reqwest::{Method, StatusCode};
@@ -17,6 +27,7 @@ pub(crate) struct Unavailable;
 
 #[derive(Deserialize)]
 pub(crate) struct User {
+    id: String,
     pub(crate) email: String,
     #[serde(default)]
     pub(crate) email_verified: bool,
@@ -32,6 +43,7 @@ pub(crate) struct RoleRef {
 #[derive(Deserialize)]
 pub(crate) struct Membership {
     pub(crate) id: String,
+    pub(crate) user_id: String,
     pub(crate) organization_id: String,
     /// `active`, `inactive` or `pending`.
     pub(crate) status: String,
@@ -40,6 +52,7 @@ pub(crate) struct Membership {
 
 #[derive(Deserialize)]
 pub(crate) struct Invitation {
+    email: String,
     /// `pending`, `accepted`, `expired` or `revoked`.
     pub(crate) state: String,
     pub(crate) organization_id: Option<String>,
@@ -50,6 +63,7 @@ pub(crate) struct Invitation {
 #[derive(Deserialize)]
 pub(crate) struct Organization {
     pub(crate) id: String,
+    external_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -175,12 +189,29 @@ impl WorkosApi {
         Err(Unavailable)
     }
 
-    pub(crate) async fn user(&self, id: &str) -> Result<Option<User>, Unavailable> {
-        let url = self.url(&["user_management", "users", id])?;
-        self.send("get_user", Method::GET, url, None).await
+    /// An answer that is about something other than what was asked for.
+    fn mismatch(operation: &'static str) -> Unavailable {
+        Self::failed(
+            operation,
+            None,
+            "the answer is not about what was asked for".into(),
+        )
     }
 
-    /// Every membership of the user, in every status.
+    /// The user with this id, or `None` when WorkOS answers 404 for it. Any
+    /// other failure, and an answer that carries another id, is
+    /// [`Unavailable`]: an outage never counts as "no such user".
+    pub(crate) async fn user(&self, id: &str) -> Result<Option<User>, Unavailable> {
+        let url = self.url(&["user_management", "users", id])?;
+        let user: Option<User> = self.send("get_user", Method::GET, url, None).await?;
+        match user {
+            Some(user) if user.id != id => Err(Self::mismatch("get_user")),
+            user => Ok(user),
+        }
+    }
+
+    /// Every membership of the user, in every status. A listing that holds a
+    /// membership of another user is a failure.
     pub(crate) async fn memberships(&self, user_id: &str) -> Result<Vec<Membership>, Unavailable> {
         let mut url = self.url(&["user_management", "organization_memberships"])?;
         {
@@ -190,13 +221,27 @@ impl WorkosApi {
                 query.append_pair("statuses[]", status);
             }
         }
-        self.list("list_memberships", url).await
+        let memberships: Vec<Membership> = self.list("list_memberships", url).await?;
+        if memberships.iter().any(|m| m.user_id != user_id) {
+            return Err(Self::mismatch("list_memberships"));
+        }
+        Ok(memberships)
     }
 
+    /// Every invitation addressed to `email`. A listing that holds an
+    /// invitation for another address (compared without regard to ASCII case)
+    /// is a failure.
     pub(crate) async fn invitations(&self, email: &str) -> Result<Vec<Invitation>, Unavailable> {
         let mut url = self.url(&["user_management", "invitations"])?;
         url.query_pairs_mut().append_pair("email", email);
-        self.list("list_invitations", url).await
+        let invitations: Vec<Invitation> = self.list("list_invitations", url).await?;
+        if invitations
+            .iter()
+            .any(|i| !i.email.eq_ignore_ascii_case(email))
+        {
+            return Err(Self::mismatch("list_invitations"));
+        }
+        Ok(invitations)
     }
 
     pub(crate) async fn organization_by_external_id(
@@ -204,12 +249,26 @@ impl WorkosApi {
         external_id: &str,
     ) -> Result<Option<Organization>, Unavailable> {
         let url = self.url(&["organizations", "external_id", external_id])?;
-        self.send("get_organization", Method::GET, url, None).await
+        let organization: Option<Organization> = self
+            .send("get_organization", Method::GET, url, None)
+            .await?;
+        match organization {
+            Some(o) if o.external_id.as_deref() != Some(external_id) => {
+                Err(Self::mismatch("get_organization"))
+            }
+            organization => Ok(organization),
+        }
     }
 
-    /// `external_id` is unique in WorkOS, so a lost race or an earlier attempt
-    /// is answered by the organization that already holds it. The flag is true
-    /// only when this call created the organization.
+    /// Create the organization, or find the one that holds `external_id`. The
+    /// flag is true only when the answer to the creation itself shows an
+    /// organization with this external id. After any other answer the
+    /// organization is looked up by its external id and the flag is false:
+    /// an earlier attempt or a concurrent request may have created it, and so
+    /// may this call when its answer was lost.
+    ///
+    /// This relies on WorkOS keeping `external_id` unique, so that a second
+    /// creation fails. That is NOT verified against the real WorkOS API.
     pub(crate) async fn create_organization(
         &self,
         name: &str,
@@ -218,10 +277,12 @@ impl WorkosApi {
         let url = self.url(&["organizations"])?;
         let body = json!({ "name": name, "external_id": external_id });
         match self
-            .send("create_organization", Method::POST, url, Some(body))
+            .send::<Organization>("create_organization", Method::POST, url, Some(body))
             .await
         {
-            Ok(Some(organization)) => Ok((organization, true)),
+            Ok(Some(organization)) if organization.external_id.as_deref() == Some(external_id) => {
+                Ok((organization, true))
+            }
             _ => self
                 .organization_by_external_id(external_id)
                 .await?
@@ -230,7 +291,10 @@ impl WorkosApi {
         }
     }
 
-    /// Delete an organization. One that is already gone counts as deleted.
+    /// Delete an organization. A success status counts as deleted, and so
+    /// does a 404 (it is already gone). The deletion is not read back: that
+    /// a success status means the organization is gone is NOT verified against
+    /// the real WorkOS API.
     pub(crate) async fn delete_organization(&self, id: &str) -> Result<(), Unavailable> {
         let url = self.url(&["organizations", id])?;
         self.execute("delete_organization", Method::DELETE, url, None)
@@ -241,10 +305,11 @@ impl WorkosApi {
     /// The membership as WorkOS answered the creation.
     ///
     /// NOT verified against the real WorkOS API: that the answer carries `id`,
-    /// `organization_id`, `status` and `role.slug`. An answer without one of
-    /// the first three does not decode and is a failure here. The caller
-    /// accepts the answer only when it shows an active owner membership of the
-    /// organization, and otherwise lists the memberships.
+    /// `user_id`, `organization_id`, `status` and `role.slug`. An answer
+    /// without one of the first four does not decode and is a failure here.
+    /// The caller accepts the answer only when it shows an active owner
+    /// membership of this user in the organization, and otherwise lists the
+    /// memberships.
     pub(crate) async fn create_membership(
         &self,
         user_id: &str,
@@ -262,16 +327,23 @@ impl WorkosApi {
             .ok_or(Unavailable)
     }
 
+    /// The membership as WorkOS answered the role change.
+    ///
+    /// NOT verified against the real WorkOS API: the route, the body, and that
+    /// the answer is the membership with the fields named at
+    /// [`Self::create_membership`]. A success status alone proves nothing
+    /// here: the caller accepts the answer only when it shows an active owner
+    /// membership of this user in the organization, and otherwise lists the
+    /// memberships.
     pub(crate) async fn set_membership_role(
         &self,
         membership_id: &str,
         role_slug: &str,
-    ) -> Result<(), Unavailable> {
+    ) -> Result<Membership, Unavailable> {
         let url = self.url(&["user_management", "organization_memberships", membership_id])?;
         let body = json!({ "role_slug": role_slug });
-        self.send::<Value>("update_membership", Method::PUT, url, Some(body))
+        self.send("update_membership", Method::PUT, url, Some(body))
             .await?
-            .map(drop)
             .ok_or(Unavailable)
     }
 }

@@ -20,8 +20,10 @@ use anseo_storage::repositories::workspace_provisioning::{
 };
 use anseo_storage::Storage;
 use axum::body::Body;
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, State};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -98,11 +100,54 @@ struct World {
     create_memberships_as: Option<(&'static str, &'static str)>,
     fail_organization_deletes: bool,
     garble_invitations: bool,
-    /// Hold back the answer to the next invitation listing.
-    stall_invitations: bool,
+    /// Reading a user fails with a 500.
+    fail_user_reads: bool,
+    /// The fake creates the organization and then answers 500, as when the
+    /// answer to the creation is lost.
+    lose_organization_create_answers: bool,
+    /// What the fake does with a role change.
+    role_changes: RoleChange,
+    /// One kind of answer that is about something other than what was asked.
+    wrong: Option<Wrong>,
     /// Every request to the fake, as `METHOD /path`.
     calls: Vec<String>,
 }
+
+/// What the fake does with `PUT` on a membership.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum RoleChange {
+    /// The role is changed and the answer shows it.
+    #[default]
+    Applied,
+    /// 200, but the role stays as it was, and the answer shows that.
+    Ignored,
+    /// 500, and the role stays as it was.
+    Fails,
+    /// The role is changed, but the answer names another organization.
+    AnsweredForOtherOrganization,
+    /// The role is changed, but the answer names another user.
+    AnsweredForOtherUser,
+    /// The role is changed, but the answer shows the status `inactive`.
+    AnsweredInactive,
+}
+
+/// An answer of the fake that is about something other than what was asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Wrong {
+    /// The user that is read has another id.
+    UserId,
+    /// The listed memberships belong to another user.
+    MembershipUser,
+    /// The listed invitations are addressed to another email.
+    InvitationEmail,
+    /// The organization found by its external id has another external id.
+    FoundExternalId,
+    /// The answer to the creation of an organization has another external id.
+    CreatedExternalId,
+}
+
+const SOMEONE_ELSE: &str = "user_someone_else";
+const OTHER_EXTERNAL_ID: &str = "anseo-selfserve:user_someone_else";
 
 #[derive(Clone, Default)]
 struct Fake(Arc<Mutex<World>>);
@@ -219,9 +264,14 @@ impl Respond for Fake {
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
         match (method.as_str(), segments.as_slice()) {
             ("GET", ["user_management", "users", id]) => {
+                if world.fail_user_reads {
+                    return ResponseTemplate::new(500);
+                }
+                let wrong_id = world.wrong == Some(Wrong::UserId);
                 match world.users.iter().find(|u| u.id == *id) {
                     Some(u) => ResponseTemplate::new(200).set_body_json(json!({
-                        "id": u.id, "email": u.email, "email_verified": u.verified,
+                        "id": if wrong_id { SOMEONE_ELSE } else { u.id.as_str() },
+                        "email": u.email, "email_verified": u.verified,
                         "first_name": u.first_name, "last_name": null,
                     })),
                     None => ResponseTemplate::new(404),
@@ -229,12 +279,19 @@ impl Respond for Fake {
             }
             ("GET", ["user_management", "organization_memberships"]) => {
                 let user = query("user_id").unwrap_or_default();
+                let wrong_user = world.wrong == Some(Wrong::MembershipUser);
                 page(
                     world
                         .memberships
                         .iter()
                         .filter(|m| m.user == user)
-                        .map(membership_json)
+                        .map(|m| {
+                            let mut listed = membership_json(m);
+                            if wrong_user {
+                                listed["user_id"] = json!(SOMEONE_ELSE);
+                            }
+                            listed
+                        })
                         .collect(),
                 )
             }
@@ -275,47 +332,60 @@ impl Respond for Fake {
             // the body names the role slug, and the answer is the membership.
             ("PUT", ["user_management", "organization_memberships", id]) => {
                 let role = text(&body(), "role_slug");
-                match world.memberships.iter_mut().find(|m| m.id == *id) {
-                    Some(m) => {
-                        m.role = role;
-                        ResponseTemplate::new(200).set_body_json(membership_json(m))
-                    }
-                    None => ResponseTemplate::new(404),
+                let change = world.role_changes;
+                let Some(m) = world.memberships.iter_mut().find(|m| m.id == *id) else {
+                    return ResponseTemplate::new(404);
+                };
+                if change == RoleChange::Fails {
+                    return ResponseTemplate::new(500);
                 }
+                if change != RoleChange::Ignored {
+                    m.role = role;
+                }
+                let mut answer = membership_json(m);
+                match change {
+                    RoleChange::AnsweredForOtherOrganization => {
+                        answer["organization_id"] = json!("org_someone_else")
+                    }
+                    RoleChange::AnsweredForOtherUser => answer["user_id"] = json!(SOMEONE_ELSE),
+                    RoleChange::AnsweredInactive => answer["status"] = json!("inactive"),
+                    RoleChange::Applied | RoleChange::Ignored | RoleChange::Fails => {}
+                }
+                ResponseTemplate::new(200).set_body_json(answer)
             }
             ("GET", ["user_management", "invitations"]) => {
                 if world.garble_invitations {
                     return ResponseTemplate::new(200).set_body_string("not json");
                 }
                 let email = query("email").unwrap_or_default();
-                let stall = std::mem::take(&mut world.stall_invitations);
-                let answer = page(
+                let wrong_email = world.wrong == Some(Wrong::InvitationEmail);
+                page(
                     world
                         .invitations
                         .iter()
                         .filter(|i| i.email == email)
                         .map(|i| {
                             json!({
-                                "email": i.email, "state": i.state, "organization_id": i.org,
+                                "email": if wrong_email { "someone-else@acme.test" } else { i.email.as_str() },
+                                "state": i.state, "organization_id": i.org,
                                 "accepted_user_id": i.accepted_user_id,
                                 "expires_at": "2999-01-01T00:00:00Z",
                             })
                         })
                         .collect(),
-                );
-                if stall {
-                    answer.set_delay(Duration::from_secs(2))
-                } else {
-                    answer
-                }
+                )
             }
             ("GET", ["organizations", "external_id", external]) => {
+                let wrong_found = world.wrong == Some(Wrong::FoundExternalId);
                 match world
                     .orgs
                     .iter()
                     .find(|o| o.external_id.as_deref() == Some(*external))
                 {
-                    Some(o) => ResponseTemplate::new(200).set_body_json(json!({ "id": o.id })),
+                    Some(o) => ResponseTemplate::new(200).set_body_json(json!({
+                        "id": o.id,
+                        "external_id": if wrong_found { Some(OTHER_EXTERNAL_ID) } else { o.external_id.as_deref() },
+                    })),
                     None => ResponseTemplate::new(404),
                 }
             }
@@ -331,12 +401,22 @@ impl Respond for Fake {
                 let id = format!("org_wos_{}", world.orgs.len());
                 world.orgs.push(FakeOrg {
                     id: id.clone(),
-                    external_id: Some(external),
+                    external_id: Some(external.clone()),
                 });
-                ResponseTemplate::new(201).set_body_json(json!({ "id": id }))
+                if world.lose_organization_create_answers {
+                    return ResponseTemplate::new(500);
+                }
+                let answered = if world.wrong == Some(Wrong::CreatedExternalId) {
+                    OTHER_EXTERNAL_ID
+                } else {
+                    external.as_str()
+                };
+                ResponseTemplate::new(201)
+                    .set_body_json(json!({ "id": id, "external_id": answered }))
             }
-            // WorkOS answers a deletion with an empty body, and deletes the
-            // organization's memberships with it.
+            // The fake answers a deletion with an empty body and drops the
+            // memberships of the organization with it. Both are this fake's
+            // choice: what the real WorkOS API does is not verified.
             ("DELETE", ["organizations", id]) => {
                 if world.fail_organization_deletes {
                     return ResponseTemplate::new(500);
@@ -351,6 +431,132 @@ impl Respond for Fake {
             _ => ResponseTemplate::new(404),
         }
     }
+}
+
+// ── The gate in front of the fake ────────────────────────────────────────────
+
+/// How long the gate holds a call when the test never releases it. Only a
+/// safety net, so that a broken test ends; no test waits for it.
+const HELD_AT_MOST: Duration = Duration::from_secs(120);
+
+struct Hold {
+    call: String,
+    arrived: tokio::sync::oneshot::Sender<()>,
+    release: tokio::sync::oneshot::Receiver<()>,
+}
+
+/// Every call of the API to the fake goes through the gate. A test can hold
+/// back one call there until it releases it, so the order of what happens
+/// during a request is set by the test and not by the clock.
+#[derive(Clone, Default)]
+struct Gate(Arc<Mutex<Option<Hold>>>);
+
+/// A call the gate holds back, or will hold back when it arrives.
+struct Held {
+    call: String,
+    arrived: tokio::sync::oneshot::Receiver<()>,
+    release: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Gate {
+    /// Hold back the next `call` (`METHOD /path`) before it reaches the fake.
+    fn hold(&self, call: &str) -> Held {
+        let (arrived_tx, arrived_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        let earlier = self.0.lock().unwrap().replace(Hold {
+            call: call.into(),
+            arrived: arrived_tx,
+            release: release_rx,
+        });
+        assert!(earlier.is_none(), "the gate holds one call at a time");
+        Held {
+            call: call.into(),
+            arrived: arrived_rx,
+            release: release_tx,
+        }
+    }
+
+    fn take(&self, call: &str) -> Option<Hold> {
+        let mut hold = self.0.lock().unwrap();
+        if hold.as_ref().is_some_and(|h| h.call == call) {
+            hold.take()
+        } else {
+            None
+        }
+    }
+}
+
+impl Held {
+    /// Wait until the call has reached the gate. It has not reached the fake.
+    async fn arrived(&mut self) {
+        tokio::time::timeout(BLOCKED_FOR, &mut self.arrived)
+            .await
+            .unwrap_or_else(|_| panic!("the call {} was never made", self.call))
+            .expect("the gate is gone");
+    }
+
+    /// Let the call go on to the fake.
+    fn release(self) {
+        self.release.send(()).expect("the held call is gone");
+    }
+}
+
+#[derive(Clone)]
+struct GateState {
+    gate: Gate,
+    upstream: String,
+    client: reqwest::Client,
+}
+
+async fn through_the_gate(State(state): State<GateState>, request: Request<Body>) -> Response {
+    let (parts, body) = request.into_parts();
+    let target = parts
+        .uri
+        .path_and_query()
+        .map_or("/", |target| target.as_str());
+    let hold = state
+        .gate
+        .take(&format!("{} {}", parts.method, parts.uri.path()));
+    if let Some(hold) = hold {
+        let _ = hold.arrived.send(());
+        let _ = tokio::time::timeout(HELD_AT_MOST, hold.release).await;
+    }
+    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+    let mut forwarded = state
+        .client
+        .request(parts.method.clone(), format!("{}{target}", state.upstream))
+        .body(body);
+    for name in [AUTHORIZATION, CONTENT_TYPE] {
+        if let Some(value) = parts.headers.get(&name) {
+            forwarded = forwarded.header(name, value);
+        }
+    }
+    let answer = forwarded.send().await.expect("the fake answers");
+    let status = answer.status();
+    let content_type = answer.headers().get(CONTENT_TYPE).cloned();
+    let body = answer.bytes().await.unwrap();
+    let mut response = (status, body).into_response();
+    if let Some(content_type) = content_type {
+        response.headers_mut().insert(CONTENT_TYPE, content_type);
+    }
+    response
+}
+
+/// Serve the gate in front of the fake at `upstream`. Returns the gate and
+/// its base URL.
+async fn start_gate(upstream: String) -> (Gate, String) {
+    let gate = Gate::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .fallback(through_the_gate)
+        .with_state(GateState {
+            gate: gate.clone(),
+            upstream,
+            client: reqwest::Client::new(),
+        });
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (gate, url)
 }
 
 // ── Harness ──────────────────────────────────────────────────────────────────
@@ -460,6 +666,8 @@ struct Harness {
     /// Held so the fake stays up.
     _server: MockServer,
     fake: Fake,
+    /// In front of the fake: holds back a call until the test releases it.
+    gate: Gate,
     pool: PgPool,
     app: Router,
 }
@@ -511,6 +719,8 @@ async fn harness_with(admin: &PgPool, options: Options) -> Harness {
     // Load the keys while the key server is certainly alive.
     verifier.verify(&token("warmup", None, None)).await.unwrap();
 
+    let (gate, gate_url) = start_gate(server.uri()).await;
+
     let pool = restricted_pool(admin).await;
     let storage = Arc::new(Storage::from_pool(pool.clone()));
     let role = storage.identity().current_db_role().await.unwrap();
@@ -528,9 +738,9 @@ async fn harness_with(admin: &PgPool, options: Options) -> Harness {
     if options.enabled {
         state = state.with_provisioning(
             Provisioning::enabled(ProvisioningConfig {
-                workos_api_base_url: server.uri(),
+                workos_api_base_url: gate_url.clone(),
                 workos_api_key: API_KEY.into(),
-                turnstile_siteverify_url: format!("{}/siteverify", server.uri()),
+                turnstile_siteverify_url: format!("{gate_url}/siteverify"),
                 turnstile_secret_key: TURNSTILE_SECRET.into(),
                 client_ip: options.client_ip,
             })
@@ -540,6 +750,7 @@ async fn harness_with(admin: &PgPool, options: Options) -> Harness {
     Harness {
         _server: server,
         fake,
+        gate,
         pool,
         app: router(state),
     }
@@ -953,16 +1164,19 @@ async fn concurrent_calls_create_one_workspace(admin: PgPool) {
 }
 
 /// A request that read WorkOS before another one committed finishes after it.
+/// The gate holds the first request after it has listed its memberships, and
+/// lets it go on once the second request has its answer.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn a_request_overtaken_by_another_replays_its_workspace(admin: PgPool) {
     let h = harness(&admin).await;
     h.fake.user("user_a", "a@acme.test");
-    h.fake.world().stall_invitations = true;
-    let (slow, fast) = tokio::join!(provision(&h, "user_a"), async {
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        provision(&h, "user_a").await
-    });
+    let mut held = h.gate.hold("GET /user_management/invitations");
+    let slow = spawn_request(&h, provisioning_request("user_a"));
+    held.arrived().await;
+    let fast = provision(&h, "user_a").await;
     fast.expect(StatusCode::CREATED, "");
+    held.release();
+    let slow = unblocked(slow, "the overtaken request").await;
     slow.expect(StatusCode::OK, "");
     assert_eq!(slow.body["org_id"], fast.body["org_id"]);
     assert_eq!(written(&admin).await, [1; 6]);
@@ -3036,43 +3250,52 @@ async fn a_created_membership_counts_only_as_an_active_owner(admin: PgPool) {
     )));
 }
 
-/// Wait until the fake has received `call` at or after position `from`.
-async fn wait_for_call(h: &Harness, call: &str, from: usize) {
-    let seen = || h.fake.world().calls[from..].iter().any(|c| c == call);
-    tokio::time::timeout(BLOCKED_FOR, async {
-        while !seen() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("the request never made the call {call}"));
+const CREATE_MEMBERSHIP: &str = "POST /user_management/organization_memberships";
+const LEFT: &str = "provisioning.workos_organization_left";
+const CLEANUP_FAILED: &str = "provisioning.workos_organization_cleanup_failed";
+
+/// The captured log lines that contain every one of `needles`.
+fn logged(needles: &[&str]) -> Vec<String> {
+    String::from_utf8_lossy(&logs().0.lock().unwrap())
+        .lines()
+        .filter(|line| needles.iter().all(|needle| line.contains(needle)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Start a provisioning request for `sub` and wait until the gate holds its
+/// next `call` to the fake. The request goes on when the returned hold is
+/// released.
+async fn hold_provisioning_at(
+    h: &Harness,
+    sub: &str,
+    call: &str,
+) -> (Held, tokio::task::JoinHandle<Reply>) {
+    let mut held = h.gate.hold(call);
+    let request = spawn_request(h, provisioning_request(sub));
+    held.arrived().await;
+    (held, request)
 }
 
 /// Start a provisioning request for `sub` and delete the user in WorkOS while
 /// the request is between its early checks and the creation of the owner
 /// membership: the fake forgets the user, and the signed `user.deleted`
-/// commits the tombstone. Returns the provisioning reply.
+/// commits the tombstone. Only then does the gate let the creation of the
+/// membership through. Returns the provisioning reply.
 async fn delete_user_before_the_membership_is_created(
     h: &Harness,
     admin: &PgPool,
     sub: &str,
     event_id: &str,
 ) -> Reply {
-    let from = {
-        let mut world = h.fake.world();
-        world.stall_invitations = true;
-        world.calls.len()
-    };
-    let request = spawn_request(h, provisioning_request(sub));
-    // The request has read the user and the memberships, and now waits for
-    // the invitation listing that the fake holds back.
-    wait_for_call(h, "GET /user_management/invitations", from).await;
+    let (held, request) = hold_provisioning_at(h, sub, CREATE_MEMBERSHIP).await;
     h.fake.world().users.retain(|u| u.id != sub);
     deliver(h, &user_deleted(event_id, sub)).await;
     assert_eq!(
         webhook_outcome(admin, event_id).await,
         "user_tombstoned_unmapped"
     );
+    held.release();
     unblocked(request, "provisioning").await
 }
 
@@ -3085,7 +3308,6 @@ async fn a_user_deleted_before_the_membership_is_created_leaves_no_workos_organi
     admin: PgPool,
 ) {
     const SUB: &str = "user_vanished";
-    const CREATE_MEMBERSHIP: &str = "POST /user_management/organization_memberships";
     let h = harness(&admin).await;
     h.fake.user(SUB, "vanished@acme.test");
 
@@ -3126,28 +3348,25 @@ async fn a_user_deleted_before_the_membership_is_created_leaves_no_workos_organi
         .expect(StatusCode::FORBIDDEN, "account_deactivated");
     assert_eq!(h.fake.world().orgs.len(), 1);
     let left = h.fake.world().orgs[0].id.clone();
-    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
-    let warnings: Vec<&str> = logged
-        .lines()
-        .filter(|line| {
-            line.contains("provisioning.workos_organization_cleanup_failed") && line.contains(&sub)
-        })
-        .collect();
+    let warnings = logged(&[CLEANUP_FAILED, &sub]);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
     assert!(warnings[0].contains(&left), "{}", warnings[0]);
+    // One warning names it, not two.
+    assert_eq!(logged(&[LEFT, &sub]), Vec::<String>::new());
     h.fake.world().fail_organization_deletes = false;
 
     // An organization this request found, and did not create, is never
-    // deleted. The answer is still 403.
-    const EARLIER: &str = "user_vanished_earlier";
-    h.fake.user(EARLIER, "vanished-earlier@acme.test");
+    // deleted. The answer is still 403, and one warning names the
+    // organization, because no request will find it again.
+    let earlier = format!("user_vanished_earlier_{}", Uuid::new_v4().simple());
+    h.fake.user(&earlier, "vanished-earlier@acme.test");
     h.fake.world().orgs.push(FakeOrg {
         id: "org_vanished_earlier".into(),
-        external_id: Some(format!("anseo-selfserve:{EARLIER}")),
+        external_id: Some(format!("anseo-selfserve:{earlier}")),
     });
     let calls_before = h.fake.world().calls.len();
-    delete_user_before_the_membership_is_created(&h, &admin, EARLIER, "evt_vanished_earlier")
+    delete_user_before_the_membership_is_created(&h, &admin, &earlier, "evt_vanished_earlier")
         .await
         .expect(StatusCode::FORBIDDEN, "account_deactivated");
     {
@@ -3157,6 +3376,24 @@ async fn a_user_deleted_before_the_membership_is_created_leaves_no_workos_organi
             .iter()
             .any(|call| call.starts_with("DELETE ")));
     }
+    let warnings = logged(&[LEFT, &earlier]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(
+        warnings[0].contains("org_vanished_earlier"),
+        "{}",
+        warnings[0]
+    );
+    assert!(
+        warnings[0].contains("created_by_request=false"),
+        "{}",
+        warnings[0]
+    );
+    assert!(
+        warnings[0].contains("not_created_by_request"),
+        "{}",
+        warnings[0]
+    );
     assert_eq!(written(&admin).await, [0; 6]);
 }
 
@@ -3237,11 +3474,14 @@ async fn an_own_membership_with_another_role_is_made_owner(admin: PgPool) {
 }
 
 /// The recovery after `provisioning.superseded` for a role change. A role
-/// event that counts as newer than the state the request read (here: created
-/// inside the safety margin before the read) stops the request with 503. The
-/// request has set the role back to `owner` in WorkOS by then. A later
-/// request succeeds in both ways it can: when its own state is newer than the
-/// stored event, and when the WorkOS event for the corrected role has arrived.
+/// event that is newer than the state the request read stops the request with
+/// 503. The request has set the role back to `owner` in WorkOS by then. A
+/// later request succeeds in both ways it can: when its own state is newer
+/// than the stored event, and when the WorkOS event for the corrected role
+/// has arrived.
+///
+/// The stored event is an hour ahead of the clock, so the two refused
+/// requests are refused however slow the machine is.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
     let h = harness(&admin).await;
@@ -3264,11 +3504,7 @@ async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
         };
         deliver(
             &h,
-            &event(
-                &format!("evt_recover_{recovery}"),
-                "viewer",
-                -SEEN_AT_SAFETY_MARGIN_SECS / 2,
-            ),
+            &event(&format!("evt_recover_{recovery}"), "viewer", 3600),
         )
         .await;
 
@@ -3280,12 +3516,7 @@ async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
                 .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
         }
         assert_eq!(written(&admin).await, before);
-        let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
-        let notes = logged
-            .lines()
-            .filter(|line| line.contains("provisioning.superseded") && line.contains(&sub))
-            .count();
-        assert_eq!(notes, 2);
+        assert_eq!(logged(&["provisioning.superseded", &sub]).len(), 2);
         // The refused request did set the role in WorkOS.
         let role_in_workos = |h: &Harness| {
             let world = h.fake.world();
@@ -3295,10 +3526,10 @@ async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
         assert_eq!(role_in_workos(&h), "owner");
 
         if recovery == "later" {
-            // An hour passes: the stored event is an hour older for every
-            // request from now on.
+            // Two hours pass: the stored event is two hours older for every
+            // request from now on, and so an hour behind the clock.
             sqlx::query(
-                "UPDATE workos_memberships SET last_event_at = last_event_at - interval '1 hour' \
+                "UPDATE workos_memberships SET last_event_at = last_event_at - interval '2 hours' \
                  WHERE workos_user_id = $1",
             )
             .bind(&sub)
@@ -3306,8 +3537,9 @@ async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
             .await
             .unwrap();
         } else {
-            // WorkOS reports the role the refused request set.
-            deliver(&h, &event("evt_recover_owner", "owner", 0)).await;
+            // WorkOS reports the role the refused request set, in an event
+            // newer than the stored one.
+            deliver(&h, &event("evt_recover_owner", "owner", 3700)).await;
         }
         let reply = provision(&h, &sub).await;
         reply.expect(StatusCode::CREATED, "");
@@ -3321,30 +3553,76 @@ async fn a_superseded_request_recovers_with_a_later_request(admin: PgPool) {
     assert_eq!(written(&admin).await, [2; 6]);
 }
 
+/// A membership event created at exactly `created_at`.
+#[allow(clippy::too_many_arguments)]
+fn membership_event_at(
+    id: &str,
+    kind: &str,
+    membership: &str,
+    user: &str,
+    org: &str,
+    role: &str,
+    status: &str,
+    created_at: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    json!({
+        "id": id,
+        "event": format!("organization_membership.{kind}"),
+        "created_at": created_at.to_rfc3339_opts(chrono::SecondsFormat::Micros, true),
+        "data": {
+            "id": membership, "user_id": user, "organization_id": org,
+            "role": { "slug": role }, "status": status,
+        },
+    })
+}
+
+/// The time T stored for the one membership of `sub`.
+async fn stored_state_time(admin: &PgPool, sub: &str) -> chrono::DateTime<chrono::Utc> {
+    sqlx::query_scalar("SELECT last_event_at FROM workos_memberships WHERE workos_user_id = $1")
+        .bind(sub)
+        .fetch_one(admin)
+        .await
+        .unwrap()
+}
+
 /// The safety margin, through the real routes. The state a request reads is
-/// stored with a time `SEEN_AT_SAFETY_MARGIN_SECS` before the API clock, so:
+/// stored with the time T: `SEEN_AT_SAFETY_MARGIN_SECS` before the API clock
+/// at the read. So:
 ///
-/// - an event created less than the margin before the read counts as newer
-///   and is applied. This keeps a real suspension or role change when the API
-///   clock is ahead of the WorkOS clock by less than the margin. It also lets
-///   a stale event of that age win until WorkOS sends the later one;
-/// - an event created more than the margin before the read is older than the
-///   state and changes nothing.
+/// - an event created after T counts as newer and is applied, also when it
+///   was created before the read. This keeps a real suspension or role change
+///   when the API clock is ahead of the WorkOS clock by less than the margin.
+///   It also lets a stale event of that age win until WorkOS sends the later
+///   one, and on a join that can be a higher role than WorkOS shows now;
+/// - an event created before T is older than the state and changes nothing.
+///
+/// The cases after a request take T from the stored row and place their
+/// events one second after and one second before it, so they do not depend on
+/// the speed of the machine.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn an_event_inside_the_safety_margin_counts_as_newer_than_the_state(admin: PgPool) {
-    let inside = -SEEN_AT_SAFETY_MARGIN_SECS / 2;
-    let outside = -(SEEN_AT_SAFETY_MARGIN_SECS + 60);
+    let margin = chrono::Duration::seconds(SEEN_AT_SAFETY_MARGIN_SECS);
+    let second = chrono::Duration::seconds(1);
     let org_id = inviting_org(&admin, "org_invite").await;
     let h = harness(&admin).await;
 
     // The owner of a new workspace is suspended in WorkOS.
     h.fake.user("user_ahead", "ahead@acme.test");
     let (org, membership) = next_workos_ids(&h);
+    let before = chrono::Utc::now();
     provision(&h, "user_ahead")
         .await
         .expect(StatusCode::CREATED, "");
-    let suspension = |id: &str, offset_secs: i64| {
-        membership_event_of(
+    let after = chrono::Utc::now();
+    // T is the margin before a clock reading taken during the request.
+    // Postgres keeps microseconds, so allow for the cut.
+    let t = stored_state_time(&admin, "user_ahead").await;
+    assert!(
+        before - margin - second < t && t <= after - margin,
+        "T {t} is not {margin} before the request ({before} to {after})"
+    );
+    let suspension = |id: &str, created_at| {
+        membership_event_at(
             id,
             "updated",
             &membership,
@@ -3352,16 +3630,17 @@ async fn an_event_inside_the_safety_margin_counts_as_newer_than_the_state(admin:
             &org,
             "owner",
             "inactive",
-            offset_secs,
+            created_at,
         )
     };
-    deliver(&h, &suspension("evt_ahead_old", outside)).await;
+    deliver(&h, &suspension("evt_ahead_old", t - second)).await;
     assert_eq!(
         stored_access(&admin, "user_ahead").await,
         owner_access(&org, &membership),
-        "a suspension older than the margin is older than the state"
+        "a suspension older than T is older than the state"
     );
-    deliver(&h, &suspension("evt_ahead", inside)).await;
+    // After T and before the read: inside the margin.
+    deliver(&h, &suspension("evt_ahead", t + second)).await;
     assert_eq!(
         webhook_outcome(&admin, "evt_ahead").await,
         "membership_removed"
@@ -3387,34 +3666,27 @@ async fn an_event_inside_the_safety_margin_counts_as_newer_than_the_state(admin:
     provision(&h, "user_join_then_event")
         .await
         .expect(StatusCode::OK, "");
-    let role_event = |id: &str, membership: &str, user: &str, offset_secs: i64| {
-        membership_event_of(
+    let t = stored_state_time(&admin, "user_join_then_event").await;
+    let role_event = |id: &str, created_at| {
+        membership_event_at(
             id,
             "updated",
-            membership,
-            user,
+            &joined,
+            "user_join_then_event",
             "org_invite",
             "viewer",
             "active",
-            offset_secs,
+            created_at,
         )
     };
-    deliver(
-        &h,
-        &role_event("evt_join_outside", &joined, "user_join_then_event", outside),
-    )
-    .await;
+    deliver(&h, &role_event("evt_join_outside", t - second)).await;
     assert_eq!(
         role_in(&admin, "user_join_then_event", org_id)
             .await
             .as_deref(),
         Some("admin")
     );
-    deliver(
-        &h,
-        &role_event("evt_join_inside", &joined, "user_join_then_event", inside),
-    )
-    .await;
+    deliver(&h, &role_event("evt_join_inside", t + second)).await;
     assert_eq!(
         role_in(&admin, "user_join_then_event", org_id)
             .await
@@ -3422,24 +3694,76 @@ async fn an_event_inside_the_safety_margin_counts_as_newer_than_the_state(admin:
         Some("viewer")
     );
 
-    // Before the join: the stored event inside the margin wins over the role
-    // the request read from WorkOS, and one outside it does not.
-    for (sub, offset_secs, role) in [
-        ("user_event_inside_then_join", inside, "viewer"),
-        ("user_event_outside_then_join", outside, "admin"),
-    ] {
-        h.fake.user(sub, &format!("{sub}@acme.test"));
-        let (_, membership) = next_workos_ids(&h);
-        h.fake.membership(sub, "org_invite", "active", "admin");
-        deliver(
-            &h,
-            &role_event(&format!("evt_{sub}"), &membership, sub, offset_secs),
-        )
-        .await;
-        let reply = provision(&h, sub).await;
-        reply.expect(StatusCode::OK, "");
-        assert_eq!(reply.body["role"], role, "{sub}");
-    }
+    // Before the join. The user was made `admin` and then lowered to
+    // `viewer`; the `admin` event has arrived and the `viewer` event has not.
+    // WorkOS lists `viewer`. When the `admin` event was created inside the
+    // margin, it wins: the user joins with the HIGHER role, until the later
+    // event arrives. When it is older than the margin, the role is `viewer`.
+    //
+    // The first case needs the request to read WorkOS less than the margin
+    // after the event was created, which no test can force: the route reads
+    // the clock itself. The event is created one second in the past, so the
+    // request has 29 seconds, more than the 20 seconds every lock test of this
+    // file allows. A slower run fails at the explicit check below, not at a
+    // wrong role.
+    h.fake
+        .user("user_event_inside_then_join", "inside@acme.test");
+    let (_, membership) = next_workos_ids(&h);
+    h.fake.membership(
+        "user_event_inside_then_join",
+        "org_invite",
+        "active",
+        "viewer",
+    );
+    let created_at = chrono::Utc::now() - second;
+    deliver(
+        &h,
+        &membership_event_at(
+            "evt_inside_then_join",
+            "updated",
+            &membership,
+            "user_event_inside_then_join",
+            "org_invite",
+            "admin",
+            "active",
+            created_at,
+        ),
+    )
+    .await;
+    let reply = provision(&h, "user_event_inside_then_join").await;
+    assert!(
+        chrono::Utc::now() - created_at < margin,
+        "this run was too slow to place the event inside the margin"
+    );
+    reply.expect(StatusCode::OK, "");
+    assert_eq!(reply.body["role"], "admin");
+
+    h.fake
+        .user("user_event_outside_then_join", "outside@acme.test");
+    let (_, membership) = next_workos_ids(&h);
+    h.fake.membership(
+        "user_event_outside_then_join",
+        "org_invite",
+        "active",
+        "viewer",
+    );
+    deliver(
+        &h,
+        &membership_event_at(
+            "evt_outside_then_join",
+            "updated",
+            &membership,
+            "user_event_outside_then_join",
+            "org_invite",
+            "admin",
+            "active",
+            chrono::Utc::now() - margin - second,
+        ),
+    )
+    .await;
+    let reply = provision(&h, "user_event_outside_then_join").await;
+    reply.expect(StatusCode::OK, "");
+    assert_eq!(reply.body["role"], "viewer");
 }
 
 /// A deletion is final for its membership id, whatever its time. It does not
@@ -3493,4 +3817,427 @@ async fn a_deleted_owner_membership_does_not_block_a_new_membership_id(admin: Pg
         }
     );
     assert_eq!(written(&admin).await, [1; 6]);
+}
+
+// ── Audit round 5: a user gone in WorkOS, checked answers, kept organizations ─
+
+/// Start a provisioning request for `sub` and delete the user in WorkOS only
+/// (no `user.deleted` event reaches the API) just before the request creates
+/// the owner membership. Returns the provisioning reply.
+async fn forget_user_before_the_membership_is_created(h: &Harness, sub: &str) -> Reply {
+    let (held, request) = hold_provisioning_at(h, sub, CREATE_MEMBERSHIP).await;
+    h.fake.world().users.retain(|u| u.id != sub);
+    held.release();
+    unblocked(request, "provisioning").await
+}
+
+/// The user is deleted in WorkOS during the request, and the `user.deleted`
+/// event arrives only after the answer. There is no tombstone yet, so the
+/// request asks WorkOS for the user again when the owner membership cannot be
+/// created. WorkOS answers that there is no such user: the request deletes
+/// the organization it created and answers 401, as for any caller WorkOS does
+/// not know. The next request gets the same 401, and 403 once the event has
+/// arrived.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_user_gone_in_workos_before_the_deletion_event_leaves_no_workos_organization(
+    admin: PgPool,
+) {
+    let h = harness(&admin).await;
+    // Unique in this process: the log buffer is shared by every test.
+    let sub = format!("user_gone_first_{}", Uuid::new_v4().simple());
+    let read_user = format!("GET /user_management/users/{sub}");
+    h.fake.user(&sub, "gone-first@acme.test");
+
+    forget_user_before_the_membership_is_created(&h, &sub)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 0);
+    {
+        let world = h.fake.world();
+        let positions = |call: &str| -> Vec<usize> {
+            let calls = world.calls.iter().enumerate();
+            calls.filter(|(_, c)| *c == call).map(|(i, _)| i).collect()
+        };
+        let created = positions("POST /organizations");
+        let refused = positions(CREATE_MEMBERSHIP);
+        let read = positions(&read_user);
+        let deleted = positions("DELETE /organizations/org_wos_0");
+        assert_eq!(
+            (created.len(), refused.len(), read.len(), deleted.len()),
+            (1, 1, 2, 1),
+            "{:?}",
+            world.calls
+        );
+        // The user is read again after the membership was refused, and the
+        // organization is deleted only after that answer.
+        assert!(created[0] < refused[0] && refused[0] < read[1] && read[1] < deleted[0]);
+        assert!(world.orgs.is_empty(), "no WorkOS organization is left");
+    }
+    // Deleted, so no warning has to name it.
+    assert_eq!(logged(&[LEFT, &sub]), Vec::<String>::new());
+    assert_eq!(logged(&[CLEANUP_FAILED, &sub]), Vec::<String>::new());
+
+    // The next request, still before the event: the same answer.
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    // The event arrives: 403 from now on, and nothing was created meanwhile.
+    deliver(&h, &user_deleted("evt_gone_first", &sub)).await;
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert!(h.fake.world().orgs.is_empty());
+    assert_eq!(written(&admin).await, [0; 6]);
+
+    // The deletion in WorkOS fails: the same answer, and one warning names
+    // the organization that is left.
+    let sub = format!("user_gone_kept_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "gone-kept@acme.test");
+    h.fake.world().fail_organization_deletes = true;
+    forget_user_before_the_membership_is_created(&h, &sub)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    h.fake.world().fail_organization_deletes = false;
+    let left = h.fake.world().orgs[0].id.clone();
+    let warnings = logged(&[CLEANUP_FAILED, &sub]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(warnings[0].contains(&left), "{}", warnings[0]);
+    assert_eq!(logged(&[LEFT, &sub]), Vec::<String>::new());
+
+    // The organization was created by this request, but the answer to the
+    // creation was lost, so the request only found it. A found organization
+    // is never deleted: one warning names it instead.
+    let sub = format!("user_gone_found_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "gone-found@acme.test");
+    h.fake.world().lose_organization_create_answers = true;
+    let calls_before = h.fake.world().calls.len();
+    forget_user_before_the_membership_is_created(&h, &sub)
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    h.fake.world().lose_organization_create_answers = false;
+    let found = {
+        let world = h.fake.world();
+        assert!(!world.calls[calls_before..]
+            .iter()
+            .any(|call| call.starts_with("DELETE ")));
+        let external_id = format!("anseo-selfserve:{sub}");
+        let found = world
+            .orgs
+            .iter()
+            .find(|o| o.external_id.as_deref() == Some(external_id.as_str()));
+        found.expect("the organization is kept").id.clone()
+    };
+    let warnings = logged(&[LEFT, &sub]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(warnings[0].contains(&found), "{}", warnings[0]);
+    assert!(
+        warnings[0].contains("created_by_request=false")
+            && warnings[0].contains("not_created_by_request"),
+        "{}",
+        warnings[0]
+    );
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+}
+
+/// A request that created its WorkOS organization and ends without a
+/// workspace keeps the organization when nothing says that the user is gone,
+/// and names it in exactly one warning with the user id and the organization
+/// id. A later request of the user finds the organization and binds it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_organization_kept_after_a_failed_request_is_named_in_one_warning(admin: PgPool) {
+    let h = harness(&admin).await;
+    let kept_warning = |sub: &str, org: &str| {
+        let warnings = logged(&[LEFT, sub]);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+        assert!(warnings[0].contains(org), "{}", warnings[0]);
+        assert!(
+            warnings[0].contains("created_by_request=true")
+                && warnings[0].contains("request_failed"),
+            "{}",
+            warnings[0]
+        );
+        // Neither a token nor an email address is in it.
+        assert!(!warnings[0].contains("@") && !warnings[0].contains("Bearer"));
+    };
+
+    // The user still exists and the membership fails for another reason.
+    // Unique in this process: the log buffer is shared by every test.
+    let sub = format!("user_kept_retry_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "kept-retry@acme.test");
+    let (org, _) = next_workos_ids(&h);
+    h.fake.world().fail_membership_creates = 1;
+    let calls_before = h.fake.world().calls.len();
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert_eq!(written(&admin).await, [0; 6]);
+    {
+        let world = h.fake.world();
+        assert_eq!(world.orgs.len(), 1);
+        assert_eq!(world.orgs[0].id, org);
+        let calls = &world.calls[calls_before..];
+        assert!(!calls.iter().any(|call| call.starts_with("DELETE ")));
+        // WorkOS was asked for the user again before the organization was kept.
+        let read_user = format!("GET /user_management/users/{sub}");
+        assert_eq!(calls.iter().filter(|call| **call == read_user).count(), 2);
+    }
+    kept_warning(&sub, &org);
+
+    // A second failure of the same user finds the organization. It did not
+    // create it, so it adds no warning.
+    h.fake.world().fail_membership_creates = 1;
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    kept_warning(&sub, &org);
+
+    // The retry finds the organization and binds the workspace to it.
+    let reply = provision(&h, &sub).await;
+    reply.expect(StatusCode::CREATED, "");
+    assert_eq!(reply.body["workos_organization_id"], org.as_str());
+    assert_eq!(h.fake.world().orgs.len(), 1);
+    assert_eq!(written(&admin).await, [1; 6]);
+    kept_warning(&sub, &org);
+
+    // The user is gone in WorkOS, but WorkOS cannot be asked: the read of the
+    // user fails. An outage is not "gone", so the organization is kept.
+    let sub = format!("user_kept_outage_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "kept-outage@acme.test");
+    let (org, _) = next_workos_ids(&h);
+    let (held, request) = hold_provisioning_at(&h, &sub, CREATE_MEMBERSHIP).await;
+    {
+        let mut world = h.fake.world();
+        world.users.retain(|u| u.id != sub);
+        world.fail_user_reads = true;
+    }
+    held.release();
+    unblocked(request, "provisioning")
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    {
+        let mut world = h.fake.world();
+        world.fail_user_reads = false;
+        assert!(world.orgs.iter().any(|o| o.id == org));
+        assert!(!world.calls.iter().any(|call| call.starts_with("DELETE ")));
+    }
+    kept_warning(&sub, &org);
+
+    // The answer to the creation of the organization is lost and the request
+    // then fails. The request cannot know that it created the organization,
+    // and says so in its one warning.
+    let sub = format!("user_kept_unconfirmed_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "kept-unconfirmed@acme.test");
+    let (org, _) = next_workos_ids(&h);
+    {
+        let mut world = h.fake.world();
+        world.lose_organization_create_answers = true;
+        world.fail_membership_creates = 1;
+    }
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    {
+        let mut world = h.fake.world();
+        world.lose_organization_create_answers = false;
+        assert!(world.orgs.iter().any(|o| o.id == org));
+        assert!(!world.calls.iter().any(|call| call.starts_with("DELETE ")));
+    }
+    let warnings = logged(&[LEFT, &sub]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(warnings[0].contains(&org), "{}", warnings[0]);
+    assert!(
+        warnings[0].contains("created_by_request=false")
+            && warnings[0].contains("creation_unconfirmed"),
+        "{}",
+        warnings[0]
+    );
+
+    // The locked write is superseded by a newer membership event: the
+    // organization and its owner membership stay for the retry.
+    let sub = format!("user_kept_superseded_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "kept-superseded@acme.test");
+    let (org, membership) = next_workos_ids(&h);
+    deliver(
+        &h,
+        &membership_event_of(
+            "evt_kept_superseded",
+            "updated",
+            &membership,
+            &sub,
+            &org,
+            "viewer",
+            "active",
+            3600,
+        ),
+    )
+    .await;
+    provision(&h, &sub)
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    assert!(h.fake.world().orgs.iter().any(|o| o.id == org));
+    kept_warning(&sub, &org);
+    assert_eq!(written(&admin).await, [1; 6]);
+}
+
+/// The answer WorkOS gives to the role change counts only when it shows an
+/// active owner membership of this user in this organization. A 200 alone
+/// proves nothing: otherwise the memberships are listed once, and when they
+/// show no active owner either, the request answers 503 and writes nothing.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_role_change_counts_only_when_workos_shows_the_owner_role(admin: PgPool) {
+    const LIST: &str = "GET /user_management/organization_memberships";
+    let h = harness(&admin).await;
+    let listed_since = |h: &Harness, from: usize| {
+        let world = h.fake.world();
+        world.calls[from..].iter().filter(|c| *c == LIST).count()
+    };
+
+    // WorkOS answers 200 and keeps the role (first), or answers 500 (second).
+    for (name, change) in [
+        ("ignored", RoleChange::Ignored),
+        ("failed", RoleChange::Fails),
+    ] {
+        let sub = format!("user_role_{name}");
+        h.fake.user(&sub, &format!("role-{name}@acme.test"));
+        let (org, membership) = own_workos_organization(&h, &sub, "viewer");
+        let put = format!("PUT /user_management/organization_memberships/{membership}");
+        h.fake.world().role_changes = change;
+        let before = written(&admin).await;
+        let calls_before = h.fake.world().calls.len();
+        provision(&h, &sub)
+            .await
+            .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+        assert_eq!(written(&admin).await, before, "{name}");
+        assert_eq!(
+            stored_access(&admin, &sub).await,
+            StoredAccess {
+                memberships: vec![],
+                roles: vec![],
+                brand_grants: 0,
+                operators: 0,
+            },
+            "{name}: nothing is stored as read from WorkOS"
+        );
+        // Listed at the start of the request, and once more after the change.
+        assert_eq!(listed_since(&h, calls_before), 2, "{name}");
+        {
+            let world = h.fake.world();
+            assert!(world.calls[calls_before..].contains(&put), "{name}");
+            let m = world.memberships.iter().find(|m| m.id == membership);
+            assert_eq!(m.unwrap().role, "viewer", "{name}");
+        }
+
+        // A later request that finds the role really `owner` succeeds, and
+        // does not ask for the change again.
+        h.fake.world().role_changes = RoleChange::Applied;
+        for m in h.fake.world().memberships.iter_mut() {
+            if m.id == membership {
+                m.role = "owner".into();
+            }
+        }
+        let calls_before = h.fake.world().calls.len();
+        let reply = provision(&h, &sub).await;
+        reply.expect(StatusCode::CREATED, "");
+        assert_eq!(reply.body["role"], "owner", "{name}");
+        assert!(!h.fake.world().calls[calls_before..].contains(&put));
+        assert_eq!(
+            stored_access(&admin, &sub).await,
+            owner_access(&org, &membership),
+            "{name}"
+        );
+    }
+
+    // WorkOS changes the role, but its answer is not about an active owner
+    // membership of this user in this organization. The answer is not used:
+    // the one listing after it shows the owner membership.
+    for (name, change) in [
+        ("org", RoleChange::AnsweredForOtherOrganization),
+        ("user", RoleChange::AnsweredForOtherUser),
+        ("inactive", RoleChange::AnsweredInactive),
+    ] {
+        let sub = format!("user_role_answer_{name}");
+        h.fake.user(&sub, &format!("role-answer-{name}@acme.test"));
+        let (org, membership) = own_workos_organization(&h, &sub, "viewer");
+        h.fake.world().role_changes = change;
+        let calls_before = h.fake.world().calls.len();
+        let reply = provision(&h, &sub).await;
+        reply.expect(StatusCode::CREATED, "");
+        assert_eq!(reply.body["workos_organization_id"], org.as_str());
+        assert_eq!(listed_since(&h, calls_before), 2, "{name}");
+        assert_eq!(
+            stored_access(&admin, &sub).await,
+            owner_access(&org, &membership),
+            "{name}"
+        );
+    }
+    assert_eq!(written(&admin).await, [5; 6]);
+}
+
+/// Every answer of WorkOS is used only when it is about what was asked for.
+/// A user with another id, a membership of another user, an invitation for
+/// another email and an organization with another external id are failures:
+/// 503, and nothing is written.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_workos_answer_about_something_else_is_a_failure(admin: PgPool) {
+    inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    for (name, wrong) in [
+        ("user", Wrong::UserId),
+        ("membership", Wrong::MembershipUser),
+        ("invitation", Wrong::InvitationEmail),
+        ("found", Wrong::FoundExternalId),
+    ] {
+        let sub = format!("user_wrong_{name}");
+        let email = format!("wrong-{name}@acme.test");
+        h.fake.user(&sub, &email);
+        match wrong {
+            // Without the fault this membership would let the user join.
+            Wrong::MembershipUser => h.fake.membership(&sub, "org_invite", "active", "admin"),
+            // Without the fault this invitation would answer 409.
+            Wrong::InvitationEmail => h.fake.invitation(&email, "pending", "org_invite", None),
+            // Without the fault this organization would be used.
+            Wrong::FoundExternalId => h.fake.world().orgs.push(FakeOrg {
+                id: format!("org_wrong_{name}"),
+                external_id: Some(format!("anseo-selfserve:{sub}")),
+            }),
+            Wrong::UserId | Wrong::CreatedExternalId => {}
+        }
+        h.fake.world().wrong = Some(wrong);
+        let orgs_before = h.fake.world().orgs.len();
+        provision(&h, &sub)
+            .await
+            .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+        h.fake.world().wrong = None;
+        assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0], "{name}");
+        assert_eq!(count(&admin, "workos_memberships").await, 0, "{name}");
+        assert_eq!(h.fake.world().orgs.len(), orgs_before, "{name}");
+    }
+
+    // The answer to the creation of the organization names another external
+    // id: it does not count as "created by this request". The organization is
+    // then looked up by its external id, and that answer is used.
+    h.fake.user("user_wrong_created", "wrong-created@acme.test");
+    h.fake.world().wrong = Some(Wrong::CreatedExternalId);
+    let orgs_before = h.fake.world().orgs.len();
+    let calls_before = h.fake.world().calls.len();
+    let reply = provision(&h, "user_wrong_created").await;
+    h.fake.world().wrong = None;
+    reply.expect(StatusCode::CREATED, "");
+    let world = h.fake.world();
+    assert_eq!(world.orgs.len(), orgs_before + 1);
+    let lookups = world.calls[calls_before..]
+        .iter()
+        .filter(|call| call.starts_with("GET /organizations/external_id/"))
+        .count();
+    assert_eq!(lookups, 2, "before the creation and after its answer");
+    assert_eq!(
+        reply.body["workos_organization_id"],
+        world.orgs.last().unwrap().id.as_str()
+    );
 }
