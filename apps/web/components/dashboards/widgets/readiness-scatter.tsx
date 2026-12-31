@@ -5,6 +5,12 @@ import {
   type WidgetViewProps,
 } from "@/components/dashboards/widgets/shared";
 
+// The boards show no scatter, so this follows their line chart: axis text in
+// IBM Plex Mono at 11 px in the faint text colour, and axis lines in the grid
+// line colour. The same values as the time series axes.
+const AXIS_TEXT =
+  "tabular-nums m-0 font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]";
+
 export function ReadinessScatterWidget({ spec }: WidgetViewProps) {
   const points = spec.series
     .flatMap((s) => s.points)
@@ -20,15 +26,16 @@ export function ReadinessScatterWidget({ spec }: WidgetViewProps) {
 
   return (
     <figure className="m-0">
-      <p className="m-0 text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+      <p data-testid="scatter-y-label" className={`${AXIS_TEXT} mb-[6px]`}>
         {spec.axes.y.label} (0 to {formatValue(maxY)})
       </p>
       <svg
         role="img"
+        data-testid="scatter-plot"
         aria-label={`${spec.title}: ${points.length} audited domains plotted by ${spec.axes.x.label} and ${spec.axes.y.label}`}
         width="100%"
         height="180"
-        className="block overflow-visible border-b border-l border-[color:var(--border-strong)]"
+        className="block overflow-visible border-b border-l border-[color:var(--border)]"
       >
         {points.map((p, i) => (
           <circle
@@ -44,7 +51,7 @@ export function ReadinessScatterWidget({ spec }: WidgetViewProps) {
           </circle>
         ))}
       </svg>
-      <p className="m-0 text-right text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+      <p data-testid="scatter-x-label" className={`${AXIS_TEXT} mt-[6px] text-right`}>
         {spec.axes.x.label} (0 to {formatValue(maxX)})
       </p>
       <DataDisclosure table={spec.table} caption={`${spec.title} data`} />

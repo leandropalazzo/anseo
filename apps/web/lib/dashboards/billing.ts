@@ -10,6 +10,13 @@ export const BILLING_DENIED_NOTE = `Duplicate and new share links are unavailabl
 export const PERMISSIONS_UNAVAILABLE_NOTE =
   "Duplicate and new share links are unavailable because your permissions could not be checked. Try again shortly.";
 
+/** Dashboard header: Duplicate only, as the Share control has its own note. */
+export const DUPLICATE_DENIED_NOTE =
+  "Duplicate is unavailable because you do not have permission to access all analytics on this dashboard.";
+
+export const DUPLICATE_UNAVAILABLE_NOTE =
+  "Duplicate is unavailable because your permissions could not be checked. Try again shortly.";
+
 /** Share control and Share dialog only; says nothing about Duplicate. */
 export const SHARE_DENIED_NOTE = `Share links can't be created: you lack access to some analytics here. ${BILLING_ROLES}`;
 

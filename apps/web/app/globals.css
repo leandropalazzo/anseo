@@ -132,6 +132,43 @@
   }
 }
 
+/* Dashboard PDF report: printing while it is open prints only the report, in
+ * black on white whatever the theme. Other pages print as before. */
+@media print {
+  html:has(.print-report),
+  body:has(> .print-report) {
+    height: auto;
+    background: white;
+  }
+
+  body:has(> .print-report) > :not(.print-report) {
+    display: none !important;
+  }
+
+  body > .print-report {
+    position: static;
+    overflow: visible;
+  }
+
+  .print-report,
+  .print-report * {
+    background: white !important;
+    color: black !important;
+  }
+
+  .print-report-actions {
+    display: none !important;
+  }
+
+  .print-report tr {
+    break-inside: avoid;
+  }
+
+  .print-report h2 {
+    break-after: avoid;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

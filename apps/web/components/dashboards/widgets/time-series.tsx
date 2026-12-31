@@ -11,6 +11,16 @@ const DASHES = ["", "6 4", "2 3", "8 3 2 3"];
 const MARKERS = ["rounded-full", "rounded-none", "rounded-none rotate-45", "rounded-[2px]"];
 const color = (i: number) => `var(--chart-${(i % 7) + 1})`;
 
+/**
+ * The board's line weights: 2.5 px for a measured series and a thin faint
+ * dashed line for the previous period, whatever its position.
+ */
+function lineStyle(id: string, i: number) {
+  return id === "previous"
+    ? { stroke: "var(--text-faint)", width: "1.5", dash: "5 5" }
+    : { stroke: color(i), width: "2.5", dash: DASHES[i % DASHES.length] };
+}
+
 type Point = readonly [x: number, y: number];
 
 /** Contiguous runs of measured points; a missing day breaks the line. */
@@ -82,18 +92,21 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
 
   return (
     <figure className="m-0">
-      <ul className="m-0 mb-[6px] flex list-none flex-wrap gap-[12px] p-0 text-[length:var(--font-size-sm)]">
+      <ul
+        data-testid="series-legend"
+        className="m-0 mb-[14px] flex list-none flex-wrap gap-[16px] p-0 text-[12px] text-[color:var(--text-muted)]"
+      >
         {series.map((s, i) => (
           <li key={s.id} className="flex items-center gap-[6px]">
             <span aria-hidden className="relative flex h-[10px] w-[22px] shrink-0 items-center justify-center">
               <svg width="22" height="6" className="absolute">
-                <line x1="0" y1="3" x2="22" y2="3" stroke={color(i)} strokeWidth="2" strokeDasharray={DASHES[i % DASHES.length]} />
+                <line x1="0" y1="3" x2="22" y2="3" stroke={lineStyle(s.id, i).stroke} strokeWidth={lineStyle(s.id, i).width} strokeDasharray={lineStyle(s.id, i).dash} />
               </svg>
               {drawn[i].runs.some((run) => run.length === 1) && (
                 <span
                   data-testid="legend-marker"
                   className={`relative block h-[7px] w-[7px] ${MARKERS[i % MARKERS.length]}`}
-                  style={{ background: color(i) }}
+                  style={{ background: lineStyle(s.id, i).stroke }}
                 />
               )}
             </span>
@@ -101,7 +114,7 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
           </li>
         ))}
       </ul>
-      <p className="tabular-nums m-0 mb-[6px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+      <p className="tabular-nums m-0 mb-[6px] font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]">
         {spec.axes.y.label}, peak {peak}
       </p>
       <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-[4px]">
@@ -109,7 +122,7 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
         <div
           aria-hidden
           data-testid="y-axis"
-          className="tabular-nums relative h-[180px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+          className="tabular-nums relative h-[180px] font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]"
           style={{ width: `${Math.max(...tickText.map((t) => t.length))}ch` }}
         >
           {ticks.map((tick, i) => (
@@ -138,7 +151,7 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
                 x2="100"
                 y1={y(tick)}
                 y2={y(tick)}
-                stroke="var(--hairline)"
+                stroke="var(--border)"
                 strokeWidth="1"
                 vectorEffect="non-scaling-stroke"
               />
@@ -153,16 +166,16 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
                       {spec.chart_type === "area" && (
                         <polygon
                           points={`${run[0][0]},${y(0)} ${points} ${run[run.length - 1][0]},${y(0)}`}
-                          fill={color(i)}
+                          fill={lineStyle(id, i).stroke}
                           opacity="0.14"
                         />
                       )}
                       <polyline
                         points={points}
                         fill="none"
-                        stroke={color(i)}
-                        strokeWidth="2"
-                        strokeDasharray={DASHES[i % DASHES.length]}
+                        stroke={lineStyle(id, i).stroke}
+                        strokeWidth={lineStyle(id, i).width}
+                        strokeDasharray={lineStyle(id, i).dash}
                         vectorEffect="non-scaling-stroke"
                       />
                     </g>
@@ -180,13 +193,16 @@ export function TimeSeriesWidget({ spec }: WidgetViewProps) {
                   aria-hidden
                   data-testid="point-marker"
                   className={`absolute -ml-[3.5px] -mt-[3.5px] block h-[7px] w-[7px] ${MARKERS[i % MARKERS.length]}`}
-                  style={{ left: `${px}%`, top: `${py}%`, background: color(i) }}
+                  style={{ left: `${px}%`, top: `${py}%`, background: lineStyle(id, i).stroke }}
                 />
               )),
           )}
         </div>
         <div />
-        <div className="tabular-nums mx-[4px] flex justify-between font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]">
+        <div
+          data-testid="x-axis"
+          className="tabular-nums mx-[4px] flex justify-between font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]"
+        >
           <span>{label(0)}</span>
           <span>{label(length - 1)}</span>
         </div>

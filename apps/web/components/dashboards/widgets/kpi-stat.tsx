@@ -31,21 +31,24 @@ export function KpiStatWidget({ spec, compare, title }: WidgetViewProps) {
   return (
     <div>
       {!repeatsTitle && (
-        <p data-testid="kpi-label" className="m-0 text-[color:var(--text-muted)]">
+        // A label and its figure, 6 px apart like a board field label and its control.
+        <p data-testid="kpi-label" className="m-0 mb-[6px] text-[12px] text-[color:var(--text-muted)]">
           {headline.label}
         </p>
       )}
-      <div className="flex flex-wrap items-baseline gap-[8px]">
+      <div>
         <span
           data-testid="kpi-value"
-          className="font-display tabular-nums text-[48px] leading-none text-[color:var(--text)]"
+          // The board's `.big` has no letter spacing, unlike the serif headings,
+          // so this sets the serif family without the `font-display` class.
+          className="tabular-nums font-[family-name:var(--font-display)] text-[48px] leading-none tracking-[0em] text-[color:var(--text)]"
         >
           {formatValue(headline.value, headline.unit)}
         </span>
-        {compare && <DeltaBadge kpi={headline} />}
       </div>
+      {compare && <DeltaBadge kpi={headline} variant="line" />}
       {rest.length > 0 && (
-        <dl className="m-0 mt-[8px] flex flex-wrap gap-x-[16px] gap-y-[4px] text-[length:var(--font-size-sm)]">
+        <dl className="m-0 mt-[6px] flex flex-wrap gap-x-[16px] gap-y-[4px] text-[length:var(--font-size-sm)]">
           {rest.map((kpi) => (
             <div key={kpi.metric_id} className="flex items-baseline gap-[6px]">
               <dt className="text-[color:var(--text-muted)]">{kpi.label}</dt>

@@ -9,7 +9,7 @@ export const MAX_ROW = 10_000;
 
 /** Rendered row height and gap. The grid element hands both to CSS. */
 export const ROW_HEIGHT_PX = 88;
-export const GRID_GAP_PX = 16;
+export const GRID_GAP_PX = 20;
 /** Below this width the grid is a single column and pointer drag is off. */
 export const MOBILE_BREAKPOINT_PX = 768;
 
