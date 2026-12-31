@@ -351,10 +351,13 @@ fn init_yes_with_timeout_secs_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_adopt_instance_flag_exits_zero() {
-    // --adopt-instance is accepted by the CLI; DATABASE_URL not set → preflight
-    // skips the DB check → exits 0 cleanly.
+    // --adopt-instance is accepted by the CLI. DATABASE_URL is removed for this
+    // process, so preflight skips the DB check and the command exits 0 cleanly.
+    // Without that, a test run that sets DATABASE_URL would let this command
+    // rewrite the sentinel that parallel `init` tests share.
     let dir = TempDir::new().unwrap();
     anseo()
+        .env_remove("DATABASE_URL")
         .args(["init", "--yes", "--adopt-instance", "--dir"])
         .arg(dir.path())
         .assert()
@@ -363,10 +366,14 @@ fn init_yes_with_adopt_instance_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_reinit_flag_exits_zero() {
-    // --reinit is accepted by the CLI; DATABASE_URL not set → preflight skips
-    // the DB check → exits 0 cleanly.
+    // --reinit is accepted by the CLI. DATABASE_URL is removed for this
+    // process, so preflight skips the DB check and the command exits 0 cleanly.
+    // Without that, a test run that sets DATABASE_URL would let this command
+    // delete the sentinel row and file that parallel `init` tests share, and
+    // those tests could then fail with "DB sentinel mismatch".
     let dir = TempDir::new().unwrap();
     anseo()
+        .env_remove("DATABASE_URL")
         .args(["init", "--yes", "--reinit", "--dir"])
         .arg(dir.path())
         .assert()
@@ -388,7 +395,15 @@ fn config_error_exits_with_code_64() {
 
 /// The CLI under test never reaches the OS keychain: its secret store falls
 /// back to the age-file and in-memory legs.
+///
+/// It also never inherits `DATABASE_URL`. A test run usually sets that
+/// variable for the database tests of other crates; with it, every `anseo`
+/// process spawned here would run its preflight against that one shared
+/// database, and `prompt run` would store rows in it, so parallel tests could
+/// fail on each other (sentinel mismatch, duplicate prompt name). No test in
+/// this directory needs a database through the spawned binary.
 fn with_keyring_disabled(mut cmd: Command) -> Command {
     cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
+    cmd.env_remove("DATABASE_URL");
     cmd
 }

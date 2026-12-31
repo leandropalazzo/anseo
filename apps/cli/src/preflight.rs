@@ -9,7 +9,7 @@
 //! A local copy at `~/.local/share/anseo/sentinel.uuid` is compared on every
 //! init run; mismatches hard-abort with clear instructions.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anseo_core::AnseoError;
 use sqlx::postgres::PgPoolOptions;
@@ -58,40 +58,92 @@ fn sentinel_dir() -> Result<PathBuf, AnseoError> {
     Ok(PathBuf::from(home).join(".local/share/anseo"))
 }
 
-fn sentinel_path() -> Result<PathBuf, AnseoError> {
-    Ok(sentinel_dir()?.join("sentinel.uuid"))
-}
+const SENTINEL_FILE: &str = "sentinel.uuid";
 
 fn read_local_sentinel() -> Result<Option<Uuid>, AnseoError> {
-    let path = sentinel_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = std::fs::read_to_string(&path)
-        .map_err(|e| AnseoError::Config(format!("preflight: cannot read sentinel file: {e}")))?;
+    read_sentinel_in(&sentinel_dir()?)
+}
+
+fn write_local_sentinel(uuid: Uuid) -> Result<(), AnseoError> {
+    write_sentinel_in(&sentinel_dir()?, uuid)
+}
+
+fn delete_local_sentinel() -> Result<(), AnseoError> {
+    delete_sentinel_in(&sentinel_dir()?)
+}
+
+/// Reads the sentinel file in `dir`. A missing file is `None`, including when
+/// another process removes it (`--reinit`) while this one is reading.
+fn read_sentinel_in(dir: &Path) -> Result<Option<Uuid>, AnseoError> {
+    let raw = match std::fs::read_to_string(dir.join(SENTINEL_FILE)) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(AnseoError::Config(format!(
+                "preflight: cannot read sentinel file: {e}"
+            )))
+        }
+    };
     let uuid = Uuid::parse_str(raw.trim()).map_err(|e| {
         AnseoError::Config(format!("preflight: sentinel file has invalid UUID: {e}"))
     })?;
     Ok(Some(uuid))
 }
 
-fn write_local_sentinel(uuid: Uuid) -> Result<(), AnseoError> {
-    let dir = sentinel_dir()?;
-    std::fs::create_dir_all(&dir)
+/// Writes the sentinel file in `dir` so that a reader never sees a partial
+/// file.
+///
+/// Several `anseo` processes can start at the same time against one data
+/// directory (parallel CI jobs, a shell loop, the test suite). Writing the
+/// file in place truncates it first, and a process that reads at that moment
+/// finds an empty file and fails with "invalid UUID". So the value goes to a
+/// private temporary file in the same directory, is flushed to disk, and is
+/// then renamed over the final name. A rename within one directory is atomic:
+/// a reader gets the old file, the new file, or no file.
+fn write_sentinel_in(dir: &Path, uuid: Uuid) -> Result<(), AnseoError> {
+    use std::io::Write as _;
+
+    let write_err = |e: std::io::Error| {
+        AnseoError::Config(format!("preflight: cannot write sentinel file: {e}"))
+    };
+
+    std::fs::create_dir_all(dir)
         .map_err(|e| AnseoError::Config(format!("preflight: cannot create sentinel dir: {e}")))?;
-    std::fs::write(dir.join("sentinel.uuid"), uuid.to_string())
-        .map_err(|e| AnseoError::Config(format!("preflight: cannot write sentinel file: {e}")))?;
+
+    // Unique per process and per call, so two writers never share a temporary file.
+    let tmp = dir.join(format!(
+        ".{SENTINEL_FILE}.{}.{}.tmp",
+        std::process::id(),
+        Uuid::new_v4().simple()
+    ));
+    let written = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(uuid.to_string().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, dir.join(SENTINEL_FILE))
+    })();
+    if let Err(e) = written {
+        // Leave no temporary file behind; the write error is the one to report.
+        let _ = std::fs::remove_file(&tmp);
+        return Err(write_err(e));
+    }
     Ok(())
 }
 
-fn delete_local_sentinel() -> Result<(), AnseoError> {
-    let path = sentinel_path()?;
-    if path.exists() {
-        std::fs::remove_file(&path).map_err(|e| {
-            AnseoError::Config(format!("preflight: cannot delete sentinel file: {e}"))
-        })?;
+/// Removes the sentinel file in `dir`. A file that is already gone is not an
+/// error, including when another process removes it first.
+fn delete_sentinel_in(dir: &Path) -> Result<(), AnseoError> {
+    match std::fs::remove_file(dir.join(SENTINEL_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(AnseoError::Config(format!(
+            "preflight: cannot delete sentinel file: {e}"
+        ))),
     }
-    Ok(())
 }
 
 // ── DB sentinel logic ─────────────────────────────────────────────────────────
@@ -310,5 +362,123 @@ mod tests {
         let after = read_local_sentinel().unwrap();
         std::env::remove_var("XDG_DATA_HOME");
         assert_eq!(after, None);
+    }
+
+    #[test]
+    fn reading_a_missing_sentinel_is_none_and_deleting_it_is_ok() {
+        let tmp = TempDir::new().unwrap();
+        // The directory itself does not exist yet.
+        let dir = tmp.path().join("anseo");
+        assert_eq!(read_sentinel_in(&dir).unwrap(), None);
+        delete_sentinel_in(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_empty_or_damaged_sentinel_file_is_still_reported() {
+        let tmp = TempDir::new().unwrap();
+        std::fs::write(tmp.path().join(SENTINEL_FILE), "").unwrap();
+        let err = read_sentinel_in(tmp.path()).unwrap_err().to_string();
+        assert!(err.contains("sentinel file has invalid UUID"), "{err}");
+    }
+
+    #[test]
+    fn writing_replaces_the_value_and_leaves_no_temporary_file() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("anseo");
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        write_sentinel_in(&dir, first).unwrap();
+        assert_eq!(read_sentinel_in(&dir).unwrap(), Some(first));
+        write_sentinel_in(&dir, second).unwrap();
+        assert_eq!(read_sentinel_in(&dir).unwrap(), Some(second));
+
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![SENTINEL_FILE.to_string()]);
+    }
+
+    /// Several `anseo` processes share one data directory. While some of them
+    /// rewrite the sentinel, the others must always read the complete UUID,
+    /// never an empty or partial file. With an in-place write (truncate, then
+    /// write) a reader in this loop hits the empty file and gets
+    /// "sentinel file has invalid UUID".
+    #[test]
+    fn concurrent_writers_never_show_a_partial_sentinel_to_readers() {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        // Readers keep reading until the writers have replaced the file this
+        // many times, so reads and writes really overlap however slow a disk
+        // flush is. The time limit only stops a broken run from hanging.
+        const MIN_WRITES: u32 = 200;
+        // A reader also does at least this many reads, in case the writers
+        // reach their count before it starts.
+        const MIN_READS: u32 = 1_000;
+        const TIME_LIMIT: Duration = Duration::from_secs(120);
+
+        let tmp = TempDir::new().unwrap();
+        let dir = Arc::new(tmp.path().join("anseo"));
+        let uuid = Uuid::new_v4();
+        // The file exists before any thread starts and no thread deletes it,
+        // so every read must find it.
+        write_sentinel_in(&dir, uuid).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let writes = Arc::new(AtomicU32::new(0));
+
+        let writers: Vec<_> = (0..4)
+            .map(|_| {
+                let (dir, stop, writes) =
+                    (Arc::clone(&dir), Arc::clone(&stop), Arc::clone(&writes));
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        write_sentinel_in(&dir, uuid).unwrap();
+                        writes.fetch_add(1, Ordering::Relaxed);
+                    }
+                })
+            })
+            .collect();
+
+        let started = Instant::now();
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let (dir, writes) = (Arc::clone(&dir), Arc::clone(&writes));
+                std::thread::spawn(move || -> Result<u32, String> {
+                    let mut reads = 0u32;
+                    while writes.load(Ordering::Relaxed) < MIN_WRITES || reads < MIN_READS {
+                        if started.elapsed() > TIME_LIMIT {
+                            return Err(format!(
+                                "only {} of {MIN_WRITES} writes after {TIME_LIMIT:?}",
+                                writes.load(Ordering::Relaxed)
+                            ));
+                        }
+                        match read_sentinel_in(&dir) {
+                            Ok(Some(found)) if found == uuid => reads += 1,
+                            Ok(Some(found)) => return Err(format!("read another UUID: {found}")),
+                            Ok(None) => return Err("the sentinel file was missing".into()),
+                            Err(e) => {
+                                return Err(format!("a reader saw a partial sentinel file: {e}"))
+                            }
+                        }
+                    }
+                    Ok(reads)
+                })
+            })
+            .collect();
+
+        let results: Vec<_> = readers.into_iter().map(|r| r.join().unwrap()).collect();
+        stop.store(true, Ordering::Relaxed);
+        for writer in writers {
+            writer.join().unwrap();
+        }
+
+        for result in &results {
+            let reads = result.as_ref().unwrap_or_else(|e| panic!("{e}"));
+            assert!(*reads >= MIN_READS, "a reader stopped early");
+        }
+        assert!(writes.load(Ordering::Relaxed) >= MIN_WRITES);
     }
 }
