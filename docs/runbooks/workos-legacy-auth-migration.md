@@ -70,10 +70,19 @@ Crawler events and this release (migration
   `crawler_events`. An API from before this release cannot write crawler
   events under the new key: `POST /v1/crawlers/ingest` answers 500 from the
   moment the migration is applied until the new API runs. Nothing is stored
-  for such a request, so post those lines again afterwards. After a rollback
-  to the old API the same error stays until the new API runs again. This
-  window cannot be removed: the old key is the fault, and the old API works
-  only with the old key.
+  for such a request, so post those lines again afterwards. This is only
+  true for an old API process that was already running when the migration
+  was applied. This window cannot be removed: the old key is the fault, and
+  the old API works only with the old key.
+- **No way back to the old build without a restore.** An API or a worker
+  from before this release does not start on a database that has this
+  migration: at boot it finds a migration it does not know and stops. So an
+  old API process that restarts in the window above does not come back, and
+  then every route is down, not only crawler ingest. After a failed release,
+  go forward: start the new API, or a fixed build that contains this
+  migration. Going back to the old build needs a database restore from
+  before the migration. Do not delete the migration's row in
+  `_sqlx_migrations`: the old key would still be missing.
 - **Large `crawler_events` table.** The migration builds a unique index, and
   crawler writes wait while it is built. To avoid the wait, run this one
   statement by hand before the upgrade, outside a transaction, as the
