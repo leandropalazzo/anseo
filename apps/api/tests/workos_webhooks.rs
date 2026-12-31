@@ -294,6 +294,11 @@ fn logs() -> &'static Logs {
             // The mock server dumps the requests it receives, headers and
             // all; those are the test's own lines, not the application's.
             .with_env_filter("trace,wiremock=off")
+            // No timestamps: the microseconds of a log line can by chance
+            // spell the six-digit fake verification code, and the leak check
+            // would then report a leak that is not one (seen once, on a line
+            // of another test: `...55.918273Z DEBUG sqlx::query`).
+            .without_time()
             .with_writer(move || sink.clone())
             .init();
         logs
