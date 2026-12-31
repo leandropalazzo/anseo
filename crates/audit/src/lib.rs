@@ -1071,7 +1071,7 @@ mod tests {
                     <script type="application/ld+json">{"@context":"https://schema.org"}</script>
                   </head>
                   <body>
-                    <h1>How does OpenGEO improve citation readiness?</h1>
+                    <h1>How does Anseo improve citation readiness?</h1>
                     <p class="answer">The answer is structured monitoring with clear sources.</p>
                     <h2>References</h2>
                     <p>According to the public report, this method improves evidence trails.</p>

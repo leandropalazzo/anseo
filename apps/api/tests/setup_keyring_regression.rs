@@ -92,7 +92,7 @@ async fn seed_project_and_key(pool: &PgPool, brand: &str, raw_key: &str) -> Proj
         .expect("seed project");
     storage
         .api_keys()
-        .insert(pid, "regression", &sha256_hex(raw_key), &raw_key[5..13])
+        .insert(pid, "regression", &sha256_hex(raw_key), &raw_key[6..14])
         .await
         .expect("seed project api key");
     pid
@@ -113,7 +113,7 @@ async fn setup_set_and_revoke_leave_keyring_enabled(pool: PgPool) {
     let _guard = ENV_LOCK.lock().await;
     let _restore = EnvRestore::capture(&[
         anseo_core::secret_store::DISABLE_KEYRING_ENV,
-        "OPENGEO_DISABLE_KEYRING",
+        anseo_core::legacy_compat::LEGACY_DISABLE_KEYRING_ENV[0],
         "XDG_CONFIG_HOME",
         AGE_PASSPHRASE_ENV,
     ]);
@@ -125,7 +125,7 @@ async fn setup_set_and_revoke_leave_keyring_enabled(pool: PgPool) {
 
     // Without ANSEO_DISABLE_KEYRING, default_chain() starts with the keyring leg.
     std::env::remove_var(anseo_core::secret_store::DISABLE_KEYRING_ENV);
-    std::env::remove_var("OPENGEO_DISABLE_KEYRING");
+    std::env::remove_var(anseo_core::legacy_compat::LEGACY_DISABLE_KEYRING_ENV[0]);
     assert_eq!(
         anseo_core::default_chain().leg_names().first().copied(),
         Some("keyring"),
@@ -144,7 +144,7 @@ async fn setup_set_and_revoke_leave_keyring_enabled(pool: PgPool) {
     std::env::set_var(AGE_PASSPHRASE_ENV, "regression-test-passphrase");
 
     const BRAND: &str = "setup-keyring-regression-brand";
-    const KEY: &str = "ogeo_SetupKeyringRegKey00000000000000";
+    const KEY: &str = "anseo_SetupKeyringRegKey00000000000000";
     let pid = seed_project_and_key(&pool, BRAND, KEY).await;
     let app = router(state_for(pool, pid, BRAND));
 
@@ -210,7 +210,7 @@ async fn setup_revoke_removes_entry_from_keyring_leg(pool: PgPool) {
     assert_eq!(chain.leg_names(), vec!["keyring", "in-memory"]);
 
     const BRAND: &str = "setup-keyring-revoke-brand";
-    const KEY: &str = "ogeo_SetupKeyringRevKey00000000000000";
+    const KEY: &str = "anseo_SetupKeyringRevKey00000000000000";
     let pid = seed_project_and_key(&pool, BRAND, KEY).await;
     let state = state_for(pool, pid, BRAND).with_secret_store(Arc::new(chain));
     let app = router(state);

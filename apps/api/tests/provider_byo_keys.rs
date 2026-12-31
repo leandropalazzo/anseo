@@ -95,7 +95,7 @@ async fn seed_org_project_key(pool: &sqlx::PgPool) -> (Uuid, Uuid) {
             project_id_typed,
             PROJECT_BRAND,
             &anseo_core::api_key::sha256_hex(api_key),
-            &api_key[5..13],
+            &api_key[6..14],
         )
         .await
         .expect("seed api key");
@@ -555,7 +555,7 @@ async fn post_byo_key_returns_404_for_unknown_project(pool: sqlx::PgPool) {
         .execute(&pool)
         .await
         .expect("seed other project");
-    const UNKNOWN_PROJECT_KEY: &str = "ogeo_UnknownProjKey000000000000000000";
+    const UNKNOWN_PROJECT_KEY: &str = "anseo_UnknownProjKey000000000000000000";
     let storage = anseo_storage::Storage::from_pool(pool.clone());
     storage
         .api_keys()
@@ -563,7 +563,7 @@ async fn post_byo_key_returns_404_for_unknown_project(pool: sqlx::PgPool) {
             unknown_project_id,
             "unknown-brand",
             &anseo_core::api_key::sha256_hex(UNKNOWN_PROJECT_KEY),
-            &UNKNOWN_PROJECT_KEY[5..13],
+            &UNKNOWN_PROJECT_KEY[6..14],
         )
         .await
         .expect("seed unknown project key");
@@ -974,7 +974,7 @@ async fn d5_org_scope_unknown_project_fails_closed(pool: sqlx::PgPool) {
         .execute(&pool)
         .await
         .expect("seed other project");
-    const UNKNOWN_ORG_KEY: &str = "ogeo_UnknownOrgScopeKey00000000000000";
+    const UNKNOWN_ORG_KEY: &str = "anseo_UnknownOrgScopeKey00000000000000";
     let storage = anseo_storage::Storage::from_pool(pool.clone());
     storage
         .api_keys()
@@ -982,7 +982,7 @@ async fn d5_org_scope_unknown_project_fails_closed(pool: sqlx::PgPool) {
             unknown_project_id,
             "unknown-org-brand",
             &anseo_core::api_key::sha256_hex(UNKNOWN_ORG_KEY),
-            &UNKNOWN_ORG_KEY[5..13],
+            &UNKNOWN_ORG_KEY[6..14],
         )
         .await
         .expect("seed key");

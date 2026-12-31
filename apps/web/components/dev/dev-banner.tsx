@@ -6,7 +6,7 @@ import { useSyncExternalStore } from "react";
 // always at the top of /dev. OQ-P3-28 — dismissal persists per-session only
 // (sessionStorage), so it reappears in a fresh tab/session.
 
-const DISMISS_KEY = "ogeo-dev-banner-dismissed";
+const DISMISS_KEY = "anseo-dev-banner-dismissed";
 
 const listeners = new Set<() => void>();
 function subscribe(cb: () => void): () => void {

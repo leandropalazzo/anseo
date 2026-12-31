@@ -67,7 +67,7 @@ async fn seed_project(pool: &PgPool, org: Option<Uuid>) {
             anseo_core::project_id_for_name(BRAND),
             BRAND,
             &anseo_core::api_key::sha256_hex(key),
-            &key[5..13],
+            &key[6..14],
         )
         .await
         .expect("api key");

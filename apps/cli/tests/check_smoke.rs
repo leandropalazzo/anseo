@@ -1,8 +1,8 @@
-//! `ogeo check visibility` smoke tests (FR-15, P0-009).
+//! `anseo check visibility` smoke tests (FR-15, P0-009).
 //!
 //! Phase 1 today: the subcommand exists with the correct argument shape, but
 //! ranking logic ships in Story 3.2 — the stub currently returns
-//! `OpenGeoError::Provider { kind: NetworkError, ... }` which maps to
+//! `AnseoError::Provider { kind: NetworkError, ... }` which maps to
 //! `ExitCode::ProviderError = 2`. These tests pin the contract that's
 //! observable today; Story 3.2 will extend them with the full
 //! (provider-result × ranking-outcome) matrix.

@@ -243,7 +243,8 @@ async fn probe_remote_clickhouse(
 fn persist_clickhouse_endpoint(endpoint: &str, req: &ConnectRequest) -> Result<(), String> {
     use anseo_core::config::{AnalyticsConfig, ClickHouseEndpointConfig};
 
-    let path = std::env::var("ANSEO_CONFIG").unwrap_or_else(|_| "anseo.yaml".to_string());
+    let path =
+        anseo_core::legacy_compat::config_path_env().unwrap_or_else(|| "anseo.yaml".to_string());
     let mut config = anseo_core::Config::from_path(&path).map_err(|e| e.to_string())?;
 
     let ch = ClickHouseEndpointConfig {
@@ -725,7 +726,7 @@ async fn post_clickhouse_resume(
 //
 // `signature_valid` reports whether the `X-Anseo-Signature` header we
 // attached round-trips through the real `verify()` against the body+secret
-// we actually used — i.e. a genuine OpenGEO signature the target's secret
+// we actually used — i.e. a genuine Anseo signature the target's secret
 // will accept. It is `null` when we never got far enough to sign (bad URL,
 // or no registered webhook matches `url` — in which case we have no secret
 // and refuse to fabricate one).
@@ -873,7 +874,7 @@ async fn post_webhook_test(
                 latency_ms: None,
                 error: Some(format!(
                     "no registered webhook targets `{url}` for this project; \
-                     declare it with `ogeo webhook add` first"
+                     declare it with `anseo webhook add` first"
                 )),
             }),
         );
@@ -889,7 +890,7 @@ async fn post_webhook_test(
                 latency_ms: None,
                 error: Some(
                     "stored webhook secret is malformed (not valid base64); \
-                     rotate it with `ogeo webhook rotate-secret`"
+                     rotate it with `anseo webhook rotate-secret`"
                         .to_string(),
                 ),
             }),
@@ -910,7 +911,7 @@ async fn post_webhook_test(
 
     // Self-verify the header we're about to send (round-trips through the
     // real `verify()` against the same secret), so `signature_valid`
-    // reflects a genuinely-valid OpenGEO signature the target will accept.
+    // reflects a genuinely-valid Anseo signature the target will accept.
     let signature_valid = verify(
         &secret,
         &body,
@@ -976,7 +977,7 @@ async fn post_webhook_test(
 // ---------------------------------------------------------------------
 //
 // Revokes a stored provider API key from the SAME secret-store chain the
-// CLI `ogeo login` writes to and `setup_probe::probe_api_keys` reads from
+// CLI `anseo login` writes to and `setup_probe::probe_api_keys` reads from
 // (`anseo_core::default_chain()` → keyring → age-file → in-memory).
 //
 // Story 31-5 hardening: this is now a REAL delete. We call the
@@ -1064,7 +1065,7 @@ async fn post_api_key_revoke(
 // ---------------------------------------------------------------------
 //
 // Stores a provider API key in the SAME secret-store chain the CLI
-// `ogeo login` writes to and `setup_probe::probe_api_keys` reads from
+// `anseo login` writes to and `setup_probe::probe_api_keys` reads from
 // (`anseo_core::default_chain()` → keyring → age-file → in-memory). On a
 // headless container the keyring leg is unavailable, so the write lands in
 // the age-file leg — which is exactly what the live provider registry reads
@@ -1373,7 +1374,7 @@ mod tests {
         assert!(result.latency_ms.is_some());
         assert_eq!(result.error, None);
 
-        // The request the target actually received must carry a v1 OpenGEO
+        // The request the target actually received must carry a v1 Anseo
         // signature header from the real signer.
         let raw = server.await.unwrap();
         let lower = raw.to_lowercase();
@@ -1446,14 +1447,14 @@ mod tests {
         // the entry deleted regardless. We verify the real delete against the
         // age-file leg directly so the assertion holds whether or not a live
         // keyring is present.
-        let tmp = std::env::temp_dir().join(format!("ogeo-revoke-test-{}", Ulid::new()));
+        let tmp = std::env::temp_dir().join(format!("anseo-revoke-test-{}", Ulid::new()));
         std::fs::create_dir_all(&tmp).unwrap();
         std::env::set_var("XDG_CONFIG_HOME", &tmp);
         std::env::set_var(anseo_core::AGE_PASSPHRASE_ENV, "test-revoke-pass");
 
         // Path `default_chain()` resolves its age-file leg to under our temp
         // XDG_CONFIG_HOME — seed + assert against that exact leg.
-        let age_path = tmp.join("opengeo").join("secrets.age");
+        let age_path = tmp.join("anseo").join("secrets.age");
         let age = AgeFileStore::at(age_path);
         age.set("openai", Secret::new("sk-fixture-to-revoke"))
             .expect("seed provider key in age-file leg");
@@ -1536,7 +1537,7 @@ mod tests {
 
         // Isolate the secret-store chain at a temp age-file (mirrors the
         // revoke test) so we never touch the developer's real keyring.
-        let tmp = std::env::temp_dir().join(format!("ogeo-set-test-{}", Ulid::new()));
+        let tmp = std::env::temp_dir().join(format!("anseo-set-test-{}", Ulid::new()));
         std::fs::create_dir_all(&tmp).unwrap();
         std::env::set_var("XDG_CONFIG_HOME", &tmp);
         std::env::set_var(anseo_core::AGE_PASSPHRASE_ENV, "test-set-pass");

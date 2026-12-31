@@ -24,8 +24,8 @@ use axum::http::{Method, Request};
 use axum::Router;
 use tower::ServiceExt;
 
-/// Fixed, well-formed (`ogeo_<32 base62>`) project key seeded by the snapshot.
-pub const SNAPSHOT_PROJECT_KEY: &str = "ogeo_SnapshotKey57x2AAAAAAAAAAAAAAAAA";
+/// Fixed, well-formed (`anseo_<32 base62>`) project key seeded by the snapshot.
+pub const SNAPSHOT_PROJECT_KEY: &str = "anseo_SnapshotKey57x2AAAAAAAAAAAAAAAAA";
 /// Operator key exported for the snapshot's operator pass.
 pub const SNAPSHOT_OPERATOR_KEY: &str = "snapshot-operator-key-57-2";
 /// Brand name of the seeded project (its id is derived deterministically).

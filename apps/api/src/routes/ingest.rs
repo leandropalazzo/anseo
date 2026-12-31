@@ -2,7 +2,7 @@
 //!
 //! `POST /v1/ingest/run` records an **externally-executed** prompt run — a run
 //! the operator (or a future SDK, Story 40.2/40.3) executed against a provider
-//! outside OpenGEO's own orchestrator — and feeds it through the *same*
+//! outside Anseo's own orchestrator — and feeds it through the *same*
 //! extraction → redaction → envelope-sealed-contribution path as a native run.
 //!
 //! Two things happen, in order:

@@ -66,7 +66,7 @@ async fn responses_match_committed_snapshot(pool: sqlx::PgPool) {
             pid,
             "snapshot",
             &anseo_core::api_key::sha256_hex(plain),
-            &plain[5..13],
+            &plain[6..14],
         )
         .await
         .unwrap();

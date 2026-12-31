@@ -4,7 +4,6 @@ import {
   AnseoObserver,
   AnseoApiError,
   AnseoConfigError,
-  OpenGeoApiError,
   observe,
   observeRun,
   startRun,
@@ -13,6 +12,7 @@ import {
   type AnseoLogger,
   type ObserveRunResult,
 } from "./index.js";
+import * as sdk from "./index.js";
 
 const OK_BODY: ObserveRunResult = {
   run_id: "run_123",
@@ -116,7 +116,7 @@ describe("AnseoObserver", () => {
     expect(result.contribution).toEqual({ status: "kek_missing" });
   });
 
-  it("throws OpenGeoApiError carrying status + code on a non-2xx response", async () => {
+  it("throws AnseoApiError carrying status + code on a non-2xx response", async () => {
     // Fresh Response per call — a Response body can only be consumed once.
     const fetchMock = vi.fn(() =>
       Promise.resolve(
@@ -137,14 +137,18 @@ describe("AnseoObserver", () => {
       provider: "openai",
       model: "m",
     });
-    // OpenGeoApiError is a back-compat alias of AnseoApiError.
-    await expect(promise).rejects.toBeInstanceOf(OpenGeoApiError);
     await expect(promise).rejects.toBeInstanceOf(AnseoApiError);
     await expect(promise).rejects.toMatchObject({
       name: "AnseoApiError",
       status: 404,
       code: "prompt_not_found",
     });
+  });
+
+  it("exports a single API error class", () => {
+    expect(Object.keys(sdk).filter((name) => name.endsWith("ApiError"))).toEqual([
+      "AnseoApiError",
+    ]);
   });
 
   it("requires baseUrl and apiKey, throwing AnseoConfigError at construction", () => {

@@ -861,7 +861,7 @@ fn unregistered_record(
         status: PromptRunStatus::Failed,
         error_kind: Some(ProviderErrorKind::ProviderUnauthorized),
         error_message: Some(format!(
-            "no client registered for `{provider_name}`; run `ogeo login {provider_name}`"
+            "no client registered for `{provider_name}`; run `anseo login {provider_name}`"
         )),
         request_id: RequestId::new(),
     }
@@ -1086,7 +1086,7 @@ providers:
                 .error_message
                 .as_ref()
                 .unwrap()
-                .contains("ogeo login anthropic"));
+                .contains("anseo login anthropic"));
         }
     }
 

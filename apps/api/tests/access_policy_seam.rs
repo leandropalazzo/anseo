@@ -243,7 +243,7 @@ async fn seed_project_and_key(
             pid,
             brand_name,
             &anseo_core::api_key::sha256_hex(project_key),
-            &project_key[5..13],
+            &project_key[6..14],
         )
         .await
         .expect("seed api key");
@@ -301,7 +301,7 @@ async fn responses_unchanged_under_allow_all(pool: sqlx::PgPool) {
             pid,
             "snapshot",
             &anseo_core::api_key::sha256_hex(plain),
-            &plain[5..13],
+            &plain[6..14],
         )
         .await
         .unwrap();
@@ -498,7 +498,7 @@ async fn unavailable_policy_returns_503() {
 async fn unavailable_policy_returns_503_on_brand_grant_path(pool: sqlx::PgPool) {
     anseo_core::forbid_keyring();
     let brand_name = "policy-seam-brand-grant-503-test";
-    let project_key = "ogeo_BrandGrant503LiveTestKey00000000";
+    let project_key = "anseo_BrandGrant503LiveTestKey00000000";
     let storage = anseo_storage::Storage::from_pool(pool.clone());
     let pid = seed_project_and_key(&storage, brand_name, project_key).await;
 
@@ -622,7 +622,7 @@ async fn oss_defaults_insert_no_caller_and_bypass_policy() {
 async fn oss_defaults_insert_no_caller_and_bypass_policy_live(pool: sqlx::PgPool) {
     anseo_core::forbid_keyring();
     let brand_name = "policy-seam-oss-defaults-live";
-    let project_key = "ogeo_OssDefaultsLiveTestKey0000000000";
+    let project_key = "anseo_OssDefaultsLiveTestKey0000000000";
     let storage = anseo_storage::Storage::from_pool(pool.clone());
     let pid = seed_project_and_key(&storage, brand_name, project_key).await;
 
@@ -780,7 +780,7 @@ async fn populate_caller_runs_after_auth_before_authz() {
 async fn populate_caller_ordering_on_v1_project_surface(pool: sqlx::PgPool) {
     anseo_core::forbid_keyring();
     let brand_name = "policy-seam-ordering-v1-test";
-    let project_key = "ogeo_OrderingV1LiveTestKey00000000000";
+    let project_key = "anseo_OrderingV1LiveTestKey00000000000";
     let storage = anseo_storage::Storage::from_pool(pool.clone());
     let pid = seed_project_and_key(&storage, brand_name, project_key).await;
 

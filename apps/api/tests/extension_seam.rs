@@ -157,7 +157,7 @@ async fn extension_routes_inherit_surface_auth() {
 
     // Operator route: requires ANSEO_OPERATOR_API_KEY; use Mutex to serialise env writes.
     let _guard = operator_env_lock().lock().await;
-    const OP_KEY: &str = "ogeo_ExtSeamOperatorKey_000000000000";
+    const OP_KEY: &str = "anseo_ExtSeamOperatorKey_000000000000";
 
     // 503 when operator key is not configured.
     std::env::remove_var("ANSEO_OPERATOR_API_KEY");
@@ -182,7 +182,7 @@ async fn extension_routes_inherit_surface_auth() {
         &app,
         "GET",
         "/v1/ext/operator-probe",
-        Some("ogeo_WrongKey_00000000000000000000000"),
+        Some("anseo_WrongKey_00000000000000000000000"),
     )
     .await;
     assert_eq!(
@@ -201,7 +201,7 @@ async fn extension_routes_inherit_surface_auth() {
 async fn extension_tenant_route_200_with_project_key(pool: sqlx::PgPool) {
     anseo_core::forbid_keyring();
     const BRAND: &str = "ext-seam-tenant-brand";
-    const KEY: &str = "ogeo_ExtSeamTenantKey0000000000000000";
+    const KEY: &str = "anseo_ExtSeamTenantKey0000000000000000";
     let pid = anseo_core::project_id_for_name(BRAND);
     let storage = anseo_storage::Storage::from_pool(pool.clone());
     storage
@@ -221,7 +221,7 @@ async fn extension_tenant_route_200_with_project_key(pool: sqlx::PgPool) {
             pid,
             "ext-seam",
             &anseo_core::api_key::sha256_hex(KEY),
-            &KEY[5..13],
+            &KEY[6..14],
         )
         .await
         .unwrap();

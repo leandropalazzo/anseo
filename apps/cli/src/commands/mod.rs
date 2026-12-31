@@ -1,6 +1,6 @@
-//! Subcommand implementations for the `ogeo` CLI.
+//! Subcommand implementations for the `anseo` CLI.
 //!
-//! Each command module exposes one `run(args) -> Result<(), OpenGeoError>`
+//! Each command module exposes one `run(args) -> Result<(), AnseoError>`
 //! entry point used by both the binary main and integration tests.
 
 pub mod analytics;
