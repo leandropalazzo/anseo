@@ -208,14 +208,14 @@ mod tests {
     #[test]
     fn brand_entry_serializes_with_required_fields() {
         let e = BrandEntry {
-            name: "OpenGEO".into(),
+            name: "Anseo".into(),
             is_primary: true,
             mention_count_7d: 42,
             avg_rank_7d: Some(2.1),
             providers_with_data: vec!["anthropic".into(), "openai".into()],
         };
         let v = serde_json::to_value(&e).unwrap();
-        assert_eq!(v["name"], "OpenGEO");
+        assert_eq!(v["name"], "Anseo");
         assert_eq!(v["is_primary"], true);
         assert_eq!(v["mention_count_7d"], 42);
         assert_eq!(v["avg_rank_7d"], serde_json::json!(2.1));

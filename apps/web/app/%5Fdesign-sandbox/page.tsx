@@ -210,8 +210,8 @@ function PrimitivesPanel({ theme }: { theme: Theme }) {
         <Card title="Code block" eyebrow="ui · code-block">
           <CodeBlock
             lang="bash"
-            code={`ogeo prompt run --prompt vector-db --provider openai
-ogeo report generate --window 7d --format markdown`}
+            code={`anseo prompt run --prompt vector-db --provider openai
+anseo report generate --window 7d --format markdown`}
           />
         </Card>
 
@@ -219,7 +219,7 @@ ogeo report generate --window 7d --format markdown`}
           <EmptyState
             icon={Icon.Box}
             title="No prompts yet"
-            hint="Run `ogeo prompt new` to create your first prompt."
+            hint="Run `anseo prompt new` to create your first prompt."
             action={<Button variant="primary">New prompt</Button>}
           />
         </Card>

@@ -1,5 +1,5 @@
 #![allow(clippy::doc_overindented_list_items)]
-//! `ogeo api key …` — Phase 2 Story 12.1 API-key management.
+//! `anseo api key …` — Phase 2 Story 12.1 API-key management.
 //!
 //! Subcommands:
 //! - `create --name <slug>`   — generate and persist a fresh key, print the
@@ -8,7 +8,7 @@
 //!                              prefix only — the plaintext is unrecoverable).
 //! - `revoke --name <slug>`   — soft-revoke by name; idempotent.
 
-use anseo_core::{api_key, Config, OpenGeoError};
+use anseo_core::{api_key, AnseoError, Config};
 use anseo_storage::Storage;
 use clap::Args;
 
@@ -42,7 +42,7 @@ pub struct RevokeArgs {
     pub config: std::path::PathBuf,
 }
 
-pub async fn run_create(args: CreateArgs) -> Result<(), OpenGeoError> {
+pub async fn run_create(args: CreateArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let key = api_key::generate();
@@ -55,7 +55,7 @@ pub async fn run_create(args: CreateArgs) -> Result<(), OpenGeoError> {
             &key.display_prefix,
         )
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     println!("Created API key `{}`.", args.name);
     println!();
@@ -63,18 +63,18 @@ pub async fn run_create(args: CreateArgs) -> Result<(), OpenGeoError> {
     println!();
     println!("This value will not be shown again. Store it somewhere safe — usually");
     println!("export ANSEO_API_KEY=… in your shell profile, or pass it as a Bearer");
-    println!("header to the OpenGEO REST API.");
+    println!("header to the Anseo REST API.");
     Ok(())
 }
 
-pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
+pub async fn run_list(args: ListArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let rows = storage
         .api_keys()
         .list_for_project(project_id)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     if rows.is_empty() {
         println!("(no API keys for this project)");
@@ -98,7 +98,7 @@ pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
             .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
             .unwrap_or_else(|| "—".to_string());
         println!(
-            "{:<24} ogeo_{:<9} {:<22} {:<22} {}",
+            "{:<24} {:<14} {:<22} {:<22} {}",
             row.name,
             row.prefix,
             row.created_at.format("%Y-%m-%d %H:%M"),
@@ -109,14 +109,14 @@ pub async fn run_list(args: ListArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-pub async fn run_revoke(args: RevokeArgs) -> Result<(), OpenGeoError> {
+pub async fn run_revoke(args: RevokeArgs) -> Result<(), AnseoError> {
     let project_id = project_id_from_config(&args.config)?;
     let storage = connect_storage().await?;
     let revoked = storage
         .api_keys()
         .revoke(project_id, &args.name, args.reason.as_deref())
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
 
     if revoked {
         println!("Revoked API key `{}`.", args.name);
@@ -129,27 +129,27 @@ pub async fn run_revoke(args: RevokeArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-fn project_id_from_config(path: &std::path::Path) -> Result<anseo_core::ProjectId, OpenGeoError> {
+fn project_id_from_config(path: &std::path::Path) -> Result<anseo_core::ProjectId, AnseoError> {
     let yaml = std::fs::read_to_string(path)
-        .map_err(|e| OpenGeoError::Config(format!("could not read {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not read {}: {e}", path.display())))?;
     let cfg = Config::from_yaml_str(&yaml)
-        .map_err(|e| OpenGeoError::Config(format!("could not parse {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not parse {}: {e}", path.display())))?;
     Ok(cfg.project_id())
 }
 
-async fn connect_storage() -> Result<Storage, OpenGeoError> {
+async fn connect_storage() -> Result<Storage, AnseoError> {
     let url = std::env::var("DATABASE_URL")
-        .map_err(|_| OpenGeoError::Config("DATABASE_URL is required for `ogeo api key`".into()))?;
+        .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo api key`".into()))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
-    // Run migrations so `ogeo api key create` on a fresh database does not
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
+    // Run migrations so `anseo api key create` on a fresh database does not
     // fail with "relation api_keys does not exist". `apps/api` also runs
     // migrations at boot; both paths use the same idempotent migrator.
     storage
         .migrate()
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     Ok(storage)
 }
 

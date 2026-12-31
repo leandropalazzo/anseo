@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::error::Error;
 
-/// Operator-visible row for the CLI's `ogeo api key list` and any future
+/// Operator-visible row for the CLI's `anseo api key list` and any future
 /// dashboard surface. The `sha256_hash` column exists in the table but is
 /// intentionally absent from this struct — the hash is the DB lookup key,
 /// so exposing it in logs would let an attacker with read access to the

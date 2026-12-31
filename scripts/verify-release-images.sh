@@ -11,8 +11,8 @@ VERSION="${1:-${ANSEO_VERSION:-}}"
 REGISTRY="${ANSEO_IMAGE_REGISTRY:-ghcr.io/leandropalazzo/anseo}"
 APPS=(api worker web)
 FORBIDDEN_PATTERNS=(
-  "OPENGEO_KEYRING_PASSPHRASE"
-  "ANSEO_KEYRING_PASSPHRASE"
+  # Bare suffix: also catches the variable under its pre-rename prefix.
+  "_KEYRING_PASSPHRASE"
   "dev-compose-secrets-passphrase"
   ":dev"
 )

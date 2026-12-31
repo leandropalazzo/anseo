@@ -1,4 +1,4 @@
-//! Smoke tests for `ogeo serve` (Story 37.1).
+//! Smoke tests for `anseo serve` (Story 37.1).
 //!
 //! These exercise argument parsing via the real binary. The managed-child
 //! Postgres path is intentionally covered by the dedicated
