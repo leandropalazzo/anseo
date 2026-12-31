@@ -11,9 +11,9 @@
 //! `crates/plugin-host/src/registry/tests.rs`; here we only assert the CLI
 //! wiring + UX (zero-state, graceful failure).
 
-use std::path::Path;
+mod common;
 
-use assert_cmd::Command;
+use std::path::Path;
 
 fn write(root: &Path, rel: &str, body: &str) {
     let p = root.join(rel);
@@ -41,7 +41,7 @@ fn local_registry_search_matches_and_zero_states() {
     fixture_registry(tmp.path());
 
     // A matching query prints the plugin row.
-    with_keyring_disabled(Command::cargo_bin("anseo").unwrap())
+    common::anseo()
         .args(["plugin", "search", "perplexity", "--registry"])
         .arg(tmp.path())
         .assert()
@@ -49,7 +49,7 @@ fn local_registry_search_matches_and_zero_states() {
         .stdout(predicates::str::contains("priya.perplexity-pro@0.3.1"));
 
     // A non-matching query is a clean zero-state, not an error.
-    with_keyring_disabled(Command::cargo_bin("anseo").unwrap())
+    common::anseo()
         .args(["plugin", "search", "nonexistent-xyz", "--registry"])
         .arg(tmp.path())
         .assert()
@@ -68,7 +68,7 @@ fn local_registry_search_matches_and_zero_states() {
 #[ignore = "live network: requires github.com/leandropalazzo/plugin-registry; run in CI smoke job"]
 fn live_registry_index_is_reachable() {
     let home = tempfile::tempdir().unwrap();
-    with_keyring_disabled(Command::cargo_bin("anseo").unwrap())
+    common::anseo()
         .env("ANSEO_PLUGIN_HOME", home.path())
         .args(["plugin", "search", "anything", "--refresh"])
         .assert()
@@ -81,18 +81,11 @@ fn live_registry_unreachable_is_graceful() {
     // external network traffic. Use an isolated plugin home so the cache is
     // empty (no stale fallback).
     let home = tempfile::tempdir().unwrap();
-    with_keyring_disabled(Command::cargo_bin("anseo").unwrap())
+    common::anseo()
         .env("ANSEO_PLUGIN_REGISTRY_URL", "http://127.0.0.1:1")
         .env("ANSEO_PLUGIN_HOME", home.path())
         .args(["plugin", "search", "anything", "--refresh"])
         .assert()
         .failure()
         .stderr(predicates::str::contains("registry unreachable"));
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

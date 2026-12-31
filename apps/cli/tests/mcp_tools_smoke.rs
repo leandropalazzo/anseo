@@ -1,7 +1,9 @@
+mod common;
+
 use assert_cmd::Command;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 #[test]
@@ -18,11 +20,4 @@ fn mcp_tools_help_documents_flags() {
     for flag in ["--api-url", "--json"] {
         assert!(stdout.contains(flag), "mcp tools --help documents {flag}");
     }
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

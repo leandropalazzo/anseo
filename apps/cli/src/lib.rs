@@ -6,6 +6,7 @@
 //! than `assert_cmd` shell invocation.
 
 pub mod commands;
+mod config_edit;
 pub mod datastore;
 pub mod handoff;
 pub mod output;

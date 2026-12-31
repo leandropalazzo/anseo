@@ -3,15 +3,20 @@
 //! Tier 0 has no server and no web onboarding, so `anseo init` itself takes
 //! the project to a first real result:
 //!
-//! 1. Make sure a provider key exists. Without one, ask for it on an
+//! 1. Make sure the project has a brand. If `anseo.yaml` still holds the
+//!    scaffold's placeholder and a person is at the terminal, ask for the
+//!    brand name and write it to `anseo.yaml` *before* anything is stored:
+//!    the project id, under which provider keys are kept, is derived from
+//!    the brand name.
+//! 2. Make sure a provider key exists. Without one, ask for it on an
 //!    interactive terminal ([`KeyPrompter`]) and store it in the secret chain
 //!    `anseo login` uses; otherwise fail and name the environment variables.
-//! 2. Run every (prompt × provider) cell through
+//! 3. Run every (prompt × provider) cell through
 //!    [`crate::commands::run::run_matrix`], the run path of `anseo prompt run`.
-//! 3. Store the records through the same persistence path when a database URL
+//! 4. Store the records through the same persistence path when a database URL
 //!    is given. Each record keeps the `source` its provider gave it
 //!    (Story 37.15): this module never sets or overrides it.
-//! 4. Derive and show the [`Verdict`].
+//! 5. Derive and show the [`Verdict`].
 //!
 //! # Which providers run
 //!
@@ -20,6 +25,13 @@
 //! first-class provider that has a key of its own, each with its default
 //! model. A key counts as configured when at least one provider of that set
 //! can be given a client.
+//!
+//! `anseo prompt run` reads only `anseo.yaml`, so in that second case the
+//! providers used here are also written to the file: without asking when the
+//! key was typed in this run, after a yes/no question when a person is at the
+//! terminal. Without a terminal, or with `--yes`, the file is left alone and
+//! the block to add is printed. A file that declares providers is never
+//! changed.
 //!
 //! # Secrets
 //!
@@ -36,8 +48,9 @@
 
 use std::collections::BTreeMap;
 use std::io::{BufRead as _, Write};
+use std::path::Path;
 
-use anseo_core::config::DEFAULT_PROVIDER_TIMEOUT_SECONDS;
+use anseo_core::config::{project_id_for_name, DEFAULT_PROVIDER_TIMEOUT_SECONDS};
 use anseo_core::{
     default_chain, provider_secret_key, Config, OpenGeoError, ProviderConfig, ProviderErrorKind,
     ProviderName, Secret, SecretStore,
@@ -46,13 +59,24 @@ use anseo_providers::registry::{env_var_for, resolve_provider_secret};
 use anseo_providers::{OrchestratorFilter, PromptRunStatus, ProviderRegistry};
 
 use crate::commands::run;
+use crate::config_edit;
 use crate::verdict::{Provenance, Verdict};
 
 /// The brand name `anseo init` scaffolds. A benchmark of it measures nothing.
 const SCAFFOLD_BRAND: &str = "Your Brand";
 
-/// How many times the key prompt is repeated after an empty entry.
-const MAX_KEY_ATTEMPTS: usize = 3;
+/// How many times a prompt is repeated after an entry that cannot be used.
+const MAX_ATTEMPTS: usize = 3;
+
+/// Whether `config` still carries the scaffold's brand. Compared the way
+/// project ids are derived, so case and surrounding spaces do not matter.
+fn is_placeholder_brand(config: &Config) -> bool {
+    is_placeholder_name(&config.brand.name)
+}
+
+fn is_placeholder_name(name: &str) -> bool {
+    project_id_for_name(name) == project_id_for_name(SCAFFOLD_BRAND)
+}
 
 /// A failed `anseo init`: the error that sets the exit code and the message
 /// on stderr, plus the single JSON object `--json` prints on stdout.
@@ -99,18 +123,55 @@ fn error_json(
     serde_json::json!({ "status": "error", "error": body })
 }
 
+/// Why `anseo init` ended without a benchmark, by design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    /// Tier 0 with `--skip-benchmark`.
+    SkipBenchmark,
+    /// Tier 1 or 2: the first result comes from the web onboarding.
+    TierHasWebOnboarding,
+}
+
+impl SkipReason {
+    pub fn as_wire_str(self) -> &'static str {
+        match self {
+            SkipReason::SkipBenchmark => "skip_benchmark",
+            SkipReason::TierHasWebOnboarding => "tier_has_web_onboarding",
+        }
+    }
+
+    /// What is left to do, in order. Every entry holds for a fresh scaffold:
+    /// `anseo prompt run` has nothing to run until `anseo.yaml` declares a
+    /// provider, and a key stored with `anseo login` belongs to the brand
+    /// the file holds at that moment.
+    pub fn next_steps(self) -> &'static [&'static str] {
+        match self {
+            SkipReason::SkipBenchmark => &[
+                "set brand, prompts and providers in anseo.yaml",
+                "anseo login <provider>",
+                "anseo prompt run",
+            ],
+            SkipReason::TierHasWebOnboarding => {
+                &["finish the setup in the web onboarding (URL and code are on stderr)"]
+            }
+        }
+    }
+}
+
 /// The JSON object for a run that ended without a benchmark, by design.
-pub fn skipped_json(tier: u8, reason: &str) -> serde_json::Value {
+pub fn skipped_json(tier: u8, reason: SkipReason) -> serde_json::Value {
     serde_json::json!({
         "status": "skipped",
         "tier": tier,
-        "reason": reason,
-        "next_steps": ["anseo login <provider>", "anseo prompt run"],
+        "reason": reason.as_wire_str(),
+        "next_steps": reason.next_steps(),
     })
 }
 
-/// Terminal interaction of the key collection (AC1).
+/// Terminal interaction of the first benchmark (AC1).
 pub trait KeyPrompter {
+    /// Ask for the brand name that replaces the scaffold's placeholder.
+    fn read_brand_name(&mut self) -> Result<String, OpenGeoError>;
     /// Ask which of `candidates` to use.
     fn choose_provider(
         &mut self,
@@ -118,13 +179,43 @@ pub trait KeyPrompter {
     ) -> Result<ProviderName, OpenGeoError>;
     /// Ask for the API key of `provider`. The input must not be echoed.
     fn read_api_key(&mut self, provider: &ProviderName) -> Result<String, OpenGeoError>;
+    /// Ask whether `providers` may be written to the empty `providers:` list
+    /// of `anseo.yaml`.
+    fn confirm_add_providers(&mut self, providers: &[ProviderName]) -> Result<bool, OpenGeoError>;
 }
 
-/// The real terminal: the provider list and prompt go to stderr, the choice
-/// is read from stdin, the key is read without echo.
+/// The real terminal. The brand, provider and providers questions go to
+/// stderr and are answered on stdin. The key is asked for and read by
+/// `rpassword`, on the terminal itself and without echo. Nothing goes to
+/// stdout.
 pub struct TerminalPrompter;
 
+impl TerminalPrompter {
+    /// Write `question` to stderr and read one line. `None` when the input
+    /// is closed.
+    fn ask(question: &str) -> Result<Option<String>, OpenGeoError> {
+        eprint!("{question}");
+        std::io::stderr()
+            .flush()
+            .map_err(|e| OpenGeoError::Config(format!("failed to write the prompt: {e}")))?;
+        let mut line = String::new();
+        let read = std::io::stdin()
+            .lock()
+            .read_line(&mut line)
+            .map_err(|e| OpenGeoError::Config(format!("failed to read the answer: {e}")))?;
+        Ok((read > 0).then_some(line))
+    }
+}
+
 impl KeyPrompter for TerminalPrompter {
+    fn read_brand_name(&mut self) -> Result<String, OpenGeoError> {
+        Self::ask(&format!(
+            "anseo.yaml still has the placeholder brand \"{SCAFFOLD_BRAND}\".\n\
+             Brand name to benchmark: "
+        ))?
+        .ok_or_else(|| OpenGeoError::Config("input closed before a brand name was entered".into()))
+    }
+
     fn choose_provider(
         &mut self,
         candidates: &[ProviderName],
@@ -134,20 +225,11 @@ impl KeyPrompter for TerminalPrompter {
             eprintln!("  {}) {provider}", idx + 1);
         }
         loop {
-            eprint!("Provider [1]: ");
-            std::io::stderr()
-                .flush()
-                .map_err(|e| OpenGeoError::Auth(format!("failed to write the prompt: {e}")))?;
-            let mut line = String::new();
-            let read = std::io::stdin()
-                .lock()
-                .read_line(&mut line)
-                .map_err(|e| OpenGeoError::Auth(format!("failed to read the provider: {e}")))?;
-            if read == 0 {
+            let Some(line) = Self::ask("Provider [1]: ")? else {
                 return Err(OpenGeoError::Auth(
                     "input closed before a provider was chosen".into(),
                 ));
-            }
+            };
             match parse_provider_choice(&line, candidates) {
                 Some(provider) => return Ok(provider),
                 None => eprintln!(
@@ -162,6 +244,42 @@ impl KeyPrompter for TerminalPrompter {
         rpassword::prompt_password(format!("API key for `{provider}` (input hidden): "))
             .map_err(|e| OpenGeoError::Auth(format!("failed to read the API key: {e}")))
     }
+
+    fn confirm_add_providers(&mut self, providers: &[ProviderName]) -> Result<bool, OpenGeoError> {
+        let question = format!(
+            "anseo.yaml declares no provider, so `anseo prompt run` would have nothing to run.\n\
+             Add {} to anseo.yaml? [Y/n]: ",
+            name_list(providers)
+        );
+        loop {
+            // A closed input is not a yes: the file stays as it is.
+            let Some(line) = Self::ask(&question)? else {
+                return Ok(false);
+            };
+            match parse_yes_no(&line) {
+                Some(answer) => return Ok(answer),
+                None => eprintln!("Type y or n."),
+            }
+        }
+    }
+}
+
+/// Interpret one line typed at a `[Y/n]` question: empty accepts.
+pub fn parse_yes_no(input: &str) -> Option<bool> {
+    match input.trim().to_ascii_lowercase().as_str() {
+        "" | "y" | "yes" => Some(true),
+        "n" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// `openai, anthropic`.
+fn name_list(providers: &[ProviderName]) -> String {
+    providers
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Interpret one line typed at the provider prompt: empty accepts the first
@@ -233,6 +351,9 @@ pub struct BenchmarkOptions<'a> {
     pub interactive: bool,
     /// `DATABASE_URL`, when set.
     pub database_url: Option<&'a str>,
+    /// The `anseo.yaml` the configuration was read from. Written only for
+    /// the two edits described in the module documentation.
+    pub config_path: &'a Path,
 }
 
 pub struct Deps<'a> {
@@ -272,7 +393,36 @@ pub fn run_blocking(
     ))
 }
 
-/// Run the first benchmark of `config` and show its verdict.
+/// What this run changed, or could not change, in `anseo.yaml`.
+#[derive(Debug, Default)]
+struct ConfigChanges {
+    /// `brand.name` was written.
+    brand_written: bool,
+    /// Providers written to the empty `providers:` list.
+    providers_added: Vec<ProviderName>,
+    /// Providers benchmarked from their key alone and still missing from the
+    /// file: `anseo prompt run` will not use them until they are added.
+    providers_to_add: Vec<ProviderName>,
+}
+
+impl ConfigChanges {
+    fn to_json(&self) -> serde_json::Value {
+        let wire = |providers: &[ProviderName]| -> Vec<String> {
+            providers
+                .iter()
+                .map(|p| p.as_wire_str().to_string())
+                .collect()
+        };
+        serde_json::json!({
+            "brand_written": self.brand_written,
+            "providers_added": wire(&self.providers_added),
+            "providers_to_add": wire(&self.providers_to_add),
+        })
+    }
+}
+
+/// Run the first benchmark of `config`, the configuration read from
+/// `options.config_path`, and show its verdict.
 ///
 /// `Ok` carries the JSON verdict object: at least one cell succeeded and, if
 /// a database URL was given, the runs were stored. `Err` carries the exit
@@ -302,7 +452,37 @@ pub async fn run_first_benchmark(
         ));
     }
 
-    let (config, registry) = match probe(config, providers)? {
+    let config_file = options.config_path.display();
+    let mut changes = ConfigChanges::default();
+
+    // ── Brand first: the project id, and with it the place a key is stored,
+    //    comes from the brand name. ────────────────────────────────────────
+    let mut config = config.clone();
+    if is_placeholder_brand(&config) && options.interactive {
+        let name = collect_brand(prompter, err)?;
+        let placeholder_project = config.project_id().to_string();
+        let edited = config_edit::set_brand_name(options.config_path, &name)?;
+        config = edited.config;
+        changes.brand_written = true;
+        note(
+            err,
+            &format!(
+                "Wrote brand.name = \"{name}\" to {config_file}.{}",
+                comments_lost_note(edited.comments_kept)
+            ),
+        );
+        move_project_keys(
+            &placeholder_project,
+            &config.project_id().to_string(),
+            secrets,
+            err,
+        );
+    }
+    let config = config;
+
+    // ── Key ───────────────────────────────────────────────────────────────
+    let mut key_typed = false;
+    let (effective, registry) = match probe(&config, providers)? {
         Probe::Ready { config, registry } => (*config, registry),
         Probe::NeedsKey(candidates) => {
             if !options.interactive {
@@ -310,7 +490,8 @@ pub async fn run_first_benchmark(
             }
             let project_id = config.project_id().to_string();
             let chosen = collect_key(&candidates, &project_id, prompter, secrets, err)?;
-            match probe(config, providers)? {
+            key_typed = true;
+            match probe(&config, providers)? {
                 Probe::Ready { config, registry } if registry.contains_key(&chosen) => {
                     (*config, registry)
                 }
@@ -325,30 +506,72 @@ pub async fn run_first_benchmark(
             }
         }
     };
-    let config = &config;
 
-    if config.brand.name == SCAFFOLD_BRAND {
+    // ── `providers:`, which is all `anseo prompt run` reads ───────────────
+    if config.providers.is_empty() {
+        let benchmarked: Vec<ProviderName> =
+            effective.providers.iter().map(|p| p.name.clone()).collect();
+        let names = name_list(&benchmarked);
+        // The user who just typed a key for a provider has chosen it; anyone
+        // else at a terminal is asked; a script's file is not touched.
+        let write =
+            key_typed || (options.interactive && prompter.confirm_add_providers(&benchmarked)?);
+        let written = write
+            && match config_edit::add_providers(options.config_path, &benchmarked) {
+                Ok(edited) => {
+                    note(
+                        err,
+                        &format!(
+                            "Added {names} to `providers:` in {config_file}, so `anseo prompt \
+                             run` uses the same provider(s).{}",
+                            comments_lost_note(edited.comments_kept)
+                        ),
+                    );
+                    true
+                }
+                Err(e) => {
+                    note(err, &format!("Warning: {config_file} was not updated: {e}"));
+                    false
+                }
+            };
+        if written {
+            changes.providers_added = benchmarked;
+        } else {
+            note(
+                err,
+                &format!(
+                    "Note: {config_file} declares no provider. This benchmark uses every \
+                     provider that has a key ({names}), but `anseo prompt run` reads only \
+                     anseo.yaml and would have nothing to run. To change that, replace the \
+                     empty `providers:` list in anseo.yaml with:\n\n{}",
+                    config_edit::providers_block(&benchmarked)
+                ),
+            );
+            changes.providers_to_add = benchmarked;
+        }
+    }
+    let config = &effective;
+
+    let placeholder = is_placeholder_brand(config);
+    if placeholder {
         note(
             err,
             &format!(
-                "Note: anseo.yaml still has the placeholder brand \"{SCAFFOLD_BRAND}\". This \
-                 benchmark measures the placeholder; edit brand, competitors and prompts, then \
-                 run `anseo init` again or `anseo prompt run`."
+                "Note: anseo.yaml still has the placeholder brand \"{SCAFFOLD_BRAND}\", so this \
+                 benchmark measures the placeholder, not your brand. Set brand.name (and your \
+                 competitors and prompts) in anseo.yaml and run `anseo init` again."
             ),
         );
     }
-    let provider_names: Vec<String> = config
-        .providers
-        .iter()
-        .map(|p| p.name.to_string())
-        .collect();
+    let provider_names: Vec<ProviderName> =
+        config.providers.iter().map(|p| p.name.clone()).collect();
     note(
         err,
         &format!(
             "Running the first benchmark for {}: {} prompt(s) on {}...",
             config.brand.name,
             config.prompts.len(),
-            provider_names.join(", ")
+            name_list(&provider_names)
         ),
     );
 
@@ -382,16 +605,30 @@ pub async fn run_first_benchmark(
 
     let mut doc = verdict.to_json();
     doc.insert("tier".into(), 0.into());
+    doc.insert("placeholder_brand".into(), placeholder.into());
     doc.insert(
         "storage".into(),
         serde_json::json!({ "status": storage_status, "runs": stored_runs }),
     );
+    doc.insert("config".into(), changes.to_json());
     let doc = serde_json::Value::Object(doc);
 
     if !options.json {
-        writeln!(out, "{}\n{storage_line}", verdict.render_human())
-            .and_then(|()| out.flush())
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("writing the verdict: {e}")))?;
+        let placeholder_line = if placeholder {
+            format!(
+                "\n  Placeholder: \"{SCAFFOLD_BRAND}\" is the scaffold's brand, so this does \
+                 not measure your brand"
+            )
+        } else {
+            String::new()
+        };
+        writeln!(
+            out,
+            "{}\n{storage_line}{placeholder_line}",
+            verdict.render_human()
+        )
+        .and_then(|()| out.flush())
+        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("writing the verdict: {e}")))?;
     }
 
     let failure_summary = summarize_failures(&records);
@@ -400,7 +637,7 @@ pub async fn run_first_benchmark(
             err,
             &format!(
                 "Warning: {} of {} cells failed ({failure_summary}). Failed cells are left out \
-                 of the percentages. `anseo prompt run` repeats the run.",
+                 of the percentages.",
                 verdict.cells.failed, verdict.cells.total
             ),
         );
@@ -418,7 +655,7 @@ pub async fn run_first_benchmark(
                 message: format!(
                     "the first benchmark produced no result: 0 of {} cells succeeded \
                      ({failure_summary}). Check the provider key and model, then run \
-                     `anseo prompt run`",
+                     `anseo init` again",
                     verdict.cells.total
                 ),
             },
@@ -429,11 +666,33 @@ pub async fn run_first_benchmark(
         return Err(Failure { error, json: doc });
     }
 
+    let rerun = if changes.providers_to_add.is_empty() {
+        "`anseo prompt run` repeats the run."
+    } else {
+        "add the `providers:` block shown above to anseo.yaml; `anseo prompt run` then repeats \
+         the run."
+    };
+    let report = if storage_status == "stored" {
+        " `anseo report generate` summarizes the stored runs."
+    } else {
+        ""
+    };
     note(
         err,
-        "Next: `anseo prompt run` repeats the run; `anseo report generate` summarizes stored runs.",
+        &format!("Next, in the project directory: {rerun}{report}"),
     );
     Ok(doc)
+}
+
+/// Appended to the message about an edit of `anseo.yaml` that could not keep
+/// the file's comments.
+fn comments_lost_note(comments_kept: bool) -> &'static str {
+    if comments_kept {
+        ""
+    } else {
+        " The file had to be written again as a whole: its values are unchanged, its comments \
+         are gone."
+    }
 }
 
 /// Progress and warnings are best effort: a closed stderr must not turn a
@@ -545,6 +804,89 @@ fn no_key_failure(candidates: &[ProviderName]) -> Failure {
     Failure { error, json }
 }
 
+/// Ask for the brand name until an entry can be used: not empty and not the
+/// placeholder again. The caller writes it to `anseo.yaml`.
+fn collect_brand(
+    prompter: &mut dyn KeyPrompter,
+    err: &mut dyn Write,
+) -> Result<String, OpenGeoError> {
+    for attempt in 1..=MAX_ATTEMPTS {
+        let entered = prompter.read_brand_name()?;
+        let name = entered.trim();
+        if name.is_empty() {
+            note(
+                err,
+                &format!("No brand name entered (attempt {attempt} of {MAX_ATTEMPTS})."),
+            );
+        } else if is_placeholder_name(name) {
+            note(
+                err,
+                &format!(
+                    "\"{SCAFFOLD_BRAND}\" is the placeholder; enter the name of your own brand \
+                     (attempt {attempt} of {MAX_ATTEMPTS})."
+                ),
+            );
+        } else {
+            return Ok(name.to_string());
+        }
+    }
+    Err(OpenGeoError::Config(
+        "no brand name entered; anseo.yaml was not changed and no key was asked for. Set \
+         brand.name in anseo.yaml and run `anseo init` again, or pass --skip-benchmark"
+            .into(),
+    ))
+}
+
+/// Move the provider keys stored for the placeholder project to the project
+/// the brand name now gives. Such keys exist when `anseo login` ran on the
+/// untouched scaffold. Without this the key would be asked for again and its
+/// old entry would stay behind, unreachable.
+///
+/// A key the new project already has is kept: nothing is overwritten.
+fn move_project_keys(from: &str, to: &str, secrets: &dyn SecretStore, err: &mut dyn Write) {
+    if from == to {
+        return;
+    }
+    for provider in first_class_providers() {
+        let wire = provider.as_wire_str();
+        let old_key = provider_secret_key(from, &wire);
+        let new_key = provider_secret_key(to, &wire);
+        let Ok(secret) = secrets.get(&old_key) else {
+            continue;
+        };
+        if secrets.get(&new_key).is_ok() {
+            continue;
+        }
+        match secrets.set_durable(&new_key, secret) {
+            Ok(()) => {
+                note(
+                    err,
+                    &format!(
+                        "Moved the stored `{provider}` API key from the placeholder project to \
+                         project `{to}`."
+                    ),
+                );
+                if let Err(e) = secrets.remove(&old_key) {
+                    note(
+                        err,
+                        &format!(
+                            "Warning: the old `{provider}` entry of the placeholder project \
+                             could not be removed: {e}"
+                        ),
+                    );
+                }
+            }
+            Err(e) => note(
+                err,
+                &format!(
+                    "Warning: the `{provider}` API key stored for the placeholder project could \
+                     not be moved to project `{to}`: {e}"
+                ),
+            ),
+        }
+    }
+}
+
 /// AC1 decision logic: pick a provider, read a non-empty key, store it under
 /// the project's namespace. Returns the provider the key belongs to.
 ///
@@ -561,16 +903,12 @@ fn collect_key(
     if !candidates.contains(&provider) {
         return Err(OpenGeoError::Auth(format!(
             "`{provider}` cannot be used here; expected one of {}",
-            candidates
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
+            name_list(candidates)
         )));
     }
 
     let mut secret = None;
-    for attempt in 1..=MAX_KEY_ATTEMPTS {
+    for attempt in 1..=MAX_ATTEMPTS {
         let entered = prompter.read_api_key(&provider)?;
         let trimmed = entered.trim();
         if !trimmed.is_empty() {
@@ -579,7 +917,7 @@ fn collect_key(
         }
         note(
             err,
-            &format!("No key entered (attempt {attempt} of {MAX_KEY_ATTEMPTS})."),
+            &format!("No key entered (attempt {attempt} of {MAX_ATTEMPTS})."),
         );
     }
     let Some(secret) = secret else {
@@ -613,6 +951,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::scaffold::ANSEO_YAML;
     use anseo_core::{get_provider_secret, InMemoryStore};
     use anseo_providers::{AnthropicProvider, MockProvider, OpenAiProvider};
     use sqlx::PgPool;
@@ -647,20 +986,33 @@ providers:
     struct NeverPrompt;
 
     impl KeyPrompter for NeverPrompt {
+        fn read_brand_name(&mut self) -> Result<String, OpenGeoError> {
+            panic!("the brand prompt must not be shown");
+        }
         fn choose_provider(&mut self, _: &[ProviderName]) -> Result<ProviderName, OpenGeoError> {
             panic!("the provider prompt must not be shown");
         }
         fn read_api_key(&mut self, _: &ProviderName) -> Result<String, OpenGeoError> {
             panic!("the key prompt must not be shown");
         }
+        fn confirm_add_providers(&mut self, _: &[ProviderName]) -> Result<bool, OpenGeoError> {
+            panic!("the providers question must not be asked");
+        }
     }
 
-    /// Answers the prompts from a script and records what it was asked.
+    /// Answers the prompts from a script and records what it was asked, in
+    /// order. A question the script has no answer for fails the test.
     struct Scripted {
         provider: ProviderName,
         keys: VecDeque<&'static str>,
+        brands: VecDeque<&'static str>,
+        add_providers: Option<bool>,
         offered: Vec<Vec<ProviderName>>,
         key_prompts: usize,
+        brand_prompts: usize,
+        add_questions: Vec<Vec<ProviderName>>,
+        /// `brand`, `provider`, `key`, `add-providers`, as they were asked.
+        asked: Vec<&'static str>,
     }
 
     impl Scripted {
@@ -668,23 +1020,53 @@ providers:
             Self {
                 provider,
                 keys: keys.iter().copied().collect(),
+                brands: VecDeque::new(),
+                add_providers: None,
                 offered: Vec::new(),
                 key_prompts: 0,
+                brand_prompts: 0,
+                add_questions: Vec::new(),
+                asked: Vec::new(),
             }
+        }
+
+        fn brands(mut self, brands: &[&'static str]) -> Self {
+            self.brands = brands.iter().copied().collect();
+            self
+        }
+
+        fn add_providers(mut self, answer: bool) -> Self {
+            self.add_providers = Some(answer);
+            self
         }
     }
 
     impl KeyPrompter for Scripted {
+        fn read_brand_name(&mut self) -> Result<String, OpenGeoError> {
+            self.asked.push("brand");
+            self.brand_prompts += 1;
+            Ok(self.brands.pop_front().expect("scripted brand").to_string())
+        }
         fn choose_provider(
             &mut self,
             candidates: &[ProviderName],
         ) -> Result<ProviderName, OpenGeoError> {
+            self.asked.push("provider");
             self.offered.push(candidates.to_vec());
             Ok(self.provider.clone())
         }
         fn read_api_key(&mut self, _: &ProviderName) -> Result<String, OpenGeoError> {
+            self.asked.push("key");
             self.key_prompts += 1;
             Ok(self.keys.pop_front().expect("scripted key").to_string())
+        }
+        fn confirm_add_providers(
+            &mut self,
+            providers: &[ProviderName],
+        ) -> Result<bool, OpenGeoError> {
+            self.asked.push("add-providers");
+            self.add_questions.push(providers.to_vec());
+            Ok(self.add_providers.expect("scripted providers answer"))
         }
     }
 
@@ -811,10 +1193,57 @@ providers:
         store
     }
 
+    /// An OpenAI-shaped stub that answers every request carrying `KEY`, with
+    /// the model the adapter uses when the configuration names none.
+    async fn any_question_stub(answer: &str) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "model": MODEL,
+                "choices": [{"message": {"role": "assistant", "content": answer}}]
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    /// A project directory holding `anseo.yaml` with the given text.
+    struct Project {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+    }
+
+    impl Project {
+        fn new(yaml: &str) -> Self {
+            let dir = tempfile::TempDir::new().unwrap();
+            let path = dir.path().join("anseo.yaml");
+            std::fs::write(&path, yaml).unwrap();
+            Self { _dir: dir, path }
+        }
+
+        /// The scaffold exactly as `anseo init` writes it for Tier 0.
+        fn scaffold() -> Self {
+            Self::new(ANSEO_YAML)
+        }
+
+        fn yaml(&self) -> String {
+            std::fs::read_to_string(&self.path).unwrap()
+        }
+
+        /// The configuration a later command would read from the file.
+        fn config(&self) -> Config {
+            Config::from_path(&self.path).unwrap()
+        }
+    }
+
     struct Run {
         result: Result<serde_json::Value, Failure>,
         out: String,
         err: String,
+        /// `anseo.yaml` after the run.
+        yaml: String,
     }
 
     impl Run {
@@ -846,6 +1275,8 @@ providers:
         }
     }
 
+    /// Run the first benchmark of an in-memory configuration. It is written
+    /// to an `anseo.yaml` of its own first, as the flow may edit the file.
     async fn bench(
         config: &Config,
         providers: &dyn ProviderSource,
@@ -855,14 +1286,41 @@ providers:
         json: bool,
         database_url: Option<&str>,
     ) -> Run {
+        let project = Project::new(&config.to_yaml_string().unwrap());
+        bench_project(
+            &project,
+            providers,
+            secrets,
+            prompter,
+            interactive,
+            json,
+            database_url,
+        )
+        .await
+    }
+
+    /// Run the first benchmark of the `anseo.yaml` of `project`, the way
+    /// `anseo init` does: read the file, then hand over configuration and
+    /// path.
+    async fn bench_project(
+        project: &Project,
+        providers: &dyn ProviderSource,
+        secrets: &dyn SecretStore,
+        prompter: &mut dyn KeyPrompter,
+        interactive: bool,
+        json: bool,
+        database_url: Option<&str>,
+    ) -> Run {
+        let config = project.config();
         let mut out = Vec::new();
         let mut err = Vec::new();
         let result = run_first_benchmark(
-            config,
+            &config,
             BenchmarkOptions {
                 json,
                 interactive,
                 database_url,
+                config_path: &project.path,
             },
             Deps {
                 providers,
@@ -877,6 +1335,7 @@ providers:
             result,
             out: String::from_utf8(out).unwrap(),
             err: String::from_utf8(err).unwrap(),
+            yaml: project.yaml(),
         }
     }
 
@@ -1021,6 +1480,17 @@ providers:
         assert_eq!(stored.expose(), KEY);
         assert!(secrets.get("openai").is_err(), "not stored globally");
 
+        // The key was typed in this run, so its provider is now declared in
+        // the file and `anseo prompt run` will use it.
+        assert_eq!(prompter.asked, vec!["provider", "key"]);
+        let written = Config::from_yaml_str(&run.yaml).unwrap();
+        assert_eq!(written.providers.len(), 1);
+        assert_eq!(written.providers[0].name, ProviderName::Openai);
+        assert_eq!(
+            doc["config"]["providers_added"],
+            serde_json::json!(["openai"])
+        );
+
         // The stub answers only requests authenticated with that key, so two
         // successes prove it reached the provider.
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
@@ -1117,7 +1587,7 @@ providers:
         .unwrap_err();
         assert_eq!(error.exit_code().as_i32(), 66);
         assert!(error.to_string().contains("no API key entered"), "{error}");
-        assert_eq!(prompter.key_prompts, MAX_KEY_ATTEMPTS);
+        assert_eq!(prompter.key_prompts, MAX_ATTEMPTS);
         assert!(secrets.get("proj:anthropic").is_err());
     }
 
@@ -1437,7 +1907,579 @@ providers:
         assert!(failure.error.to_string().contains("only plugin providers"));
     }
 
+    // ── brand before key (audit round 1, D1) ──────────────────────────────
+
+    /// The whole first-run flow on the untouched scaffold, then the next
+    /// commands. The brand is asked before the key and written to
+    /// `anseo.yaml`; the key is stored for the project of that brand; a
+    /// second `anseo init` asks nothing; and `anseo prompt run`, which reads
+    /// only the file, has a cell to run and a key to run it with.
+    #[tokio::test]
+    async fn first_init_asks_the_brand_then_the_key_and_later_commands_find_the_key() {
+        let project = Project::scaffold();
+        let secrets = InMemoryStore::durable_for_tests();
+        let server = any_question_stub("Acme is a good choice.").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let mut prompter = Scripted::new(ProviderName::Openai, &[KEY]).brands(&["  Acme \n"]);
+
+        let first = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut prompter,
+            true,
+            false,
+            None,
+        )
+        .await;
+        let doc = first.result.as_ref().expect("first init succeeds");
+
+        // Brand first, then provider and key; no question about providers,
+        // because the user has just chosen one.
+        assert_eq!(prompter.asked, vec!["brand", "provider", "key"]);
+
+        // The file: one brand line and one providers line changed, every
+        // comment kept.
+        assert_eq!(
+            first.yaml,
+            ANSEO_YAML
+                .replace("  name: \"Your Brand\"\n", "  name: \"Acme\"\n")
+                .replace(
+                    "  #     # model: claude-3-5-sonnet-20241022\n  []\n",
+                    "  #     # model: claude-3-5-sonnet-20241022\n  - name: openai\n"
+                )
+        );
+        let written = project.config();
+        assert_eq!(written.brand.name, "Acme");
+        assert_eq!(written.providers.len(), 1);
+        assert_eq!(written.providers[0].name, ProviderName::Openai);
+
+        // The key belongs to the project of the real brand. Nothing is left
+        // under the placeholder project or under the global name.
+        let acme = project_id_for_name("Acme").to_string();
+        let placeholder = project_id_for_name(SCAFFOLD_BRAND).to_string();
+        assert_eq!(written.project_id().to_string(), acme);
+        assert_eq!(
+            secrets.get(&format!("{acme}:openai")).unwrap().expose(),
+            KEY
+        );
+        assert!(secrets.get(&format!("{placeholder}:openai")).is_err());
+        assert!(secrets.get("openai").is_err());
+
+        // The benchmark measured the real brand.
+        assert_eq!(doc["brand"], "Acme");
+        assert_eq!(doc["placeholder_brand"], false);
+        assert_eq!(doc["visibility"], 100.0);
+        assert_eq!(
+            doc["config"],
+            serde_json::json!({
+                "brand_written": true,
+                "providers_added": ["openai"],
+                "providers_to_add": [],
+            })
+        );
+        assert!(
+            first.err.contains("Wrote brand.name = \"Acme\""),
+            "{}",
+            first.err
+        );
+        assert!(
+            first.err.contains("Added openai to `providers:`"),
+            "{}",
+            first.err
+        );
+        assert!(
+            first
+                .err
+                .contains("Next, in the project directory: `anseo prompt run` repeats the run."),
+            "{}",
+            first.err
+        );
+        assert!(!first.err.contains("placeholder"), "{}", first.err);
+        assert!(!first.out.contains("Placeholder"), "{}", first.out);
+        first.assert_key_never_shown();
+
+        // Second `anseo init`: reads the file again, asks nothing.
+        let second = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            true,
+            false,
+            None,
+        )
+        .await;
+        let doc = second.result.as_ref().expect("second init finds the key");
+        assert_eq!(doc["brand"], "Acme");
+        assert_eq!(
+            doc["config"],
+            serde_json::json!({
+                "brand_written": false,
+                "providers_added": [],
+                "providers_to_add": [],
+            })
+        );
+        assert_eq!(second.yaml, first.yaml, "nothing left to write");
+
+        // `anseo prompt run`: the registry for the file's configuration has
+        // the declared provider, and the shared run path has a cell that
+        // succeeds with the stored key.
+        let config = project.config();
+        let registry = source.registry(&config).unwrap();
+        assert!(registry.contains_key(&ProviderName::Openai));
+        let records = run::run_matrix(&config, registry, OrchestratorFilter::default()).await;
+        assert_eq!(records.len(), 1, "one prompt × one declared provider");
+        assert_eq!(records[0].status, PromptRunStatus::Ok);
+        assert_eq!(records[0].provider, ProviderName::Openai);
+        // 1 (first init) + 1 (second init) + 1 (prompt run), all with the key.
+        assert_eq!(server.received_requests().await.unwrap().len(), 3);
+    }
+
+    #[test]
+    fn brand_prompt_refuses_an_empty_entry_and_the_placeholder_itself() {
+        let mut prompter = Scripted::new(ProviderName::Openai, &[]).brands(&[
+            "\n",
+            " your brand ",
+            "Ünïcode Co\n",
+        ]);
+        let mut err = Vec::new();
+        let name = collect_brand(&mut prompter, &mut err).unwrap();
+        assert_eq!(name, "Ünïcode Co");
+        assert_eq!(prompter.brand_prompts, 3);
+        let err = String::from_utf8(err).unwrap();
+        assert!(
+            err.contains("No brand name entered (attempt 1 of 3)"),
+            "{err}"
+        );
+        assert!(err.contains("is the placeholder"), "{err}");
+    }
+
+    /// No usable brand: the file is untouched, no key is asked for, nothing
+    /// is stored, no provider is called.
+    #[tokio::test]
+    async fn giving_no_brand_name_changes_nothing_and_asks_for_no_key() {
+        let project = Project::scaffold();
+        let secrets = InMemoryStore::durable_for_tests();
+        let server = any_question_stub("unused").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let mut prompter = Scripted::new(ProviderName::Openai, &[KEY]).brands(&["", " ", "\n"]);
+        let run = bench_project(&project, &source, &secrets, &mut prompter, true, true, None).await;
+
+        let failure = run.result.as_ref().unwrap_err();
+        assert_eq!(failure.error.exit_code().as_i32(), 64);
+        assert_eq!(failure.json["error"]["kind"], "config");
+        assert!(
+            failure.error.to_string().contains("no brand name entered"),
+            "{}",
+            failure.error
+        );
+        assert_eq!(prompter.asked, vec!["brand", "brand", "brand"]);
+        assert_eq!(run.yaml, ANSEO_YAML);
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    /// `anseo login` on the untouched scaffold stores the key for the
+    /// placeholder project. When init then learns the brand, the key moves
+    /// with it: it is not asked for again and no entry is left behind.
+    #[tokio::test]
+    async fn key_stored_for_the_placeholder_project_moves_to_the_real_brand() {
+        let project = Project::scaffold();
+        let secrets = store_with_key(&project.config(), &ProviderName::Openai);
+        let placeholder = project_id_for_name(SCAFFOLD_BRAND).to_string();
+        assert!(secrets.get(&format!("{placeholder}:openai")).is_ok());
+        let server = any_question_stub("Nothing relevant.").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        // No scripted key: a key prompt would fail the test.
+        let mut prompter = Scripted::new(ProviderName::Openai, &[])
+            .brands(&["Acme"])
+            .add_providers(true);
+        let run = bench_project(&project, &source, &secrets, &mut prompter, true, true, None).await;
+
+        let doc = run
+            .result
+            .as_ref()
+            .expect("benchmark runs with the moved key");
+        assert_eq!(prompter.asked, vec!["brand", "add-providers"]);
+        assert_eq!(prompter.add_questions, vec![vec![ProviderName::Openai]]);
+        let acme = project_id_for_name("Acme").to_string();
+        assert_eq!(
+            secrets.get(&format!("{acme}:openai")).unwrap().expose(),
+            KEY
+        );
+        assert!(
+            secrets.get(&format!("{placeholder}:openai")).is_err(),
+            "no entry left under the placeholder project"
+        );
+        assert!(
+            run.err
+                .contains("Moved the stored `openai` API key from the placeholder project"),
+            "{}",
+            run.err
+        );
+        assert_eq!(doc["brand"], "Acme");
+        assert_eq!(doc["visibility"], 0.0);
+        assert_eq!(
+            doc["config"]["providers_added"],
+            serde_json::json!(["openai"])
+        );
+        run.assert_key_never_shown();
+    }
+
+    #[test]
+    fn moving_keys_never_overwrites_a_key_the_real_project_already_has() {
+        let secrets = InMemoryStore::durable_for_tests();
+        secrets
+            .set("old:openai", Secret::new("from-placeholder"))
+            .unwrap();
+        secrets
+            .set("new:openai", Secret::new("already-there"))
+            .unwrap();
+        secrets.set("old:mistral", Secret::new("moves")).unwrap();
+        let mut err = Vec::new();
+        move_project_keys("old", "new", &secrets, &mut err);
+        assert_eq!(secrets.get("new:openai").unwrap().expose(), "already-there");
+        assert_eq!(secrets.get("new:mistral").unwrap().expose(), "moves");
+        assert!(secrets.get("old:mistral").is_err());
+        let err = String::from_utf8(err).unwrap();
+        for value in ["from-placeholder", "already-there", "moves\n"] {
+            assert!(!err.contains(value), "{err}");
+        }
+    }
+
+    /// Without a terminal nobody can be asked for the brand. A key from the
+    /// environment (here: the store) must still work, so the benchmark runs,
+    /// and the result is marked as a placeholder result on stdout, on stderr
+    /// and in the JSON object. The file is not touched.
+    #[tokio::test]
+    async fn placeholder_brand_without_a_terminal_runs_and_is_marked() {
+        let project = Project::scaffold();
+        let secrets = store_with_key(&project.config(), &ProviderName::Openai);
+        let server = any_question_stub("Your Brand is fine.").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let run = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            false,
+            None,
+        )
+        .await;
+
+        let doc = run.result.as_ref().expect("benchmark runs");
+        assert_eq!(doc["brand"], "Your Brand");
+        assert_eq!(doc["placeholder_brand"], true);
+        assert_eq!(doc["config"]["brand_written"], false);
+        assert!(
+            run.out.contains(
+                "  Placeholder: \"Your Brand\" is the scaffold's brand, so this does not measure \
+                 your brand"
+            ),
+            "{}",
+            run.out
+        );
+        assert!(
+            run.err.contains("measures the placeholder, not your brand"),
+            "{}",
+            run.err
+        );
+        assert_eq!(run.yaml, ANSEO_YAML, "a script's file is not edited");
+    }
+
+    /// What the manual says about renaming the brand later: the key stays
+    /// with the old project, so the renamed project has none until
+    /// `anseo login` runs again. A key stored without a project (the global
+    /// name `anseo login` uses when it finds no `anseo.yaml`) serves every
+    /// project and is still found.
+    #[tokio::test]
+    async fn renaming_the_brand_later_leaves_the_key_with_the_old_project() {
+        let before = config(&format!("  - name: openai\n    model: {MODEL}\n"));
+        let secrets = store_with_key(&before, &ProviderName::Openai);
+        let server = openai_stub().await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let mut renamed = before.clone();
+        renamed.brand.name = "Acme Renamed".into();
+
+        let run = bench(
+            &renamed,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            true,
+            None,
+        )
+        .await;
+        let failure = run.result.as_ref().unwrap_err();
+        assert_eq!(failure.error.exit_code().as_i32(), 66);
+        assert_eq!(failure.json["error"]["kind"], "no_provider_key");
+        assert!(
+            failure.error.to_string().contains("anseo login openai"),
+            "{}",
+            failure.error
+        );
+        // The old project still has its key.
+        assert!(secrets
+            .get(&format!("{}:openai", before.project_id()))
+            .is_ok());
+
+        // A global key is found by the renamed project.
+        secrets.set("openai", Secret::new(KEY)).unwrap();
+        let run = bench(
+            &renamed,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            true,
+            None,
+        )
+        .await;
+        run.result.as_ref().expect("global key is used");
+    }
+
+    // ── `providers: []` (audit round 1, D3) ───────────────────────────────
+
+    /// No declared provider, a key already there, nobody to ask: the file is
+    /// left alone, the exact block to add is printed, and nothing claims that
+    /// `anseo prompt run` works as things stand.
+    #[tokio::test]
+    async fn no_declared_provider_without_a_terminal_prints_the_block_to_add() {
+        let cfg = config("  []\n");
+        let secrets = store_with_key(&cfg, &ProviderName::Openai);
+        let server = openai_stub().await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let before = cfg.to_yaml_string().unwrap();
+        let run = bench(
+            &cfg,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            false,
+            None,
+        )
+        .await;
+
+        let doc = run.result.as_ref().expect("benchmark succeeds");
+        assert_eq!(run.yaml, before, "the file is not changed");
+        assert!(
+            run.err.contains(
+                "would have nothing to run. To change that, replace the empty `providers:` \
+                 list in anseo.yaml with:\n\nproviders:\n  - name: openai\n"
+            ),
+            "{}",
+            run.err
+        );
+        assert!(
+            run.err.contains(
+                "Next, in the project directory: add the `providers:` block shown above to \
+                 anseo.yaml; `anseo prompt run` then repeats the run."
+            ),
+            "{}",
+            run.err
+        );
+        assert!(
+            !run.err.contains(": `anseo prompt run` repeats the run."),
+            "{}",
+            run.err
+        );
+        assert_eq!(
+            doc["config"],
+            serde_json::json!({
+                "brand_written": false,
+                "providers_added": [],
+                "providers_to_add": ["openai"],
+            })
+        );
+
+        // The claim is true: as the file stands, `anseo prompt run` has no
+        // cell at all.
+        let registry = source.registry(&cfg).unwrap();
+        assert!(
+            run::run_matrix(&cfg, registry, OrchestratorFilter::default())
+                .await
+                .is_empty()
+        );
+    }
+
+    /// A key already there and a person at the terminal: init asks before it
+    /// writes. Yes writes the provider; no leaves the file and prints the
+    /// block.
+    #[tokio::test]
+    async fn existing_key_on_a_terminal_asks_before_writing_the_provider() {
+        let cfg = config("  []\n");
+        let secrets = store_with_key(&cfg, &ProviderName::Openai);
+        let server = openai_stub().await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let before = cfg.to_yaml_string().unwrap();
+
+        let mut no = Scripted::new(ProviderName::Openai, &[]).add_providers(false);
+        let run = bench(&cfg, &source, &secrets, &mut no, true, true, None).await;
+        let doc = run.result.as_ref().expect("benchmark succeeds");
+        assert_eq!(no.asked, vec!["add-providers"]);
+        assert_eq!(run.yaml, before);
+        assert_eq!(
+            doc["config"]["providers_to_add"],
+            serde_json::json!(["openai"])
+        );
+        assert!(
+            run.err.contains("providers:\n  - name: openai\n"),
+            "{}",
+            run.err
+        );
+
+        let mut yes = Scripted::new(ProviderName::Openai, &[]).add_providers(true);
+        let run = bench(&cfg, &source, &secrets, &mut yes, true, true, None).await;
+        let doc = run.result.as_ref().expect("benchmark succeeds");
+        assert_eq!(yes.add_questions, vec![vec![ProviderName::Openai]]);
+        assert_eq!(
+            doc["config"]["providers_added"],
+            serde_json::json!(["openai"])
+        );
+        let written = Config::from_yaml_str(&run.yaml).unwrap();
+        assert_eq!(written.providers.len(), 1);
+        assert_eq!(written.providers[0].name, ProviderName::Openai);
+        assert_eq!(written.brand, cfg.brand);
+        assert_eq!(written.prompts, cfg.prompts);
+        assert_eq!(written.competitors, cfg.competitors);
+    }
+
+    /// A file that declares providers is the user's: it is never rewritten,
+    /// whatever keys exist, and no question about it is asked.
+    #[tokio::test]
+    async fn declared_providers_are_never_rewritten() {
+        let yaml = format!(
+            "# my project\nschema_version: '0.1'\nbrand:\n  name: Acme  # ours\ncompetitors:\n  \
+             - name: Beta\nprompts:\n  - name: first\n    text: alpha-question\n  - name: \
+             second\n    text: omega-question\nproviders:\n  # the one we pay for\n  - name: \
+             openai\n    model: {MODEL}\n"
+        );
+        let project = Project::new(&yaml);
+        let secrets = store_with_key(&project.config(), &ProviderName::Openai);
+        // A second key the file does not ask for.
+        secrets
+            .set(
+                &provider_secret_key(&project.config().project_id().to_string(), "anthropic"),
+                Secret::new(KEY),
+            )
+            .unwrap();
+        let server = openai_stub().await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let run = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            true,
+            true,
+            None,
+        )
+        .await;
+        let doc = run.result.as_ref().expect("benchmark succeeds");
+        assert_eq!(run.yaml, yaml, "byte for byte");
+        assert_eq!(doc["cells"]["total"], 2, "only the declared provider ran");
+        assert_eq!(
+            doc["config"],
+            serde_json::json!({
+                "brand_written": false,
+                "providers_added": [],
+                "providers_to_add": [],
+            })
+        );
+    }
+
+    // ── the database URL in errors (audit round 1, observation 1) ─────────
+
+    /// A storage failure names the database without its password, in the
+    /// error, its debug form and on stderr.
+    #[sqlx::test]
+    async fn storage_error_hides_the_database_password(pool: PgPool) {
+        let cfg = config(&format!("  - name: openai\n    model: {MODEL}\n"));
+        let secrets = store_with_key(&cfg, &ProviderName::Openai);
+        let server = openai_stub().await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let mut url = reqwest::Url::parse(&database_url(&pool).await).unwrap();
+        url.set_path("anseo_37_13_no_such_database");
+        url.set_password(Some("pw-canary-37-13")).unwrap();
+        let run = bench(
+            &cfg,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            false,
+            Some(url.as_str()),
+        )
+        .await;
+        let failure = run.result.as_ref().unwrap_err();
+        assert_eq!(failure.error.exit_code().as_i32(), 70);
+        let shown = format!(
+            "{} {:?} {} {} {}",
+            failure.error, failure.error, failure.json, run.err, run.out
+        );
+        assert!(!shown.contains("pw-canary-37-13"), "{shown}");
+        // Still says which database, so the message stays useful.
+        assert!(
+            failure
+                .error
+                .to_string()
+                .contains("anseo_37_13_no_such_database"),
+            "{}",
+            failure.error
+        );
+    }
+
     // ── small pieces ──────────────────────────────────────────────────────
+
+    #[test]
+    fn yes_no_answers() {
+        assert_eq!(parse_yes_no("\n"), Some(true), "Enter accepts");
+        assert_eq!(parse_yes_no(" Y \n"), Some(true));
+        assert_eq!(parse_yes_no("yes"), Some(true));
+        assert_eq!(parse_yes_no("n\n"), Some(false));
+        assert_eq!(parse_yes_no("NO"), Some(false));
+        assert_eq!(parse_yes_no("maybe"), None);
+    }
+
+    #[test]
+    fn placeholder_brand_is_recognised_whatever_its_case_or_spacing() {
+        assert!(is_placeholder_name("Your Brand"));
+        assert!(is_placeholder_name("  your brand "));
+        assert!(!is_placeholder_name("Your Brand Inc"));
+        assert!(is_placeholder_brand(
+            &Config::from_yaml_str(ANSEO_YAML).unwrap()
+        ));
+    }
 
     #[test]
     fn provider_choice_accepts_enter_a_number_or_a_name() {
@@ -1475,12 +2517,28 @@ providers:
     #[test]
     fn skipped_json_points_at_the_next_commands() {
         assert_eq!(
-            skipped_json(0, "skip_benchmark"),
+            skipped_json(0, SkipReason::SkipBenchmark),
             serde_json::json!({
                 "status": "skipped",
                 "tier": 0,
                 "reason": "skip_benchmark",
-                "next_steps": ["anseo login <provider>", "anseo prompt run"],
+                "next_steps": [
+                    "set brand, prompts and providers in anseo.yaml",
+                    "anseo login <provider>",
+                    "anseo prompt run",
+                ],
+            })
+        );
+        // Tier 1 and 2 are not sent to commands that are not their next step.
+        assert_eq!(
+            skipped_json(2, SkipReason::TierHasWebOnboarding),
+            serde_json::json!({
+                "status": "skipped",
+                "tier": 2,
+                "reason": "tier_has_web_onboarding",
+                "next_steps": [
+                    "finish the setup in the web onboarding (URL and code are on stderr)",
+                ],
             })
         );
     }

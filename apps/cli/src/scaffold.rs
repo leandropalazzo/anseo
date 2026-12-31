@@ -128,13 +128,37 @@ pub const GITIGNORE: &str = r#"# Anseo — entries scaffolded by `anseo init` (F
 
 pub const README: &str = r#"# Anseo project
 
-Scaffolded by `anseo init`. Five-minute path:
+Scaffolded by `anseo init`.
+
+## First benchmark (Tier 0, solo CLI)
+
+On Tier 0, `anseo init` does not stop at the scaffold: it runs a first
+benchmark and prints a verdict (brand visibility, win or loss against your
+competitors, blind spot, top rival, and how many calls ran and failed). If
+that has not happened yet (init ran with `--skip-benchmark`, or stopped
+because no provider key was configured), run it again in this directory:
+
+```sh
+anseo init
+```
+
+On a terminal it asks for your brand name while `anseo.yaml` still holds the
+placeholder, then for a provider and its API key if none is configured, and
+it writes the brand and that provider to `anseo.yaml`. Without a terminal it
+asks nothing: set a key first (for example `OPENAI_API_KEY`) and pass `--yes`.
+
+A stored key belongs to the project, and the project is identified by
+`brand.name`. If you change `brand.name` later, store the key again with
+`anseo login <provider>`.
+
+## Five-minute path by hand
 
 1. Edit `anseo.yaml`:
    - Set `brand.name` and `brand.variants` to your brand.
    - Add one or more `prompts` — questions your customers ask AI assistants.
-   - Uncomment a provider block (`openai` and/or `anthropic`).
-2. Authenticate at least one provider:
+   - Declare a provider under `providers:` (`openai` and/or `anthropic`).
+     `anseo prompt run` runs only the providers listed there.
+2. Authenticate at least one provider (after setting `brand.name`):
    ```sh
    anseo login openai
    anseo login anthropic

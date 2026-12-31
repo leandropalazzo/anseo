@@ -3,7 +3,7 @@
 Anseo is the self-hostable observability stack for AI search visibility — track how your brand ranks in LLM responses, against your competitors, over time. Fully open source (MIT); runs entirely in your own deployment.
 
 ```bash
-anseo init                                  # scaffold anseo.yaml; on Tier 0 also ask for a provider key and run a first benchmark
+anseo init                                  # scaffold anseo.yaml and bring the chosen tier up; Tier 0 (type 0 at the tier question) also asks for brand + provider key and runs a first benchmark
 anseo login openai                          # store a provider key (OS keychain / age file / env)
 anseo login anthropic
 anseo prompt run                            # run declared prompts × providers, extract + persist
@@ -30,11 +30,13 @@ One multi-project core, three ways to run it — pick by how much you want runni
 
 ```bash
 export DATABASE_URL=postgres://anseo:anseo@localhost:5432/anseo
-anseo init          # scaffold, ask for a provider key, run the first benchmark, print the verdict
-anseo prompt run    # run it again whenever you want
+anseo init          # type 0 at the tier question; then: brand name, provider key, first benchmark, verdict
+anseo prompt run    # run the providers listed in anseo.yaml again whenever you want
 ```
 
-Without a terminal (CI), give the key in the environment (`OPENAI_API_KEY=… anseo init --yes`) or scaffold only (`anseo init --yes --skip-benchmark`); `--json` prints the verdict as one JSON object. See the [CLI manual](docs/manual/cli.md#anseo-init).
+On a terminal `anseo init` recommends Tier 1 or Tier 2, never Tier 0: type `0` at the tier question. It then asks for your brand name (the scaffold holds a placeholder), and for a provider and its API key if no key is configured; it writes the brand and that provider to `anseo.yaml`, runs the first benchmark and prints the verdict. `anseo prompt run` runs only the providers listed in `anseo.yaml`, which is why init adds the one it used.
+
+Without a terminal (CI) nothing is asked: give the key in the environment (`OPENAI_API_KEY=… anseo init --yes`) or scaffold only (`anseo init --yes --skip-benchmark`); `--json` prints the result as one JSON object. On a fresh scaffold such a run measures the placeholder brand and says so, leaves `anseo.yaml` alone, and prints the `providers:` block to add before `anseo prompt run` has anything to run; commit an `anseo.yaml` with your brand and providers first for a real result. A stored key belongs to the brand named in `anseo.yaml`: after changing `brand.name`, run `anseo login <provider>` again. See the [CLI manual](docs/manual/cli.md#anseo-init).
 
 **Tier 1 — single binary (`anseo serve`).** One process runs the REST API + the worker in-process. With no `DATABASE_URL` it provisions and supervises a **managed child Postgres** (nothing else to install); set `DATABASE_URL` to use your own. Binds `127.0.0.1:8080` by default.
 

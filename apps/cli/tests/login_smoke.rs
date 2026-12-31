@@ -7,11 +7,13 @@
 //!  - non-TTY stdin path (pipe a key in) — secret never echoed back
 //!  - empty key → non-zero exit with a clear message
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 #[test]
@@ -67,11 +69,4 @@ fn login_error_does_not_leak_stdin_payload() {
         !stdout.contains("leaky-canary-XYZ123"),
         "stdout leaked secret: {stdout}"
     );
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

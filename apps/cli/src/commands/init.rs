@@ -15,19 +15,30 @@
 //!    [`crate::t0_benchmark`]), unless `--skip-benchmark` is given.
 //!
 //! **Output streams:** everything a person reads while init works goes to
-//! stderr. Stdout carries only the Tier 0 verdict, or, with `--json`, exactly
-//! one JSON object whatever the outcome (verdict, skip or error).
+//! stderr: progress, the questions (tier, overwrite, brand, provider,
+//! providers list; the hidden key prompt is written to the terminal itself by
+//! `rpassword`) and the output of the child processes init starts. Stdout
+//! carries only the Tier 0 verdict, or, with `--json`, exactly one JSON object
+//! whatever init's outcome (verdict, skip or error). An invalid command line
+//! is rejected by the argument parser before init runs: then stdout is empty
+//! and the exit code is 2.
 //!
 //! **Dirty-init recovery** (prior crash after scaffold but before bring-up):
 //! If `anseo.yaml` already exists and `--force` is NOT set, read the tier from
 //! the existing config and skip re-scaffolding. Jump straight to bring-up.
+//! This is also how a second `anseo init` in a project repeats the Tier 0
+//! benchmark.
 //!
-//! **Overwrite flags:** `--force` re-scaffolds unconditionally; `--no-overwrite`
-//! refuses to touch any existing file (exit non-zero if any would be overwritten).
-//! Declining the interactive overwrite prompt exits non-zero without partial writes.
+//! **Overwrite flags:** `--force` re-scaffolds unconditionally. `--no-overwrite`
+//! matters only when `anseo.yaml` does not exist yet: init then refuses, exits
+//! non-zero and writes nothing if `.gitignore` or `README.md` exists. When
+//! `anseo.yaml` exists, init resumes from it with or without `--no-overwrite`
+//! and writes no scaffold file. Declining the interactive overwrite prompt
+//! exits non-zero without partial writes.
 
 use std::borrow::Cow;
-use std::io::{BufRead as _, IsTerminal, Write as _};
+use std::ffi::{OsStr, OsString};
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -38,7 +49,7 @@ use clap::Args;
 
 use crate::preflight::{run_preflight, PreflightOpts};
 use crate::scaffold::{anseo_yaml, GITIGNORE, README};
-use crate::t0_benchmark::{self, BenchmarkOptions, Failure};
+use crate::t0_benchmark::{self, BenchmarkOptions, Failure, SkipReason};
 
 /// Default port `anseo serve` binds on (mirrors `DEFAULT_PORT` in serve.rs).
 const SERVE_PORT: u16 = 8080;
@@ -55,12 +66,16 @@ pub struct InitArgs {
 
     /// Refuse to overwrite any existing file; exit non-zero if any would have
     /// been overwritten. Useful for CI scripts that need a clean scaffold.
+    /// No effect when anseo.yaml already exists: init then resumes from it
+    /// and writes no scaffold file.
     #[arg(long, conflicts_with = "force")]
     pub no_overwrite: bool,
 
-    /// Non-interactive mode: skip the tier prompt and default to Tier 0
-    /// (solo CLI). Implies --force for existing files unless --no-overwrite
-    /// is also set.
+    /// Non-interactive mode: ask nothing. Skips the tier prompt and defaults
+    /// to Tier 0 (solo CLI); on Tier 0 no brand, key or provider question is
+    /// asked, so a provider key must already be configured unless
+    /// --skip-benchmark is given. Implies --force for existing files unless
+    /// --no-overwrite is also set.
     #[arg(long)]
     pub yes: bool,
 
@@ -85,14 +100,14 @@ pub struct InitArgs {
     pub timeout_secs: u64,
 
     /// Print exactly one JSON object on stdout and no human text: the Tier 0
-    /// benchmark verdict, or a `skipped` / `error` object. Progress and
-    /// warnings stay on stderr.
+    /// benchmark verdict, or a `skipped` / `error` object. Progress,
+    /// questions and warnings stay on stderr.
     #[arg(long)]
     pub json: bool,
 
-    /// Tier 0: finish after the scaffold without asking for a provider key
-    /// and without calling a provider. No effect on Tier 1 and 2, which have
-    /// no inline benchmark.
+    /// Tier 0: finish after the scaffold without asking for a brand name or
+    /// a provider key and without calling a provider. No effect on Tier 1
+    /// and 2, which have no inline benchmark.
     #[arg(long)]
     pub skip_benchmark: bool,
 }
@@ -143,21 +158,35 @@ pub fn tier_description(tier: u8) -> &'static str {
 
 /// Interactive tier-confirmation prompt (recommendation-with-Enter, not a menu).
 ///
-/// Prints the detected recommendation and waits for the user to press Enter
+/// Shows the detected recommendation and waits for the user to press Enter
 /// (accept) or type 0/1/2 (change). Re-prompts on invalid input.
-fn prompt_tier(recommended: u8) -> Result<u8, OpenGeoError> {
+///
+/// The question is written to `prompt`, which in production is stderr: a
+/// person still sees it when stdout is redirected, and `--json` keeps stdout
+/// for its one object. A closed input accepts the recommendation.
+fn prompt_tier(
+    recommended: u8,
+    input: &mut dyn BufRead,
+    prompt: &mut dyn Write,
+) -> Result<u8, OpenGeoError> {
     let desc = tier_description(recommended);
     loop {
-        print!(
-            "Detected: Tier {recommended} — {desc}.\nPress Enter to confirm, or type 0 / 1 / 2 to change: "
-        );
-        std::io::stdout()
-            .flush()
-            .map_err(|e| OpenGeoError::Config(format!("stdout flush failed: {e}")))?;
+        write!(
+            prompt,
+            "Detected: Tier {recommended} — {desc}.\n  \
+             0 = {}: the first benchmark runs right here\n  \
+             1 = {}\n  \
+             2 = {}\n\
+             Press Enter to confirm, or type 0 / 1 / 2 to change: ",
+            tier_description(0),
+            tier_description(1),
+            tier_description(2),
+        )
+        .and_then(|()| prompt.flush())
+        .map_err(|e| OpenGeoError::Config(format!("failed to write the tier prompt: {e}")))?;
 
         let mut line = String::new();
-        std::io::stdin()
-            .lock()
+        input
             .read_line(&mut line)
             .map_err(|e| OpenGeoError::Config(format!("failed to read tier input: {e}")))?;
 
@@ -167,8 +196,39 @@ fn prompt_tier(recommended: u8) -> Result<u8, OpenGeoError> {
             "1" => return Ok(1),
             "2" => return Ok(2),
             _ => {
-                eprintln!("Please type 0, 1, or 2 (or press Enter to accept Tier {recommended}).");
+                writeln!(
+                    prompt,
+                    "Please type 0, 1, or 2 (or press Enter to accept Tier {recommended})."
+                )
+                .map_err(|e| {
+                    OpenGeoError::Config(format!("failed to write the tier prompt: {e}"))
+                })?;
             }
+        }
+    }
+}
+
+/// What `anseo init` takes from the machine it runs on. Production reads it
+/// from the process ([`Host::from_process`]); tests pass their own, so no
+/// test depends on port 8080, on Docker, on a terminal or on `DATABASE_URL`.
+struct Host {
+    /// Port the Tier 1/2 backend answers on.
+    serve_port: u16,
+    /// The Docker executable.
+    docker: OsString,
+    /// `DATABASE_URL`, when set.
+    database_url: Option<String>,
+    /// Whether stdin is a terminal, i.e. whether a person can be asked.
+    stdin_is_terminal: bool,
+}
+
+impl Host {
+    fn from_process() -> Self {
+        Self {
+            serve_port: SERVE_PORT,
+            docker: OsString::from("docker"),
+            database_url: std::env::var("DATABASE_URL").ok(),
+            stdin_is_terminal: std::io::stdin().is_terminal(),
         }
     }
 }
@@ -240,13 +300,27 @@ fn download_compose(dir: &Path) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-/// Run `docker compose -f <compose_path> up -d`. Propagates the exit code as
-/// an error if compose exits non-zero.
-fn run_compose_up(compose_path: &Path) -> Result<(), OpenGeoError> {
-    let status = Command::new("docker")
+/// Where the output of a child process that reports progress goes: our own
+/// stderr. Stdout belongs to the verdict or to the single `--json` object, so
+/// no child may inherit it.
+fn child_output_to_stderr() -> Stdio {
+    Stdio::from(std::io::stderr())
+}
+
+/// Run `<docker> compose -f <compose_path> up -d`, with the child's stdout
+/// sent to `child_stdout`. Propagates the exit code as an error if compose
+/// exits non-zero.
+fn run_compose_up(
+    docker: &OsStr,
+    compose_path: &Path,
+    child_stdout: Stdio,
+) -> Result<(), OpenGeoError> {
+    let status = Command::new(docker)
         .args(["compose", "-f"])
         .arg(compose_path)
         .args(["up", "-d"])
+        .stdin(Stdio::null())
+        .stdout(child_stdout)
         .status()
         .map_err(|e| OpenGeoError::Config(format!("failed to run `docker compose up -d`: {e}")))?;
     if !status.success() {
@@ -265,19 +339,19 @@ fn run_compose_up(compose_path: &Path) -> Result<(), OpenGeoError> {
 ///   If already listening, print "already running" and skip.
 /// - **Tier 2**: Resolve compose file and run `docker compose up -d`.
 pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), OpenGeoError> {
-    bring_up_tier_with(tier, dir, std::env::var("DATABASE_URL").is_ok())
+    bring_up_tier_with(tier, dir, &Host::from_process())
 }
 
-/// [`bring_up_tier`] with the one environment fact it depends on passed in.
+/// [`bring_up_tier`] with the facts it depends on passed in.
 ///
 /// Tests call this instead of setting or removing `DATABASE_URL`: the
 /// environment is shared by every test thread in the binary, and
 /// `#[sqlx::test]` reads `DATABASE_URL` before a test body runs, so a test
 /// that mutates it makes unrelated database tests fail at random.
-fn bring_up_tier_with(tier: u8, dir: &Path, database_url_set: bool) -> Result<(), OpenGeoError> {
+fn bring_up_tier_with(tier: u8, dir: &Path, host: &Host) -> Result<(), OpenGeoError> {
     match tier {
         0 => {
-            if !database_url_set {
+            if host.database_url.is_none() {
                 eprintln!(
                     "  Tip: set DATABASE_URL=postgres://user:pass@localhost/dbname before \
                      running anseo commands."
@@ -285,18 +359,19 @@ fn bring_up_tier_with(tier: u8, dir: &Path, database_url_set: bool) -> Result<()
             }
         }
         1 => {
-            if is_port_listening(SERVE_PORT) {
-                eprintln!("  anseo serve already running on port {SERVE_PORT} — skipping launch.");
+            let port = host.serve_port;
+            if is_port_listening(port) {
+                eprintln!("  anseo serve already running on port {port} — skipping launch.");
             } else {
                 spawn_serve(dir)?;
                 eprintln!("  anseo serve launched in the background.");
-                eprintln!("  API:    http://127.0.0.1:{SERVE_PORT}");
-                eprintln!("  Health: http://127.0.0.1:{SERVE_PORT}/healthz");
+                eprintln!("  API:    http://127.0.0.1:{port}");
+                eprintln!("  Health: http://127.0.0.1:{port}/healthz");
             }
         }
         2 => {
             let compose_path = resolve_compose_path(dir)?;
-            run_compose_up(&compose_path)?;
+            run_compose_up(&host.docker, &compose_path, child_output_to_stderr())?;
             eprintln!("  Docker Compose stack starting.");
             eprintln!("  Run `docker compose ps` to watch service health.");
         }
@@ -313,7 +388,7 @@ fn bring_up_tier_with(tier: u8, dir: &Path, database_url_set: bool) -> Result<()
 
 pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
     let json = args.json;
-    match run_inner(args) {
+    match run_inner(args, &Host::from_process()) {
         Ok(doc) => {
             if json {
                 println!("{doc}");
@@ -333,7 +408,11 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
 /// `anseo init`, returning the JSON object `--json` prints: on success the
 /// Tier 0 verdict or a `skipped` object, on failure the object carried by
 /// [`Failure`].
-fn run_inner(args: InitArgs) -> Result<serde_json::Value, Failure> {
+///
+/// Nothing in here, or in anything it calls, writes to stdout, with one
+/// exception: the human verdict of the Tier 0 benchmark when `--json` is not
+/// given ([`t0_benchmark::run_blocking`]).
+fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> {
     let dir = args
         .dir
         .clone()
@@ -371,11 +450,15 @@ fn run_inner(args: InitArgs) -> Result<serde_json::Value, Failure> {
         // Determine the deployment tier.
         // Non-interactive (--yes or non-TTY): always Tier 0 (solo CLI, CI-safe).
         // Interactive TTY: detect + confirm with user.
-        let t = if args.yes || !std::io::stdin().is_terminal() {
+        let t = if args.yes || !host.stdin_is_terminal {
             0u8
         } else {
             let recommended = detect_recommended_tier();
-            prompt_tier(recommended)?
+            prompt_tier(
+                recommended,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )?
         };
 
         let files = scaffold_files(t);
@@ -402,7 +485,7 @@ fn run_inner(args: InitArgs) -> Result<serde_json::Value, Failure> {
                 continue;
             }
             // Interactive prompt path.
-            let confirmed = confirm_overwrite(name)?;
+            let confirmed = confirm_overwrite(name, host.stdin_is_terminal)?;
             if confirmed {
                 planned_writes.push((name, contents.as_ref()));
             } else {
@@ -430,58 +513,63 @@ fn run_inner(args: InitArgs) -> Result<serde_json::Value, Failure> {
     };
 
     // ── Bring-up phase ───────────────────────────────────────────────────────
-    bring_up_tier(tier, &dir)?;
+    bring_up_tier_with(tier, &dir, host)?;
 
     // ── Preflight: DB connectivity + sentinel identity check (Story 37.9) ───
     run_preflight(PreflightOpts {
-        database_url: std::env::var("DATABASE_URL").ok(),
+        database_url: host.database_url.clone(),
         adopt_instance: args.adopt_instance,
         reinit: args.reinit,
     })?;
 
     // ── Handoff (T1/T2) or first benchmark (T0) ─────────────────────────────
     if tier >= 1 {
+        let port = host.serve_port;
         // Health-wait must precede the register call (the API must be up).
-        crate::handoff::wait_for_health(SERVE_PORT, Duration::from_secs(args.timeout_secs))?;
-        let code = crate::handoff::generate_first_run_code(SERVE_PORT, tier);
-        let setup_url = format!("http://127.0.0.1:{SERVE_PORT}/setup?code={code}");
+        crate::handoff::wait_for_health(port, Duration::from_secs(args.timeout_secs))?;
+        let code = crate::handoff::generate_first_run_code(port, tier);
+        let setup_url = format!("http://127.0.0.1:{port}/setup?code={code}");
         if !args.no_open {
             crate::handoff::open_browser(&setup_url);
         }
         crate::handoff::print_handoff(&setup_url, &code);
         // Tier 1 and 2 reach their first result through the web onboarding.
-        return Ok(t0_benchmark::skipped_json(tier, "tier_has_web_onboarding"));
+        return Ok(t0_benchmark::skipped_json(
+            tier,
+            SkipReason::TierHasWebOnboarding,
+        ));
     }
 
+    // The DATABASE_URL hint for Tier 0 was printed by the bring-up above.
     eprintln!("✓ Tier 0 (solo CLI): no server to start.");
-    let database_url = std::env::var("DATABASE_URL").ok();
-    if database_url.is_none() {
-        eprintln!("  Set DATABASE_URL=postgres://... before running anseo commands.");
-    }
 
     if args.skip_benchmark {
         eprintln!(
-            "Benchmark skipped (--skip-benchmark). Next: run `anseo login <provider>` to store \
-             a provider key, then `anseo prompt run`."
+            "Benchmark skipped (--skip-benchmark). Next: set your brand, prompts and a provider \
+             in anseo.yaml, store the provider's key with `anseo login <provider>`, then run \
+             `anseo prompt run`. Or run `anseo init` again without --skip-benchmark to do the \
+             first benchmark here."
         );
-        return Ok(t0_benchmark::skipped_json(0, "skip_benchmark"));
+        return Ok(t0_benchmark::skipped_json(0, SkipReason::SkipBenchmark));
     }
 
-    let config =
-        anseo_core::Config::from_path(dir.join("anseo.yaml")).map_err(OpenGeoError::from)?;
+    let config_path = dir.join("anseo.yaml");
+    let config = anseo_core::Config::from_path(&config_path).map_err(OpenGeoError::from)?;
     t0_benchmark::run_blocking(
         &config,
         BenchmarkOptions {
             json: args.json,
-            interactive: key_prompt_allowed(args.yes, std::io::stdin().is_terminal()),
-            database_url: database_url.as_deref(),
+            interactive: questions_allowed(args.yes, host.stdin_is_terminal),
+            database_url: host.database_url.as_deref(),
+            config_path: &config_path,
         },
     )
 }
 
-/// Whether Tier 0 may ask for a provider key: only when a person is at the
-/// terminal and did not pass `--yes`. Otherwise a missing key is an error.
-fn key_prompt_allowed(yes: bool, stdin_is_terminal: bool) -> bool {
+/// Whether Tier 0 may ask for the brand name, a provider key or a change to
+/// `anseo.yaml`: only when a person is at the terminal and did not pass
+/// `--yes`. Otherwise nothing is asked and a missing key is an error.
+fn questions_allowed(yes: bool, stdin_is_terminal: bool) -> bool {
     stdin_is_terminal && !yes
 }
 
@@ -494,8 +582,10 @@ fn write_file(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
 /// Prompt the user. Returns `Ok(true)` on confirm, `Ok(false)` on decline.
 /// In a non-TTY environment we never prompt — overwriting an existing file
 /// in a script context requires `--force` to be explicit.
-fn confirm_overwrite(name: &str) -> Result<bool, OpenGeoError> {
-    if !std::io::stdin().is_terminal() {
+///
+/// `dialoguer` draws its prompt on stderr, so stdout stays clean here too.
+fn confirm_overwrite(name: &str, stdin_is_terminal: bool) -> Result<bool, OpenGeoError> {
+    if !stdin_is_terminal {
         return Err(OpenGeoError::Config(format!(
             "`{name}` already exists; refusing to overwrite without --force in non-interactive mode"
         )));
@@ -513,6 +603,17 @@ mod tests {
     use std::net::TcpListener;
 
     use super::*;
+
+    /// A host with no database, no terminal, the real Docker name and the
+    /// real port: what the Tier 0 tests need.
+    fn host(database_url: Option<&str>) -> Host {
+        Host {
+            serve_port: SERVE_PORT,
+            docker: OsString::from("docker"),
+            database_url: database_url.map(str::to_string),
+            stdin_is_terminal: false,
+        }
+    }
 
     // ── 37.6 unit tests (unchanged) ───────────────────────────────────────────
 
@@ -615,13 +716,13 @@ mod tests {
         // removing the variable: see `bring_up_tier_with`.
         // Should not error; DATABASE_URL hint is printed to stderr (not testable
         // directly here, but the function must return Ok).
-        bring_up_tier_with(0, dir.path(), false).unwrap();
+        bring_up_tier_with(0, dir.path(), &host(None)).unwrap();
     }
 
     #[test]
     fn tier_0_bring_up_no_error_when_database_url_set() {
         let dir = tempfile::TempDir::new().unwrap();
-        bring_up_tier_with(0, dir.path(), true).unwrap();
+        bring_up_tier_with(0, dir.path(), &host(Some("postgres://unused"))).unwrap();
     }
 
     /// The public entry point reads the real environment (whatever it holds)
@@ -637,23 +738,226 @@ mod tests {
     // ── 37.13 unit tests ──────────────────────────────────────────────────────
 
     #[test]
-    fn key_prompt_needs_a_terminal_and_no_yes_flag() {
-        assert!(key_prompt_allowed(false, true));
-        assert!(!key_prompt_allowed(true, true), "--yes never prompts");
-        assert!(!key_prompt_allowed(false, false), "no terminal, no prompt");
-        assert!(!key_prompt_allowed(true, false));
+    fn questions_need_a_terminal_and_no_yes_flag() {
+        assert!(questions_allowed(false, true));
+        assert!(!questions_allowed(true, true), "--yes never prompts");
+        assert!(!questions_allowed(false, false), "no terminal, no prompt");
+        assert!(!questions_allowed(true, false));
     }
 
     #[test]
     fn tier_1_bring_up_skips_spawn_when_port_already_listening() {
-        // Bind a listener on an ephemeral port, then pretend SERVE_PORT == that port.
-        // We can't easily override SERVE_PORT in a test, so we test is_port_listening
-        // directly instead: if the port is occupied, the function skips spawn.
-        // This is verified by the bring_up_tier returning Ok without error even
-        // when the port is occupied (no double-spawn, no error).
+        // A listener on an ephemeral port stands in for a running
+        // `anseo serve`: the bring-up sees the port taken and returns Ok
+        // without spawning anything (a spawn of `anseo` would fail here, or
+        // start a second server).
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert!(is_port_listening(port));
+        let dir = tempfile::TempDir::new().unwrap();
+        let host = Host {
+            serve_port: port,
+            ..host(None)
+        };
+        bring_up_tier_with(1, dir.path(), &host).unwrap();
         drop(listener);
+    }
+
+    // ── 37.13: nothing but the result on stdout (audit round 1, D2) ──────────
+
+    /// The tier question, the list of tiers and the complaint about a bad
+    /// answer all go to the writer the caller passes (stderr in production),
+    /// and the answer is read from the given input.
+    #[test]
+    fn tier_prompt_writes_only_to_the_given_writer() {
+        let mut input = std::io::Cursor::new("seven\n0\n");
+        let mut shown = Vec::new();
+        let tier = prompt_tier(2, &mut input, &mut shown).unwrap();
+        assert_eq!(tier, 0);
+
+        let shown = String::from_utf8(shown).unwrap();
+        assert_eq!(
+            shown.matches("Detected: Tier 2 — Docker Compose.").count(),
+            2
+        );
+        assert!(
+            shown.contains("0 = solo CLI (no server): the first benchmark runs right here"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("Press Enter to confirm, or type 0 / 1 / 2 to change: "),
+            "{shown}"
+        );
+        assert!(
+            shown.contains("Please type 0, 1, or 2 (or press Enter to accept Tier 2)."),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn tier_prompt_accepts_enter_each_digit_and_a_closed_input() {
+        let ask = |answer: &str, recommended: u8| {
+            prompt_tier(
+                recommended,
+                &mut std::io::Cursor::new(answer.to_string()),
+                &mut Vec::new(),
+            )
+            .unwrap()
+        };
+        assert_eq!(ask("\n", 2), 2, "Enter accepts the recommendation");
+        assert_eq!(ask("", 1), 1, "closed input accepts the recommendation");
+        assert_eq!(ask(" 1 \n", 2), 1);
+        assert_eq!(ask("2\n", 1), 2);
+        assert_eq!(ask("0\n", 2), 0);
+    }
+
+    /// `docker compose up -d` must not inherit our stdout. `/bin/echo` stands
+    /// in for Docker: it writes its arguments to its stdout, which lands in
+    /// the file the caller chose, and shows the command line that was built.
+    #[cfg(unix)]
+    #[test]
+    fn compose_child_stdout_goes_where_the_caller_sends_it() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let sink_path = dir.path().join("child-stdout");
+        let sink = std::fs::File::create(&sink_path).unwrap();
+        let compose = dir.path().join("compose.yml");
+
+        run_compose_up(OsStr::new("/bin/echo"), &compose, Stdio::from(sink)).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&sink_path).unwrap(),
+            format!("compose -f {} up -d\n", compose.display())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compose_failure_is_a_config_error() {
+        let error = run_compose_up(
+            OsStr::new("/usr/bin/false"),
+            Path::new("compose.yml"),
+            Stdio::null(),
+        )
+        .unwrap_err();
+        assert_eq!(error.exit_code().as_i32(), 64);
+        assert!(
+            error
+                .to_string()
+                .contains("`docker compose up -d` failed (exit Some(1))"),
+            "{error}"
+        );
+    }
+
+    /// A loopback server that answers every request with `200 ok`: healthy
+    /// for the health wait, and not a first-run code for the register call,
+    /// which then falls back.
+    fn healthy_backend() -> u16 {
+        use std::io::{Read as _, Write as _};
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                let mut request = [0u8; 2048];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            }
+        });
+        port
+    }
+
+    fn init_args(dir: &Path) -> InitArgs {
+        InitArgs {
+            dir: Some(dir.to_path_buf()),
+            force: false,
+            no_overwrite: false,
+            yes: false,
+            adopt_instance: false,
+            reinit: false,
+            no_open: true,
+            timeout_secs: 5,
+            json: true,
+            skip_benchmark: false,
+        }
+    }
+
+    /// An existing project of the given tier, so init resumes its bring-up.
+    fn tier_project(tier: u8) -> tempfile::TempDir {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("anseo.yaml"), anseo_yaml(tier)).unwrap();
+        dir
+    }
+
+    /// Tier 2 with `--json`, without Docker: the whole path (compose up,
+    /// health wait, first-run code, handoff) ends in the one `skipped`
+    /// object `run` prints. `/bin/echo` stands in for Docker and does write
+    /// to its stdout; `compose_child_stdout_goes_where_the_caller_sends_it`
+    /// and the process test `json_on_tier_2_keeps_the_compose_output_off_stdout`
+    /// show where that goes.
+    #[cfg(unix)]
+    #[test]
+    fn tier_2_json_ends_in_one_skipped_object() {
+        let dir = tier_project(2);
+        std::fs::write(dir.path().join("compose.yml"), "services: {}\n").unwrap();
+        let host = Host {
+            serve_port: healthy_backend(),
+            docker: OsString::from("/bin/echo"),
+            database_url: None,
+            stdin_is_terminal: false,
+        };
+
+        let doc = run_inner(init_args(dir.path()), &host).unwrap();
+        assert_eq!(
+            doc,
+            serde_json::json!({
+                "status": "skipped",
+                "tier": 2,
+                "reason": "tier_has_web_onboarding",
+                "next_steps": [
+                    "finish the setup in the web onboarding (URL and code are on stderr)",
+                ],
+            })
+        );
+    }
+
+    /// Tier 1 with `--json`: a backend is already answering, so nothing is
+    /// spawned, and the result is the same single `skipped` object.
+    #[test]
+    fn tier_1_json_ends_in_one_skipped_object() {
+        let dir = tier_project(1);
+        let host = Host {
+            serve_port: healthy_backend(),
+            docker: OsString::from("docker-must-not-be-run"),
+            database_url: None,
+            stdin_is_terminal: false,
+        };
+
+        let doc = run_inner(init_args(dir.path()), &host).unwrap();
+        assert_eq!(doc["status"], "skipped");
+        assert_eq!(doc["tier"], 1);
+        assert_eq!(doc["reason"], "tier_has_web_onboarding");
+    }
+
+    /// Tier 2 with `--json` when Docker fails: one `error` object.
+    #[cfg(unix)]
+    #[test]
+    fn tier_2_json_compose_failure_is_one_error_object() {
+        let dir = tier_project(2);
+        std::fs::write(dir.path().join("compose.yml"), "services: {}\n").unwrap();
+        let host = Host {
+            serve_port: 1,
+            docker: OsString::from("/usr/bin/false"),
+            database_url: None,
+            stdin_is_terminal: false,
+        };
+
+        let failure = run_inner(init_args(dir.path()), &host).unwrap_err();
+        assert_eq!(failure.error.exit_code().as_i32(), 64);
+        assert_eq!(failure.json["status"], "error");
+        assert_eq!(failure.json["error"]["kind"], "config");
+        assert_eq!(failure.json["error"]["exit_code"], 64);
     }
 }

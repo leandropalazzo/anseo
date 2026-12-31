@@ -6,7 +6,8 @@
 //!
 //! Every `anseo init` here goes through `common::init_scaffold`: an isolated
 //! home directory (the Story 37.9 sentinel file must not be shared between
-//! tests or with the developer's machine) and `--skip-benchmark`, because
+//! tests or with the developer's machine), no `DATABASE_URL`, provider key or
+//! passphrase in the child's environment, and `--skip-benchmark`, because
 //! these tests are about the scaffold, the tier and the flags. Since
 //! Story 37.13 a Tier 0 init without that flag needs a provider key and runs
 //! a benchmark; that path is covered in `init_benchmark.rs`.
@@ -18,7 +19,7 @@ use predicates::str::contains;
 use tempfile::TempDir;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 #[test]
@@ -290,7 +291,8 @@ fn cli_help_prints_subcommands() {
 #[test]
 fn init_yes_tier_0_bring_up_exits_zero() {
     // --yes → tier 0 → no server to start → exits 0 cleanly.
-    // DATABASE_URL is not set in CI; tier 0 still exits 0 (just prints a hint).
+    // The helper removes DATABASE_URL from the child; tier 0 still exits 0
+    // (it just prints a hint).
     let dir = TempDir::new().unwrap();
     common::init_scaffold(dir.path())
         .args(["--yes", "--dir"])
@@ -360,8 +362,8 @@ fn init_yes_with_timeout_secs_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_adopt_instance_flag_exits_zero() {
-    // --adopt-instance is accepted by the CLI; DATABASE_URL not set → preflight
-    // skips the DB check → exits 0 cleanly.
+    // --adopt-instance is accepted by the CLI; the helper removes DATABASE_URL
+    // from the child → preflight skips the DB check → exits 0 cleanly.
     let dir = TempDir::new().unwrap();
     common::init_scaffold(dir.path())
         .args(["--yes", "--adopt-instance", "--dir"])
@@ -372,8 +374,9 @@ fn init_yes_with_adopt_instance_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_reinit_flag_exits_zero() {
-    // --reinit is accepted by the CLI; DATABASE_URL not set → preflight skips
-    // the DB check → exits 0 cleanly.
+    // --reinit is accepted by the CLI; the helper removes DATABASE_URL from the
+    // child → preflight skips the DB check → exits 0 cleanly, and no shared
+    // database has its sentinel replaced.
     let dir = TempDir::new().unwrap();
     common::init_scaffold(dir.path())
         .args(["--yes", "--reinit", "--dir"])
@@ -393,11 +396,4 @@ fn config_error_exits_with_code_64() {
         .assert()
         .failure()
         .code(64);
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

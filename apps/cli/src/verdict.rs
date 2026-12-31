@@ -571,6 +571,90 @@ mod tests {
         assert_eq!(v.visibility, Some(66.7));
     }
 
+    /// A configuration with its own brand and competitors, one prompt `p1`.
+    fn named(brand: &str, competitors: &str) -> Config {
+        Config::from_yaml_str(&format!(
+            "schema_version: '0.1'\nbrand:\n{brand}\ncompetitors:\n{competitors}\nprompts:\n  \
+             - name: p1\n    text: question\nproviders:\n  - name: openai\n"
+        ))
+        .unwrap()
+    }
+
+    /// Matching is a plain substring match, not a word match: a name also
+    /// counts where it is part of a longer word. The manual says so.
+    #[test]
+    fn a_name_inside_a_longer_word_counts_as_visible() {
+        let cfg = config(TWO_RIVALS, &["p1"]);
+        let v = Verdict::derive(
+            &cfg,
+            &[
+                ok("p1", "Welcome to Acmeville, population 12."),
+                ok("p1", "The alphabet starts with alpha, beta, gamma."),
+            ],
+        );
+        assert_eq!(v.cells.visible, 1, "\"Acme\" matches inside \"Acmeville\"");
+        assert_eq!(v.visibility, Some(50.0));
+        // The competitors match inside ordinary words in the same way.
+        let rival = v.top_rival.expect("Beta matches \"beta\"");
+        assert_eq!(rival.name, "Beta");
+        assert_eq!(rival.visible_cells, 1);
+        assert_eq!(v.outcome, Some(Outcome::Tie));
+    }
+
+    /// The same rule when the brand's name is the start of a competitor's
+    /// name: an answer that names only "Beta Cloud" also counts for the brand
+    /// "Beta", so the verdict is a tie although only the competitor was
+    /// meant. Documented in the manual; the matcher is the shared extractor.
+    #[test]
+    fn a_brand_that_is_part_of_a_competitor_name_matches_inside_it() {
+        let cfg = named("  name: Beta", "  - name: Beta Cloud");
+        let v = Verdict::derive(&cfg, &[ok("p1", "Beta Cloud is the market leader.")]);
+        assert_eq!(v.brand, "Beta");
+        assert_eq!(v.cells.visible, 1, "brand \"Beta\" matches \"Beta Cloud\"");
+        assert_eq!(v.visibility, Some(100.0));
+        let rival = v.top_rival.expect("the competitor is named");
+        assert_eq!(rival.name, "Beta Cloud");
+        assert_eq!(rival.visible_cells, 1);
+        assert_eq!(v.outcome, Some(Outcome::Tie));
+        assert!(v.blind_spot.is_none());
+    }
+
+    /// Names outside ASCII: accented Latin, a non-Latin script, a variant,
+    /// and answers whose lower-case form has a different byte length than
+    /// the original (`İ`). Case is ignored for accented letters too.
+    #[test]
+    fn non_ascii_names_match_and_never_panic() {
+        let cfg = named(
+            "  name: Café Ünïcode\n  variants: [\"日本語ブランド\"]",
+            "  - name: Škoda Größe\n  - name: Ωmega",
+        );
+        let v = Verdict::derive(
+            &cfg,
+            &[
+                ok(
+                    "p1",
+                    "İİİ — we recommend CAFÉ ÜNÏCODE 🚀 over ŠKODA GRÖSSE.",
+                ),
+                ok("p1", "おすすめは日本語ブランドです。"),
+                ok("p1", "İstanbul'da en iyisi škoda größe ✨"),
+                ok("p1", "Ничего подходящего."),
+            ],
+        );
+        assert_eq!(v.brand, "Café Ünïcode");
+        assert_eq!(v.cells.visible, 2, "by name (upper case) and by variant");
+        assert_eq!(v.visibility, Some(50.0));
+        // "GRÖSSE" is not "größe" in another case, so only the third answer
+        // names the competitor.
+        let rival = v.top_rival.clone().expect("competitor named once");
+        assert_eq!(rival.name, "Škoda Größe");
+        assert_eq!(rival.visible_cells, 1);
+        assert_eq!(v.outcome, Some(Outcome::Win));
+
+        // Both renderings cope with the names.
+        assert!(v.render_human().contains("Café Ünïcode"));
+        assert_eq!(v.to_json()["brand"], "Café Ünïcode");
+    }
+
     #[test]
     fn failed_cells_are_counted_but_excluded_from_the_percentage() {
         let cfg = config(TWO_RIVALS, &["p1", "p2"]);

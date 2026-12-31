@@ -4,10 +4,12 @@
 //! Postgres path is intentionally covered by the dedicated
 //! `managed_pg_migrations` gate so this default smoke suite stays hermetic.
 
+mod common;
+
 use assert_cmd::Command;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 #[test]
@@ -34,11 +36,4 @@ fn serve_help_documents_ephemeral_port_for_smoke_tests() {
         stdout.contains("--port"),
         "serve --help documents the port flag used by bounded smoke tests"
     );
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

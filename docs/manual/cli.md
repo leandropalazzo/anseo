@@ -12,33 +12,43 @@ The `anseo` binary is the primary control plane: bootstrap a project, run prompt
 ## 1. Project setup
 
 ### `anseo init`
-Scaffold a new project — writes `anseo.yaml`, `.gitignore`, `README.md` — then bring the chosen tier up. On an interactive terminal it recommends a tier and asks; with `--yes` or without a terminal it uses Tier 0. If `anseo.yaml` already exists (and `--force` is not given) it keeps the files and resumes from the tier in that file.
+Scaffold a new project — writes `anseo.yaml`, `.gitignore`, `README.md` — then bring the chosen tier up. On an interactive terminal it recommends a tier and asks; with `--yes` or without a terminal it uses Tier 0. The recommendation is Tier 2 when Docker Compose is available and Tier 1 otherwise, never Tier 0: to get Tier 0 on a terminal, type `0` at that question. If `anseo.yaml` already exists (and `--force` is not given) it keeps the files and resumes from the tier in that file.
 
 | Flag | Effect |
 |---|---|
 | `--dir <DIR>` | Target directory (default cwd). |
 | `--force` | Overwrite existing files without prompting. |
-| `--no-overwrite` | Refuse to overwrite; exit non-zero if any scaffold file exists. |
-| `--yes` | Non-interactive: no tier prompt (Tier 0), no key prompt. |
+| `--no-overwrite` | Matters only while `anseo.yaml` does not exist: if `.gitignore` or `README.md` exists, exit 64 and write nothing. If `anseo.yaml` exists, init resumes from it with or without this flag: it does not fail, writes no scaffold file, and on Tier 0 runs the benchmark. |
+| `--yes` | Non-interactive: nothing is asked. No tier prompt (a new project gets Tier 0); on Tier 0 no brand, key or provider question. Existing `.gitignore` / `README.md` are overwritten unless `--no-overwrite` is given. |
 | `--adopt-instance` / `--reinit` | Resolve a sentinel mismatch with the database (adopt the database's identity / start a fresh one). |
 | `--no-open`, `--timeout-secs <N>` | Tier 1 and 2: do not open the browser / how long to wait for the backend (default 30). |
-| `--skip-benchmark` | Tier 0: stop after the scaffold. No key prompt, no provider call. |
+| `--skip-benchmark` | Tier 0: stop after the scaffold. Nothing is asked, no provider is called. |
 | `--json` | Print exactly one JSON object on stdout and no human text (see below). |
 
-**Tier 1 and 2** start the backend, wait for it and print the setup URL and first-run code; the first result is produced in the web onboarding. `--skip-benchmark` has no effect there.
+**Tier 1 and 2** start the backend, wait for it and print the setup URL and first-run code on stderr; the first result is produced in the web onboarding. `--skip-benchmark` has no effect there. With `--json` they print a `skipped` object.
 
-**Tier 0 — first benchmark.** Tier 0 has no web onboarding, so `anseo init` itself runs the first benchmark and prints a verdict:
+**Tier 0 — first benchmark.** Tier 0 has no web onboarding, so `anseo init` itself runs the first benchmark and prints a verdict. Questions are asked only when a person is at the terminal and `--yes` is not given, and never on stdout: they go to stderr, the hidden key prompt to the terminal itself.
 
-1. **Key.** If no provider key is configured:
+1. **Brand.** The scaffold's `anseo.yaml` holds a placeholder brand, "Your Brand". While it does:
+   - on an interactive terminal, init asks for the brand name first and writes it to `brand.name` in `anseo.yaml`. An empty entry or the placeholder itself is refused (three attempts, then exit 64: the file is unchanged and no key is asked for). A key that was stored for the placeholder project earlier (by `anseo login` on the untouched scaffold) is moved to the new brand's project.
+   - with `--yes` or without a terminal, nothing is asked and the file is not changed. If a key is configured the benchmark runs on the placeholder, and the result says so three times: `"placeholder_brand": true` in the JSON object, a `Placeholder:` line in the verdict, and a note on stderr. Set `brand.name` in `anseo.yaml` and run `anseo init` again for a result about your own brand.
+2. **Key.** If no provider key is configured:
    - on an interactive terminal, it asks which provider to use and then for the API key (hidden input), and stores the key in the same secret store as `anseo login`, for this project. An empty key is refused (three attempts). The key must reach a durable backend (OS keychain or the encrypted file); if none is available init stops and names the environment variable to use instead. The key is never printed or logged.
    - with `--yes` or without a terminal, it exits with code 66 and a message on stderr naming the environment variable(s) to set (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `PERPLEXITY_API_KEY`, `GROK_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY` — only those of the providers declared in `anseo.yaml`, when it declares any) and `anseo login <provider>`. The scaffolded files are kept, so running `anseo init` again after setting the key resumes.
-2. **Run.** Every prompt in `anseo.yaml` is sent to every provider declared under `providers:`, through the same run path as `anseo prompt run`. If `anseo.yaml` declares no provider (the scaffold does not), every provider that has a key of its own is used, with its default model; add the provider to `anseo.yaml` to make `anseo prompt run` use it too. A project without prompts, or with only plugin providers, is refused with code 64.
-3. **Store.** With `DATABASE_URL` set, the runs are stored in `prompt_runs` exactly as `anseo prompt run` stores them (`source = 'live'` for real providers). Without it the benchmark still runs and the verdict says the result was not saved.
-4. **Verdict** on stdout; progress, warnings and next steps on stderr.
+3. **Providers.** Every prompt in `anseo.yaml` is sent to every provider declared under `providers:`, through the same run path as `anseo prompt run`. If `anseo.yaml` declares no provider (the scaffold does not), every provider that has a key of its own is used, with its default model. `anseo prompt run` reads only `providers:` and would then have nothing to run, so init brings the file in line:
+   - the key was typed in this run: its provider is added to `providers:` without a further question;
+   - keys were already configured and a person is at the terminal: init asks before adding the provider(s); on "no" it prints the block to add;
+   - with `--yes` or without a terminal: the file is left alone and the block to add is printed on stderr (`providers_to_add` in the JSON object).
 
-The scaffold's placeholder brand ("Your Brand") can be benchmarked, but the result describes the placeholder: init says so. Edit `anseo.yaml` and run `anseo init` again, or pass `--skip-benchmark` on the first run.
+   A file that declares at least one provider is never changed. A project without prompts, or with only plugin providers, is refused with code 64.
+4. **Store.** With `DATABASE_URL` set, the runs are stored in `prompt_runs` exactly as `anseo prompt run` stores them (`source = 'live'` for real providers). Without it the benchmark still runs and the verdict says the result was not saved.
+5. **Verdict** on stdout; progress, warnings and next steps on stderr.
 
-**How the verdict is computed.** A *cell* is one call: one prompt on one provider with one model. A failed cell is a missing measurement and is left out of every percentage. The brand or a competitor is *visible* in a cell when the answer mentions its `name` or one of its `variants` (case-insensitive, the same matching the stored mention data uses).
+**What init writes to an existing `anseo.yaml`.** Only the two edits above: the `name:` line under `brand:`, and the empty list under `providers:`. Comments and layout are kept. If the file's layout does not allow such an edit (an inline `brand: {…}` mapping, or no `providers:` key at all), the file is written again as a whole, the way `anseo prompt add` writes it: every value is kept, the comments are lost, and init says so on stderr.
+
+**Stored keys and the brand name.** A stored key belongs to a project, and the project is identified by `brand.name` (case and surrounding spaces do not matter). If you change `brand.name` later, the stored key stays with the old project: `anseo init` and `anseo prompt run` no longer find it. Store it again with `anseo login <provider>` after the change, or give the key in its environment variable, which is not tied to a project. The old entry stays in the secret store. A key stored without a project (`anseo login` run in a directory without `anseo.yaml`) is used by every project.
+
+**How the verdict is computed.** A *cell* is one call: one prompt on one provider with one model. A failed cell is a missing measurement and is left out of every percentage. The brand or a competitor is *visible* in a cell when the answer contains its `name` or one of its `variants` — a plain substring match that ignores case, the same matching the stored mention data uses. It is not a whole-word match: "Acme" also matches inside "Acmeville", and a brand "Beta" also matches an answer that only names the competitor "Beta Cloud". Choose names and variants that are distinctive enough.
 
 | Value | Definition |
 |---|---|
@@ -49,7 +59,7 @@ The scaffold's placeholder brand ("Your Brand") can be benchmarked, but the resu
 | **top rival** | The competitor visible in the most succeeded cells (at least one). Ties: the one listed first in `competitors:`. None when there is no competitor or none was mentioned. |
 | **cells** | How many cells ran, succeeded and failed. When some failed, the verdict is marked partial and the percentages cover only the cells that answered. |
 
-**`--json`.** Stdout holds one JSON object on one line, whatever happens; stderr keeps the messages for people. Three shapes, told apart by `status`:
+**`--json`.** Whenever init itself runs, stdout holds one JSON object on one line, whatever the outcome; stderr keeps everything for people: messages, every question, and the output of the processes init starts (`docker compose`). One exception: a command line the argument parser rejects (an unknown flag, `--force` together with `--no-overwrite`, a value that is not a number) never reaches init. Stdout is then empty, the usage error is on stderr and the exit code is 2. (`--help` prints the help text on stdout.) Three shapes, told apart by `status`:
 
 ```jsonc
 // The benchmark ran: "ok" (at least one cell succeeded) or "failed" (none did)
@@ -58,6 +68,7 @@ The scaffold's placeholder brand ("Your Brand") can be benchmarked, but the resu
   "tier": 0,
   "source": "live",              // "live" | "mock" | "mixed": who answered the cells
   "brand": "Acme",
+  "placeholder_brand": false,    // true: the brand is still the scaffold's "Your Brand"
   "visibility": 50.0,            // percent, one decimal; null when no cell succeeded
   "win": false,                  // true only for a win; null when not rated or no cell succeeded
   "outcome": "loss",             // "win" | "tie" | "loss" | "no_competitors" | null
@@ -69,12 +80,21 @@ The scaffold's placeholder brand ("Your Brand") can be benchmarked, but the resu
   "cells": { "total": 4, "succeeded": 4, "failed": 0, "visible": 2 },
   "partial": false,              // true when some, but not all, cells failed
   "failures": [],                // one {prompt, provider, model, error_kind} per failed cell
-  "storage": { "status": "stored", "runs": 4 }   // "stored" | "not_configured" | "failed"
+  "storage": { "status": "stored", "runs": 4 },   // "stored" | "not_configured" | "failed"
+  "config": {                    // what this run did to anseo.yaml
+    "brand_written": false,      // brand.name was written
+    "providers_added": [],       // providers written to the empty providers: list
+    "providers_to_add": []       // used here but not in the file: add them before `anseo prompt run`
+  }
 }
 
-// No benchmark by design: --skip-benchmark, or Tier 1/2
-{ "status": "skipped", "tier": 0, "reason": "skip_benchmark",   // or "tier_has_web_onboarding"
-  "next_steps": ["anseo login <provider>", "anseo prompt run"] }
+// No benchmark by design: --skip-benchmark …
+{ "status": "skipped", "tier": 0, "reason": "skip_benchmark",
+  "next_steps": ["set brand, prompts and providers in anseo.yaml",
+                 "anseo login <provider>", "anseo prompt run"] }
+// … or Tier 1/2
+{ "status": "skipped", "tier": 2, "reason": "tier_has_web_onboarding",
+  "next_steps": ["finish the setup in the web onboarding (URL and code are on stderr)"] }
 
 // Any error before a verdict exists (scaffold refused, sentinel mismatch, no key, …)
 { "status": "error",
@@ -82,19 +102,19 @@ The scaffold's placeholder brand ("Your Brand") can be benchmarked, but the resu
              "env_vars": ["OPENAI_API_KEY"], "providers": ["openai"] } }
 ```
 
-`error.kind` is `no_provider_key` (the only kind with `env_vars` and `providers`), `no_prompts`, or the error class: `config`, `auth`, `provider`, `data`, `internal`. Failed cells carry the error kind only, never the provider's message, which can echo part of a key.
+`error.kind` is `no_provider_key` (the only kind with `env_vars` and `providers`), `no_prompts`, or the error class: `config`, `auth`, `provider`, `data`, `internal`. Failed cells carry the error kind only, never the provider's message, which can echo part of a key. A database connection error names the database without its password.
 
 **Exit codes.**
 
 | Code | Meaning |
 |---|---|
 | 0 | Verdict produced (at least one cell succeeded, runs stored if `DATABASE_URL` is set); or the benchmark was skipped; or Tier 1/2 handed off. |
-| 2 | The benchmark ran and no cell succeeded. The verdict (with the counts, without percentages) is still printed. |
-| 64 | Configuration: refused overwrite, invalid `anseo.yaml`, no prompts, only plugin providers, sentinel mismatch, backend not healthy in time. |
-| 66 | No provider key and no way to ask for one; an empty key; or the key could not be stored. |
+| 2 | The benchmark ran and no cell succeeded: the verdict (with the counts, without percentages) is still printed. Also the argument parser's code for an invalid command line: then init did not run and stdout is empty. |
+| 64 | Configuration: refused overwrite, invalid `anseo.yaml`, no brand name entered, `anseo.yaml` could not be read or written for the brand edit, no prompts, only plugin providers, sentinel mismatch, `docker compose` failed, backend not healthy in time. |
+| 66 | No provider key and no way to ask for one; an empty key; the key could not be stored or read back; the secret store failed. |
 | 70 | The verdict was produced but storing the runs failed (`storage.status` is `failed`). |
 
-- **Use cases:** start a project and see a first result (`anseo init` on a terminal); provision in CI with a key in the environment (`OPENAI_API_KEY=… anseo init --yes --json`); scaffold only (`anseo init --yes --skip-benchmark`, add `--no-overwrite` to protect existing files).
+- **Use cases:** start a project and see a first result (`anseo init` on a terminal, answering `0` at the tier question); provision in CI with a key in the environment (`OPENAI_API_KEY=… anseo init --yes --json`: on a fresh scaffold this measures the placeholder brand and reports `providers_to_add`, so commit an `anseo.yaml` with your brand and providers first for a real result); scaffold only (`anseo init --yes --skip-benchmark`, add `--no-overwrite` to protect an existing `.gitignore` / `README.md`).
 
 ### `anseo login <provider>`
 Capture & persist a provider API key into the secret store.

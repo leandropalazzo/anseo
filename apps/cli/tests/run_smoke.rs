@@ -12,7 +12,7 @@ use predicates::str::contains;
 use tempfile::TempDir;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 fn init_project(dir: &TempDir) {
@@ -119,11 +119,4 @@ fn prompt_run_rejects_unsupported_provider_filter() {
         .failure()
         .code(64)
         .stderr(contains("unsupported --provider"));
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

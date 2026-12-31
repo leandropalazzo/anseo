@@ -3,7 +3,7 @@
 //! These tests spawn the real binary. None reaches a provider: either no key
 //! is configured, or the benchmark is skipped, or the configured model is one
 //! the adapter rejects before any request is built. The key values used here
-//! are not keys. Every process gets its own home directory.
+//! are not keys. Every process that runs init gets its own home directory.
 //!
 //! The successful run through a real adapter (AC1, AC3, AC6 with `ok` rows)
 //! is tested in-process in `src/t0_benchmark.rs`, against a loopback stub.
@@ -191,6 +191,16 @@ fn skip_benchmark_exits_zero_and_points_to_login_and_prompt_run() {
     assert!(stderr.contains("Benchmark skipped"), "{stderr}");
     assert!(stderr.contains("anseo login"), "{stderr}");
     assert!(stderr.contains("anseo prompt run"), "{stderr}");
+    // The scaffold declares no provider and holds a placeholder brand, so
+    // the next step starts in anseo.yaml, or with another `anseo init`.
+    assert!(
+        stderr.contains("set your brand, prompts and a provider in anseo.yaml"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("run `anseo init` again without --skip-benchmark"),
+        "{stderr}"
+    );
     assert!(!stderr.contains("API key for"), "no key prompt: {stderr}");
     assert_eq!(output_text(&output.stdout), "");
     assert!(dir.path().join("anseo.yaml").exists());
@@ -211,9 +221,26 @@ fn skip_benchmark_json_prints_one_skipped_object() {
             "status": "skipped",
             "tier": 0,
             "reason": "skip_benchmark",
-            "next_steps": ["anseo login <provider>", "anseo prompt run"],
+            "next_steps": [
+                "set brand, prompts and providers in anseo.yaml",
+                "anseo login <provider>",
+                "anseo prompt run",
+            ],
         })
     );
+}
+
+/// Without `DATABASE_URL`, Tier 0 mentions the variable once, not twice.
+#[test]
+fn tier_0_database_url_hint_is_printed_once() {
+    let dir = TempDir::new().unwrap();
+    let assert = init_benchmark(dir.path())
+        .args(["--yes", "--skip-benchmark", "--dir"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    let stderr = output_text(&assert.get_output().stderr);
+    assert_eq!(stderr.matches("DATABASE_URL").count(), 1, "{stderr}");
 }
 
 /// With a key in the environment, `--skip-benchmark` still calls nothing:
@@ -264,6 +291,8 @@ fn json_verdict_with_no_successful_cell_is_one_object_and_exit_2() {
         "partial",
         "failures",
         "storage",
+        "placeholder_brand",
+        "config",
     ] {
         assert!(doc.get(key).is_some(), "key `{key}` missing: {doc}");
     }
@@ -271,6 +300,15 @@ fn json_verdict_with_no_successful_cell_is_one_object_and_exit_2() {
     assert_eq!(doc["tier"], 0);
     assert_eq!(doc["source"], "live");
     assert_eq!(doc["brand"], "Acme");
+    assert_eq!(doc["placeholder_brand"], false);
+    assert_eq!(
+        doc["config"],
+        serde_json::json!({
+            "brand_written": false,
+            "providers_added": [],
+            "providers_to_add": [],
+        })
+    );
     assert!(doc["visibility"].is_null(), "no result is not 0 %: {doc}");
     assert!(doc["win"].is_null());
     assert!(doc["blind_spot"].is_null());
@@ -390,6 +428,195 @@ async fn database_run_stores_live_rows_and_keeps_the_sentinel_isolated(pool: PgP
     assert_eq!(local.trim(), in_db.0.to_string());
     let stderr = output_text(&output.stderr);
     assert!(stderr.contains("Sentinel: created"), "{stderr}");
+}
+
+// ── AC4 on Tier 2: a child process must not write into the JSON ───────────
+
+/// Tier 2 with `--json`, without Docker: a stub `docker` on `PATH` writes to
+/// its stdout and fails. Stdout must still be exactly one JSON object; what
+/// the child wrote belongs on stderr.
+#[cfg(unix)]
+#[test]
+fn json_on_tier_2_keeps_the_compose_output_off_stdout() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new().unwrap();
+    // An existing Tier 2 project with its compose file: init resumes
+    // bring-up, nothing is downloaded.
+    std::fs::write(
+        dir.path().join("anseo.yaml"),
+        REJECTED_MODEL_YAML.replace(
+            "schema_version: '0.1'\n",
+            "schema_version: '0.1'\ntier: 2\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("compose.yml"), "services: {}\n").unwrap();
+
+    let bin = dir.path().join("stub-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let docker = bin.join("docker");
+    std::fs::write(
+        &docker,
+        "#!/bin/sh\necho compose-stdout-marker\necho compose-stderr-marker >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let assert = init_benchmark(dir.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .args(["--json", "--no-open", "--timeout-secs", "0", "--dir"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(64);
+    let output = assert.get_output();
+
+    let doc = single_json_object(&output.stdout);
+    assert_eq!(doc["status"], "error");
+    assert_eq!(doc["error"]["kind"], "config");
+    assert!(doc["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("`docker compose up -d` failed"));
+    let stderr = output_text(&output.stderr);
+    assert!(stderr.contains("compose-stdout-marker"), "{stderr}");
+    assert!(stderr.contains("compose-stderr-marker"), "{stderr}");
+}
+
+// ── what the manual says about the flags (audit round 1, D5) ──────────────
+
+/// A command line the parser rejects never reaches init: exit code 2 and an
+/// empty stdout, also with `--json`. The manual states this exception to
+/// "one JSON object whatever happens".
+#[test]
+fn json_argument_error_exits_2_with_empty_stdout() {
+    let dir = TempDir::new().unwrap();
+    let assert = init_benchmark(dir.path())
+        .args(["--json", "--no-such-flag", "--dir"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(2);
+    let output = assert.get_output();
+    assert_eq!(output_text(&output.stdout), "");
+    assert!(
+        output_text(&output.stderr).contains("--no-such-flag"),
+        "the parser explains itself on stderr"
+    );
+    assert!(!dir.path().join("anseo.yaml").exists(), "init did not run");
+}
+
+/// `--no-overwrite` does not make init fail when `anseo.yaml` exists: init
+/// resumes from that file, writes no scaffold file, and on Tier 0 runs the
+/// benchmark (here its only cell fails without network, hence exit 2).
+#[test]
+fn no_overwrite_with_an_existing_anseo_yaml_resumes_and_runs_the_benchmark() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("anseo.yaml"), REJECTED_MODEL_YAML).unwrap();
+    std::fs::write(dir.path().join("README.md"), "preexisting\n").unwrap();
+    let assert = init_benchmark(dir.path())
+        .env("OPENAI_API_KEY", UNSENT_KEY)
+        .args(["--yes", "--no-overwrite", "--json", "--dir"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(2);
+    let output = assert.get_output();
+    let doc = single_json_object(&output.stdout);
+    assert_eq!(doc["status"], "failed", "the benchmark ran: {doc}");
+    assert_eq!(doc["cells"]["total"], 1);
+    assert!(output_text(&output.stderr).contains("Found existing anseo.yaml"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("README.md")).unwrap(),
+        "preexisting\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("anseo.yaml")).unwrap(),
+        REJECTED_MODEL_YAML
+    );
+    assert!(!dir.path().join(".gitignore").exists());
+}
+
+/// The scaffolded project README tells the user about the first benchmark
+/// and how to get it (audit round 1, observation 4).
+#[test]
+fn scaffolded_readme_explains_the_first_benchmark() {
+    let dir = TempDir::new().unwrap();
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--dir"])
+        .arg(dir.path())
+        .assert()
+        .success();
+    let readme = std::fs::read_to_string(dir.path().join("README.md")).unwrap();
+    assert!(
+        readme.contains("## First benchmark (Tier 0, solo CLI)"),
+        "{readme}"
+    );
+    assert!(readme.contains("--skip-benchmark"), "{readme}");
+    assert!(readme.contains("asks for your brand name"), "{readme}");
+    assert!(
+        readme.contains("`anseo prompt run` runs only the providers listed there"),
+        "{readme}"
+    );
+}
+
+// ── the helpers themselves (audit round 1, D4) ────────────────────────────
+
+/// Every command the shared helpers build has the database URL, every
+/// provider key and both passphrase variables removed, whatever the test
+/// process inherited, and the init helpers add a home of their own.
+#[test]
+fn helpers_remove_database_keys_and_passphrases_from_the_child_environment() {
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    let dir = TempDir::new().unwrap();
+    let home = common::test_home(dir.path());
+    let commands = [
+        ("anseo", common::anseo_std(), false),
+        ("init_scaffold", common::init_scaffold_std(dir.path()), true),
+        (
+            "init_benchmark",
+            common::init_benchmark_std(dir.path()),
+            true,
+        ),
+    ];
+    for (name, cmd, isolated_home) in commands {
+        // `Some(value)`: set for the child. `None`: removed for the child.
+        let envs: HashMap<OsString, Option<OsString>> = cmd
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(OsString::from)))
+            .collect();
+        let get = |var: &str| envs.get(&OsString::from(var));
+
+        let scrubbed = common::scrubbed_env_vars();
+        assert!(scrubbed.contains(&"DATABASE_URL"));
+        assert!(scrubbed.contains(&"ANSEO_KEYRING_PASSPHRASE"));
+        assert_eq!(scrubbed.len(), 3 + PROVIDER_KEY_ENV_VARS.len());
+        for var in PROVIDER_KEY_ENV_VARS {
+            assert!(scrubbed.contains(&var), "{var}");
+        }
+        for var in scrubbed {
+            assert_eq!(get(var), Some(&None), "{name} must remove {var}");
+        }
+        assert_eq!(
+            get(anseo_core::secret_store::DISABLE_KEYRING_ENV),
+            Some(&Some(OsString::from("1"))),
+            "{name} must disable the OS keychain"
+        );
+        if isolated_home {
+            assert_eq!(get("HOME"), Some(&Some(home.clone().into_os_string())));
+            assert_eq!(
+                get("XDG_DATA_HOME"),
+                Some(&Some(home.join("data").into_os_string()))
+            );
+            assert_eq!(
+                get("XDG_CONFIG_HOME"),
+                Some(&Some(home.join("config").into_os_string()))
+            );
+        }
+    }
 }
 
 // ── flags ─────────────────────────────────────────────────────────────────
