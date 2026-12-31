@@ -8,7 +8,7 @@ import type { RunCitationEntry } from "@/lib/api/run-detail";
 export interface CitationsPanelProps {
   /** Live citations for this run (single (run,provider) pair). */
   citations: ReadonlyArray<RunCitationEntry>;
-  /** True when `citations` are demo data shown under `OGEO_DEMO=1`. */
+  /** True when `citations` are demo data shown under `ANSEO_DEMO=1`. */
   isDemo?: boolean;
 }
 

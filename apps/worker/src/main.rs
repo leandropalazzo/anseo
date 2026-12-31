@@ -1,4 +1,4 @@
-//! OpenGEO background worker (FR-26, ARCH-21).
+//! Anseo background worker (FR-26, ARCH-21).
 //!
 //! Polls due Schedule ticks, claims them at-most-once against
 //! `schedule_ticks (schedule_id, tick_ts)`, publishes ARCH-17 lifecycle
@@ -10,7 +10,7 @@
 //! Compose stack; multi-host distribution is Phase 4.
 //!
 //! The poll loop itself lives in [`anseo_worker::run`] so the same
-//! implementation is reused in-process by `ogeo serve` (Story 37.1). This
+//! implementation is reused in-process by `anseo serve` (Story 37.1). This
 //! binary is the standalone entrypoint: it wires telemetry + SIGINT/SIGTERM and
 //! delegates to [`anseo_worker::run::run_poll_loop`].
 
@@ -50,7 +50,8 @@ async fn main() -> anyhow::Result<()> {
     // same way `apps/api` does so scheduled ticks drive live providers through
     // the orchestrator. Provider keys + concurrency come from `anseo.yaml`;
     // brand identity is overlaid per project each tick by the fan-out.
-    let config_path = std::env::var("ANSEO_CONFIG").unwrap_or_else(|_| "anseo.yaml".into());
+    let config_path =
+        anseo_core::legacy_compat::config_path_env().unwrap_or_else(|| "anseo.yaml".into());
     // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
     // in Unlimited when the OSS binary no longer enforces plan-based caps.
     let run_quota = default_run_quota(Arc::clone(&storage));

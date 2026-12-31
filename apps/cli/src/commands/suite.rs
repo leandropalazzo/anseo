@@ -1,5 +1,5 @@
 use anseo_benchmark::{canonical_geo_prompt_suite, canonical_prompt_by_slug};
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::Args;
 
 #[derive(Debug, Args)]
@@ -12,19 +12,19 @@ pub struct CheckArgs {
     pub slug: String,
 }
 
-pub fn run_list(_args: ListArgs) -> Result<(), OpenGeoError> {
+pub fn run_list(_args: ListArgs) -> Result<(), AnseoError> {
     for entry in &canonical_geo_prompt_suite().entries {
         println!("{}", entry.slug);
     }
     Ok(())
 }
 
-pub fn run_check(args: CheckArgs) -> Result<(), OpenGeoError> {
+pub fn run_check(args: CheckArgs) -> Result<(), AnseoError> {
     if canonical_prompt_by_slug(&args.slug).is_some() {
         println!("{}", args.slug);
         Ok(())
     } else {
-        Err(OpenGeoError::SuiteCheckFailed(format!(
+        Err(AnseoError::SuiteCheckFailed(format!(
             "`{}` is not in the canonical GEO prompt suite",
             args.slug
         )))

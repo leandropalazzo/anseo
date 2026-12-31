@@ -1,4 +1,4 @@
-//! `ogeo login` smoke tests (FR-7, FR-8, FR-11).
+//! `anseo login` smoke tests (FR-7, FR-8, FR-11).
 //!
 //! These exercise behaviour without requiring an OS keychain — the CLI
 //! consults the chained SecretStore which terminates in an in-memory leg.

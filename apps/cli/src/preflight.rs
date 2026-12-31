@@ -11,7 +11,7 @@
 
 use std::path::PathBuf;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
@@ -28,7 +28,7 @@ pub struct PreflightOpts {
 /// Run pre-handoff sanity checks after the tier backend is started.
 ///
 /// Returns immediately when `opts.database_url` is `None` (no DB to check).
-pub fn run_preflight(opts: PreflightOpts) -> Result<(), OpenGeoError> {
+pub fn run_preflight(opts: PreflightOpts) -> Result<(), AnseoError> {
     let url = match opts.database_url {
         Some(ref u) => u.clone(),
         None => return Ok(()),
@@ -39,14 +39,14 @@ pub fn run_preflight(opts: PreflightOpts) -> Result<(), OpenGeoError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| OpenGeoError::Config(format!("preflight: runtime init failed: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("preflight: runtime init failed: {e}")))?;
 
     rt.block_on(check_sentinel(&url, opts.adopt_instance, opts.reinit))
 }
 
 // ── Sentinel file helpers ─────────────────────────────────────────────────────
 
-fn sentinel_dir() -> Result<PathBuf, OpenGeoError> {
+fn sentinel_dir() -> Result<PathBuf, AnseoError> {
     if let Some(xdg) = std::env::var_os("XDG_DATA_HOME") {
         let p = PathBuf::from(xdg);
         if p.is_absolute() {
@@ -54,41 +54,41 @@ fn sentinel_dir() -> Result<PathBuf, OpenGeoError> {
         }
     }
     let home = std::env::var("HOME")
-        .map_err(|_| OpenGeoError::Config("HOME is not set; cannot locate sentinel file".into()))?;
+        .map_err(|_| AnseoError::Config("HOME is not set; cannot locate sentinel file".into()))?;
     Ok(PathBuf::from(home).join(".local/share/anseo"))
 }
 
-fn sentinel_path() -> Result<PathBuf, OpenGeoError> {
+fn sentinel_path() -> Result<PathBuf, AnseoError> {
     Ok(sentinel_dir()?.join("sentinel.uuid"))
 }
 
-fn read_local_sentinel() -> Result<Option<Uuid>, OpenGeoError> {
+fn read_local_sentinel() -> Result<Option<Uuid>, AnseoError> {
     let path = sentinel_path()?;
     if !path.exists() {
         return Ok(None);
     }
     let raw = std::fs::read_to_string(&path)
-        .map_err(|e| OpenGeoError::Config(format!("preflight: cannot read sentinel file: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("preflight: cannot read sentinel file: {e}")))?;
     let uuid = Uuid::parse_str(raw.trim()).map_err(|e| {
-        OpenGeoError::Config(format!("preflight: sentinel file has invalid UUID: {e}"))
+        AnseoError::Config(format!("preflight: sentinel file has invalid UUID: {e}"))
     })?;
     Ok(Some(uuid))
 }
 
-fn write_local_sentinel(uuid: Uuid) -> Result<(), OpenGeoError> {
+fn write_local_sentinel(uuid: Uuid) -> Result<(), AnseoError> {
     let dir = sentinel_dir()?;
     std::fs::create_dir_all(&dir)
-        .map_err(|e| OpenGeoError::Config(format!("preflight: cannot create sentinel dir: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("preflight: cannot create sentinel dir: {e}")))?;
     std::fs::write(dir.join("sentinel.uuid"), uuid.to_string())
-        .map_err(|e| OpenGeoError::Config(format!("preflight: cannot write sentinel file: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("preflight: cannot write sentinel file: {e}")))?;
     Ok(())
 }
 
-fn delete_local_sentinel() -> Result<(), OpenGeoError> {
+fn delete_local_sentinel() -> Result<(), AnseoError> {
     let path = sentinel_path()?;
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| {
-            OpenGeoError::Config(format!("preflight: cannot delete sentinel file: {e}"))
+            AnseoError::Config(format!("preflight: cannot delete sentinel file: {e}"))
         })?;
     }
     Ok(())
@@ -101,7 +101,7 @@ fn delete_local_sentinel() -> Result<(), OpenGeoError> {
 async fn insert_or_adopt_sentinel(
     pool: &sqlx::PgPool,
     candidate_uuid: Uuid,
-) -> Result<Uuid, OpenGeoError> {
+) -> Result<Uuid, AnseoError> {
     let inserted: Option<(Uuid,)> = sqlx::query_as(
         "INSERT INTO anseo_sentinel (id, instance_uuid) VALUES ('instance', $1) \
          ON CONFLICT (id) DO NOTHING RETURNING instance_uuid",
@@ -109,7 +109,7 @@ async fn insert_or_adopt_sentinel(
     .bind(candidate_uuid)
     .fetch_optional(pool)
     .await
-    .map_err(|e| OpenGeoError::Config(format!("preflight: cannot write sentinel: {e}")))?;
+    .map_err(|e| AnseoError::Config(format!("preflight: cannot write sentinel: {e}")))?;
 
     match inserted {
         Some((uuid,)) => Ok(uuid),
@@ -117,26 +117,24 @@ async fn insert_or_adopt_sentinel(
             .fetch_one(pool)
             .await
             .map(|(uuid,): (Uuid,)| uuid)
-            .map_err(|e| OpenGeoError::Config(format!("preflight: cannot read sentinel: {e}"))),
+            .map_err(|e| AnseoError::Config(format!("preflight: cannot read sentinel: {e}"))),
     }
 }
 
-async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), OpenGeoError> {
+async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), AnseoError> {
     let pool = PgPoolOptions::new()
         .max_connections(1)
         .acquire_timeout(std::time::Duration::from_secs(5))
         .connect(url)
         .await
-        .map_err(|e| OpenGeoError::Config(format!("preflight: cannot connect to database: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("preflight: cannot connect to database: {e}")))?;
 
     // Print DB identity for operator visibility.
     let (db_name, db_user): (String, String) =
         sqlx::query_as("SELECT current_database()::text, current_user::text")
             .fetch_one(&pool)
             .await
-            .map_err(|e| {
-                OpenGeoError::Config(format!("preflight: DB identity query failed: {e}"))
-            })?;
+            .map_err(|e| AnseoError::Config(format!("preflight: DB identity query failed: {e}")))?;
     eprintln!("  DB: {db_name} (user: {db_user})");
 
     // Ensure sentinel table exists (idempotent bootstrap DDL). Under true
@@ -159,7 +157,7 @@ async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), Open
             .as_database_error()
             .is_some_and(|db_err| db_err.code().as_deref() == Some("23505"));
         if !is_concurrent_create_race {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "preflight: cannot create sentinel table: {e}"
             )));
         }
@@ -170,7 +168,7 @@ async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), Open
         sqlx::query("DELETE FROM anseo_sentinel WHERE id = 'instance'")
             .execute(&pool)
             .await
-            .map_err(|e| OpenGeoError::Config(format!("preflight: cannot clear sentinel: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("preflight: cannot clear sentinel: {e}")))?;
         delete_local_sentinel()?;
     }
 
@@ -179,7 +177,7 @@ async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), Open
         sqlx::query_as("SELECT instance_uuid FROM anseo_sentinel WHERE id = 'instance'")
             .fetch_optional(&pool)
             .await
-            .map_err(|e| OpenGeoError::Config(format!("preflight: cannot read sentinel: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("preflight: cannot read sentinel: {e}")))?;
 
     let local_uuid = read_local_sentinel()?;
 
@@ -219,7 +217,7 @@ async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), Open
                 eprintln!("  Sentinel: adopted DB value ({db_uuid})");
             } else {
                 pool.close().await;
-                return Err(OpenGeoError::Config(format!(
+                return Err(AnseoError::Config(format!(
                     "preflight: DB sentinel mismatch — this database appears to belong to a \
                      different anseo instance.\n  DB:    {db_uuid}\n  Local: {local_uuid}\n\
                      Re-run with --adopt-instance to adopt the DB's identity, or \
