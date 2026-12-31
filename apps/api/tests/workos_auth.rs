@@ -11,7 +11,7 @@ use anseo_api::billing_gate::BillingCreditGate;
 use anseo_api::boot::{build_parts, db_role_readiness, ApiBootConfig};
 use anseo_api::middleware::route_access::{route_rule, Access, ProjectSource};
 use anseo_api::middleware::workos_auth::{is_known_role, role_permits, AccessTokenVerifier};
-use anseo_api::{router, AppState, AuthProvider};
+use anseo_api::{AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
 use anseo_core::access::AllowAll;
@@ -50,6 +50,113 @@ const CLIENT_ID: &str = "client_test";
 fn rsa_key() -> &'static RsaPrivateKey {
     static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
     KEY.get_or_init(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa key"))
+}
+
+// ── Process-wide state shared by every test of this binary ──────────────────
+//
+// The tests run in parallel threads of one process, and the server reads the
+// environment (operator key, provider master key, plugin registry, the secret
+// store's location and passphrase) at request time. So the environment is
+// written in exactly one place, `test_env`, exactly once, before the first
+// router exists; no test changes it afterwards. The secret store it points at
+// is filled inside that same initialiser and is only read from then on.
+// `shared_state_is_written_only_by_the_initialiser` keeps it that way.
+
+const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
+
+/// Fixture tag of the one project that has a benchmark KEK in the secret
+/// store. Only `no_write_route_changes_another_organization_or_sibling_project`
+/// may use it: every other test relies on its projects having no key there.
+const SEALED_TAG: &str = "sealed";
+
+struct TestEnv {
+    /// Home of the secret store and of the plugin directory, for the whole run.
+    _config_home: tempfile::TempDir,
+    /// The key stored for the `SEALED_TAG` project.
+    sealed_kek: anseo_benchmark::ProjectKek,
+}
+
+fn test_env() -> &'static TestEnv {
+    static ENV: OnceLock<TestEnv> = OnceLock::new();
+    ENV.get_or_init(|| {
+        // A throwaway secret file, never the developer's own store or keychain.
+        let config_home = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", config_home.path());
+        std::env::set_var("ANSEO_KEYRING_PASSPHRASE", "isolation-test");
+        std::env::set_var("ANSEO_DISABLE_KEYRING", "1");
+        // Provider keys are sealed with this.
+        std::env::set_var(
+            "ANSEO_PROVIDER_KEY_MASTER_KEY",
+            "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+        );
+        // The operator-credential surfaces read their key from the environment.
+        std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY);
+
+        // The stub plugin registry outlives every test's own runtime.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, plugin_registry()).await.unwrap()
+                })
+        });
+        std::env::set_var("ANSEO_PLUGIN_REGISTRY_URL", url);
+
+        // The only write to the secret store, made before any test can read it.
+        let sealed_kek = anseo_benchmark::ProjectKek::load_or_create(
+            &anseo_core::default_chain(),
+            &project_id_for_name(&format!("brand-{SEALED_TAG}")).to_string(),
+        )
+        .unwrap();
+        TestEnv {
+            _config_home: config_home,
+            sealed_kek,
+        }
+    })
+}
+
+/// The server's router. Every request of this binary goes through one, so the
+/// shared environment is in place before anything reads it.
+fn router(state: AppState) -> Router {
+    test_env();
+    anseo_api::router(state)
+}
+
+/// Shared state changes only inside `test_env` (and its helpers have none).
+#[test]
+fn shared_state_is_written_only_by_the_initialiser() {
+    let source = include_str!("workos_auth.rs");
+    let start = source.find("fn test_env() -> ").expect("test_env");
+    let end = start + source[start..].find("\n}\n").expect("end of test_env");
+    let initialiser = &source[start..end];
+    for needle in [
+        concat!("set", "_var("),
+        concat!("remove", "_var("),
+        concat!("default", "_chain("),
+    ] {
+        assert_eq!(
+            source.matches(needle).count(),
+            initialiser.matches(needle).count(),
+            "`{needle}` outside test_env"
+        );
+        assert!(!include_str!("support/route_table.rs").contains(needle));
+    }
+    assert!(!initialiser.contains(concat!("remove", "_var(")));
+    // One call to the real router: the wrapper above.
+    assert_eq!(source.matches(concat!("anseo_api::", "router(")).count(), 1);
+    // The sealed project belongs to one test, under either spelling of its tag.
+    let uses = |tag: &str| {
+        let fixture = format!("tenant_fixture(&admin, {tag})");
+        source.matches(&fixture).count()
+    };
+    assert_eq!(uses("SEALED_TAG"), 1);
+    assert_eq!(uses(&format!("{SEALED_TAG:?}")), 0);
 }
 
 /// The server's slug checks agree with the RBAC matrix.
@@ -1189,6 +1296,7 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
     let database = options.get_database().expect("test database");
 
     // A public bind is accepted only if the key is visible to the boot reads.
+    test_env();
     let parts = build_parts(ApiBootConfig {
         database_url: format!("{server}/{database}?options[role]={APP_ROLE}"),
         bind_addr: "0.0.0.0:0".into(),
@@ -1202,14 +1310,6 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
 }
 
 // ── Restricted-role coverage for API-key and operator paths ─────────────────
-
-const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
-
-/// The operator-credential surfaces read their key from the environment.
-fn configure_operator_key() {
-    static SET: std::sync::Once = std::sync::Once::new();
-    SET.call_once(|| std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY));
-}
 
 async fn operator_call(
     app: &Router,
@@ -1296,7 +1396,6 @@ async fn manual_schedule_run_is_tenant_scoped(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     let (_idp, pool, state) = app(&admin).await;
     let api = router(state);
@@ -1374,7 +1473,6 @@ async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn operator_reads_span_organizations(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     let b = tenant_fixture(&admin, "bbb").await;
     let domain = "acme.example";
@@ -2092,10 +2190,6 @@ async fn hosted_audits_fetch_only_public_web_addresses(admin: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgPool) {
     use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
     let a = tenant_fixture(&admin, "aaa").await;
     tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -3160,7 +3254,6 @@ async fn mixed_credentials_are_refused_on_every_tenant_surface(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let (_idp, _pool, state) = app(&admin).await;
@@ -3205,7 +3298,6 @@ async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) 
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
@@ -3241,7 +3333,7 @@ async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPo
 
 /// A local plugin registry holding one unsigned plugin, `acme`, so the plugin
 /// routes never leave the machine.
-async fn serve_plugin_registry() {
+fn plugin_registry() -> Router {
     use axum::routing::get;
     use sha2::{Digest, Sha256};
 
@@ -3253,7 +3345,7 @@ async fn serve_plugin_registry() {
         "[[plugin]]\nid = \"acme\"\nversion = \"1.0.0\"\nsha256 = \"{}\"\n",
         hex::encode(Sha256::digest(WASM))
     );
-    let registry = Router::new()
+    Router::new()
         .route("/index.toml", get(move || async move { index }))
         .route(
             "/plugins/acme/1.0.0/manifest.yaml",
@@ -3262,11 +3354,7 @@ async fn serve_plugin_registry() {
         .route(
             "/plugins/acme/1.0.0/entrypoint.wasm",
             get(|| async { WASM }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, registry).await.unwrap() });
-    std::env::set_var("ANSEO_PLUGIN_REGISTRY_URL", url);
+        )
 }
 
 /// Site analytics and the plugin surface belong to the platform operator when
@@ -3274,7 +3362,6 @@ async fn serve_plugin_registry() {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
     const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     for role in ROLES {
         member(&admin, &format!("user_{role}"), role, &[&a]).await;
@@ -3282,7 +3369,6 @@ async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
     let key = api_key(&admin, &a).await;
     let (_idp, _pool, state) = app(&admin).await;
     let api = router(state);
-    serve_plugin_registry().await;
 
     for (method, uri) in [
         ("GET", "/v1/analytics/site-overview"),
@@ -3905,10 +3991,6 @@ async fn signed_in_users_open_stripe_sessions_by_role(admin: PgPool) {
 /// their own organization's projects only.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
     let a = tenant_fixture(&admin, "aaa").await;
     let b = tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -4512,7 +4594,6 @@ async fn brand_grants_hold_on_every_project_route(admin: PgPool) {
 /// the operator key.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
@@ -5063,20 +5144,10 @@ fn assert_unchanged(before: &[(String, String)], after: &[(String, String)], con
 /// request works on the caller's own project.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn no_write_route_changes_another_organization_or_sibling_project(admin: PgPool) {
-    // Provider keys are sealed with this; the benchmark KEK goes to a
-    // throwaway secret file, never the developer's own store.
-    static SECRETS: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let secrets = SECRETS.get_or_init(|| tempfile::tempdir().unwrap());
-    std::env::set_var("XDG_CONFIG_HOME", secrets.path());
-    std::env::set_var("ANSEO_KEYRING_PASSPHRASE", "isolation-test");
-    std::env::set_var("ANSEO_DISABLE_KEYRING", "1");
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
-
     // ---- two organizations: A with projects a1 and a2, B with b1 ----------
-    let tenant_a = tenant_fixture(&admin, "aaa").await;
+    // a1 is the sealed project: its benchmark KEK is in the shared secret
+    // store, so no other test uses this fixture tag.
+    let tenant_a = tenant_fixture(&admin, SEALED_TAG).await;
     let tenant_b = tenant_fixture(&admin, "bbb").await;
     let second = add_project(&admin, tenant_a.org, "brand-second").await;
     let tenant_a2 = Tenant {
@@ -5123,10 +5194,11 @@ async fn no_write_route_changes_another_organization_or_sibling_project(admin: P
     let bearer_a_as_b = token("user_a", Some(&tenant_b.workos_org), Some("owner"));
 
     // ---- the server, with every write route able to succeed ----------------
-    let config = anseo_core::Config::from_yaml_str(
-        "schema_version: \"0.1\"\nbrand:\n  name: brand-aaa\n\
+    let config = anseo_core::Config::from_yaml_str(&format!(
+        "schema_version: \"0.1\"\nbrand:\n  name: {}\n\
          prompts:\n  - name: seed-a1\n    text: q\nproviders:\n  - name: openai\n",
-    )
+        tenant_a.brand
+    ))
     .unwrap();
     let mut mock = MockProvider::new(ProviderName::Openai)
         .accept_model("gpt-4o-mini")
@@ -5222,12 +5294,8 @@ async fn no_write_route_changes_another_organization_or_sibling_project(admin: P
 
     // ---- a1's sealed contribution and the verified domain it resolves to ----
     let verification = "verification-token-a1";
-    let kek = anseo_benchmark::ProjectKek::load_or_create(
-        &anseo_core::default_chain(),
-        &a1.project.to_string(),
-    )
-    .unwrap();
-    let payload = anseo_benchmark::Redactor::new(&kek, anseo_benchmark::TERMS_VERSION)
+    let kek = &test_env().sealed_kek;
+    let payload = anseo_benchmark::Redactor::new(kek, anseo_benchmark::TERMS_VERSION)
         .redact(anseo_benchmark::RawPromptRun {
             project_id: a1.project.to_string(),
             prompt_slug: "seed-a1".into(),
