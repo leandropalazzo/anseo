@@ -1,9 +1,9 @@
-//! `GET /v1/serve/status` — supervisor health for `ogeo serve` (Story 37.1).
+//! `GET /v1/serve/status` — supervisor health for `anseo serve` (Story 37.1).
 //!
 //! Returns a JSON document describing the in-process supervisor state: whether
-//! the API + worker are running in the same process (`ogeo serve`), when they
+//! the API + worker are running in the same process (`anseo serve`), when they
 //! booted, and a coarse liveness indicator for each component. When the API is
-//! running as a standalone binary (not via `ogeo serve`), the `supervisor`
+//! running as a standalone binary (not via `anseo serve`), the `supervisor`
 //! field is `null` and `tier` is `"standalone"`.
 
 use axum::routing::get;
@@ -13,13 +13,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::AppState;
 
-/// Information injected by `ogeo serve` into the API state when running as the
+/// Information injected by `anseo serve` into the API state when running as the
 /// in-process supervisor. Absent when the API runs as a standalone binary.
 #[derive(Debug, Clone)]
 pub struct ServeInfo {
     /// When the supervisor (and both components) booted.
     pub boot_at: DateTime<Utc>,
-    /// Deployment tier name (currently always `"local"` for `ogeo serve`; future
+    /// Deployment tier name (currently always `"local"` for `anseo serve`; future
     /// stories will add `"cloud"` and `"enterprise"` tiers).
     pub tier: String,
 }
@@ -43,14 +43,14 @@ impl ServeInfo {
 /// JSON body returned by `GET /v1/serve/status`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ServeStatusResponse {
-    /// `"supervisor"` when running via `ogeo serve`, `"standalone"` otherwise.
+    /// `"supervisor"` when running via `anseo serve`, `"standalone"` otherwise.
     pub mode: String,
-    /// Deployment tier. `"local"` for `ogeo serve`, `"standalone"` when the API
+    /// Deployment tier. `"local"` for `anseo serve`, `"standalone"` when the API
     /// binary is used directly.
     pub tier: String,
     /// Component liveness table.
     pub components: Components,
-    /// ISO-8601 boot timestamp (present when running via `ogeo serve`).
+    /// ISO-8601 boot timestamp (present when running via `anseo serve`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub boot_at: Option<DateTime<Utc>>,
 }

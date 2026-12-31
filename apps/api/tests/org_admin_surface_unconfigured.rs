@@ -14,7 +14,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tower::ServiceExt;
 
-const PROJECT_KEY: &str = "ogeo_OrgAdminSurfaceProjectKey0000000";
+const PROJECT_KEY: &str = "anseo_OrgAdminSurfaceProjectKey0000000";
 
 fn offline_router() -> axum::Router {
     let pool = sqlx::postgres::PgPoolOptions::new()

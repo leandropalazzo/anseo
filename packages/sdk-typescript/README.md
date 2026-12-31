@@ -67,6 +67,11 @@ console.log(result.run_id, result.contribution.status);
 a non-2xx; a missing `baseUrl`/`apiKey` throws `AnseoConfigError` at
 construction. Enable diagnostics with `DEBUG=anseo`.
 
+## Upgrading
+
+The alias that exported `AnseoApiError` under its pre-rename name is removed.
+Import and catch `AnseoApiError`; it is the same class with the same fields.
+
 ## Develop
 
 ```bash

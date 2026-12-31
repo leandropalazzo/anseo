@@ -41,8 +41,9 @@ export function claimsOf(authorization) {
  */
 
 /**
- * `brand` replaces the data mock's legacy brand name in what it serves, so the
- * hosted screens and screenshots carry a neutral one. `testControl` adds
+ * `brand` replaces the brand the data mock tracks (it uses the product's own
+ * name) in what it serves, so the hosted screens and screenshots show a
+ * customer brand that cannot be mistaken for the product. `testControl` adds
  * `POST /__test/settings`, so a browser test in another process can set an
  * organization's plan (`{"plans": {...}}`) or start over (`{"reset": true}`).
  */
@@ -122,7 +123,7 @@ export async function startFakeApi({ port = 0, upstream, brand, testControl = fa
       res.writeHead(answer.status, { "Content-Type": answer.headers.get("content-type") ?? "application/json" });
       const payload = Buffer.from(await answer.arrayBuffer());
       if (!brand) return res.end(payload);
-      return res.end(payload.toString("utf8").replaceAll("OpenGEO", brand).replaceAll("opengeo", brand.toLowerCase()));
+      return res.end(payload.toString("utf8").replaceAll("Anseo", brand));
     }
 
     return send(200, {

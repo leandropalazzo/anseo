@@ -5,7 +5,7 @@
 //! middleware short-circuits with 401 before the handler runs, so we can assert
 //! the endpoint is wired + gated without a live DB. The load-path integration
 //! test (AC1/AC6) exercises the real loader against a fixture dropped directly
-//! into a temp plugin home — no network, no `ogeo plugin install` (which lands
+//! into a temp plugin home — no network, no `anseo plugin install` (which lands
 //! in 41.3); per AC1's note, the load-path is tested independently.
 
 use std::sync::Arc;

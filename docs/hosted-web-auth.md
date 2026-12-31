@@ -110,7 +110,9 @@ per-tool MCP call logs, crawler ingest, and the source-connection panel on
 Crawlers. The navigation does not offer them. Settings leaves out the
 self-host sections (privacy, deployment, extractors, team and the self-host
 billing note), and onboarding skips the deployment step. The setup screen's
-deployment-wide provider keys stay self-host only.
+deployment-wide provider keys stay self-host only. The `anseo` CLI drives a
+self-host install, so the Overview page (including its CLI card), the
+onboarding steps and the command palette show no CLI command when hosted.
 
 ## Hosted settings: billing and keys
 

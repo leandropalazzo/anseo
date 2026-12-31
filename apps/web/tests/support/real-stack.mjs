@@ -7,7 +7,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -26,10 +26,32 @@ const apiBin =
   (process.env.CARGO_TARGET_DIR && path.join(process.env.CARGO_TARGET_DIR, "debug", "anseo-api"));
 if (!apiBin) throw new Error("set ANSEO_API_BIN to an anseo-api built with --features workos");
 
+/**
+ * The fixed text the API hashes ahead of a brand name. It is a stored-ID input
+ * that predates the rename, so it is spelled only in the Rust compatibility
+ * module; this reads it from there, which also keeps the seed in step with the
+ * API under test.
+ */
+function projectIdNamespace() {
+  const source = readFileSync(
+    path.resolve(import.meta.dirname, "../../../../crates/core/src/legacy_compat.rs"),
+    "utf8",
+  );
+  const found = /fn project_id_input\(brand_name: &str\) -> String \{\s*format!\("([^"{}]+)\{\}", brand_name\.trim\(\)\.to_lowercase\(\)\)/.exec(
+    source,
+  );
+  if (!found) {
+    throw new Error("project_id_input in crates/core/src/legacy_compat.rs has changed; update real-stack.mjs");
+  }
+  return found[1];
+}
+
+const PROJECT_ID_NAMESPACE = projectIdNamespace();
+
 /** The id the API derives from a brand name (`anseo_core::project_id_for_name`). */
 function projectId(name) {
   const hex = createHash("sha256")
-    .update(`opengeo:v0.1:project:${name.trim().toLowerCase()}`)
+    .update(`${PROJECT_ID_NAMESPACE}${name.trim().toLowerCase()}`)
     .digest("hex")
     .slice(0, 32);
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;

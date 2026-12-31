@@ -1,7 +1,7 @@
 //! `anseo.yaml` schema, parser, and stable-ID derivation (FR-1, FR-9, FR-23, FR-24).
 //!
 //! The YAML file is the canonical declaration of what the system should observe; the
-//! database stores what the system observed. A run of OpenGEO loads `anseo.yaml`,
+//! database stores what the system observed. A run of Anseo loads `anseo.yaml`,
 //! converts it into a [`Config`], and works from the [`Config`] thereafter.
 //!
 //! # Stable IDs
@@ -39,7 +39,7 @@ const SUPPORTED_SCHEMA_VERSIONS: &str = "0.1 or 0.2";
 /// provider entry omits `timeout_seconds`.
 pub const DEFAULT_PROVIDER_TIMEOUT_SECONDS: u64 = 60;
 
-/// Default concurrency for `ogeo prompt run`. Conservative; users tune up.
+/// Default concurrency for `anseo prompt run`. Conservative; users tune up.
 pub const DEFAULT_CONCURRENCY: u32 = 4;
 
 /// Default OpenAI model when a provider entry omits `model` (PRD FR-7).
@@ -80,7 +80,7 @@ pub struct Config {
     /// Phase 2 schedule declarations. Non-empty only with schema_version 0.2.
     #[serde(default)]
     pub schedules: Vec<ScheduleConfig>,
-    /// Concurrency for `ogeo prompt run`. Optional; defaults to
+    /// Concurrency for `anseo prompt run`. Optional; defaults to
     /// [`DEFAULT_CONCURRENCY`].
     #[serde(default = "default_concurrency")]
     pub concurrency: u32,
@@ -184,7 +184,7 @@ pub struct BrandConfig {
     /// variants per entity"). Matched in addition to `name`.
     #[serde(default)]
     pub variants: Vec<String>,
-    /// Optional URL of the brand's owned website. Used to scope `ogeo audit`
+    /// Optional URL of the brand's owned website. Used to scope `anseo audit`
     /// and crawler observability to the brand's own pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_url: Option<String>,
@@ -207,7 +207,7 @@ pub struct PromptConfig {
     pub name: String,
     /// Prompt body sent to providers.
     pub text: String,
-    /// Optional free-form description shown in `ogeo prompt list`.
+    /// Optional free-form description shown in `anseo prompt list`.
     #[serde(default)]
     pub description: Option<String>,
 }
@@ -252,7 +252,7 @@ pub struct ScheduleConfig {
     pub projection_acknowledged_at: Option<String>,
 }
 
-/// Set of providers OpenGEO can dispatch to.
+/// Set of providers Anseo can dispatch to.
 ///
 /// The seven first-party variants are a closed set known to the YAML schema.
 /// [`ProviderName::Plugin`] (Phase 3, FR-52) carries the namespaced id of a
@@ -397,7 +397,7 @@ fn default_schedule_debounce_minutes() -> u32 {
 }
 
 /// Structured config error. Maps to [`crate::ExitCode::ConfigError`] (64) by
-/// way of `impl From<ConfigError> for OpenGeoError`.
+/// way of `impl From<ConfigError> for AnseoError`.
 ///
 /// `Display` is intentionally one-line and includes `file:line:col` where
 /// available so editor diagnostics can jump straight to the offending line.
@@ -435,9 +435,9 @@ pub enum ConfigError {
     Validation(String),
 }
 
-impl From<ConfigError> for crate::OpenGeoError {
+impl From<ConfigError> for crate::AnseoError {
     fn from(err: ConfigError) -> Self {
-        crate::OpenGeoError::Config(err.to_string())
+        crate::AnseoError::Config(err.to_string())
     }
 }
 
@@ -471,11 +471,12 @@ impl Config {
         Self::parse_and_validate(&yaml, Some(path))
     }
 
-    /// Auto-migrate `opengeo.yaml` → `anseo.yaml` when the new name is absent.
+    /// Auto-migrate the pre-rename config file → `anseo.yaml` when the new name is absent.
     ///
-    /// If `target` (e.g. `anseo.yaml`) does not exist but `legacy` (e.g.
-    /// `opengeo.yaml`) does, `legacy` is renamed to `target` and a deprecation
-    /// warning is printed to stderr. Returns `target` regardless.
+    /// If `target` (e.g. `anseo.yaml`) does not exist but `legacy`
+    /// ([`LEGACY_CONFIG_FILENAME`](crate::legacy_compat::LEGACY_CONFIG_FILENAME))
+    /// does, `legacy` is renamed to `target` and a deprecation warning is
+    /// printed to stderr. Returns `target` regardless.
     ///
     /// Call this once at startup before [`Config::from_path`].
     pub fn auto_migrate_config_filename(
@@ -722,7 +723,7 @@ impl Config {
 /// Used when re-deriving identity after a brand rename (the brand name is
 /// authoritative in the DB, not the YAML).
 pub fn project_id_for_name(brand_name: &str) -> ProjectId {
-    let canonical = canonical_project_input(brand_name);
+    let canonical = crate::legacy_compat::project_id_input(brand_name);
     let bytes = sha256_first_16(canonical.as_bytes());
     ProjectId::from_ulid(ulid::Ulid::from_bytes(bytes))
 }
@@ -731,21 +732,9 @@ pub fn project_id_for_name(brand_name: &str) -> ProjectId {
 /// a full [`Config`]. Prompt ids fold in the brand name, so a rename re-derives
 /// every prompt id alongside the project id.
 pub fn prompt_id_for(brand_name: &str, prompt_name: &str) -> PromptId {
-    let canonical = canonical_prompt_input(brand_name, prompt_name);
+    let canonical = crate::legacy_compat::prompt_id_input(brand_name, prompt_name);
     let bytes = sha256_first_16(canonical.as_bytes());
     PromptId::from_ulid(ulid::Ulid::from_bytes(bytes))
-}
-
-fn canonical_project_input(brand_name: &str) -> String {
-    format!("opengeo:v0.1:project:{}", brand_name.trim().to_lowercase())
-}
-
-fn canonical_prompt_input(brand_name: &str, prompt_name: &str) -> String {
-    format!(
-        "opengeo:v0.1:prompt:{}::{}",
-        brand_name.trim().to_lowercase(),
-        prompt_name.trim().to_lowercase()
-    )
 }
 
 fn sha256_first_16(input: &[u8]) -> [u8; 16] {

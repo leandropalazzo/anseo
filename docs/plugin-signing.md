@@ -35,8 +35,8 @@ At install time `verify_signed_plugin` runs this chain (architecture phase-3
 
 The root public key is **compile-pinned**: builds set `ANSEO_ROOT_PUBKEY` to a
 comma-separated list of 64-char hex Ed25519 public keys (multiple supported for
-future rotation). The deprecated name `OPENGEO_ROOT_PUBKEY` is still read for
-back-compat.
+future rotation). The variable's pre-rename name is still read
+for back-compat.
 
 ## First-party vs community plugins
 

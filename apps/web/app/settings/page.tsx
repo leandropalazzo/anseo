@@ -9,7 +9,7 @@ import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ICON_DEFAULTS } from "@/lib/icons";
-import { ONBOARDED_FLAG } from "@/lib/mock-ops";
+import { clearOnboardedFlag } from "@/lib/legacy-compat";
 import { accessFor, NO_ACCESS, type SettingsAccess } from "@/lib/settings/access";
 
 import { BillingSection } from "./_components/billing";
@@ -111,7 +111,7 @@ export default function SettingsPage() {
 
   const rerunOnboarding = () => {
     try {
-      window.localStorage.removeItem(ONBOARDED_FLAG);
+      clearOnboardedFlag(window.localStorage);
     } catch {
       /* localStorage unavailable (Safari private, quota) — proceed anyway */
     }

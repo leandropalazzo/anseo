@@ -1,4 +1,4 @@
-//! OpenGEO storage layer: SQLx pool, forward-only migrations, and Phase 1
+//! Anseo storage layer: SQLx pool, forward-only migrations, and Phase 1
 //! repositories.
 //!
 //! # Migrations

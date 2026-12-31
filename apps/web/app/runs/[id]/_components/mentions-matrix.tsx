@@ -12,7 +12,7 @@ export interface MentionsMatrixProps {
   /** Live mentions for this run. A run is a single (run,provider) pair, so
    *  every row shares the same `provider`. */
   mentions: ReadonlyArray<RunMentionEntry>;
-  /** True when `mentions` are demo data shown under `OGEO_DEMO=1`. */
+  /** True when `mentions` are demo data shown under `ANSEO_DEMO=1`. */
   isDemo?: boolean;
 }
 

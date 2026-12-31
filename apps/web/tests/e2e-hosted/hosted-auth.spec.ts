@@ -248,7 +248,9 @@ for (const theme of ["light", "dark"] as const) {
       await signIn(page, "alice");
       await expect(page.getByTestId("overview-page")).toBeVisible();
       await expect(page.getByTestId("overview-page")).toContainText("Northwind");
-      await expect(page.locator("body")).not.toContainText(/opengeo/i);
+      // Neither the data mock's own brand nor a self-host CLI command.
+      await expect(page.getByTestId("overview-page")).not.toContainText(/anseo/i);
+      await expect(page.getByTestId("overview-page")).not.toContainText("CLI");
       await capture("04-signed-in-citation-intelligence");
 
       await page.goto("/analytics");

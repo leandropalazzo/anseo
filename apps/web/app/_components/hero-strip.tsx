@@ -8,6 +8,8 @@ export interface HeroStripProps {
   totalRuns: number;
   failedCount: number;
   providerCount: number;
+  /** Hosted sign-in: the copy must not name a CLI command. */
+  hosted?: boolean;
 }
 
 /**
@@ -27,6 +29,7 @@ export function HeroStrip({
   totalRuns,
   failedCount,
   providerCount,
+  hosted = false,
 }: HeroStripProps) {
   const tone: "ok" | "warn" = failedCount > 0 ? "warn" : "ok";
 
@@ -56,7 +59,9 @@ export function HeroStrip({
       : "no rank data";
 
   const sub = noRuns
-    ? "Run a prompt (anseo prompt run) to populate the last-7-day window."
+    ? hosted
+      ? "Results for the last 7 days appear once a prompt run has finished."
+      : "Run a prompt (anseo prompt run) to populate the last-7-day window."
     : `${mentions} mention${mentions === 1 ? "" : "s"} · ${rankNote} · ${successRate.toFixed(0)}% run success · ${failedCount} failed. Presence rate is measured against your configured prompt set only.`;
 
   return (
