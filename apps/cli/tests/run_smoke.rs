@@ -121,7 +121,15 @@ fn prompt_run_rejects_unsupported_provider_filter() {
 
 /// The CLI under test never reaches the OS keychain: its secret store falls
 /// back to the age-file and in-memory legs.
+///
+/// It also never inherits `DATABASE_URL`. A test run usually sets that
+/// variable for the database tests of other crates; with it, every `anseo`
+/// process spawned here would run its preflight against that one shared
+/// database, and `prompt run` would store rows in it, so parallel tests could
+/// fail on each other (sentinel mismatch, duplicate prompt name). No test in
+/// this directory needs a database through the spawned binary.
 fn with_keyring_disabled(mut cmd: Command) -> Command {
     cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
+    cmd.env_remove("DATABASE_URL");
     cmd
 }
