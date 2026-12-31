@@ -135,6 +135,20 @@ pnpm test:e2e:real-api  # against a real API built with --features workos
 
 ## Workspace provisioning: deleted users and unknown roles (Story 66.6)
 
-- **Deleted before mapping.** A `user.deleted` event for a WorkOS user id that has no operator yet is recorded as a tombstone in `workos_deleted_users` (`WorkspaceProvisioningRepo::record_deleted_user`). `POST /v1/workspaces` refuses a tombstoned user with 403 `account_deactivated` before it calls WorkOS, and the write paths check the tombstone again under the per-user advisory lock. No operator, membership or WorkOS organization is created for that user.
+- **Deleted users (`user.deleted`).** The WorkOS webhook receiver (Story 66.3) calls `WorkspaceProvisioningRepo::record_deleted_user` for every `user.deleted` event, whether or not an operator is mapped to the WorkOS user id. In one transaction the recorder:
+  1. takes the per-user advisory lock, `pg_advisory_xact_lock(hashtextextended(<WorkOS user id>, 66006))`, the same lock every provisioning write takes;
+  2. writes a tombstone to `workos_deleted_users`: the WorkOS user id and the time of the first recording. A redelivery keeps the first row;
+  3. sets `deactivated_at` on an operator already mapped to that WorkOS user id, if it is still active. The operator row, its memberships and its roles are kept, and an earlier deactivation time is not changed.
+
+  It returns whether the tombstone was newly recorded or already present, and the id of the operator it deactivated, if any. It needs `SELECT` and `UPDATE` on `operators` and `SELECT` and `INSERT` on `workos_deleted_users`; the tombstone migration grants the latter to an existing runtime role that can update `operators`.
+
+  When a tombstone exists and no operator is mapped, `POST /v1/workspaces` answers 403 `account_deactivated` before it calls WorkOS: no operator is created, no stored membership is applied and no WorkOS organization is created. A deactivated operator gets the same 403. The write paths check the tombstone again under the lock, so a deletion and a provisioning for the same user cannot interleave:
+  - the deletion commits first: the provisioning that waited on the lock finds the tombstone and writes nothing (403 `account_deactivated`). A request that was already past the first check may have created its WorkOS organization by then; that organization has no Anseo workspace and no Anseo operator;
+  - the provisioning commits first: the recorder that waited on the lock deactivates the new operator and records the tombstone. Later requests get 403 `account_deactivated`.
 - **Unknown WorkOS role.** Only the known role names (`owner`, `admin`, `billing`, `operator`, `viewer`) are mapped. An active membership with an unknown or missing role is skipped with a warning (`workspace_provisioning.unknown_role`) and never removes a role the member already has. If every active membership has an unknown role, the request is refused with 403 `unknown_role` and nothing is written.
-- **`session.revoked`.** Access tokens are verified statelessly, so a revoked session's access token stays valid until it expires. This is accepted only while the WorkOS access-token duration is at most 10 minutes. The WorkOS default is 5 minutes; the duration is a WorkOS dashboard setting (Applications, Sessions) and is not set in this repository. Keep it at 10 minutes or less.
+- **`session.revoked`.** Access tokens are verified statelessly, so the access token of a revoked session stays valid until it expires. This is accepted on one condition: the WorkOS access-token duration is at most 10 minutes.
+  - **Figure.** The WorkOS default is 5 minutes. This repository does not set or override it: the API only checks the `exp` claim of each token.
+  - **Where it is configured.** WorkOS dashboard, Applications > Sessions, "Access token duration".
+  - **Sources.** <https://workos.com/docs/authkit/sessions> (the dashboard setting) and <https://workos.com/blog/session-management-for-frontend-apps-with-authkit> (the 5-minute default).
+  - **Clock skew.** The API accepts a token for up to 60 seconds after its `exp` (`CLOCK_SKEW_SECS` in `crates/authn/src/workos.rs`). The worst case after a revocation is therefore the configured duration plus 60 seconds: 6 minutes at the default, 11 minutes at the 10-minute limit.
+  - **Before launch.** The operator must open the WorkOS dashboard and confirm that "Access token duration" for the production application is 10 minutes or less. The value there has not been checked from this repository.

@@ -13,6 +13,10 @@ use anseo_api::provisioning::{ClientIpPolicy, Provisioning, ProvisioningConfig};
 use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_core::ProjectId;
+use anseo_storage::repositories::workspace_provisioning::{
+    DeletedUserOutcome, NewWorkspace, ProvisionOutcome, Tombstone, WorkosPerson,
+    WorkspaceProvisioningRepo,
+};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -1356,12 +1360,23 @@ async fn no_secret_or_token_reaches_logs_or_responses(admin: PgPool) {
 async fn a_user_deleted_before_mapping_is_tombstoned_and_never_provisioned(admin: PgPool) {
     let org = inviting_org(&admin, "org_invite").await;
     let h = harness(&admin).await;
-    let repo =
-        anseo_storage::repositories::workspace_provisioning::WorkspaceProvisioningRepo::new(&admin);
+    let repo = WorkspaceProvisioningRepo::new(&admin);
 
     // Deleted in WorkOS before any operator was mapped: the tombstone is the record.
-    repo.record_deleted_user("user_gone").await.unwrap();
-    repo.record_deleted_user("user_gone").await.unwrap();
+    assert_eq!(
+        repo.record_deleted_user("user_gone").await.unwrap(),
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: None,
+        }
+    );
+    assert_eq!(
+        repo.record_deleted_user("user_gone").await.unwrap(),
+        DeletedUserOutcome {
+            tombstone: Tombstone::AlreadyPresent,
+            deactivated_operator: None,
+        }
+    );
     assert_eq!(count(&admin, "workos_deleted_users").await, 1);
 
     // A still-valid token cannot create a workspace for the deleted user.
@@ -1401,13 +1416,14 @@ async fn an_unknown_role_is_skipped_with_a_warning_and_known_memberships_still_j
     let known = inviting_org(&admin, "org_known").await;
     inviting_org(&admin, "org_odd").await;
     let h = harness(&admin).await;
-    h.fake.user("user_mixed", "mixed@acme.test");
-    h.fake
-        .membership("user_mixed", "org_odd", "active", "member");
-    h.fake
-        .membership("user_mixed", "org_known", "active", "viewer");
+    // No other test in this process has this id, so no other test's warning
+    // can satisfy the assertion on the shared log buffer.
+    let sub = format!("user_mixed_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "mixed@acme.test");
+    h.fake.membership(&sub, "org_odd", "active", "member");
+    h.fake.membership(&sub, "org_known", "active", "viewer");
 
-    let reply = provision(&h, "user_mixed").await;
+    let reply = provision(&h, &sub).await;
     reply.expect(StatusCode::OK, "");
     assert_eq!(reply.body["org_id"], known.to_string());
     assert_eq!(reply.body["role"], "viewer");
@@ -1418,7 +1434,12 @@ async fn an_unknown_role_is_skipped_with_a_warning_and_known_memberships_still_j
             .unwrap();
     assert_eq!(roles, vec![(known, "viewer".to_string())]);
     let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
-    assert!(logged.contains("workspace_provisioning.unknown_role"));
+    let warnings: Vec<&str> = logged
+        .lines()
+        .filter(|line| line.contains("workspace_provisioning.unknown_role") && line.contains(&sub))
+        .collect();
+    assert_eq!(warnings.len(), 1, "one skipped membership: {warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -1446,4 +1467,424 @@ async fn an_unknown_role_never_removes_an_existing_role(admin: PgPool) {
     .await
     .unwrap();
     assert_eq!(role, "admin");
+}
+
+// ── Recording a deletion and provisioning never interleave ───────────────────
+
+const TOMBSTONE_ROLE: &str = "rls_tombstone_recorder_app";
+const TOMBSTONE_MIGRATION: i64 = 20261229039000;
+const BLOCKED_FOR: Duration = Duration::from_secs(20);
+
+/// Take the per-user provisioning lock in a transaction of its own. Committing
+/// the transaction releases it.
+async fn hold_user_lock(admin: &PgPool, sub: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
+    let mut gate = admin.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 66006))")
+        .bind(sub)
+        .execute(&mut *gate)
+        .await
+        .unwrap();
+    gate
+}
+
+/// Wait until exactly `expected` transactions are queued on the per-user lock
+/// of `sub` in this database, as `pg_locks` reports them.
+async fn wait_for_lock_waiters(admin: &PgPool, sub: &str, expected: i64, who: &str) {
+    let mut seen = -1;
+    let reached = tokio::time::timeout(BLOCKED_FOR, async {
+        loop {
+            seen = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database \
+                 WHERE d.datname = current_database() AND l.locktype = 'advisory' \
+                   AND NOT l.granted AND l.objsubid = 1 \
+                   AND ((l.classid::bigint << 32) | l.objid::bigint) \
+                       = hashtextextended($1, 66006)",
+            )
+            .bind(sub)
+            .fetch_one(admin)
+            .await
+            .unwrap();
+            if seen == expected {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "{who} never blocked on the per-user lock of {sub}: \
+         {seen} waiting transactions, expected {expected}"
+    );
+}
+
+/// The result of a task that was blocked on the per-user lock.
+async fn unblocked<T>(task: tokio::task::JoinHandle<T>, who: &str) -> T {
+    tokio::time::timeout(BLOCKED_FOR, task)
+        .await
+        .unwrap_or_else(|_| panic!("{who} did not finish after the lock was released"))
+        .unwrap_or_else(|e| panic!("{who} panicked: {e}"))
+}
+
+async fn deactivated_at(admin: &PgPool, sub: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar("SELECT deactivated_at FROM operators WHERE workos_user_id = $1")
+        .bind(sub)
+        .fetch_one(admin)
+        .await
+        .unwrap()
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deletion_recorded_first_makes_the_waiting_provisioning_write_nothing(admin: PgPool) {
+    const SUB: &str = "user_deleted_first";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "deleted-first@acme.test");
+
+    // Queue the recorder, then provisioning, behind a held lock. PostgreSQL
+    // grants a lock to its waiters in arrival order.
+    let gate = hold_user_lock(&admin, SUB).await;
+    let pool = h.pool.clone();
+    let recorder = tokio::spawn(async move {
+        WorkspaceProvisioningRepo::new(&pool)
+            .record_deleted_user(SUB)
+            .await
+    });
+    wait_for_lock_waiters(&admin, SUB, 1, "the recorder").await;
+
+    // The request passes the early tombstone check, because nothing is
+    // committed yet, and reaches the write path.
+    let app = h.app.clone();
+    let request = post(
+        "/v1/workspaces",
+        &token(SUB, None, None),
+        json!({ "turnstile_token": challenge() }),
+    );
+    let provisioning = tokio::spawn(async move { send(&app, request).await });
+    wait_for_lock_waiters(&admin, SUB, 2, "provisioning").await;
+    assert!(!recorder.is_finished(), "the recorder ignored the lock");
+    assert!(!provisioning.is_finished(), "provisioning ignored the lock");
+    assert_eq!(count(&admin, "workos_deleted_users").await, 0);
+    assert_eq!(written(&admin).await, [0; 6]);
+
+    gate.commit().await.unwrap();
+    let outcome = unblocked(recorder, "the recorder").await.unwrap();
+    assert_eq!(
+        outcome,
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: None,
+        }
+    );
+    // Only the re-check under the lock can see the tombstone.
+    unblocked(provisioning, "provisioning")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_provisioning_committed_first_is_deactivated_by_the_waiting_recorder(admin: PgPool) {
+    const SUB: &str = "user_provisioned_first";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "provisioned-first@acme.test");
+
+    // Queue provisioning, then the recorder, behind a held lock.
+    let gate = hold_user_lock(&admin, SUB).await;
+    let pool = h.pool.clone();
+    let provisioning = tokio::spawn(async move {
+        WorkspaceProvisioningRepo::new(&pool)
+            .create_workspace(
+                WorkosPerson {
+                    workos_user_id: SUB,
+                    email: "provisioned-first@acme.test",
+                    display_name: None,
+                },
+                NewWorkspace {
+                    slug: "provisioned-first",
+                    name: "Provisioned first",
+                    workos_org_id: "org_provisioned_first",
+                    trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
+                },
+            )
+            .await
+    });
+    wait_for_lock_waiters(&admin, SUB, 1, "provisioning").await;
+    let pool = h.pool.clone();
+    let recorder = tokio::spawn(async move {
+        WorkspaceProvisioningRepo::new(&pool)
+            .record_deleted_user(SUB)
+            .await
+    });
+    wait_for_lock_waiters(&admin, SUB, 2, "the recorder").await;
+    assert!(!provisioning.is_finished(), "provisioning ignored the lock");
+    assert!(!recorder.is_finished(), "the recorder ignored the lock");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 0);
+
+    gate.commit().await.unwrap();
+    assert_eq!(
+        unblocked(provisioning, "provisioning").await.unwrap(),
+        ProvisionOutcome::Written
+    );
+    let outcome = unblocked(recorder, "the recorder").await.unwrap();
+    let operator_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM operators WHERE workos_user_id = $1")
+            .bind(SUB)
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(
+        outcome,
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: Some(operator_id),
+        }
+    );
+
+    // The workspace stays as written; its owner is deactivated.
+    assert!(deactivated_at(&admin, SUB).await.is_some());
+    assert_eq!(written(&admin).await, [1; 6]);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+    provision(&h, SUB)
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [1; 6]);
+    assert!(h.fake.world().orgs.is_empty());
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn the_write_paths_refuse_a_tombstoned_user_themselves(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    sqlx::query("INSERT INTO workos_deleted_users (workos_user_id) VALUES ('user_gone')")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let pool = restricted_pool(&admin).await;
+    let repo = WorkspaceProvisioningRepo::new(&pool);
+    let person = WorkosPerson {
+        workos_user_id: "user_gone",
+        email: "gone@acme.test",
+        display_name: None,
+    };
+
+    // No route in front: only the check under the lock can refuse.
+    let created = repo
+        .create_workspace(
+            person,
+            NewWorkspace {
+                slug: "gone",
+                name: "Gone",
+                workos_org_id: "org_gone",
+                trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(created, ProvisionOutcome::Deactivated);
+    let joined = repo
+        .join_organizations(person, &[(org, "admin".to_string())])
+        .await
+        .unwrap();
+    assert_eq!(joined, ProvisionOutcome::Deactivated);
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn recording_a_deletion_deactivates_the_mapped_operator_once(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    let repo = WorkspaceProvisioningRepo::new(&h.pool);
+    h.fake.user("user_member", "member@acme.test");
+    h.fake
+        .membership("user_member", "org_invite", "active", "admin");
+    provision(&h, "user_member")
+        .await
+        .expect(StatusCode::OK, "");
+    let operator_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM operators WHERE workos_user_id = 'user_member'")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+    assert_eq!(deactivated_at(&admin, "user_member").await, None);
+
+    let first = repo.record_deleted_user("user_member").await.unwrap();
+    assert_eq!(
+        first,
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: Some(operator_id),
+        }
+    );
+    let deactivated = deactivated_at(&admin, "user_member").await;
+    assert!(deactivated.is_some());
+    let recorded_at: chrono::DateTime<chrono::Utc> =
+        sqlx::query_scalar("SELECT deleted_at FROM workos_deleted_users")
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+
+    // A redelivery changes nothing and says so.
+    let second = repo.record_deleted_user("user_member").await.unwrap();
+    assert_eq!(
+        second,
+        DeletedUserOutcome {
+            tombstone: Tombstone::AlreadyPresent,
+            deactivated_operator: None,
+        }
+    );
+    assert_eq!(deactivated_at(&admin, "user_member").await, deactivated);
+    let rows: Vec<(String, chrono::DateTime<chrono::Utc>)> =
+        sqlx::query_as("SELECT workos_user_id, deleted_at FROM workos_deleted_users")
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!(rows, vec![("user_member".to_string(), recorded_at)]);
+
+    // The operator row, its membership and its role are all still there.
+    let roles: Vec<(Uuid, Uuid, String)> =
+        sqlx::query_as("SELECT operator_id, org_id, role::text FROM operator_org_roles")
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!(roles, vec![(operator_id, org, "admin".to_string())]);
+    assert_eq!(written(&admin).await, [1, 1, 1, 0, 0, 0]);
+    provision(&h, "user_member")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [1, 1, 1, 0, 0, 0]);
+
+    // An earlier deactivation keeps its time.
+    operator(&admin, "off", "off@acme.test", Some("user_off")).await;
+    sqlx::query(
+        "UPDATE operators SET deactivated_at = '2026-01-01T00:00:00Z' \
+         WHERE workos_user_id = 'user_off'",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    let earlier = deactivated_at(&admin, "user_off").await;
+    let off = repo.record_deleted_user("user_off").await.unwrap();
+    assert_eq!(
+        off,
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: None,
+        }
+    );
+    assert_eq!(deactivated_at(&admin, "user_off").await, earlier);
+}
+
+/// The recorder needs nothing beyond what the tombstone migration grants to a
+/// runtime role that existed, with its operator privileges, when it ran.
+#[sqlx::test(migrations = false)]
+async fn the_recorder_works_with_only_the_grants_of_its_migration(admin: PgPool) {
+    admin
+        .execute(
+            format!(
+                "DO $$ BEGIN \
+                    CREATE ROLE {TOMBSTONE_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; \
+                 END $$"
+            )
+            .as_str(),
+        )
+        .await
+        .expect("create role");
+    let all = sqlx::migrate!("../../crates/storage/migrations");
+    let earlier: Vec<_> = all
+        .migrations
+        .iter()
+        .filter(|m| m.version < TOMBSTONE_MIGRATION)
+        .cloned()
+        .collect();
+    assert_eq!(
+        all.migrations
+            .iter()
+            .filter(|m| m.version == TOMBSTONE_MIGRATION)
+            .count(),
+        1,
+        "the tombstone migration is embedded"
+    );
+    sqlx::migrate::Migrator {
+        migrations: std::borrow::Cow::Owned(earlier),
+        ignore_missing: false,
+        locking: true,
+        no_tx: false,
+    }
+    .run(&admin)
+    .await
+    .expect("apply the migrations before the tombstone migration");
+    // The role's whole grant set: no table but `operators`.
+    admin
+        .execute(
+            format!(
+                "GRANT USAGE ON SCHEMA public TO {TOMBSTONE_ROLE}; \
+                 GRANT SELECT, INSERT, UPDATE ON public.operators TO {TOMBSTONE_ROLE}"
+            )
+            .as_str(),
+        )
+        .await
+        .expect("grant");
+    all.run(&admin)
+        .await
+        .expect("apply the tombstone migration");
+
+    let privileges: (bool, bool, bool, bool) = sqlx::query_as(
+        "SELECT has_table_privilege($1, 'public.workos_deleted_users', 'SELECT'), \
+                has_table_privilege($1, 'public.workos_deleted_users', 'INSERT'), \
+                has_table_privilege($1, 'public.workos_deleted_users', 'UPDATE'), \
+                has_table_privilege($1, 'public.workos_deleted_users', 'DELETE')",
+    )
+    .bind(TOMBSTONE_ROLE)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(privileges, (true, true, false, false));
+
+    let mapped = operator(&admin, "mapped", "mapped@acme.test", Some("user_mapped")).await;
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {TOMBSTONE_ROLE}").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*admin.connect_options()).clone())
+        .await
+        .expect("restricted pool");
+    let role: (String, bool, bool) = sqlx::query_as(
+        "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(role, (TOMBSTONE_ROLE.to_string(), false, false));
+
+    let repo = WorkspaceProvisioningRepo::new(&pool);
+    assert_eq!(
+        repo.record_deleted_user("user_mapped").await.unwrap(),
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: Some(mapped),
+        }
+    );
+    assert_eq!(
+        repo.record_deleted_user("user_mapped").await.unwrap(),
+        DeletedUserOutcome {
+            tombstone: Tombstone::AlreadyPresent,
+            deactivated_operator: None,
+        }
+    );
+    assert_eq!(
+        repo.record_deleted_user("user_unmapped").await.unwrap(),
+        DeletedUserOutcome {
+            tombstone: Tombstone::Recorded,
+            deactivated_operator: None,
+        }
+    );
+    assert!(deactivated_at(&admin, "user_mapped").await.is_some());
+    assert_eq!(count(&admin, "workos_deleted_users").await, 2);
 }

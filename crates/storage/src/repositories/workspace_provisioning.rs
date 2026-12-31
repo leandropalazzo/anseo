@@ -60,16 +60,47 @@ pub struct WorkspaceProvisioningRepo<'a> {
     pool: &'a PgPool,
 }
 
-/// Lock the WorkOS user for the rest of the transaction, then report why no
-/// operator may be created for them, if one already exists.
-async fn lock_user(
+/// What recording a WorkOS user deletion changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeletedUserOutcome {
+    /// Whether this call wrote the tombstone or found it already there.
+    pub tombstone: Tombstone,
+    /// The operator mapped to the user that this call deactivated. `None` when
+    /// no operator is mapped or it was deactivated before.
+    pub deactivated_operator: Option<Uuid>,
+}
+
+/// Whether a tombstone was written by this call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tombstone {
+    /// This call wrote the tombstone.
+    Recorded,
+    /// An earlier call wrote it; its deletion time is kept.
+    AlreadyPresent,
+}
+
+/// Take the per-user advisory lock for the rest of the transaction. Every
+/// transaction that creates an operator for a WorkOS user, or records that the
+/// user was deleted, holds it, so the two never interleave.
+async fn take_user_lock(
     tx: &mut Transaction<'_, Postgres>,
     workos_user_id: &str,
-) -> Result<Option<ProvisionOutcome>, Error> {
+) -> Result<(), Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 66006))")
         .bind(workos_user_id)
         .execute(&mut **tx)
         .await?;
+    Ok(())
+}
+
+/// Lock the WorkOS user for the rest of the transaction, then report why no
+/// operator may be created for them, if one already exists or the user was
+/// deleted.
+async fn lock_user(
+    tx: &mut Transaction<'_, Postgres>,
+    workos_user_id: &str,
+) -> Result<Option<ProvisionOutcome>, Error> {
+    take_user_lock(tx, workos_user_id).await?;
     let existing: Option<(Uuid, bool)> = sqlx::query_as(
         "SELECT id, deactivated_at IS NOT NULL FROM operators WHERE workos_user_id = $1",
     )
@@ -247,17 +278,50 @@ impl<'a> WorkspaceProvisioningRepo<'a> {
 }
 
 impl WorkspaceProvisioningRepo<'_> {
-    /// Record that a WorkOS user was deleted. Called for `user.deleted`, also
-    /// when no operator is mapped to the user id. Idempotent: the first
-    /// deletion time is kept.
-    pub async fn record_deleted_user(&self, workos_user_id: &str) -> Result<(), Error> {
-        sqlx::query(
+    /// Record that a WorkOS user was deleted. This is what the WorkOS webhook
+    /// receiver calls for `user.deleted`, whether or not an operator is mapped
+    /// to the user id.
+    ///
+    /// One transaction, under the same per-user advisory lock as provisioning:
+    /// it writes the tombstone (`workos_deleted_users`: the WorkOS user id and
+    /// the time of the first recording) and sets `deactivated_at` on an
+    /// operator mapped to the user id that is still active. Memberships and
+    /// roles are left as they are, and an earlier deactivation time is kept.
+    ///
+    /// Because of the lock, a concurrent provisioning either commits first and
+    /// has its operator deactivated here, or waits and then finds the
+    /// tombstone and writes nothing. Idempotent: a repeat reports
+    /// [`Tombstone::AlreadyPresent`] and deactivates nothing.
+    pub async fn record_deleted_user(
+        &self,
+        workos_user_id: &str,
+    ) -> Result<DeletedUserOutcome, Error> {
+        let mut tx = self.pool.begin().await?;
+        take_user_lock(&mut tx, workos_user_id).await?;
+        let recorded = sqlx::query(
             "INSERT INTO workos_deleted_users (workos_user_id) VALUES ($1) \
              ON CONFLICT (workos_user_id) DO NOTHING",
         )
         .bind(workos_user_id)
-        .execute(self.pool)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            > 0;
+        let deactivated_operator: Option<Uuid> = sqlx::query_scalar(
+            "UPDATE operators SET deactivated_at = now() \
+             WHERE workos_user_id = $1 AND deactivated_at IS NULL RETURNING id",
+        )
+        .bind(workos_user_id)
+        .fetch_optional(&mut *tx)
         .await?;
-        Ok(())
+        tx.commit().await?;
+        Ok(DeletedUserOutcome {
+            tombstone: if recorded {
+                Tombstone::Recorded
+            } else {
+                Tombstone::AlreadyPresent
+            },
+            deactivated_operator,
+        })
     }
 }
