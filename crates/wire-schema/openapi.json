@@ -6946,6 +6946,9 @@
           "409": {
             "description": "Conflict \u2014 the same event is being processed by another delivery; retry later."
           },
+          "500": {
+            "description": "Internal Server Error \u2014 a database error (label `internal`); the event is not marked as processed, so WorkOS can retry."
+          },
           "502": {
             "description": "Bad Gateway \u2014 the WorkOS API or the email provider failed; the event stays unprocessed so WorkOS can retry."
           },

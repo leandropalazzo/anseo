@@ -176,7 +176,8 @@ async fn maybe_deliver_email(storage: &Storage, mailer: &Mailer, last_run: &mut 
     }
 }
 
-/// Story 66.3 AC5 — apply WorkOS memberships that arrived before their
+/// Story 66.3 AC5 — apply the stored WorkOS memberships of mapped members that
+/// are not applied yet, which are mostly those that arrived before their
 /// organization or operator was mapped. Runs on hosted deployments whether or
 /// not email is configured, on the same cadence as the email sweep.
 async fn maybe_reconcile_memberships(

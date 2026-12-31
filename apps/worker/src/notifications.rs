@@ -11,9 +11,8 @@ use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
 use anseo_storage::repositories::email_outbox::{INVOICE_PAYMENT_FAILED, WORKSPACE_PROVISIONED};
-use anseo_storage::repositories::workos_sync::{
-    apply_stored_membership, lock_user_then_membership, MembershipEffect,
-};
+use anseo_storage::repositories::workos_memberships::{self, RoleDecision};
+use anseo_storage::repositories::workos_sync::{is_deleted_user, lock_user};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -531,16 +530,26 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
     Ok(closed)
 }
 
-/// Apply WorkOS memberships that arrived before their organization or operator
-/// was mapped. Returns how many memberships were applied.
+/// Apply the stored WorkOS memberships of members whose organization and
+/// operator are both mapped. Returns the number of members (one user in one
+/// organization, however many memberships they have) whose stored memberships
+/// say to grant a role or to remove it.
 ///
-/// A membership is applied once both are mapped, and again only when a newer
-/// event for the same user and organization arrived after it was applied. An
-/// active membership whose role is not an Anseo role is logged and not counted:
-/// it neither grants a role nor removes or changes the one already held. An
-/// active membership of a WorkOS user who was deleted (a tombstone exists) is
-/// never applied either; a removal still is.
-/// Memberships that were already mapped when their event arrived are marked
+/// A member is taken up when one of their memberships is not marked as
+/// applied, or when the webhook received an event for them after one of their
+/// memberships was last applied. The role comes from
+/// `anseo_storage::repositories::workos_memberships`, the rule the webhook
+/// receiver uses: it depends on which events were stored, not on their order.
+/// A stored active membership whose role is not an Anseo role takes no part in
+/// it, and is logged as `email.membership_unknown_role` each time its member
+/// is applied here; a member with nothing but such memberships is not counted,
+/// and keeps the role already held, if any. The sweep reads stored rows only
+/// and never sees an event: an unknown slug that was received but is not
+/// stored (an event that informs the role outranks it) is logged by the
+/// webhook receiver alone, as `workos_webhook.unknown_role`, when the event
+/// arrives. An active membership of a WorkOS user who was deleted (a tombstone
+/// exists) is never applied either, and is not counted; a removal still is.
+/// A member who was already mapped when an event arrived has it
 /// applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
     let pending: Vec<(String, String, String)> = sqlx::query_as(
@@ -579,7 +588,8 @@ async fn apply_membership(
     let mut tx = storage.pool().begin().await?;
     // The user lock first, then the membership lock: the one order every path
     // uses (`anseo_storage::repositories::workos_sync`).
-    lock_user_then_membership(&mut tx, user, workos_org).await?;
+    lock_user(&mut tx, user).await?;
+    workos_memberships::lock_member(&mut tx, user, workos_org).await?;
     let org: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM organizations WHERE workos_org_id = $1")
             .bind(workos_org)
@@ -593,43 +603,48 @@ async fn apply_membership(
     let (Some(org), Some(operator)) = (org, operator) else {
         return Ok(false);
     };
-    // The same rules as the webhook receiver, from the same function.
-    let applied = match apply_stored_membership(&mut tx, user, workos_org, operator, org).await? {
-        MembershipEffect::RoleSet | MembershipEffect::RoleRemoved => true,
-        // An active membership whose role is not an Anseo role grants nothing
-        // and takes nothing away: the member keeps the role they have, if any.
-        MembershipEffect::UnknownRole(role) => {
-            tracing::warn!(
-                event = "email.membership_unknown_role",
-                workos_user_id = %user,
-                workos_org_id = %workos_org,
-                role_slug = role.as_deref().unwrap_or(""),
-                "membership role is not an Anseo role; the stored role is left unchanged"
-            );
-            false
-        }
-        // The user was deleted in WorkOS: a stored membership grants nothing.
-        MembershipEffect::UserDeleted => {
-            tracing::info!(
-                event = "email.membership_not_applied_user_deleted",
-                workos_user_id = %user,
-                workos_org_id = %workos_org,
-            );
-            false
-        }
-    };
-    // Either way the stored state has been dealt with; the sweep returns to it
-    // only when a newer event arrives.
-    sqlx::query(
-        "UPDATE workos_memberships SET applied_at = now() \
-         WHERE workos_user_id = $1 AND workos_org_id = $2",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .execute(&mut *tx)
-    .await?;
+    // The same decision as the webhook receiver, from the stored memberships.
+    // The user was deleted in WorkOS (a tombstone, final under the user lock):
+    // a stored membership grants nothing and changes no role, so a grant is
+    // undone. A removal still applies.
+    let user_deleted = is_deleted_user(&mut *tx, user).await?;
+    let mut attempt = sqlx::Acquire::begin(&mut tx).await?;
+    let sync =
+        workos_memberships::apply_role(&mut attempt, user, workos_org, operator, org).await?;
+    let not_applied = user_deleted && matches!(sync.decision, RoleDecision::Grant(_));
+    if not_applied {
+        attempt.rollback().await?;
+        // The stored state has been dealt with all the same; the sweep
+        // returns to it only when a newer event arrives.
+        sqlx::query(
+            "UPDATE workos_memberships SET applied_at = now() \
+             WHERE workos_user_id = $1 AND workos_org_id = $2",
+        )
+        .bind(user)
+        .bind(workos_org)
+        .execute(&mut *tx)
+        .await?;
+    } else {
+        attempt.commit().await?;
+    }
     tx.commit().await?;
-    Ok(applied)
+    if not_applied {
+        tracing::info!(
+            event = "email.membership_not_applied_user_deleted",
+            workos_user_id = %user,
+            workos_org_id = %workos_org,
+        );
+    }
+    for role_slug in &sync.unknown_roles {
+        tracing::warn!(
+            event = "email.membership_unknown_role",
+            workos_user_id = %user,
+            workos_org_id = %workos_org,
+            role_slug = %role_slug,
+            "membership role is not an Anseo role; it is not applied"
+        );
+    }
+    Ok(!not_applied && sync.decision != RoleDecision::Keep)
 }
 
 /// Move one organization's unconsumed workspace.provisioned events into

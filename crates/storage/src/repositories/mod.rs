@@ -47,5 +47,6 @@ pub mod site_events;
 pub mod verification;
 pub mod webhook_deliveries;
 pub mod webhooks;
+pub mod workos_memberships;
 pub mod workos_sync;
 pub mod workspace_provisioning;

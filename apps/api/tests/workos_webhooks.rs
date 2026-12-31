@@ -10,6 +10,7 @@ use anseo_api::{router, AppState};
 use anseo_comms::resend::ResendTransport;
 use anseo_comms::transactional::{FooterConfig, Mailer};
 use anseo_core::ProjectId;
+use anseo_storage::repositories::workos_memberships::{self, RoleDecision};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -28,7 +29,11 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const APP_ROLE: &str = "rls_workos_webhook_app";
 const SECRET: &str = "whsec_test_SECRET";
 const API_KEY: &str = "sk_test_APIKEY";
-const CODE: &str = "918273";
+// Not six digits like a real code: plain digits can appear by chance in
+// captured log text (a timestamp, a duration), and the leak check below
+// would then report a leak that is not one. The receiver treats the code
+// as text.
+const CODE: &str = "CODE-FOR-TEST-918273";
 const RESET_URL: &str = "https://auth.example.test/reset?token=RESETTOKEN";
 const INVITE_URL: &str = "https://auth.example.test/invite?token=INVITETOKEN";
 const SECRETS: &[&str] = &[SECRET, API_KEY, CODE, "RESETTOKEN", "INVITETOKEN"];
@@ -293,6 +298,14 @@ fn logs() -> &'static Logs {
             // The mock server dumps the requests it receives, headers and
             // all; those are the test's own lines, not the application's.
             .with_env_filter("trace,wiremock=off")
+            // No timestamps: no test reads a time, and digits that change on
+            // every run make text searches less exact (a six-digit fake code
+            // once matched the microseconds of another test's line).
+            .without_time()
+            // No colour codes: the assertions search for plain `name=value`
+            // text. Without this the output depends on `NO_COLOR` in the
+            // environment of the test run.
+            .with_ansi(false)
             .with_writer(move || sink.clone())
             .init();
         logs
@@ -626,6 +639,317 @@ async fn an_unknown_role_creates_no_role(admin: PgPool) {
     assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
 }
 
+// ---------------------------------------------------------------------------
+// Delivery order (AC5): the final role is a function of the events received
+// ---------------------------------------------------------------------------
+
+/// One membership event of a scenario: the membership, the event kind, the
+/// role slug, the status, and the event time in seconds after the scenario
+/// starts.
+type Step = (&'static str, &'static str, &'static str, &'static str, i64);
+
+const CUSTOM_ROLE: &str = "contractor";
+
+/// Every order of `0..n`.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    fn extend(prefix: &mut Vec<usize>, n: usize, all: &mut Vec<Vec<usize>>) {
+        if prefix.len() == n {
+            all.push(prefix.clone());
+            return;
+        }
+        for next in 0..n {
+            if !prefix.contains(&next) {
+                prefix.push(next);
+                extend(prefix, n, all);
+                prefix.pop();
+            }
+        }
+    }
+    let mut all = Vec::new();
+    extend(&mut Vec::new(), n, &mut all);
+    all
+}
+
+/// A member of `org` that no other delivery order touches, holding one brand
+/// grant and, when given, a role that no stored event accounts for.
+async fn scenario_member(admin: &PgPool, org: Uuid, run: &str, held: Option<&str>) -> Uuid {
+    let operator: Uuid = sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(run)
+    .bind(format!("{run}@acme.test"))
+    .bind(format!("user_{run}"))
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)")
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(admin)
+        .await
+        .unwrap();
+    if let Some(held) = held {
+        sqlx::query(
+            "INSERT INTO operator_org_roles (operator_id, org_id, role) \
+             VALUES ($1, $2, $3::org_role)",
+        )
+        .bind(operator)
+        .bind(org)
+        .bind(held)
+        .execute(admin)
+        .await
+        .unwrap();
+    }
+    operator
+}
+
+fn step_event(run: &str, event_id: &str, step: &Step, start: chrono::DateTime<Utc>) -> Value {
+    let (membership, kind, role, status, at) = *step;
+    json!({
+        "id": event_id,
+        "event": format!("organization_membership.{kind}"),
+        "created_at": (start + TimeDelta::seconds(at)).to_rfc3339(),
+        "data": {
+            "id": format!("{run}_{membership}"),
+            "user_id": format!("user_{run}"),
+            "organization_id": "org_01",
+            "role": { "slug": role },
+            "status": status,
+        },
+    })
+}
+
+/// `(role, number of brand grants)`.
+async fn access(admin: &PgPool, operator: Uuid) -> (Option<String>, i64) {
+    let grants = sqlx::query_scalar("SELECT count(*) FROM brand_grants WHERE operator_id = $1")
+        .bind(operator)
+        .fetch_one(admin)
+        .await
+        .unwrap();
+    (role(admin, operator).await, grants)
+}
+
+/// Deliver `steps` in every order, each order to a member of its own, and
+/// require the same final role and brand grants. With `replay`, also deliver
+/// every event again, as the same event and as a new event with the same
+/// content, and require that nothing changes.
+#[allow(clippy::too_many_arguments)]
+async fn assert_every_order(
+    app: &App,
+    admin: &PgPool,
+    org: Uuid,
+    name: &str,
+    held: Option<&str>,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+    replay: bool,
+) {
+    let start = Utc::now() - TimeDelta::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let run = format!("{name}{n}");
+        let operator = scenario_member(admin, org, &run, held).await;
+        for &i in &order {
+            let event = step_event(&run, &format!("{run}_e{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &event).await.0, StatusCode::OK);
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: delivery order {order:?}"
+        );
+        if !replay {
+            continue;
+        }
+        for &i in order.iter().rev() {
+            let same = step_event(&run, &format!("{run}_e{i}"), &steps[i], start);
+            let (status, response) = deliver(app, &same).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(response.contains("duplicate"), "{response}");
+            let again = step_event(&run, &format!("{run}_again{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &again).await.0, StatusCode::OK);
+            assert_eq!(
+                access(admin, operator).await,
+                expected,
+                "{name}: order {order:?}, then event {i} again"
+            );
+        }
+    }
+}
+
+/// Audit round 6, D1, scenario A — the member is removed and then added again
+/// with a custom role. The removal counts whenever it arrives.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_removal_counts_in_any_order_around_an_unknown_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let removed: [Step; 2] = [
+        ("om_1", "deleted", "owner", "active", 20),
+        ("om_2", "created", CUSTOM_ROLE, "active", 30),
+    ];
+    // `owner` is already held; the event that granted it is not replayed.
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "held",
+        Some("owner"),
+        &removed,
+        (None, 0),
+        true,
+    )
+    .await;
+    // The same with the event that granted `owner` in the set.
+    let all: [Step; 3] = [
+        ("om_1", "created", "owner", "active", 10),
+        removed[0],
+        removed[1],
+    ];
+    assert_every_order(&app, &admin, org, "full", None, &all, (None, 0), true).await;
+    // The removal is recorded as a removal, not as an unknown role.
+    assert_eq!(outcome(&admin, "held1_e0").await, "membership_removed");
+    assert_eq!(outcome(&admin, "held1_e1").await, "membership_role_unknown");
+}
+
+/// Audit round 6, D1, scenario B — one membership is suspended and then made
+/// active again with a custom role. The suspension counts whenever it arrives,
+/// and a suspension keeps the brand grants.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_suspension_counts_in_any_order_around_an_unknown_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 3] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", "owner", "inactive", 20),
+        ("om_1", "updated", CUSTOM_ROLE, "active", 30),
+    ];
+    assert_every_order(&app, &admin, org, "susp", None, &steps, (None, 1), true).await;
+}
+
+/// Audit round 6, D1 — a downgrade to a known role counts whenever it arrives.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_downgrade_counts_in_any_order_around_an_unknown_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 3] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", "viewer", "active", 20),
+        ("om_1", "updated", CUSTOM_ROLE, "active", 30),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "down",
+        None,
+        &steps,
+        (Some("viewer"), 1),
+        true,
+    )
+    .await;
+}
+
+/// Story 66.6 AC5a — with nothing else known, an unknown role leaves a role the
+/// member already holds exactly as it is, and says so in a warning.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_alone_keeps_a_role_held_before(admin: PgPool) {
+    let logs = logs();
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 2] = [
+        ("om_1", "created", "held_before_slug", "active", 10),
+        ("om_1", "updated", "held_before_slug", "active", 20),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "alone",
+        Some("owner"),
+        &steps,
+        (Some("owner"), 1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        outcome(&admin, "alone0_e0").await,
+        "membership_role_unknown"
+    );
+    let text = logs.text();
+    let warning = text
+        .lines()
+        .find(|line| line.contains("held_before_slug"))
+        .unwrap_or_else(|| panic!("no warning names the unknown slug"));
+    assert!(warning.contains("WARN"), "{warning}");
+    assert!(warning.contains("workos_webhook.unknown_role"), "{warning}");
+    assert!(warning.contains("user_alone0"), "{warning}");
+    assert!(!warning.contains("@acme.test"), "{warning}");
+}
+
+/// Two memberships and five events, in all 120 orders: one final state.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn every_delivery_order_of_one_set_of_events_gives_one_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 5] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", CUSTOM_ROLE, "active", 20),
+        ("om_1", "updated", "owner", "inactive", 30),
+        ("om_2", "created", "admin", "active", 40),
+        ("om_2", "updated", CUSTOM_ROLE, "active", 50),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "set",
+        None,
+        &steps,
+        (Some("admin"), 1),
+        false,
+    )
+    .await;
+    // The same set with the second membership deleted instead of promoted. A
+    // deletion removes the brand grants in every order.
+    let steps: [Step; 5] = [
+        steps[0],
+        steps[1],
+        steps[2],
+        ("om_2", "deleted", "admin", "active", 40),
+        steps[4],
+    ];
+    assert_every_order(&app, &admin, org, "gone", None, &steps, (None, 0), false).await;
+}
+
+/// Two events for one membership with the same event time: the result does not
+/// depend on which arrives first, and it is the one that grants less.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn events_with_the_same_time_give_the_same_role_in_either_order(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let roles: [Step; 2] = [
+        ("om_1", "updated", "owner", "active", 10),
+        ("om_1", "updated", "viewer", "active", 10),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "tie",
+        None,
+        &roles,
+        (Some("viewer"), 1),
+        true,
+    )
+    .await;
+    let suspended: [Step; 2] = [
+        ("om_1", "updated", "owner", "active", 10),
+        ("om_1", "updated", "owner", "inactive", 10),
+    ];
+    assert_every_order(&app, &admin, org, "off", None, &suspended, (None, 1), true).await;
+}
+
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn user_deletion_session_revocation_and_unknown_events(admin: PgPool) {
     let (_, operator) = member_fixture(&admin).await;
@@ -887,5 +1211,406 @@ async fn the_receiver_runs_under_a_runtime_role_granted_as_the_runbook_says(admi
         )
         .await,
         1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Delivery order, tie cases (audit round 7, D1): the stored rows too
+// ---------------------------------------------------------------------------
+
+/// A stored membership: the membership (without the run prefix), role slug,
+/// active, deleted, and the event time in seconds after the scenario starts.
+type StoredRow = (String, Option<String>, bool, bool, i64);
+
+async fn stored_rows(admin: &PgPool, run: &str, start: chrono::DateTime<Utc>) -> Vec<StoredRow> {
+    let rows: Vec<StoredRow> = sqlx::query_as(
+        "SELECT membership_id, role_slug, active, deleted, \
+                round(extract(epoch FROM last_event_at - $2))::bigint \
+         FROM workos_memberships WHERE workos_user_id = $1 ORDER BY membership_id",
+    )
+    .bind(format!("user_{run}"))
+    .bind(start)
+    .fetch_all(admin)
+    .await
+    .unwrap();
+    let prefix = format!("{run}_");
+    rows.into_iter()
+        .map(|(id, role, active, deleted, at)| {
+            let membership = id.strip_prefix(&prefix).unwrap().to_string();
+            (membership, role, active, deleted, at)
+        })
+        .collect()
+}
+
+/// Deliver `steps` in every order, each order to a member of its own. Every
+/// order must give the `expected` role and brand grants and the same stored
+/// rows (role slug, active, deleted, event time). Each event delivered again
+/// under a new event id must change neither. Returns the rows.
+async fn assert_every_order_stores_one_state(
+    app: &App,
+    admin: &PgPool,
+    org: Uuid,
+    name: &str,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+) -> Vec<StoredRow> {
+    let start = Utc::now() - TimeDelta::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    let mut first: Option<Vec<StoredRow>> = None;
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let run = format!("{name}{n}");
+        let operator = scenario_member(admin, org, &run, None).await;
+        for &i in &order {
+            let event = step_event(&run, &format!("{run}_e{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &event).await.0, StatusCode::OK);
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: delivery order {order:?}"
+        );
+        let rows = stored_rows(admin, &run, start).await;
+        for &i in order.iter().rev() {
+            let again = step_event(&run, &format!("{run}_again{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &again).await.0, StatusCode::OK);
+            assert_eq!(
+                access(admin, operator).await,
+                expected,
+                "{name}: order {order:?}, then event {i} again"
+            );
+            assert_eq!(
+                stored_rows(admin, &run, start).await,
+                rows,
+                "{name}: order {order:?}, then event {i} again"
+            );
+        }
+        match &first {
+            None => first = Some(rows),
+            Some(first) => assert_eq!(&rows, first, "{name}: delivery order {order:?}"),
+        }
+    }
+    first.expect("a set has at least one order")
+}
+
+fn stored_row(membership: &str, role: &str, active: bool, deleted: bool, at: i64) -> StoredRow {
+    let role = Some(role.to_string());
+    (membership.to_string(), role, active, deleted, at)
+}
+
+/// Audit round 7, D1 — events of one membership that tie on the event time,
+/// and deletions that differ, leave the same stored row, role and brand grants
+/// in every delivery order.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn tied_events_store_the_same_state_in_every_order(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let owner: Step = ("om_1", "created", "owner", "active", 10);
+    let suspended_owner: Step = ("om_1", "updated", "owner", "inactive", 20);
+    let suspended_viewer: Step = ("om_1", "updated", "viewer", "inactive", 20);
+    let custom: Step = ("om_1", "updated", CUSTOM_ROLE, "active", 30);
+    let agency: Step = ("om_1", "updated", "agency", "active", 30);
+
+    // Two suspensions with the same time: the role later in the list is kept.
+    let steps = [owner, suspended_owner, suspended_viewer];
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tsus", &steps, (None, 1)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, false, 20)]);
+
+    // Two unknown slugs with the same time, and nothing else known about that
+    // membership: the greater slug is kept, and neither touches the role.
+    let steps = [custom, agency, ("om_2", "created", "billing", "active", 5)];
+    let expected = (Some("billing"), 1);
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tunk", &steps, expected).await;
+    assert_eq!(
+        rows,
+        vec![
+            stored_row("om_1", CUSTOM_ROLE, true, false, 30),
+            stored_row("om_2", "billing", true, false, 5),
+        ]
+    );
+
+    // Two deletions with different times and slugs: the earliest is kept, and
+    // the brand grants are gone in every order.
+    let steps = [
+        owner,
+        ("om_1", "deleted", "owner", "active", 50),
+        ("om_1", "deleted", "viewer", "active", 40),
+    ];
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tdel", &steps, (None, 0)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, true, 40)]);
+
+    // All the same-time ties together, around a known role: 120 orders.
+    let steps = [owner, suspended_owner, suspended_viewer, custom, agency];
+    let rows =
+        assert_every_order_stores_one_state(&app, &admin, org, "tmix", &steps, (None, 1)).await;
+    assert_eq!(rows, vec![stored_row("om_1", "viewer", false, false, 20)]);
+}
+
+/// Audit round 7, D1 — a deletion removes the brand grants once per membership
+/// id. A second, different deletion event for the same membership id replaces
+/// the stored row when it is the earlier one, and removes nothing: grants
+/// given after the first deletion was applied survive it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_second_deletion_keeps_grants_given_after_the_first(admin: PgPool) {
+    let (org, operator) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let ok = |event: Value| {
+        let app = &app;
+        async move { assert_eq!(deliver(app, &event).await.0, StatusCode::OK) }
+    };
+    let grant = || async {
+        sqlx::query(
+            "INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)",
+        )
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(&admin)
+        .await
+        .unwrap();
+    };
+    let deleted_slug = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT role_slug FROM workos_memberships WHERE membership_id = 'om_1' AND deleted",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+
+    grant().await;
+    ok(membership("g1", "created", "owner", "active", 100)).await;
+    let owner = (Some("owner".to_string()), 1);
+    assert_eq!(access(&admin, operator).await, owner);
+    ok(membership("g2", "deleted", "owner", "active", 50)).await;
+    assert_eq!(access(&admin, operator).await, (None, 0));
+
+    // The member is added again (a new membership id) and is given a grant.
+    let mut readded = membership("g3", "created", "viewer", "active", 30);
+    readded["data"]["id"] = json!("om_2");
+    ok(readded).await;
+    grant().await;
+    let after = (Some("viewer".to_string()), 1);
+    assert_eq!(access(&admin, operator).await, after);
+
+    // An earlier deletion of the first membership arrives late. It is the one
+    // that is kept, and the grant survives.
+    ok(membership("g4", "deleted", "admin", "active", 60)).await;
+    assert_eq!(deleted_slug().await.as_deref(), Some("admin"));
+    assert_eq!(access(&admin, operator).await, after);
+    // Later deletions change nothing.
+    ok(membership("g5", "deleted", "billing", "active", 40)).await;
+    ok(membership("g6", "deleted", "admin", "active", 55)).await;
+    assert_eq!(deleted_slug().await.as_deref(), Some("admin"));
+    assert_eq!(access(&admin, operator).await, after);
+}
+
+// ---------------------------------------------------------------------------
+// The unknown-role warning (audit round 8, D1): from the event, on every path
+// ---------------------------------------------------------------------------
+
+/// The `workos_webhook.unknown_role` lines logged for one event id. The log is
+/// shared by the whole binary, so the event ids used here are this test's own.
+fn unknown_role_warnings(logs: &Logs, event_id: &str) -> Vec<String> {
+    logs.text()
+        .lines()
+        .filter(|line| line.contains("workos_webhook.unknown_role") && line.contains(event_id))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The one warning for `event_id`, with every field an operator needs to find
+/// the membership in WorkOS, and nothing else about the member.
+fn assert_unknown_role_warning(logs: &Logs, event_id: &str, run: &str, slug: &str) {
+    let warnings = unknown_role_warnings(logs, event_id);
+    assert_eq!(warnings.len(), 1, "{event_id}: {warnings:?}");
+    let warning = &warnings[0];
+    assert!(warning.contains("WARN"), "{warning}");
+    for field in [
+        format!("event_id={event_id} "),
+        format!("membership_id={run}_om_1 "),
+        format!("workos_user_id=user_{run} "),
+        "workos_org_id=org_01 ".to_string(),
+        // The slug is quoted, so an empty one shows.
+        format!("role_slug=\"{slug}\""),
+    ] {
+        assert!(warning.contains(&field), "no {field}: {warning}");
+    }
+    assert!(!warning.contains("@acme.test"), "{warning}");
+    for secret in SECRETS {
+        assert!(!warning.contains(secret), "{warning}");
+    }
+}
+
+/// Audit round 8, D1 — an unknown role slug is logged when the member is not
+/// mapped yet, in both delivery orders around a known role, although the
+/// final stored row does not hold the slug. Once the member is mapped, the
+/// last known role is granted.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_is_logged_before_the_member_is_mapped(admin: PgPool) {
+    const SLUG: &str = "unmapped_warned_slug";
+    let logs = logs();
+    let app = app(&admin).await;
+    let start = Utc::now() - TimeDelta::hours(1);
+    let steps: [Step; 2] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", SLUG, "active", 20),
+    ];
+    // Neither the organization nor the users exist yet.
+    let runs = [("d1fwd", [0, 1]), ("d1rev", [1, 0])];
+    for (run, order) in runs {
+        for i in order {
+            let id = format!("{run}_e{i}");
+            let event = step_event(run, &id, &steps[i], start);
+            assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+            assert_eq!(outcome(&admin, &id).await, "membership_recorded_unmapped");
+        }
+        assert_unknown_role_warning(logs, &format!("{run}_e1"), run, SLUG);
+        // The known role logs no such warning.
+        assert!(unknown_role_warnings(logs, &format!("{run}_e0")).is_empty());
+        // The stored row holds the known role in both orders, not the slug.
+        assert_eq!(
+            stored_rows(&admin, run, start).await,
+            vec![stored_row("om_1", "owner", true, false, 10)],
+            "{run}"
+        );
+    }
+    assert_eq!(
+        count(&admin, "SELECT count(*) FROM operator_org_roles").await,
+        0
+    );
+
+    // The member is mapped, and the stored state is applied by the function
+    // the worker sweep calls for a member mapped after the events arrived.
+    let (org, _) = member_fixture(&admin).await;
+    for (run, _) in runs {
+        let operator = scenario_member(&admin, org, run, None).await;
+        let user = format!("user_{run}");
+        let mut tx = admin.begin().await.unwrap();
+        workos_memberships::lock_member(&mut tx, &user, "org_01")
+            .await
+            .unwrap();
+        let sync = workos_memberships::apply_role(&mut tx, &user, "org_01", operator, org)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(sync.decision, RoleDecision::Grant("owner".into()), "{run}");
+        // The slug is not stored, so only the receiver could have logged it.
+        assert!(sync.unknown_roles.is_empty(), "{run}: {sync:?}");
+        assert_eq!(role(&admin, operator).await.as_deref(), Some("owner"));
+    }
+}
+
+/// Audit round 8, D1 — the warning for a mapped member is the same line, with
+/// the same fields, and the outcome is unchanged.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_is_logged_for_a_mapped_member(admin: PgPool) {
+    const SLUG: &str = "mapped_warned_slug";
+    let logs = logs();
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let start = Utc::now() - TimeDelta::hours(1);
+    let steps: [Step; 2] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", SLUG, "active", 20),
+    ];
+    for (run, order) in [("d1mfwd", [0, 1]), ("d1mrev", [1, 0])] {
+        let operator = scenario_member(&admin, org, run, None).await;
+        for i in order {
+            let event = step_event(run, &format!("{run}_e{i}"), &steps[i], start);
+            assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        }
+        assert_eq!(
+            outcome(&admin, &format!("{run}_e0")).await,
+            "membership_synced"
+        );
+        assert_eq!(
+            outcome(&admin, &format!("{run}_e1")).await,
+            "membership_role_unknown"
+        );
+        assert_unknown_role_warning(logs, &format!("{run}_e1"), run, SLUG);
+        assert!(unknown_role_warnings(logs, &format!("{run}_e0")).is_empty());
+        assert_eq!(role(&admin, operator).await.as_deref(), Some("owner"));
+    }
+
+    // A membership without a role is warned about too, with an empty slug.
+    let operator = scenario_member(&admin, org, "d1mnone", None).await;
+    let mut without = step_event("d1mnone", "d1mnone_e0", &steps[1], start);
+    without["data"]
+        .as_object_mut()
+        .unwrap()
+        .remove("role")
+        .unwrap();
+    assert_eq!(deliver(&app, &without).await.0, StatusCode::OK);
+    assert_unknown_role_warning(logs, "d1mnone_e0", "d1mnone", "");
+    assert_eq!(role(&admin, operator).await, None);
+
+    // Suspended or deleted with the same slug: that informs the role, so it
+    // is not an unknown-role warning.
+    let operator = scenario_member(&admin, org, "d1moff", None).await;
+    let informing: [Step; 2] = [
+        ("om_1", "updated", SLUG, "inactive", 30),
+        ("om_1", "deleted", SLUG, "active", 40),
+    ];
+    for (i, step) in informing.iter().enumerate() {
+        let id = format!("d1moff_e{i}");
+        let event = step_event("d1moff", &id, step, start);
+        assert_eq!(deliver(&app, &event).await.0, StatusCode::OK);
+        assert_eq!(outcome(&admin, &id).await, "membership_removed");
+        assert!(unknown_role_warnings(logs, &id).is_empty());
+    }
+    assert_eq!(role(&admin, operator).await, None);
+}
+
+/// Audit round 8, D1 — the warning is written when an event is handled. A
+/// repeat delivery of a processed event id is answered as a duplicate and
+/// warns nothing more; the same content under a new event id is a new event
+/// and has its own warning. Mapped or not makes no difference.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_repeat_delivery_does_not_repeat_the_unknown_role_warning(admin: PgPool) {
+    const SLUG: &str = "repeat_warned_slug";
+    let logs = logs();
+    let app = app(&admin).await;
+    let start = Utc::now() - TimeDelta::hours(1);
+    let step: Step = ("om_1", "updated", SLUG, "active", 20);
+    let deliver_twice_then_again = |run: &'static str| {
+        let app = &app;
+        async move {
+            let first = format!("{run}_first");
+            let event = step_event(run, &first, &step, start);
+            assert_eq!(deliver(app, &event).await.0, StatusCode::OK);
+            assert_unknown_role_warning(logs, &first, run, SLUG);
+            for _ in 0..2 {
+                let (status, response) = deliver(app, &event).await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(response.contains("duplicate"), "{response}");
+            }
+            assert_unknown_role_warning(logs, &first, run, SLUG);
+
+            // The same content as a new event: nothing is written to the
+            // stored row, and the event is still warned about.
+            let second = format!("{run}_second");
+            let again = step_event(run, &second, &step, start);
+            assert_eq!(deliver(app, &again).await.0, StatusCode::OK);
+            assert_unknown_role_warning(logs, &second, run, SLUG);
+            assert_unknown_role_warning(logs, &first, run, SLUG);
+        }
+    };
+
+    // Not mapped yet.
+    deliver_twice_then_again("d1dupu").await;
+    assert_eq!(
+        outcome(&admin, "d1dupu_second").await,
+        "membership_recorded_unmapped"
+    );
+    // Mapped.
+    let (org, _) = member_fixture(&admin).await;
+    scenario_member(&admin, org, "d1dupm", None).await;
+    deliver_twice_then_again("d1dupm").await;
+    assert_eq!(
+        outcome(&admin, "d1dupm_second").await,
+        "membership_role_unknown"
     );
 }
