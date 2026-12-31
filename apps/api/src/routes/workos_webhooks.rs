@@ -4,6 +4,9 @@
 //! read or written before it verifies. Each event is handled once; an event
 //! whose handling fails stays unprocessed so WorkOS can deliver it again.
 //!
+//! Locks: the membership and `user.deleted` handlers take the advisory locks
+//! of `anseo_storage::repositories::workos_sync`, always the user lock first.
+//!
 //! Codes, tokens, links and keys are never logged or returned: errors carry a
 //! fixed label only.
 
@@ -14,6 +17,10 @@ use std::time::Duration;
 use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
+use anseo_storage::repositories::workos_sync::{
+    apply_stored_membership, lock_user_then_membership, MembershipEffect,
+};
+use anseo_storage::repositories::workspace_provisioning::{record_deleted_user_in_tx, Tombstone};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -225,18 +232,17 @@ async fn process(
 
     let result = handle(state, config, event).await;
     let (outcome, processed) = match &result {
-        Ok(outcome) => (*outcome, true),
-        Err(Failure(_, label)) => (*label, false),
+        // The handler recorded it in the transaction that made its change.
+        Ok(Handled::Recorded(outcome)) => (*outcome, true),
+        Ok(Handled::Outcome(outcome)) => {
+            record(pool, &event.id, outcome, true).await?;
+            (*outcome, true)
+        }
+        Err(Failure(_, label)) => {
+            record(pool, &event.id, label, false).await?;
+            (*label, false)
+        }
     };
-    sqlx::query(
-        "UPDATE workos_webhook_events SET outcome = $2, claimed_at = NULL, \
-             processed_at = CASE WHEN $3 THEN now() END WHERE event_id = $1",
-    )
-    .bind(&event.id)
-    .bind(outcome)
-    .bind(processed)
-    .execute(pool)
-    .await?;
     tracing::info!(
         event = "workos_webhook.handled",
         event_id = %event.id,
@@ -247,12 +253,43 @@ async fn process(
     result.map(|_| done("processed"))
 }
 
+/// How the idempotency record of a handled event gets written.
+enum Handled {
+    /// `process` records this outcome once the handler has returned. A crash
+    /// in between leaves the event unprocessed, and it is handled again.
+    Outcome(&'static str),
+    /// The handler recorded this outcome itself, in the same transaction as its
+    /// change.
+    Recorded(&'static str),
+}
+
+/// Write the result of handling an event and release the claim. An event that
+/// is already processed keeps its record.
+async fn record<'e>(
+    executor: impl sqlx::PgExecutor<'e>,
+    event_id: &str,
+    outcome: &str,
+    processed: bool,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE workos_webhook_events SET outcome = $2, claimed_at = NULL, \
+             processed_at = CASE WHEN $3 THEN now() END \
+         WHERE event_id = $1 AND processed_at IS NULL",
+    )
+    .bind(event_id)
+    .bind(outcome)
+    .bind(processed)
+    .execute(executor)
+    .await?;
+    Ok(())
+}
+
 async fn handle(
     state: &AppState,
     config: &WorkOsWebhookConfig,
     event: &Event,
-) -> Result<&'static str, Failure> {
-    match event.event.as_str() {
+) -> Result<Handled, Failure> {
+    let outcome = match event.event.as_str() {
         "email_verification.created" => verification_email(state, config, event).await,
         "password_reset.created" => password_reset_email(state, config, event).await,
         "invitation.created" => invitation_email(state, config, event).await,
@@ -260,10 +297,11 @@ async fn handle(
             sync_membership(state, event, false).await
         }
         "organization_membership.deleted" => sync_membership(state, event, true).await,
-        "user.deleted" => deactivate_user(state, event).await,
+        "user.deleted" => return delete_user(state, event).await.map(Handled::Recorded),
         "session.revoked" => revoke_session(state, event).await,
         _ => Ok("ignored"),
-    }
+    };
+    outcome.map(Handled::Outcome)
 }
 
 // ---------------------------------------------------------------------------
@@ -546,10 +584,9 @@ async fn sync_membership(
     let active = !deleted && event.data.get("status").and_then(Value::as_str) == Some("active");
 
     let mut tx = state.storage.pool().begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 663))")
-        .bind(format!("{user}:{workos_org}"))
-        .execute(&mut *tx)
-        .await?;
+    // The user lock first, then the membership lock: the one order every path
+    // uses (`anseo_storage::repositories::workos_sync`).
+    lock_user_then_membership(&mut tx, user, workos_org).await?;
     // A deletion is final. Otherwise the newer event wins, and on a tie only a
     // change that removes access does.
     sqlx::query(
@@ -601,24 +638,12 @@ async fn sync_membership(
         return Ok("membership_recorded_unmapped");
     };
 
-    sqlx::query("SELECT set_config('app.org', $1, true)")
-        .bind(org.to_string())
-        .execute(&mut *tx)
-        .await?;
-    // The newest active membership decides; `None` means there is none.
-    let effective: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT role_slug FROM workos_memberships \
-         WHERE workos_user_id = $1 AND workos_org_id = $2 AND active AND NOT deleted \
-         ORDER BY last_event_at DESC, membership_id LIMIT 1",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let outcome = match effective {
+    let outcome = match apply_stored_membership(&mut tx, user, workos_org, operator, org).await? {
+        MembershipEffect::RoleSet => "membership_synced",
+        MembershipEffect::RoleRemoved => "membership_removed",
         // An active membership whose role is not an Anseo role grants nothing
         // and takes nothing away: the member keeps the role they have, if any.
-        Some(role) if !role.as_deref().is_some_and(is_known_role) => {
+        MembershipEffect::UnknownRole(role) => {
             tracing::warn!(
                 event = "workos_webhook.unknown_role",
                 workos_user_id = %user,
@@ -628,40 +653,8 @@ async fn sync_membership(
             );
             "membership_role_unknown"
         }
-        Some(role) => {
-            sqlx::query(
-                "INSERT INTO operator_org_roles (operator_id, org_id, role) \
-                 VALUES ($1, $2, $3::org_role) \
-                 ON CONFLICT (operator_id, org_id) DO UPDATE SET role = EXCLUDED.role",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(role)
-            .execute(&mut *tx)
-            .await?;
-            "membership_synced"
-        }
-        None => {
-            sqlx::query("DELETE FROM operator_org_roles WHERE operator_id = $1 AND org_id = $2")
-                .bind(operator)
-                .bind(org)
-                .execute(&mut *tx)
-                .await?;
-            // Once the member is gone, a later re-add starts without the old
-            // brand grants. A suspended membership keeps them.
-            sqlx::query(
-                "DELETE FROM brand_grants WHERE operator_id = $1 AND org_id = $2 \
-                 AND NOT EXISTS (SELECT 1 FROM workos_memberships \
-                     WHERE workos_user_id = $3 AND workos_org_id = $4 AND NOT deleted)",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(user)
-            .bind(workos_org)
-            .execute(&mut *tx)
-            .await?;
-            "membership_removed"
-        }
+        // The user was deleted in WorkOS: a membership grants nothing.
+        MembershipEffect::UserDeleted => "membership_not_applied_user_deleted",
     };
     let owners: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM operator_org_roles WHERE org_id = $1 AND role = 'owner')",
@@ -676,25 +669,47 @@ async fn sync_membership(
     Ok(outcome)
 }
 
-async fn deactivate_user(state: &AppState, event: &Event) -> Result<&'static str, Failure> {
-    let operator: Option<Uuid> = sqlx::query_scalar(
-        "UPDATE operators SET deactivated_at = COALESCE(deactivated_at, now()) \
-         WHERE workos_user_id = $1 RETURNING id",
-    )
-    .bind(event.text("id")?)
-    .fetch_optional(state.storage.pool())
-    .await?;
-    let Some(operator) = operator else {
-        return Ok("unknown_user");
+/// `user.deleted`, for every WorkOS user id, mapped to an operator or not.
+///
+/// One transaction under the user lock: the tombstone, the deactivation of a
+/// mapped operator, the revocation of its sessions and this event's
+/// idempotency record commit together or not at all. A crash therefore cannot
+/// leave the event processed without its tombstone, and a provisioning request
+/// for the same user either committed before (its operator is deactivated
+/// here) or runs after and finds the tombstone.
+///
+/// Outcomes:
+/// - `user_tombstoned_unmapped`: no operator is mapped; the tombstone was recorded.
+/// - `user_already_tombstoned`: no operator is mapped; the tombstone was there.
+/// - `operator_deactivated`: the mapped operator was deactivated and the
+///   tombstone is recorded.
+/// - `operator_already_deactivated`: the mapped operator was deactivated
+///   before; the tombstone is recorded.
+async fn delete_user(state: &AppState, event: &Event) -> Result<&'static str, Failure> {
+    let user = event.text("id")?;
+    let mut tx = state.storage.pool().begin().await?;
+    // Takes the user lock, the only lock of this transaction.
+    let deleted = record_deleted_user_in_tx(&mut tx, user)
+        .await
+        .map_err(Failure::database)?;
+    if let Some(operator) = deleted.operator {
+        sqlx::query(
+            "UPDATE operator_sessions SET revoked_at = now() \
+             WHERE operator_id = $1 AND revoked_at IS NULL",
+        )
+        .bind(operator)
+        .execute(&mut *tx)
+        .await?;
+    }
+    let outcome = match (deleted.operator, deleted.deactivated_operator) {
+        (Some(_), Some(_)) => "operator_deactivated",
+        (Some(_), None) => "operator_already_deactivated",
+        (None, _) if deleted.tombstone == Tombstone::Recorded => "user_tombstoned_unmapped",
+        (None, _) => "user_already_tombstoned",
     };
-    sqlx::query(
-        "UPDATE operator_sessions SET revoked_at = now() \
-         WHERE operator_id = $1 AND revoked_at IS NULL",
-    )
-    .bind(operator)
-    .execute(state.storage.pool())
-    .await?;
-    Ok("operator_deactivated")
+    record(&mut *tx, &event.id, outcome, true).await?;
+    tx.commit().await?;
+    Ok(outcome)
 }
 
 /// Revoke a server-side session stored under this `sid`, if there is one.

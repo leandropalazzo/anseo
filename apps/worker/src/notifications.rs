@@ -11,6 +11,9 @@ use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
 use anseo_storage::repositories::email_outbox::{INVOICE_PAYMENT_FAILED, WORKSPACE_PROVISIONED};
+use anseo_storage::repositories::workos_sync::{
+    apply_stored_membership, lock_user_then_membership, MembershipEffect,
+};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -510,13 +513,11 @@ pub async fn deliver_credit_thresholds(
 /// Deliver due outbox events. Returns how many were closed.
 pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize, NotifyError> {
     let mut closed = 0;
-    // Story 66.6 records workspace.provisioned in its own table. Copy those
-    // events into email_outbox first, when that table exists.
-    if provisioning_events_exist(storage).await? {
-        for org in organizations(storage).await? {
-            if let Err(e) = import_provisioning_events(storage, &org).await {
-                tracing::warn!(event = "email.provisioning_import_failed", org_id = %org.id, error = %e)
-            }
+    // Provisioning records workspace.provisioned in its own table. Copy those
+    // events into email_outbox first.
+    for org in organizations(storage).await? {
+        if let Err(e) = import_provisioning_events(storage, &org).await {
+            tracing::warn!(event = "email.provisioning_import_failed", org_id = %org.id, error = %e)
         }
     }
     for org in organizations(storage).await? {
@@ -536,7 +537,9 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
 /// A membership is applied once both are mapped, and again only when a newer
 /// event for the same user and organization arrived after it was applied. An
 /// active membership whose role is not an Anseo role is logged and not counted:
-/// it neither grants a role nor removes or changes the one already held.
+/// it neither grants a role nor removes or changes the one already held. An
+/// active membership of a WorkOS user who was deleted (a tombstone exists) is
+/// never applied either; a removal still is.
 /// Memberships that were already mapped when their event arrived are marked
 /// applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
@@ -574,10 +577,9 @@ async fn apply_membership(
     workos_org: &str,
 ) -> Result<bool, NotifyError> {
     let mut tx = storage.pool().begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 663))")
-        .bind(format!("{user}:{workos_org}"))
-        .execute(&mut *tx)
-        .await?;
+    // The user lock first, then the membership lock: the one order every path
+    // uses (`anseo_storage::repositories::workos_sync`).
+    lock_user_then_membership(&mut tx, user, workos_org).await?;
     let org: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM organizations WHERE workos_org_id = $1")
             .bind(workos_org)
@@ -591,28 +593,12 @@ async fn apply_membership(
     let (Some(org), Some(operator)) = (org, operator) else {
         return Ok(false);
     };
-    sqlx::query("SELECT set_config('app.org', $1, true)")
-        .bind(org.to_string())
-        .execute(&mut *tx)
-        .await?;
-    // The newest active membership decides; `None` means there is none. A slug
-    // is known when it names an `org_role` value.
-    let effective: Option<(Option<String>, bool)> = sqlx::query_as(
-        "SELECT role_slug, \
-                COALESCE(role_slug = ANY (enum_range(NULL::org_role)::text[]), FALSE) \
-         FROM workos_memberships \
-         WHERE workos_user_id = $1 AND workos_org_id = $2 AND active AND NOT deleted \
-         ORDER BY last_event_at DESC, membership_id LIMIT 1",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let applied = !matches!(effective, Some((_, false)));
-    match effective {
+    // The same rules as the webhook receiver, from the same function.
+    let applied = match apply_stored_membership(&mut tx, user, workos_org, operator, org).await? {
+        MembershipEffect::RoleSet | MembershipEffect::RoleRemoved => true,
         // An active membership whose role is not an Anseo role grants nothing
         // and takes nothing away: the member keeps the role they have, if any.
-        Some((role, false)) => {
+        MembershipEffect::UnknownRole(role) => {
             tracing::warn!(
                 event = "email.membership_unknown_role",
                 workos_user_id = %user,
@@ -620,38 +606,20 @@ async fn apply_membership(
                 role_slug = role.as_deref().unwrap_or(""),
                 "membership role is not an Anseo role; the stored role is left unchanged"
             );
+            false
         }
-        Some((role, true)) => {
-            sqlx::query(
-                "INSERT INTO operator_org_roles (operator_id, org_id, role) \
-                 VALUES ($1, $2, $3::org_role) \
-                 ON CONFLICT (operator_id, org_id) DO UPDATE SET role = EXCLUDED.role",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(role)
-            .execute(&mut *tx)
-            .await?;
+        // The user was deleted in WorkOS: a stored membership grants nothing.
+        MembershipEffect::UserDeleted => {
+            tracing::info!(
+                event = "email.membership_not_applied_user_deleted",
+                workos_user_id = %user,
+                workos_org_id = %workos_org,
+            );
+            false
         }
-        None => {
-            sqlx::query("DELETE FROM operator_org_roles WHERE operator_id = $1 AND org_id = $2")
-                .bind(operator)
-                .bind(org)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                "DELETE FROM brand_grants WHERE operator_id = $1 AND org_id = $2 \
-                 AND NOT EXISTS (SELECT 1 FROM workos_memberships \
-                     WHERE workos_user_id = $3 AND workos_org_id = $4 AND NOT deleted)",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(user)
-            .bind(workos_org)
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
+    };
+    // Either way the stored state has been dealt with; the sweep returns to it
+    // only when a newer event arrives.
     sqlx::query(
         "UPDATE workos_memberships SET applied_at = now() \
          WHERE workos_user_id = $1 AND workos_org_id = $2",
@@ -662,15 +630,6 @@ async fn apply_membership(
     .await?;
     tx.commit().await?;
     Ok(applied)
-}
-
-async fn provisioning_events_exist(storage: &Storage) -> Result<bool, NotifyError> {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT to_regclass('public.workspace_provisioning_events') IS NOT NULL",
-    )
-    .fetch_one(storage.pool())
-    .await?;
-    Ok(exists)
 }
 
 /// Move one organization's unconsumed workspace.provisioned events into

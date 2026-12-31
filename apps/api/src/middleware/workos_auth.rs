@@ -76,9 +76,11 @@ impl AccessTokenVerifier for anseo_authn::WorkOsTokenVerifier {
     }
 }
 
-/// Whether `slug` is one of the five canonical Anseo roles.
+/// Whether `slug` is one of the five canonical Anseo roles. The list lives in
+/// `anseo_storage::repositories::workos_sync`, which the webhook receiver and
+/// the worker's membership sweep use too.
 pub fn is_known_role(slug: &str) -> bool {
-    matches!(slug, "owner" | "admin" | "billing" | "operator" | "viewer")
+    anseo_storage::repositories::workos_sync::is_known_org_role(slug)
 }
 
 /// Every capability slug. Owner and admin grants are bounded by this list, so

@@ -141,7 +141,32 @@ An active membership whose role slug is not one of those five is logged as a
 warning (`workos_webhook.unknown_role` in the API, `email.membership_unknown_role`
 in the worker sweep) and is not applied: it creates no role, and it never
 removes or changes the role the member already has. A membership that is
-deleted or no longer active in WorkOS still removes the role.
+deleted or no longer active in WorkOS still removes the role. Provisioning
+(`POST /v1/workspaces`), the webhook and the worker sweep use the same list of
+five roles.
+
+`user.deleted` is recorded for every WorkOS user id. In one transaction the API
+writes a tombstone (`workos_deleted_users`), deactivates the operator mapped to
+that id if there is one, revokes its stored sessions, and marks the event
+processed. The outcome stored in `workos_webhook_events.outcome` is one of:
+
+| Outcome | Meaning |
+|---|---|
+| `user_tombstoned_unmapped` | no operator was mapped; the tombstone was recorded |
+| `user_already_tombstoned` | no operator was mapped; the tombstone was already there |
+| `operator_deactivated` | the mapped operator was deactivated; the tombstone is recorded |
+| `operator_already_deactivated` | the mapped operator was deactivated earlier; the tombstone is recorded |
+
+After a tombstone, `POST /v1/workspaces` answers 403 `account_deactivated` for
+that user, and neither the webhook (`membership_not_applied_user_deleted`) nor
+the worker sweep applies an active membership of theirs. No code path removes
+a tombstone.
+
+The receiver writes `workos_webhook_events`, `workos_memberships` and
+`workos_deleted_users` as the runtime role of section 1.1. The tombstone
+migration also grants `workos_deleted_users` to a runtime role that already
+has rights on `operators`; the other two tables come from the default
+privileges or the `GRANT … ON ALL TABLES` statement of section 1.1.
 
 #### Self-serve workspace creation (`POST /v1/workspaces`)
 
@@ -211,8 +236,11 @@ Review the printed SQL, then run it.
 
 1. Deploy with `ANSEO_AUTH_PROVIDER=workos`. Legacy signup, verify-email and
    both SSO stub routes now answer `410 Gone`.
-2. Trigger a WorkOS password reset for each migrated user. Until the Anseo
-   templates ship (Story 66.3), leave WorkOS default emails enabled.
+2. Trigger a WorkOS password reset for each migrated user. The API sends the
+   reset email itself when the `password_reset.created` webhook reaches it
+   (section 1.2). Keep the WorkOS default email for password reset enabled
+   until that webhook is delivering, then switch it off: with both on, the user
+   gets two emails.
 3. Set `"verified": true` for a user only after they have signed in.
 
 ## 6. Null the legacy hashes

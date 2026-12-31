@@ -658,6 +658,38 @@ async fn user_deletion_session_revocation_and_unknown_events(admin: PgPool) {
         1
     );
     assert_eq!(count(&admin, revoked).await, 2);
+    // Story 66.6 AC5a — the deletion is recorded as a tombstone as well.
+    assert_eq!(outcome(&admin, "e_u").await, "operator_deactivated");
+    let tombstones = "SELECT count(*) FROM workos_deleted_users";
+    assert_eq!(count(&admin, tombstones).await, 1);
+    // A user no operator is mapped to gets a tombstone and nothing else.
+    let unmapped = event("e_n", "user.deleted", json!({ "id": "user_unmapped" }));
+    assert_eq!(deliver(&app, &unmapped).await.0, StatusCode::OK);
+    assert_eq!(outcome(&admin, "e_n").await, "user_tombstoned_unmapped");
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM workos_deleted_users WHERE workos_user_id = 'user_unmapped'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(count(&admin, "SELECT count(*) FROM operators").await, 1);
+    // A redelivery is a duplicate; another event for the same user says the
+    // tombstone was there.
+    let (status, response) = deliver(&app, &unmapped).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(response.contains("duplicate"), "{response}");
+    let again = event("e_n2", "user.deleted", json!({ "id": "user_unmapped" }));
+    assert_eq!(deliver(&app, &again).await.0, StatusCode::OK);
+    assert_eq!(outcome(&admin, "e_n2").await, "user_already_tombstoned");
+    let again = event("e_u2", "user.deleted", json!({ "id": "user_1" }));
+    assert_eq!(deliver(&app, &again).await.0, StatusCode::OK);
+    assert_eq!(
+        outcome(&admin, "e_u2").await,
+        "operator_already_deactivated"
+    );
+    assert_eq!(count(&admin, tombstones).await, 2);
 
     let unknown = event("e_x", "organization.updated", json!({ "id": "org_01" }));
     assert_eq!(deliver(&app, &unknown).await.0, StatusCode::OK);
@@ -671,4 +703,189 @@ async fn user_deletion_session_revocation_and_unknown_events(admin: PgPool) {
         1
     );
     assert!(mail(&app.resend).await.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Story 66.6 AC5a — user.deleted is recorded as a tombstone
+// ---------------------------------------------------------------------------
+
+/// The tombstone, the deactivation and the event's idempotency record are one
+/// transaction: when the record cannot be written, nothing of the deletion
+/// stays, the event is not processed, and a redelivery does all of it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deletion_and_its_event_record_commit_together_or_not_at_all(admin: PgPool) {
+    member_fixture(&admin).await;
+    let app = app(&admin).await;
+    // Refuse to mark any event processed, as a crash at that point would.
+    admin
+        .execute(
+            "CREATE FUNCTION refuse_processed() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF NEW.processed_at IS NOT NULL THEN RAISE EXCEPTION 'not recorded'; END IF; \
+                 RETURN NEW; \
+             END $$; \
+             CREATE TRIGGER refuse_processed BEFORE UPDATE ON workos_webhook_events \
+                 FOR EACH ROW EXECUTE FUNCTION refuse_processed()",
+        )
+        .await
+        .unwrap();
+    let mapped = event("a_m", "user.deleted", json!({ "id": "user_1" }));
+    let unmapped = event("a_u", "user.deleted", json!({ "id": "user_unmapped" }));
+    let tombstones = "SELECT count(*) FROM workos_deleted_users";
+    let deactivated = "SELECT count(*) FROM operators WHERE deactivated_at IS NOT NULL";
+    let processed = "SELECT count(*) FROM workos_webhook_events WHERE processed_at IS NOT NULL";
+
+    for event in [&mapped, &unmapped] {
+        let (status, _) = deliver(&app, event).await;
+        assert!(status.is_server_error(), "{status}");
+    }
+    assert_eq!(count(&admin, tombstones).await, 0);
+    assert_eq!(count(&admin, deactivated).await, 0);
+    assert_eq!(count(&admin, processed).await, 0);
+
+    admin
+        .execute("DROP TRIGGER refuse_processed ON workos_webhook_events")
+        .await
+        .unwrap();
+    for event in [&mapped, &unmapped] {
+        let (status, response) = deliver(&app, event).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(response.contains("processed"), "{response}");
+    }
+    assert_eq!(count(&admin, tombstones).await, 2);
+    assert_eq!(count(&admin, deactivated).await, 1);
+    assert_eq!(count(&admin, processed).await, 2);
+    assert_eq!(outcome(&admin, "a_m").await, "operator_deactivated");
+    assert_eq!(outcome(&admin, "a_u").await, "user_tombstoned_unmapped");
+}
+
+/// A membership of a deleted user grants nothing and changes no role. Its
+/// removal still applies.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_membership_event_for_a_deleted_user_grants_nothing(admin: PgPool) {
+    let (_, operator) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let ok = |event: Value| {
+        let app = &app;
+        async move { assert_eq!(deliver(app, &event).await.0, StatusCode::OK) }
+    };
+
+    ok(membership("d1", "created", "viewer", "active", 100)).await;
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+    ok(event("d2", "user.deleted", json!({ "id": "user_1" }))).await;
+    assert_eq!(outcome(&admin, "d2").await, "operator_deactivated");
+    // The deletion itself leaves memberships and roles as they are.
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+
+    ok(membership("d3", "updated", "owner", "active", 50)).await;
+    assert_eq!(
+        outcome(&admin, "d3").await,
+        "membership_not_applied_user_deleted"
+    );
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+
+    ok(membership("d4", "deleted", "owner", "active", 10)).await;
+    assert_eq!(outcome(&admin, "d4").await, "membership_removed");
+    assert_eq!(role(&admin, operator).await, None);
+}
+
+const RUNBOOK_ROLE: &str = "rls_workos_webhook_runbook_app";
+
+/// The merged migrations apply in order on an empty database, and a runtime
+/// role set up as the runbook says (section 1.1, role created before the
+/// migrations: schema usage and default privileges only) can do everything the
+/// receiver does for `user.deleted` and membership events.
+#[sqlx::test(migrations = false)]
+async fn the_receiver_runs_under_a_runtime_role_granted_as_the_runbook_says(admin: PgPool) {
+    admin
+        .execute(
+            format!(
+                "DO $$ BEGIN \
+                    CREATE ROLE {RUNBOOK_ROLE} NOLOGIN NOSUPERUSER NOBYPASSRLS; \
+                 EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; \
+                 END $$; \
+                 GRANT USAGE ON SCHEMA public TO {RUNBOOK_ROLE}; \
+                 ALTER DEFAULT PRIVILEGES IN SCHEMA public \
+                     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {RUNBOOK_ROLE}; \
+                 ALTER DEFAULT PRIVILEGES IN SCHEMA public \
+                     GRANT USAGE, SELECT ON SEQUENCES TO {RUNBOOK_ROLE}"
+            )
+            .as_str(),
+        )
+        .await
+        .expect("create the runtime role");
+    let migrator = sqlx::migrate!("../../crates/storage/migrations");
+    let versions: Vec<i64> = migrator.migrations.iter().map(|m| m.version).collect();
+    let at = |version: i64| versions.iter().position(|v| *v == version).unwrap();
+    assert!(versions.windows(2).all(|pair| pair[0] < pair[1]));
+    // Provisioning (66.6), the receiver's tables (66.3), then tombstones (66.6).
+    assert_eq!(at(20261229038000), at(20261229037000) + 1);
+    assert_eq!(at(20261229039000), at(20261229038000) + 1);
+    migrator
+        .run(&admin)
+        .await
+        .expect("every migration applies on an empty database");
+
+    let pool = PgPoolOptions::new()
+        .max_connections(1)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                conn.execute(format!("SET ROLE {RUNBOOK_ROLE}").as_str())
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*admin.connect_options()).clone())
+        .await
+        .expect("runtime pool");
+    let acting: (String, bool, bool) = sqlx::query_as(
+        "SELECT rolname::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(acting, (RUNBOOK_ROLE.to_string(), false, false));
+
+    let (_, operator) = member_fixture(&admin).await;
+    let app = app_on(pool).await;
+    for (id, kind, data, expected) in [
+        (
+            "r1",
+            "organization_membership.created",
+            json!({
+                "id": "om_1", "user_id": "user_1", "organization_id": "org_01",
+                "role": { "slug": "viewer" }, "status": "active",
+            }),
+            "membership_synced",
+        ),
+        (
+            "r2",
+            "user.deleted",
+            json!({ "id": "user_1" }),
+            "operator_deactivated",
+        ),
+        (
+            "r3",
+            "user.deleted",
+            json!({ "id": "user_unmapped" }),
+            "user_tombstoned_unmapped",
+        ),
+    ] {
+        let (status, response) = deliver(&app, &event(id, kind, data)).await;
+        assert_eq!(status, StatusCode::OK, "{id}: {response}");
+        assert_eq!(outcome(&admin, id).await, expected);
+    }
+    assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
+    assert_eq!(
+        count(&admin, "SELECT count(*) FROM workos_deleted_users").await,
+        2
+    );
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM operators WHERE deactivated_at IS NOT NULL"
+        )
+        .await,
+        1
+    );
 }

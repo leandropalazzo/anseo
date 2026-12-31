@@ -24,6 +24,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use anseo_storage::repositories::identity::LinkedOperator;
+use anseo_storage::repositories::workos_sync::is_deleted_user;
 use anseo_storage::repositories::workspace_provisioning::{
     NewWorkspace, ProvisionOutcome, WorkosPerson, WorkspaceMembership,
 };
@@ -228,14 +229,10 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
     // organization is created there either. The write paths check again under
     // the per-user lock.
     if operator.is_none() {
-        let tombstoned: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM workos_deleted_users WHERE workos_user_id = $1)",
-        )
-        .bind(&claims.sub)
-        .fetch_one(state.storage.pool())
-        .await
-        .map_err(|e| storage_failed(e.into()))?;
-        if tombstoned {
+        let deleted = is_deleted_user(state.storage.pool(), &claims.sub)
+            .await
+            .map_err(|e| storage_failed(e.into()))?;
+        if deleted {
             return Err(account_deactivated());
         }
     }
@@ -317,13 +314,62 @@ async fn provision(state: AppState, request: Request<Body>) -> Result<Response, 
             NewWorkspace {
                 slug: &slugify(&name),
                 name: &name,
-                workos_org_id: &workos_org,
+                workos_org_id: &workos_org.id,
                 trial_credits_qcr: anseo_billing::FREE_TRIAL_CREDITS_QCR,
             },
         )
         .await
         .map_err(storage_failed)?;
+    if outcome == ProvisionOutcome::Deactivated && workos_org.created {
+        discard_organization(&state, &enabled.workos, &workos_org.id, &claims).await;
+    }
     finish(&state, outcome, StatusCode::CREATED, &claims).await
+}
+
+/// The user was deleted or deactivated after this request passed its early
+/// check, and the locked write refused them, but this request had already
+/// created their WorkOS organization. Delete that organization, so a deleted
+/// user leaves none behind.
+///
+/// Only ever called for an organization this request created. It is deleted
+/// only while no workspace is bound to it: a concurrent request of the same
+/// user may have found it and committed a workspace before the user was
+/// deleted. The refusal is final (a tombstone or a deactivated operator, read
+/// under the user lock), so no workspace can be bound to it afterwards.
+///
+/// Best effort: the request is refused either way. A failed delete leaves an
+/// empty WorkOS organization with no workspace and is logged for cleanup.
+async fn discard_organization(
+    state: &AppState,
+    workos: &WorkosApi,
+    workos_org_id: &str,
+    claims: &AccessClaims,
+) {
+    match mapped_org(state, workos_org_id).await {
+        Ok(None) => {}
+        // Bound to a workspace, or not known: keep it.
+        Ok(Some(_)) | Err(_) => return,
+    }
+    match workos.delete_organization(workos_org_id).await {
+        Ok(()) => tracing::info!(
+            event = "provisioning.workos_organization_discarded",
+            workos_user_id = %claims.sub,
+            workos_org_id,
+        ),
+        Err(Unavailable) => tracing::warn!(
+            event = "provisioning.workos_organization_cleanup_failed",
+            workos_user_id = %claims.sub,
+            workos_org_id,
+            "the WorkOS organization created for a deleted user was not deleted; delete it in WorkOS"
+        ),
+    }
+}
+
+/// The WorkOS organization a workspace is created for.
+struct OwnOrganization {
+    id: String,
+    /// Whether this request created it in WorkOS.
+    created: bool,
 }
 
 fn invalid_request() -> Refusal {
@@ -414,12 +460,13 @@ async fn own_organization(
     claims: &AccessClaims,
     name: &str,
     memberships: &[Membership],
-) -> Result<String, Refusal> {
+) -> Result<OwnOrganization, Refusal> {
     let external_id = format!("anseo-selfserve:{}", claims.sub);
-    let organization = match workos.organization_by_external_id(&external_id).await? {
-        Some(organization) => organization,
+    let (organization, created) = match workos.organization_by_external_id(&external_id).await? {
+        Some(organization) => (organization, false),
         None => workos.create_organization(name, &external_id).await?,
     };
+    let own = |id: String| OwnOrganization { id, created };
     if mapped_org(state, &organization.id).await?.is_some() {
         // A concurrent request may have committed since this one looked for the
         // operator. Both rows commit together, so look again: the writing
@@ -432,7 +479,7 @@ async fn own_organization(
             .map_err(storage_failed)?
             .is_some();
         if committed {
-            return Ok(organization.id);
+            return Ok(own(organization.id));
         }
         // Bound, with no operator: the workspace is no longer theirs. Do not
         // restore their WorkOS membership.
@@ -471,7 +518,7 @@ async fn own_organization(
         Some((_, status, _)) if status == "pending" => return Err(invitation_pending()),
         Some(_) => return Err(membership_removed()),
     }
-    Ok(organization.id)
+    Ok(own(organization.id))
 }
 
 async fn membership(

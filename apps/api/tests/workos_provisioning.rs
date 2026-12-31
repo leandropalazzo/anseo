@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anseo_api::provisioning::{ClientIpPolicy, Provisioning, ProvisioningConfig};
+use anseo_api::routes::workos_webhooks::WorkOsWebhookConfig;
 use anseo_api::{router, AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_core::ProjectId;
@@ -24,11 +25,13 @@ use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use hmac::{Hmac, Mac};
 use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
 use rsa::pkcs1::EncodeRsaPrivateKey;
 use rsa::traits::PublicKeyParts;
 use rsa::RsaPrivateKey;
 use serde_json::{json, Value};
+use sha2::Sha256;
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{Executor, PgPool};
 use tower::ServiceExt;
@@ -44,6 +47,7 @@ const ISSUER: &str = "https://auth.example.test";
 const CLIENT_ID: &str = "client_test";
 const API_KEY: &str = "sk_test_workos_api_key_value";
 const TURNSTILE_SECRET: &str = "turnstile_test_secret_value";
+const WEBHOOK_SECRET: &str = "whsec_test_webhook_secret_value";
 
 // ── Fake WorkOS and Siteverify ───────────────────────────────────────────────
 
@@ -89,6 +93,7 @@ struct World {
     turnstile_down: bool,
     turnstile_bad_secret: bool,
     fail_membership_creates: u32,
+    fail_organization_deletes: bool,
     garble_invitations: bool,
     /// Hold back the answer to the next invitation listing.
     stall_invitations: bool,
@@ -306,6 +311,19 @@ impl Respond for Fake {
                 });
                 ResponseTemplate::new(201).set_body_json(json!({ "id": id }))
             }
+            // WorkOS answers a deletion with an empty body, and deletes the
+            // organization's memberships with it.
+            ("DELETE", ["organizations", id]) => {
+                if world.fail_organization_deletes {
+                    return ResponseTemplate::new(500);
+                }
+                if !world.orgs.iter().any(|o| o.id == *id) {
+                    return ResponseTemplate::new(404);
+                }
+                world.orgs.retain(|o| o.id != *id);
+                world.memberships.retain(|m| m.org != *id);
+                ResponseTemplate::new(202)
+            }
             _ => ResponseTemplate::new(404),
         }
     }
@@ -475,7 +493,9 @@ async fn harness_with(admin: &PgPool, options: Options) -> Harness {
         events,
         Arc::new("unused".to_string()),
     )
-    .with_workos(Arc::new(verifier));
+    .with_workos(Arc::new(verifier))
+    // The receiver of Story 66.3, as in a hosted deployment.
+    .with_workos_webhooks(WorkOsWebhookConfig::new(WEBHOOK_SECRET, None, None).map(Arc::new));
     if options.enabled {
         state = state.with_provisioning(
             Provisioning::enabled(ProvisioningConfig {
@@ -1367,6 +1387,7 @@ async fn a_user_deleted_before_mapping_is_tombstoned_and_never_provisioned(admin
         repo.record_deleted_user("user_gone").await.unwrap(),
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: None,
             deactivated_operator: None,
         }
     );
@@ -1374,6 +1395,7 @@ async fn a_user_deleted_before_mapping_is_tombstoned_and_never_provisioned(admin
         repo.record_deleted_user("user_gone").await.unwrap(),
         DeletedUserOutcome {
             tombstone: Tombstone::AlreadyPresent,
+            operator: None,
             deactivated_operator: None,
         }
     );
@@ -1572,6 +1594,7 @@ async fn a_deletion_recorded_first_makes_the_waiting_provisioning_write_nothing(
         outcome,
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: None,
             deactivated_operator: None,
         }
     );
@@ -1638,6 +1661,7 @@ async fn a_provisioning_committed_first_is_deactivated_by_the_waiting_recorder(a
         outcome,
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: Some(operator_id),
             deactivated_operator: Some(operator_id),
         }
     );
@@ -1713,6 +1737,7 @@ async fn recording_a_deletion_deactivates_the_mapped_operator_once(admin: PgPool
         first,
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: Some(operator_id),
             deactivated_operator: Some(operator_id),
         }
     );
@@ -1730,6 +1755,7 @@ async fn recording_a_deletion_deactivates_the_mapped_operator_once(admin: PgPool
         second,
         DeletedUserOutcome {
             tombstone: Tombstone::AlreadyPresent,
+            operator: Some(operator_id),
             deactivated_operator: None,
         }
     );
@@ -1755,7 +1781,7 @@ async fn recording_a_deletion_deactivates_the_mapped_operator_once(admin: PgPool
     assert_eq!(written(&admin).await, [1, 1, 1, 0, 0, 0]);
 
     // An earlier deactivation keeps its time.
-    operator(&admin, "off", "off@acme.test", Some("user_off")).await;
+    let off_id = operator(&admin, "off", "off@acme.test", Some("user_off")).await;
     sqlx::query(
         "UPDATE operators SET deactivated_at = '2026-01-01T00:00:00Z' \
          WHERE workos_user_id = 'user_off'",
@@ -1769,6 +1795,7 @@ async fn recording_a_deletion_deactivates_the_mapped_operator_once(admin: PgPool
         off,
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: Some(off_id),
             deactivated_operator: None,
         }
     );
@@ -1868,6 +1895,7 @@ async fn the_recorder_works_with_only_the_grants_of_its_migration(admin: PgPool)
         repo.record_deleted_user("user_mapped").await.unwrap(),
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: Some(mapped),
             deactivated_operator: Some(mapped),
         }
     );
@@ -1875,6 +1903,7 @@ async fn the_recorder_works_with_only_the_grants_of_its_migration(admin: PgPool)
         repo.record_deleted_user("user_mapped").await.unwrap(),
         DeletedUserOutcome {
             tombstone: Tombstone::AlreadyPresent,
+            operator: Some(mapped),
             deactivated_operator: None,
         }
     );
@@ -1882,9 +1911,545 @@ async fn the_recorder_works_with_only_the_grants_of_its_migration(admin: PgPool)
         repo.record_deleted_user("user_unmapped").await.unwrap(),
         DeletedUserOutcome {
             tombstone: Tombstone::Recorded,
+            operator: None,
             deactivated_operator: None,
         }
     );
     assert!(deactivated_at(&admin, "user_mapped").await.is_some());
     assert_eq!(count(&admin, "workos_deleted_users").await, 2);
+}
+
+// ── The WorkOS webhook route and provisioning, end to end ────────────────────
+
+fn webhook_event(id: &str, kind: &str, data: Value) -> Value {
+    json!({
+        "id": id, "event": kind, "created_at": chrono::Utc::now().to_rfc3339(), "data": data,
+    })
+}
+
+fn user_deleted(id: &str, user: &str) -> Value {
+    webhook_event(id, "user.deleted", json!({ "id": user }))
+}
+
+/// An active membership of `user` in the WorkOS organization `org`.
+fn membership_event(id: &str, kind: &str, user: &str, org: &str, role: &str) -> Value {
+    webhook_event(
+        id,
+        &format!("organization_membership.{kind}"),
+        json!({
+            "id": format!("om_{user}_{org}"), "user_id": user, "organization_id": org,
+            "role": { "slug": role }, "status": "active",
+        }),
+    )
+}
+
+/// `event` as WorkOS delivers it to `POST /v1/webhooks/workos`, signed.
+fn signed_webhook(event: &Value) -> Request<Body> {
+    let body = event.to_string();
+    let millis = chrono::Utc::now().timestamp_millis();
+    let mut mac = Hmac::<Sha256>::new_from_slice(WEBHOOK_SECRET.as_bytes()).unwrap();
+    mac.update(format!("{millis}.{body}").as_bytes());
+    let signature = format!(
+        "t={millis}, v1={}",
+        hex::encode(mac.finalize().into_bytes())
+    );
+    Request::builder()
+        .method("POST")
+        .uri("/v1/webhooks/workos")
+        .header("content-type", "application/json")
+        .header("WorkOS-Signature", signature)
+        .body(Body::from(body))
+        .unwrap()
+}
+
+/// Deliver `event` through the real route and require that it was handled.
+async fn deliver(h: &Harness, event: &Value) -> Reply {
+    let reply = send(&h.app, signed_webhook(event)).await;
+    reply.expect(StatusCode::OK, "");
+    reply
+}
+
+/// The recorded outcome of a processed webhook event.
+async fn webhook_outcome(admin: &PgPool, event_id: &str) -> String {
+    sqlx::query_scalar(
+        "SELECT outcome FROM workos_webhook_events \
+         WHERE event_id = $1 AND processed_at IS NOT NULL",
+    )
+    .bind(event_id)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+async fn active_operators(admin: &PgPool, sub: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM operators WHERE workos_user_id = $1 AND deactivated_at IS NULL",
+    )
+    .bind(sub)
+    .fetch_one(admin)
+    .await
+    .unwrap()
+}
+
+async fn role_in(admin: &PgPool, sub: &str, org: Uuid) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT r.role::text FROM operator_org_roles r JOIN operators o ON o.id = r.operator_id \
+         WHERE o.workos_user_id = $1 AND r.org_id = $2",
+    )
+    .bind(sub)
+    .bind(org)
+    .fetch_optional(admin)
+    .await
+    .unwrap()
+}
+
+fn spawn_request(h: &Harness, request: Request<Body>) -> tokio::task::JoinHandle<Reply> {
+    let app = h.app.clone();
+    tokio::spawn(async move { send(&app, request).await })
+}
+
+fn provisioning_request(sub: &str) -> Request<Body> {
+    post(
+        "/v1/workspaces",
+        &token(sub, None, None),
+        json!({ "turnstile_token": challenge() }),
+    )
+}
+
+/// AC5a, through the real webhook route: a signed `user.deleted` for a WorkOS
+/// user id that no operator is mapped to records the tombstone, and a
+/// still-valid token for that id then provisions nothing.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deletion_webhook_for_an_unmapped_user_blocks_provisioning_end_to_end(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+
+    // The user holds an active admin membership in an organization Anseo
+    // knows. Its event arrived before any operator was mapped, so it is stored.
+    h.fake.user("user_gone", "gone@acme.test");
+    h.fake
+        .membership("user_gone", "org_invite", "active", "admin");
+    deliver(
+        &h,
+        &membership_event("evt_m1", "created", "user_gone", "org_invite", "admin"),
+    )
+    .await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_m1").await,
+        "membership_recorded_unmapped"
+    );
+
+    let deleted = user_deleted("evt_d1", "user_gone");
+    assert_eq!(deliver(&h, &deleted).await.body["status"], "processed");
+    assert_eq!(
+        webhook_outcome(&admin, "evt_d1").await,
+        "user_tombstoned_unmapped"
+    );
+    let tombstones: Vec<String> =
+        sqlx::query_scalar("SELECT workos_user_id FROM workos_deleted_users")
+            .fetch_all(&admin)
+            .await
+            .unwrap();
+    assert_eq!(tombstones, vec!["user_gone".to_string()]);
+    // A redelivery is a duplicate, and a second event for the same user finds
+    // the tombstone.
+    assert_eq!(deliver(&h, &deleted).await.body["status"], "duplicate");
+    deliver(&h, &user_deleted("evt_d2", "user_gone")).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_d2").await,
+        "user_already_tombstoned"
+    );
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+
+    // The access token is still valid. Nothing is provisioned, and WorkOS is
+    // not even asked: the only outbound call is the challenge verification.
+    let calls_before = h.fake.world().calls.len();
+    provision(&h, "user_gone")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(
+        h.fake.world().calls[calls_before..],
+        ["POST /siteverify".to_string()]
+    );
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+    assert!(h.fake.world().orgs.is_empty());
+    assert_eq!(role_in(&admin, "user_gone", org).await, None);
+    assert_eq!(
+        count(&admin, "workos_memberships WHERE applied_at IS NULL").await,
+        1,
+        "the stored membership stays unapplied"
+    );
+
+    // A membership event that arrives after the deletion grants nothing either.
+    deliver(
+        &h,
+        &membership_event("evt_m2", "updated", "user_gone", "org_invite", "owner"),
+    )
+    .await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_m2").await,
+        "membership_recorded_unmapped"
+    );
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+
+    // A deleted user without any membership would otherwise get a workspace
+    // of their own, and a WorkOS organization with it.
+    h.fake.user("user_gone_alone", "alone@acme.test");
+    deliver(&h, &user_deleted("evt_d3", "user_gone_alone")).await;
+    provision(&h, "user_gone_alone")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+    assert!(h.fake.world().orgs.is_empty());
+    assert!(!h
+        .fake
+        .world()
+        .calls
+        .iter()
+        .any(|call| call == "POST /organizations"));
+
+    // Someone else is not affected.
+    h.fake.user("user_live", "live@acme.test");
+    provision(&h, "user_live")
+        .await
+        .expect(StatusCode::CREATED, "");
+}
+
+/// `user.deleted` for a mapped user: the operator is deactivated as before,
+/// and the tombstone is recorded with it.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deletion_webhook_deactivates_a_provisioned_operator_and_records_the_tombstone(
+    admin: PgPool,
+) {
+    let h = harness(&admin).await;
+    h.fake.user("user_owner", "owner@acme.test");
+    provision(&h, "user_owner")
+        .await
+        .expect(StatusCode::CREATED, "");
+    assert_eq!(active_operators(&admin, "user_owner").await, 1);
+    sqlx::query(
+        "INSERT INTO operator_sessions (operator_id, token_hash, expires_at) \
+         SELECT id, 'session-hash', now() + interval '1 hour' FROM operators \
+         WHERE workos_user_id = 'user_owner'",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+
+    deliver(&h, &user_deleted("evt_owner", "user_owner")).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_owner").await,
+        "operator_deactivated"
+    );
+    let deactivated = deactivated_at(&admin, "user_owner").await;
+    assert!(deactivated.is_some());
+    assert_eq!(
+        count(
+            &admin,
+            "workos_deleted_users WHERE workos_user_id = 'user_owner'"
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count(&admin, "operator_sessions WHERE revoked_at IS NULL").await,
+        0
+    );
+    // The workspace is kept; its owner can no longer use it or get another.
+    assert_eq!(written(&admin).await, [1; 6]);
+    provision(&h, "user_owner")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [1; 6]);
+    assert_eq!(h.fake.world().orgs.len(), 1);
+
+    // A second deletion event changes nothing and says so.
+    deliver(&h, &user_deleted("evt_owner_again", "user_owner")).await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_owner_again").await,
+        "operator_already_deactivated"
+    );
+    assert_eq!(deactivated_at(&admin, "user_owner").await, deactivated);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+}
+
+/// Queue a signed `user.deleted` and then a provisioning request for `sub`
+/// behind a held user lock, so the deletion commits after the request has
+/// passed its early check and reached the locked write. Returns the
+/// provisioning reply.
+async fn overtake_provisioning_with_a_deletion(
+    h: &Harness,
+    admin: &PgPool,
+    sub: &str,
+    event_id: &str,
+) -> Reply {
+    let gate = hold_user_lock(admin, sub).await;
+    let deletion = spawn_request(h, signed_webhook(&user_deleted(event_id, sub)));
+    wait_for_lock_waiters(admin, sub, 1, "the deletion webhook").await;
+    let provisioning = spawn_request(h, provisioning_request(sub));
+    wait_for_lock_waiters(admin, sub, 2, "provisioning").await;
+    assert!(!deletion.is_finished(), "the deletion ignored the lock");
+    assert!(!provisioning.is_finished(), "provisioning ignored the lock");
+    assert_eq!(count(admin, "workos_deleted_users").await, 0);
+
+    gate.commit().await.unwrap();
+    unblocked(deletion, "the deletion webhook")
+        .await
+        .expect(StatusCode::OK, "");
+    assert_eq!(
+        webhook_outcome(admin, event_id).await,
+        "user_tombstoned_unmapped"
+    );
+    unblocked(provisioning, "provisioning").await
+}
+
+/// `user.deleted` concurrently with a provisioning request, through the real
+/// route. The request created its WorkOS organization before the deletion
+/// committed; once the locked write refuses, it deletes that organization, so
+/// a deleted user leaves none behind.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deletion_that_overtakes_provisioning_leaves_no_workos_organization(admin: PgPool) {
+    const SUB: &str = "user_overtaken";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "overtaken@acme.test");
+
+    overtake_provisioning_with_a_deletion(&h, &admin, SUB, "evt_overtaken")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(count(&admin, "workos_deleted_users").await, 1);
+
+    let world = h.fake.world();
+    let created = world
+        .calls
+        .iter()
+        .position(|call| call == "POST /organizations")
+        .expect("the request created its WorkOS organization");
+    let deleted = world
+        .calls
+        .iter()
+        .position(|call| call == "DELETE /organizations/org_wos_0")
+        .expect("the request deleted the WorkOS organization it created");
+    assert!(created < deleted);
+    assert!(world.orgs.is_empty(), "no WorkOS organization is left");
+    assert!(world.memberships.is_empty());
+}
+
+/// The cleanup is best effort: when WorkOS refuses the deletion, the request is
+/// still refused, nothing is written, and a stable warning names the
+/// organization that is left.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_failed_cleanup_of_the_workos_organization_is_logged_and_still_refuses(admin: PgPool) {
+    let h = harness(&admin).await;
+    // Unique in this process: the log buffer is shared by every test.
+    let sub = format!("user_cleanup_{}", Uuid::new_v4().simple());
+    h.fake.user(&sub, "cleanup@acme.test");
+    h.fake.world().fail_organization_deletes = true;
+
+    overtake_provisioning_with_a_deletion(&h, &admin, &sub, "evt_cleanup")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [0; 6]);
+    assert_eq!(h.fake.world().orgs.len(), 1);
+    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    let warnings: Vec<&str> = logged
+        .lines()
+        .filter(|line| {
+            line.contains("provisioning.workos_organization_cleanup_failed") && line.contains(&sub)
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(warnings[0].contains("org_wos_0"), "{}", warnings[0]);
+}
+
+/// Only an organization created by this very request is deleted. One left by
+/// an earlier attempt of the same user is found, not created, and is kept.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_refused_request_never_deletes_an_organization_it_did_not_create(admin: PgPool) {
+    const SUB: &str = "user_earlier_attempt";
+    let h = harness(&admin).await;
+    h.fake.user(SUB, "earlier@acme.test");
+    h.fake.world().orgs.push(FakeOrg {
+        id: "org_earlier".into(),
+        external_id: Some(format!("anseo-selfserve:{SUB}")),
+    });
+
+    overtake_provisioning_with_a_deletion(&h, &admin, SUB, "evt_earlier")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(written(&admin).await, [0; 6]);
+    let world = h.fake.world();
+    assert_eq!(world.orgs.len(), 1);
+    assert_eq!(world.orgs[0].id, "org_earlier");
+    assert!(!world.calls.iter().any(|call| call.starts_with("DELETE ")));
+}
+
+/// `user.deleted`, a membership event and a provisioning request for the same
+/// user all take the user lock first, so they run one after another and cannot
+/// deadlock, whatever their order.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_deletion_a_membership_event_and_provisioning_for_one_user_never_deadlock(admin: PgPool) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+
+    // In a known order: all three queue on the user lock.
+    const SUB: &str = "user_three_way";
+    h.fake.user(SUB, "three-way@acme.test");
+    h.fake.membership(SUB, "org_invite", "active", "admin");
+    let gate = hold_user_lock(&admin, SUB).await;
+    let deletion = spawn_request(&h, signed_webhook(&user_deleted("evt_3d", SUB)));
+    wait_for_lock_waiters(&admin, SUB, 1, "the deletion webhook").await;
+    let membership = spawn_request(
+        &h,
+        signed_webhook(&membership_event(
+            "evt_3m",
+            "created",
+            SUB,
+            "org_invite",
+            "admin",
+        )),
+    );
+    wait_for_lock_waiters(&admin, SUB, 2, "the membership webhook").await;
+    let provisioning = spawn_request(&h, provisioning_request(SUB));
+    wait_for_lock_waiters(&admin, SUB, 3, "provisioning").await;
+    gate.commit().await.unwrap();
+    unblocked(deletion, "the deletion webhook")
+        .await
+        .expect(StatusCode::OK, "");
+    unblocked(membership, "the membership webhook")
+        .await
+        .expect(StatusCode::OK, "");
+    unblocked(provisioning, "provisioning")
+        .await
+        .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    assert_eq!(
+        webhook_outcome(&admin, "evt_3d").await,
+        "user_tombstoned_unmapped"
+    );
+    assert_eq!(
+        webhook_outcome(&admin, "evt_3m").await,
+        "membership_recorded_unmapped"
+    );
+    assert_eq!(written(&admin).await, [1, 0, 0, 0, 0, 0]);
+
+    // In whatever order the runtime picks, several times over.
+    for round in 0..6 {
+        let sub = format!("user_race_{round}");
+        h.fake.user(&sub, &format!("race-{round}@acme.test"));
+        h.fake.membership(&sub, "org_invite", "active", "admin");
+        let deletion_id = format!("evt_race_d{round}");
+        let requests = [
+            signed_webhook(&user_deleted(&deletion_id, &sub)),
+            signed_webhook(&membership_event(
+                &format!("evt_race_m{round}"),
+                "created",
+                &sub,
+                "org_invite",
+                "admin",
+            )),
+            provisioning_request(&sub),
+        ];
+        let [deletion, membership, provisioning] = requests.map(|r| spawn_request(&h, r));
+        unblocked(deletion, "the deletion webhook")
+            .await
+            .expect(StatusCode::OK, "");
+        unblocked(membership, "the membership webhook")
+            .await
+            .expect(StatusCode::OK, "");
+        let reply = unblocked(provisioning, "provisioning").await;
+        // Provisioning either lost (refused) or won (joined, then deactivated).
+        match reply.status {
+            StatusCode::OK => assert_eq!(reply.body["org_id"], org.to_string()),
+            _ => reply.expect(StatusCode::FORBIDDEN, "account_deactivated"),
+        }
+        assert_eq!(
+            count(
+                &admin,
+                &format!("workos_deleted_users WHERE workos_user_id = '{sub}'")
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            active_operators(&admin, &sub).await,
+            0,
+            "round {round}: a deleted user has an active operator"
+        );
+        // An operator exists exactly when provisioning won the lock.
+        let mapped = count(&admin, &format!("operators WHERE workos_user_id = '{sub}'")).await;
+        assert_eq!(mapped, i64::from(reply.status == StatusCode::OK));
+        assert_eq!(
+            webhook_outcome(&admin, &deletion_id).await,
+            if mapped == 1 {
+                "operator_deactivated"
+            } else {
+                "user_tombstoned_unmapped"
+            }
+        );
+        provision(&h, &sub)
+            .await
+            .expect(StatusCode::FORBIDDEN, "account_deactivated");
+    }
+    assert!(h.fake.world().orgs.is_empty());
+}
+
+/// AC5a on the combined code: a member provisioned as `admin` keeps that role
+/// when WorkOS reports a role slug Anseo does not know, in the webhook path
+/// and in the replay of provisioning.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_webhook_keeps_the_provisioned_role_and_the_replay_returns_it(
+    admin: PgPool,
+) {
+    let org = inviting_org(&admin, "org_invite").await;
+    let h = harness(&admin).await;
+    h.fake.user("user_admin", "admin@acme.test");
+    h.fake
+        .membership("user_admin", "org_invite", "active", "admin");
+    let first = provision(&h, "user_admin").await;
+    first.expect(StatusCode::OK, "");
+    assert_eq!(first.body["role"], "admin");
+
+    // Unique in this process: the log buffer is shared by every test.
+    let slug = format!("unmapped_{}", Uuid::new_v4().simple());
+    deliver(
+        &h,
+        &membership_event("evt_unknown", "updated", "user_admin", "org_invite", &slug),
+    )
+    .await;
+    assert_eq!(
+        webhook_outcome(&admin, "evt_unknown").await,
+        "membership_role_unknown"
+    );
+    assert_eq!(
+        role_in(&admin, "user_admin", org).await.as_deref(),
+        Some("admin")
+    );
+    let logged = String::from_utf8_lossy(&logs().0.lock().unwrap()).into_owned();
+    let warnings: Vec<&str> = logged.lines().filter(|line| line.contains(&slug)).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("WARN"), "{}", warnings[0]);
+    assert!(
+        warnings[0].contains("workos_webhook.unknown_role"),
+        "{}",
+        warnings[0]
+    );
+    assert!(warnings[0].contains("user_admin"), "{}", warnings[0]);
+
+    // WorkOS reports the same unknown role to provisioning. The replay answers
+    // with the role the member already has.
+    h.fake
+        .world()
+        .memberships
+        .iter_mut()
+        .for_each(|m| m.role = slug.clone());
+    let replay = provision(&h, "user_admin").await;
+    replay.expect(StatusCode::OK, "");
+    assert_eq!(replay.body["org_id"], org.to_string());
+    assert_eq!(replay.body["role"], "admin");
+    assert_eq!(
+        role_in(&admin, "user_admin", org).await.as_deref(),
+        Some("admin")
+    );
+    assert_eq!(count(&admin, "operator_org_roles").await, 1);
 }

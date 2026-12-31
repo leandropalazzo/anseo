@@ -89,7 +89,47 @@ impl WorkosApi {
         Ok(url)
     }
 
-    /// `None` for a 404.
+    fn failed(operation: &'static str, status: Option<StatusCode>, error: String) -> Unavailable {
+        tracing::error!(
+            event = "provisioning.workos_failed",
+            operation,
+            status = status.map(|s| s.as_u16()),
+            error,
+        );
+        Unavailable
+    }
+
+    /// The successful response, or `None` for a 404.
+    async fn execute(
+        &self,
+        operation: &'static str,
+        method: Method,
+        url: reqwest::Url,
+        body: Option<Value>,
+    ) -> Result<Option<reqwest::Response>, Unavailable> {
+        let mut request = self.http.request(method, url).bearer_auth(&self.api_key);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| Self::failed(operation, None, e.without_url().to_string()))?;
+        let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !status.is_success() {
+            return Err(Self::failed(
+                operation,
+                Some(status),
+                "unexpected status".into(),
+            ));
+        }
+        Ok(Some(response))
+    }
+
+    /// The decoded body, or `None` for a 404.
     async fn send<T: DeserializeOwned>(
         &self,
         operation: &'static str,
@@ -97,35 +137,15 @@ impl WorkosApi {
         url: reqwest::Url,
         body: Option<Value>,
     ) -> Result<Option<T>, Unavailable> {
-        let mut request = self.http.request(method, url).bearer_auth(&self.api_key);
-        if let Some(body) = body {
-            request = request.json(&body);
-        }
-        let failed = |status: Option<StatusCode>, error: String| {
-            tracing::error!(
-                event = "provisioning.workos_failed",
-                operation,
-                status = status.map(|s| s.as_u16()),
-                error,
-            );
-            Unavailable
-        };
-        let response = request
-            .send()
-            .await
-            .map_err(|e| failed(None, e.without_url().to_string()))?;
-        let status = response.status();
-        if status == StatusCode::NOT_FOUND {
+        let Some(response) = self.execute(operation, method, url, body).await? else {
             return Ok(None);
-        }
-        if !status.is_success() {
-            return Err(failed(Some(status), "unexpected status".into()));
-        }
+        };
+        let status = response.status();
         response
             .json()
             .await
             .map(Some)
-            .map_err(|e| failed(Some(status), e.without_url().to_string()))
+            .map_err(|e| Self::failed(operation, Some(status), e.without_url().to_string()))
     }
 
     async fn list<T: DeserializeOwned>(
@@ -188,24 +208,34 @@ impl WorkosApi {
     }
 
     /// `external_id` is unique in WorkOS, so a lost race or an earlier attempt
-    /// is answered by the organization that already holds it.
+    /// is answered by the organization that already holds it. The flag is true
+    /// only when this call created the organization.
     pub(crate) async fn create_organization(
         &self,
         name: &str,
         external_id: &str,
-    ) -> Result<Organization, Unavailable> {
+    ) -> Result<(Organization, bool), Unavailable> {
         let url = self.url(&["organizations"])?;
         let body = json!({ "name": name, "external_id": external_id });
         match self
             .send("create_organization", Method::POST, url, Some(body))
             .await
         {
-            Ok(Some(organization)) => Ok(organization),
+            Ok(Some(organization)) => Ok((organization, true)),
             _ => self
                 .organization_by_external_id(external_id)
                 .await?
+                .map(|organization| (organization, false))
                 .ok_or(Unavailable),
         }
+    }
+
+    /// Delete an organization. One that is already gone counts as deleted.
+    pub(crate) async fn delete_organization(&self, id: &str) -> Result<(), Unavailable> {
+        let url = self.url(&["organizations", id])?;
+        self.execute("delete_organization", Method::DELETE, url, None)
+            .await
+            .map(drop)
     }
 
     pub(crate) async fn create_membership(

@@ -330,26 +330,7 @@ async fn welcome_goes_to_the_owner_once_and_dunning_to_owner_and_billing(admin: 
 /// that Story 66.6 records in workspace_provisioning_events, once.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn welcome_consumes_the_provisioning_event_once(admin: PgPool) {
-    sqlx::raw_sql(
-        "CREATE TABLE workspace_provisioning_events (
-            id             UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-            org_id         UUID        NOT NULL UNIQUE REFERENCES organizations (id) ON DELETE CASCADE,
-            operator_id    UUID        NOT NULL REFERENCES operators (id) ON DELETE CASCADE,
-            workos_user_id TEXT        NOT NULL UNIQUE,
-            event_type     TEXT        NOT NULL CHECK (event_type = 'workspace.provisioned'),
-            created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
-            consumed_at    TIMESTAMPTZ NULL
-        );
-        ALTER TABLE workspace_provisioning_events ENABLE ROW LEVEL SECURITY;
-        ALTER TABLE workspace_provisioning_events FORCE ROW LEVEL SECURITY;
-        CREATE POLICY rls_org_workspace_provisioning_events ON workspace_provisioning_events
-            FOR ALL
-            USING (org_id = NULLIF(current_setting('app.org', true), '')::uuid)
-            WITH CHECK (org_id = NULLIF(current_setting('app.org', true), '')::uuid);",
-    )
-    .execute(&admin)
-    .await
-    .unwrap();
+    // The table is the one the Story 66.6 migration creates.
     let (org, owner) = org_with_members(&admin).await;
     sqlx::query(
         "INSERT INTO workspace_provisioning_events (org_id, operator_id, workos_user_id, event_type) \
@@ -562,4 +543,124 @@ async fn a_stored_membership_with_an_unknown_role_changes_nothing(admin: PgPool)
     assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
     assert_eq!(role().await, None);
     let _ = org;
+}
+
+/// Story 66.6 AC5a — a membership stored for a WorkOS user who was deleted (a
+/// tombstone exists) is never applied: it creates no role and changes none.
+/// Its removal is still applied.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_stored_membership_of_a_deleted_user_is_never_applied(admin: PgPool) {
+    sqlx::query(
+        "INSERT INTO organizations (slug, name, workos_org_id) VALUES \
+             ('acme', 'Acme', 'org_01'), ('other', 'Other', 'org_02')",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    // The membership events arrived before the operator was mapped; the user
+    // was deleted in WorkOS before the sweep ran.
+    sqlx::query(
+        "INSERT INTO workos_memberships \
+             (membership_id, workos_user_id, workos_org_id, role_slug, active, deleted, last_event_at) \
+         VALUES ('om_1', 'user_1', 'org_01', 'admin', TRUE, FALSE, now()), \
+                ('om_2', 'user_1', 'org_02', 'owner', TRUE, FALSE, now()), \
+                ('om_3', 'user_2', 'org_01', 'viewer', TRUE, FALSE, now())",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    let operator: Uuid = sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id, deactivated_at) \
+         VALUES ('ada', 'ada@acme.test', 'user_1', now()) RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO operators (login, email, workos_user_id) \
+         VALUES ('bob', 'bob@acme.test', 'user_2')",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    // The deleted user already held a role in one of the organizations.
+    sqlx::query(
+        "INSERT INTO operator_org_roles (operator_id, org_id, role) \
+         SELECT $1, id, 'viewer' FROM organizations WHERE slug = 'acme'",
+    )
+    .bind(operator)
+    .execute(&admin)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workos_deleted_users (workos_user_id) VALUES ('user_1')")
+        .execute(&admin)
+        .await
+        .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let roles = || {
+        let admin = admin.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT g.slug, r.role::text FROM operator_org_roles r \
+                 JOIN organizations g ON g.id = r.org_id WHERE r.operator_id = $1 ORDER BY 1",
+            )
+            .bind(operator)
+            .fetch_all(&admin)
+            .await
+            .unwrap()
+        }
+    };
+
+    // Only the other user's membership is applied.
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    assert_eq!(
+        roles().await,
+        vec![("acme".to_string(), "viewer".to_string())]
+    );
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM operator_org_roles r JOIN operators o ON o.id = r.operator_id \
+             WHERE o.workos_user_id = 'user_2' AND r.role = 'viewer'"
+        )
+        .await,
+        1
+    );
+    // The sweep does not come back to the deleted user's memberships.
+    assert_eq!(
+        count(
+            &admin,
+            "SELECT count(*) FROM workos_memberships WHERE applied_at IS NULL"
+        )
+        .await,
+        0
+    );
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+    assert_eq!(
+        roles().await,
+        vec![("acme".to_string(), "viewer".to_string())]
+    );
+
+    // A newer event still grants nothing; a removal takes the role away.
+    sqlx::query(
+        "UPDATE workos_memberships SET role_slug = 'owner', last_event_at = now(), \
+             received_at = now() + interval '1 second' WHERE membership_id = 'om_1'",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 0);
+    assert_eq!(
+        roles().await,
+        vec![("acme".to_string(), "viewer".to_string())]
+    );
+    sqlx::query(
+        "UPDATE workos_memberships SET deleted = TRUE, active = FALSE, \
+             received_at = now() + interval '2 seconds' WHERE membership_id = 'om_1'",
+    )
+    .execute(&admin)
+    .await
+    .unwrap();
+    assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
+    assert_eq!(roles().await, vec![]);
 }
