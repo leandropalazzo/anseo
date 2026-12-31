@@ -8,6 +8,7 @@ use anseo_comms::transactional::{FooterConfig, Mailer};
 use anseo_storage::repositories::email_outbox::{
     emit_in_tx, emit_workspace_provisioned, INVOICE_PAYMENT_FAILED,
 };
+use anseo_storage::repositories::workos_memberships::{record_event, MembershipEvent};
 use anseo_storage::Storage;
 use anseo_worker::notifications::{
     deliver_credit_thresholds, deliver_outbox, reconcile_memberships,
@@ -562,4 +563,258 @@ async fn a_stored_membership_with_an_unknown_role_changes_nothing(admin: PgPool)
     assert_eq!(reconcile_memberships(&storage).await.unwrap(), 1);
     assert_eq!(role().await, None);
     let _ = org;
+}
+
+// ---------------------------------------------------------------------------
+// Delivery order (AC5): the worker applies stored memberships by the same rule
+// as the webhook, so the result is a function of the events received.
+// ---------------------------------------------------------------------------
+
+/// One stored membership event: the membership, the role slug, active,
+/// deleted, and the event time in seconds after the scenario starts.
+type Step = (&'static str, &'static str, bool, bool, i64);
+
+const CUSTOM_ROLE: &str = "contractor";
+
+/// Every order of `0..n`.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    fn extend(prefix: &mut Vec<usize>, n: usize, all: &mut Vec<Vec<usize>>) {
+        if prefix.len() == n {
+            all.push(prefix.clone());
+            return;
+        }
+        for next in 0..n {
+            if !prefix.contains(&next) {
+                prefix.push(next);
+                extend(prefix, n, all);
+                prefix.pop();
+            }
+        }
+    }
+    let mut all = Vec::new();
+    extend(&mut Vec::new(), n, &mut all);
+    all
+}
+
+/// Store one event the way the webhook does for a member it cannot map yet.
+async fn store(admin: &PgPool, run: &str, step: &Step, start: chrono::DateTime<chrono::Utc>) {
+    let (membership, role, active, deleted, at) = *step;
+    let mut tx = admin.begin().await.unwrap();
+    record_event(
+        &mut tx,
+        &MembershipEvent {
+            membership_id: &format!("{run}_{membership}"),
+            workos_user_id: &format!("user_{run}"),
+            workos_org_id: "org_01",
+            role_slug: Some(role),
+            active,
+            deleted,
+            at: start + chrono::Duration::seconds(at),
+        },
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// The operator for `run`, holding one brand grant and, when given, a role
+/// that no stored event accounts for.
+async fn map_operator(admin: &PgPool, org: Uuid, run: &str, held: Option<&str>) -> Uuid {
+    let operator: Uuid = sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(run)
+    .bind(format!("{run}@acme.test"))
+    .bind(format!("user_{run}"))
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)")
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(admin)
+        .await
+        .unwrap();
+    if let Some(held) = held {
+        sqlx::query(
+            "INSERT INTO operator_org_roles (operator_id, org_id, role) \
+             VALUES ($1, $2, $3::org_role)",
+        )
+        .bind(operator)
+        .bind(org)
+        .bind(held)
+        .execute(admin)
+        .await
+        .unwrap();
+    }
+    operator
+}
+
+/// `(role, number of brand grants)`.
+async fn access(admin: &PgPool, operator: Uuid) -> (Option<String>, i64) {
+    let role =
+        sqlx::query_scalar("SELECT role::text FROM operator_org_roles WHERE operator_id = $1")
+            .bind(operator)
+            .fetch_optional(admin)
+            .await
+            .unwrap();
+    let grants = sqlx::query_scalar("SELECT count(*) FROM brand_grants WHERE operator_id = $1")
+        .bind(operator)
+        .fetch_one(admin)
+        .await
+        .unwrap();
+    (role, grants)
+}
+
+/// Store `steps` in every order, each order for a member of its own, and
+/// require the same final role and brand grants from the sweep. Twice: with
+/// the operator mapped only after every event is stored (one sweep), and with
+/// the operator mapped from the start and a sweep after every event.
+async fn assert_every_order(
+    admin: &PgPool,
+    storage: &Storage,
+    org: Uuid,
+    name: &str,
+    held: Option<&str>,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+) {
+    let start = chrono::Utc::now() - chrono::Duration::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let late = format!("{name}late{n}");
+        for &i in &order {
+            store(admin, &late, &steps[i], start).await;
+        }
+        let operator = map_operator(admin, org, &late, held).await;
+        reconcile_memberships(storage).await.unwrap();
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: stored in order {order:?}, then mapped"
+        );
+
+        let mapped = format!("{name}each{n}");
+        let operator = map_operator(admin, org, &mapped, held).await;
+        for &i in &order {
+            store(admin, &mapped, &steps[i], start).await;
+            reconcile_memberships(storage).await.unwrap();
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: swept after each event, in order {order:?}"
+        );
+        // Nothing is left to apply, and another sweep changes nothing.
+        assert_eq!(reconcile_memberships(storage).await.unwrap(), 0);
+        assert_eq!(access(admin, operator).await, expected);
+    }
+}
+
+/// Audit round 6, D1, through the worker — a removal, a suspension or a
+/// downgrade counts in whatever order it was stored relative to an unknown
+/// role slug, and an unknown slug alone changes nothing.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn stored_memberships_give_the_same_role_in_every_order(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let owner: Step = ("om_1", "owner", true, false, 10);
+
+    // Scenario A: removed, then added again with a custom role.
+    let removed: [Step; 2] = [
+        ("om_1", "owner", false, true, 20),
+        ("om_2", CUSTOM_ROLE, true, false, 30),
+    ];
+    assert_every_order(
+        &admin,
+        &storage,
+        org,
+        "held",
+        Some("owner"),
+        &removed,
+        (None, 0),
+    )
+    .await;
+    let all = [owner, removed[0], removed[1]];
+    assert_every_order(&admin, &storage, org, "full", None, &all, (None, 0)).await;
+
+    // Scenario B: suspended, then active again with a custom role. A
+    // suspension keeps the brand grants.
+    let suspended: [Step; 3] = [
+        owner,
+        ("om_1", "owner", false, false, 20),
+        ("om_1", CUSTOM_ROLE, true, false, 30),
+    ];
+    assert_every_order(&admin, &storage, org, "susp", None, &suspended, (None, 1)).await;
+
+    // A downgrade to a known role, then a custom role.
+    let downgraded: [Step; 3] = [
+        owner,
+        ("om_1", "viewer", true, false, 20),
+        ("om_1", CUSTOM_ROLE, true, false, 30),
+    ];
+    assert_every_order(
+        &admin,
+        &storage,
+        org,
+        "down",
+        None,
+        &downgraded,
+        (Some("viewer"), 1),
+    )
+    .await;
+
+    // Nothing but a custom role: a role held before stays, and none is made.
+    let unknown: [Step; 2] = [
+        ("om_1", CUSTOM_ROLE, true, false, 10),
+        ("om_1", "another_custom_role", true, false, 20),
+    ];
+    assert_every_order(
+        &admin,
+        &storage,
+        org,
+        "kept",
+        Some("owner"),
+        &unknown,
+        (Some("owner"), 1),
+    )
+    .await;
+    assert_every_order(&admin, &storage, org, "none", None, &unknown, (None, 1)).await;
+}
+
+/// Two memberships and five events, in all 120 orders: one final state.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn every_order_of_one_set_of_stored_events_gives_one_role(admin: PgPool) {
+    let org: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name, workos_org_id) \
+         VALUES ('acme', 'Acme', 'org_01') RETURNING id",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    let storage = restricted_storage(&admin).await;
+    let steps: [Step; 5] = [
+        ("om_1", "owner", true, false, 10),
+        ("om_1", CUSTOM_ROLE, true, false, 20),
+        ("om_1", "owner", false, false, 30),
+        ("om_2", "admin", true, false, 40),
+        ("om_2", CUSTOM_ROLE, true, false, 50),
+    ];
+    assert_every_order(
+        &admin,
+        &storage,
+        org,
+        "set",
+        None,
+        &steps,
+        (Some("admin"), 1),
+    )
+    .await;
 }

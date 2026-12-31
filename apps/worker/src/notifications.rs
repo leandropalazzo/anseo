@@ -11,6 +11,7 @@ use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
 use anseo_storage::repositories::email_outbox::{INVOICE_PAYMENT_FAILED, WORKSPACE_PROVISIONED};
+use anseo_storage::repositories::workos_memberships::{self, RoleDecision};
 use anseo_storage::Storage;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
@@ -534,11 +535,13 @@ pub async fn deliver_outbox(storage: &Storage, mailer: &Mailer) -> Result<usize,
 /// was mapped. Returns how many memberships were applied.
 ///
 /// A membership is applied once both are mapped, and again only when a newer
-/// event for the same user and organization arrived after it was applied. An
-/// active membership whose role is not an Anseo role is logged and not counted:
-/// it neither grants a role nor removes or changes the one already held.
-/// Memberships that were already mapped when their event arrived are marked
-/// applied by the webhook itself.
+/// event for the same user and organization arrived after it was applied. The
+/// role comes from `anseo_storage::repositories::workos_memberships`, the rule
+/// the webhook receiver uses: it depends on which events were stored, not on
+/// their order. An active membership whose role is not an Anseo role is logged
+/// and takes no part in it; a member with nothing but such memberships is not
+/// counted, and keeps the role already held, if any. Memberships that were
+/// already mapped when their event arrived are applied by the webhook itself.
 pub async fn reconcile_memberships(storage: &Storage) -> Result<usize, NotifyError> {
     let pending: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT m.membership_id, m.workos_user_id, m.workos_org_id \
@@ -574,10 +577,7 @@ async fn apply_membership(
     workos_org: &str,
 ) -> Result<bool, NotifyError> {
     let mut tx = storage.pool().begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 663))")
-        .bind(format!("{user}:{workos_org}"))
-        .execute(&mut *tx)
-        .await?;
+    workos_memberships::lock_member(&mut tx, user, workos_org).await?;
     let org: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM organizations WHERE workos_org_id = $1")
             .bind(workos_org)
@@ -591,77 +591,19 @@ async fn apply_membership(
     let (Some(org), Some(operator)) = (org, operator) else {
         return Ok(false);
     };
-    sqlx::query("SELECT set_config('app.org', $1, true)")
-        .bind(org.to_string())
-        .execute(&mut *tx)
-        .await?;
-    // The newest active membership decides; `None` means there is none. A slug
-    // is known when it names an `org_role` value.
-    let effective: Option<(Option<String>, bool)> = sqlx::query_as(
-        "SELECT role_slug, \
-                COALESCE(role_slug = ANY (enum_range(NULL::org_role)::text[]), FALSE) \
-         FROM workos_memberships \
-         WHERE workos_user_id = $1 AND workos_org_id = $2 AND active AND NOT deleted \
-         ORDER BY last_event_at DESC, membership_id LIMIT 1",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let applied = !matches!(effective, Some((_, false)));
-    match effective {
-        // An active membership whose role is not an Anseo role grants nothing
-        // and takes nothing away: the member keeps the role they have, if any.
-        Some((role, false)) => {
-            tracing::warn!(
-                event = "email.membership_unknown_role",
-                workos_user_id = %user,
-                workos_org_id = %workos_org,
-                role_slug = role.as_deref().unwrap_or(""),
-                "membership role is not an Anseo role; the stored role is left unchanged"
-            );
-        }
-        Some((role, true)) => {
-            sqlx::query(
-                "INSERT INTO operator_org_roles (operator_id, org_id, role) \
-                 VALUES ($1, $2, $3::org_role) \
-                 ON CONFLICT (operator_id, org_id) DO UPDATE SET role = EXCLUDED.role",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(role)
-            .execute(&mut *tx)
-            .await?;
-        }
-        None => {
-            sqlx::query("DELETE FROM operator_org_roles WHERE operator_id = $1 AND org_id = $2")
-                .bind(operator)
-                .bind(org)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query(
-                "DELETE FROM brand_grants WHERE operator_id = $1 AND org_id = $2 \
-                 AND NOT EXISTS (SELECT 1 FROM workos_memberships \
-                     WHERE workos_user_id = $3 AND workos_org_id = $4 AND NOT deleted)",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(user)
-            .bind(workos_org)
-            .execute(&mut *tx)
-            .await?;
-        }
-    }
-    sqlx::query(
-        "UPDATE workos_memberships SET applied_at = now() \
-         WHERE workos_user_id = $1 AND workos_org_id = $2",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .execute(&mut *tx)
-    .await?;
+    // The same decision as the webhook receiver, from the stored memberships.
+    let sync = workos_memberships::apply_role(&mut tx, user, workos_org, operator, org).await?;
     tx.commit().await?;
-    Ok(applied)
+    for role_slug in &sync.unknown_roles {
+        tracing::warn!(
+            event = "email.membership_unknown_role",
+            workos_user_id = %user,
+            workos_org_id = %workos_org,
+            role_slug = %role_slug,
+            "membership role is not an Anseo role; it is not applied"
+        );
+    }
+    Ok(sync.decision != RoleDecision::Keep)
 }
 
 async fn provisioning_events_exist(storage: &Storage) -> Result<bool, NotifyError> {

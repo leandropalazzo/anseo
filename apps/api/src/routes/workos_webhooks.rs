@@ -14,6 +14,7 @@ use std::time::Duration;
 use anseo_comms::dispatch::{DispatchResult, Dispatcher};
 use anseo_comms::recipient_hash;
 use anseo_comms::transactional::{Mailer, TransactionalTemplate, Vars};
+use anseo_storage::repositories::workos_memberships::{self, MembershipEvent, RoleDecision};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -525,51 +526,51 @@ async fn invitation_email(
 // Membership, user and session sync
 // ---------------------------------------------------------------------------
 
-/// Record the membership's latest state, then set `operator_org_roles` from
-/// every state known for this user and organization. The result does not depend
-/// on delivery order, except that a role kept through an unrecognised slug is
-/// whichever role was in place when that slug arrived.
+/// Record the event in the membership's stored state, then set
+/// `operator_org_roles` from every stored membership of this user and
+/// organization (`anseo_storage::repositories::workos_memberships`, shared
+/// with the worker sweep). The result depends on which events were received,
+/// not on the order in which they arrived:
+///
+/// - an active membership whose role slug is not an Anseo role carries no
+///   information about the role. It is logged, and it never grants, changes or
+///   removes a role, nor hides an older event that does;
+/// - a deleted membership is final, and otherwise the newest event that does
+///   carry information wins for its membership;
+/// - the newest active membership with a known role sets the role. With none,
+///   a deleted or inactive membership removes it. A deletion also removes the
+///   member's brand grants.
 async fn sync_membership(
     state: &AppState,
     event: &Event,
     deleted: bool,
 ) -> Result<&'static str, Failure> {
-    let membership = event.text("id")?;
     let user = event.text("user_id")?;
     let workos_org = event.text("organization_id")?;
-    let at = event
-        .created_at
-        .ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_event"))?;
-    let role = event.data.pointer("/role/slug").and_then(Value::as_str);
-    // The slug is stored as WorkOS sent it; whether it names an Anseo role is
-    // decided when the state is applied.
-    let active = !deleted && event.data.get("status").and_then(Value::as_str) == Some("active");
+    let received = MembershipEvent {
+        membership_id: event.text("id")?,
+        workos_user_id: user,
+        workos_org_id: workos_org,
+        // The slug is stored as WorkOS sent it.
+        role_slug: event.data.pointer("/role/slug").and_then(Value::as_str),
+        active: !deleted && event.data.get("status").and_then(Value::as_str) == Some("active"),
+        deleted,
+        at: event
+            .created_at
+            .ok_or(Failure(StatusCode::BAD_REQUEST, "invalid_event"))?,
+    };
 
     let mut tx = state.storage.pool().begin().await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 663))")
-        .bind(format!("{user}:{workos_org}"))
-        .execute(&mut *tx)
-        .await?;
-    // A deletion is final. Otherwise the newer event wins, and on a tie only a
-    // change that removes access does.
+    workos_memberships::lock_member(&mut tx, user, workos_org).await?;
+    workos_memberships::record_event(&mut tx, &received).await?;
+    // The worker sweep comes back to a member whose memberships received an
+    // event after they were last applied.
     sqlx::query(
-        "INSERT INTO workos_memberships AS m \
-             (membership_id, workos_user_id, workos_org_id, role_slug, active, deleted, last_event_at) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7) \
-         ON CONFLICT (membership_id) DO UPDATE SET \
-             role_slug = EXCLUDED.role_slug, active = EXCLUDED.active, \
-             deleted = EXCLUDED.deleted, last_event_at = EXCLUDED.last_event_at \
-         WHERE NOT m.deleted AND (EXCLUDED.deleted \
-             OR EXCLUDED.last_event_at > m.last_event_at \
-             OR (EXCLUDED.last_event_at = m.last_event_at AND NOT EXCLUDED.active))",
+        "UPDATE workos_memberships SET received_at = now() \
+         WHERE workos_user_id = $1 AND workos_org_id = $2",
     )
-    .bind(membership)
     .bind(user)
     .bind(workos_org)
-    .bind(role)
-    .bind(active)
-    .bind(deleted)
-    .bind(at)
     .execute(&mut *tx)
     .await?;
 
@@ -583,17 +584,6 @@ async fn sync_membership(
             .bind(user)
             .fetch_optional(&mut *tx)
             .await?;
-    // Mapped now: this delivery applies the state below.
-    sqlx::query(
-        "UPDATE workos_memberships SET received_at = now(), \
-             applied_at = CASE WHEN $2 THEN now() END \
-         WHERE workos_user_id = $1 AND workos_org_id = $3",
-    )
-    .bind(user)
-    .bind(org.is_some() && operator.is_some())
-    .bind(workos_org)
-    .execute(&mut *tx)
-    .await?;
     // Provisioning organizations and operators belongs to sign-up. The worker
     // applies the stored state once both are mapped.
     let (Some(org), Some(operator)) = (org, operator) else {
@@ -601,66 +591,23 @@ async fn sync_membership(
         return Ok("membership_recorded_unmapped");
     };
 
-    sqlx::query("SELECT set_config('app.org', $1, true)")
-        .bind(org.to_string())
-        .execute(&mut *tx)
-        .await?;
-    // The newest active membership decides; `None` means there is none.
-    let effective: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT role_slug FROM workos_memberships \
-         WHERE workos_user_id = $1 AND workos_org_id = $2 AND active AND NOT deleted \
-         ORDER BY last_event_at DESC, membership_id LIMIT 1",
-    )
-    .bind(user)
-    .bind(workos_org)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let outcome = match effective {
-        // An active membership whose role is not an Anseo role grants nothing
-        // and takes nothing away: the member keeps the role they have, if any.
-        Some(role) if !role.as_deref().is_some_and(is_known_role) => {
-            tracing::warn!(
-                event = "workos_webhook.unknown_role",
-                workos_user_id = %user,
-                workos_org_id = %workos_org,
-                role_slug = role.as_deref().unwrap_or(""),
-                "membership role is not an Anseo role; the stored role is left unchanged"
-            );
-            "membership_role_unknown"
-        }
-        Some(role) => {
-            sqlx::query(
-                "INSERT INTO operator_org_roles (operator_id, org_id, role) \
-                 VALUES ($1, $2, $3::org_role) \
-                 ON CONFLICT (operator_id, org_id) DO UPDATE SET role = EXCLUDED.role",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(role)
-            .execute(&mut *tx)
-            .await?;
-            "membership_synced"
-        }
-        None => {
-            sqlx::query("DELETE FROM operator_org_roles WHERE operator_id = $1 AND org_id = $2")
-                .bind(operator)
-                .bind(org)
-                .execute(&mut *tx)
-                .await?;
-            // Once the member is gone, a later re-add starts without the old
-            // brand grants. A suspended membership keeps them.
-            sqlx::query(
-                "DELETE FROM brand_grants WHERE operator_id = $1 AND org_id = $2 \
-                 AND NOT EXISTS (SELECT 1 FROM workos_memberships \
-                     WHERE workos_user_id = $3 AND workos_org_id = $4 AND NOT deleted)",
-            )
-            .bind(operator)
-            .bind(org)
-            .bind(user)
-            .bind(workos_org)
-            .execute(&mut *tx)
-            .await?;
-            "membership_removed"
+    let sync = workos_memberships::apply_role(&mut tx, user, workos_org, operator, org).await?;
+    let outcome = if !received.informs_role() {
+        tracing::warn!(
+            event = "workos_webhook.unknown_role",
+            workos_user_id = %user,
+            workos_org_id = %workos_org,
+            role_slug = received.role_slug.unwrap_or(""),
+            "membership role is not an Anseo role; it is not applied"
+        );
+        "membership_role_unknown"
+    } else {
+        match sync.decision {
+            RoleDecision::Grant(_) => "membership_synced",
+            RoleDecision::Remove => "membership_removed",
+            // Not reached: an event that informs the role is stored, so the
+            // stored memberships are never all unknown here.
+            RoleDecision::Keep => "membership_role_unknown",
         }
     };
     let owners: bool = sqlx::query_scalar(

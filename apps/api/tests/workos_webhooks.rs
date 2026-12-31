@@ -626,6 +626,317 @@ async fn an_unknown_role_creates_no_role(admin: PgPool) {
     assert_eq!(role(&admin, operator).await.as_deref(), Some("viewer"));
 }
 
+// ---------------------------------------------------------------------------
+// Delivery order (AC5): the final role is a function of the events received
+// ---------------------------------------------------------------------------
+
+/// One membership event of a scenario: the membership, the event kind, the
+/// role slug, the status, and the event time in seconds after the scenario
+/// starts.
+type Step = (&'static str, &'static str, &'static str, &'static str, i64);
+
+const CUSTOM_ROLE: &str = "contractor";
+
+/// Every order of `0..n`.
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    fn extend(prefix: &mut Vec<usize>, n: usize, all: &mut Vec<Vec<usize>>) {
+        if prefix.len() == n {
+            all.push(prefix.clone());
+            return;
+        }
+        for next in 0..n {
+            if !prefix.contains(&next) {
+                prefix.push(next);
+                extend(prefix, n, all);
+                prefix.pop();
+            }
+        }
+    }
+    let mut all = Vec::new();
+    extend(&mut Vec::new(), n, &mut all);
+    all
+}
+
+/// A member of `org` that no other delivery order touches, holding one brand
+/// grant and, when given, a role that no stored event accounts for.
+async fn scenario_member(admin: &PgPool, org: Uuid, run: &str, held: Option<&str>) -> Uuid {
+    let operator: Uuid = sqlx::query_scalar(
+        "INSERT INTO operators (login, email, workos_user_id) VALUES ($1, $2, $3) RETURNING id",
+    )
+    .bind(run)
+    .bind(format!("{run}@acme.test"))
+    .bind(format!("user_{run}"))
+    .fetch_one(admin)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO brand_grants (operator_id, project_id, org_id) VALUES ($1, $2, $3)")
+        .bind(operator)
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .execute(admin)
+        .await
+        .unwrap();
+    if let Some(held) = held {
+        sqlx::query(
+            "INSERT INTO operator_org_roles (operator_id, org_id, role) \
+             VALUES ($1, $2, $3::org_role)",
+        )
+        .bind(operator)
+        .bind(org)
+        .bind(held)
+        .execute(admin)
+        .await
+        .unwrap();
+    }
+    operator
+}
+
+fn step_event(run: &str, event_id: &str, step: &Step, start: chrono::DateTime<Utc>) -> Value {
+    let (membership, kind, role, status, at) = *step;
+    json!({
+        "id": event_id,
+        "event": format!("organization_membership.{kind}"),
+        "created_at": (start + TimeDelta::seconds(at)).to_rfc3339(),
+        "data": {
+            "id": format!("{run}_{membership}"),
+            "user_id": format!("user_{run}"),
+            "organization_id": "org_01",
+            "role": { "slug": role },
+            "status": status,
+        },
+    })
+}
+
+/// `(role, number of brand grants)`.
+async fn access(admin: &PgPool, operator: Uuid) -> (Option<String>, i64) {
+    let grants = sqlx::query_scalar("SELECT count(*) FROM brand_grants WHERE operator_id = $1")
+        .bind(operator)
+        .fetch_one(admin)
+        .await
+        .unwrap();
+    (role(admin, operator).await, grants)
+}
+
+/// Deliver `steps` in every order, each order to a member of its own, and
+/// require the same final role and brand grants. With `replay`, also deliver
+/// every event again, as the same event and as a new event with the same
+/// content, and require that nothing changes.
+#[allow(clippy::too_many_arguments)]
+async fn assert_every_order(
+    app: &App,
+    admin: &PgPool,
+    org: Uuid,
+    name: &str,
+    held: Option<&str>,
+    steps: &[Step],
+    expected: (Option<&str>, i64),
+    replay: bool,
+) {
+    let start = Utc::now() - TimeDelta::hours(1);
+    let expected = (expected.0.map(str::to_string), expected.1);
+    for (n, order) in permutations(steps.len()).into_iter().enumerate() {
+        let run = format!("{name}{n}");
+        let operator = scenario_member(admin, org, &run, held).await;
+        for &i in &order {
+            let event = step_event(&run, &format!("{run}_e{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &event).await.0, StatusCode::OK);
+        }
+        assert_eq!(
+            access(admin, operator).await,
+            expected,
+            "{name}: delivery order {order:?}"
+        );
+        if !replay {
+            continue;
+        }
+        for &i in order.iter().rev() {
+            let same = step_event(&run, &format!("{run}_e{i}"), &steps[i], start);
+            let (status, response) = deliver(app, &same).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(response.contains("duplicate"), "{response}");
+            let again = step_event(&run, &format!("{run}_again{i}"), &steps[i], start);
+            assert_eq!(deliver(app, &again).await.0, StatusCode::OK);
+            assert_eq!(
+                access(admin, operator).await,
+                expected,
+                "{name}: order {order:?}, then event {i} again"
+            );
+        }
+    }
+}
+
+/// Audit round 6, D1, scenario A — the member is removed and then added again
+/// with a custom role. The removal counts whenever it arrives.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_removal_counts_in_any_order_around_an_unknown_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let removed: [Step; 2] = [
+        ("om_1", "deleted", "owner", "active", 20),
+        ("om_2", "created", CUSTOM_ROLE, "active", 30),
+    ];
+    // `owner` is already held; the event that granted it is not replayed.
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "held",
+        Some("owner"),
+        &removed,
+        (None, 0),
+        true,
+    )
+    .await;
+    // The same with the event that granted `owner` in the set.
+    let all: [Step; 3] = [
+        ("om_1", "created", "owner", "active", 10),
+        removed[0],
+        removed[1],
+    ];
+    assert_every_order(&app, &admin, org, "full", None, &all, (None, 0), true).await;
+    // The removal is recorded as a removal, not as an unknown role.
+    assert_eq!(outcome(&admin, "held1_e0").await, "membership_removed");
+    assert_eq!(outcome(&admin, "held1_e1").await, "membership_role_unknown");
+}
+
+/// Audit round 6, D1, scenario B — one membership is suspended and then made
+/// active again with a custom role. The suspension counts whenever it arrives,
+/// and a suspension keeps the brand grants.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_suspension_counts_in_any_order_around_an_unknown_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 3] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", "owner", "inactive", 20),
+        ("om_1", "updated", CUSTOM_ROLE, "active", 30),
+    ];
+    assert_every_order(&app, &admin, org, "susp", None, &steps, (None, 1), true).await;
+}
+
+/// Audit round 6, D1 — a downgrade to a known role counts whenever it arrives.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_downgrade_counts_in_any_order_around_an_unknown_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 3] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", "viewer", "active", 20),
+        ("om_1", "updated", CUSTOM_ROLE, "active", 30),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "down",
+        None,
+        &steps,
+        (Some("viewer"), 1),
+        true,
+    )
+    .await;
+}
+
+/// Story 66.6 AC5a — with nothing else known, an unknown role leaves a role the
+/// member already holds exactly as it is, and says so in a warning.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn an_unknown_role_alone_keeps_a_role_held_before(admin: PgPool) {
+    let logs = logs();
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 2] = [
+        ("om_1", "created", "held_before_slug", "active", 10),
+        ("om_1", "updated", "held_before_slug", "active", 20),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "alone",
+        Some("owner"),
+        &steps,
+        (Some("owner"), 1),
+        true,
+    )
+    .await;
+    assert_eq!(
+        outcome(&admin, "alone0_e0").await,
+        "membership_role_unknown"
+    );
+    let text = logs.text();
+    let warning = text
+        .lines()
+        .find(|line| line.contains("held_before_slug"))
+        .unwrap_or_else(|| panic!("no warning names the unknown slug"));
+    assert!(warning.contains("WARN"), "{warning}");
+    assert!(warning.contains("workos_webhook.unknown_role"), "{warning}");
+    assert!(warning.contains("user_alone0"), "{warning}");
+    assert!(!warning.contains("@acme.test"), "{warning}");
+}
+
+/// Two memberships and five events, in all 120 orders: one final state.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn every_delivery_order_of_one_set_of_events_gives_one_role(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let steps: [Step; 5] = [
+        ("om_1", "created", "owner", "active", 10),
+        ("om_1", "updated", CUSTOM_ROLE, "active", 20),
+        ("om_1", "updated", "owner", "inactive", 30),
+        ("om_2", "created", "admin", "active", 40),
+        ("om_2", "updated", CUSTOM_ROLE, "active", 50),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "set",
+        None,
+        &steps,
+        (Some("admin"), 1),
+        false,
+    )
+    .await;
+    // The same set with the second membership deleted instead of promoted. A
+    // deletion removes the brand grants in every order.
+    let steps: [Step; 5] = [
+        steps[0],
+        steps[1],
+        steps[2],
+        ("om_2", "deleted", "admin", "active", 40),
+        steps[4],
+    ];
+    assert_every_order(&app, &admin, org, "gone", None, &steps, (None, 0), false).await;
+}
+
+/// Two events for one membership with the same event time: the result does not
+/// depend on which arrives first, and it is the one that grants less.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn events_with_the_same_time_give_the_same_role_in_either_order(admin: PgPool) {
+    let (org, _) = member_fixture(&admin).await;
+    let app = app(&admin).await;
+    let roles: [Step; 2] = [
+        ("om_1", "updated", "owner", "active", 10),
+        ("om_1", "updated", "viewer", "active", 10),
+    ];
+    assert_every_order(
+        &app,
+        &admin,
+        org,
+        "tie",
+        None,
+        &roles,
+        (Some("viewer"), 1),
+        true,
+    )
+    .await;
+    let suspended: [Step; 2] = [
+        ("om_1", "updated", "owner", "active", 10),
+        ("om_1", "updated", "owner", "inactive", 10),
+    ];
+    assert_every_order(&app, &admin, org, "off", None, &suspended, (None, 1), true).await;
+}
+
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn user_deletion_session_revocation_and_unknown_events(admin: PgPool) {
     let (_, operator) = member_fixture(&admin).await;

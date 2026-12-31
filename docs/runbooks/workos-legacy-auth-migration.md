@@ -135,8 +135,24 @@ In WorkOS, create the role slugs `owner`, `admin`, `billing`, `operator` and
 An active membership whose role slug is not one of those five is logged as a
 warning (`workos_webhook.unknown_role` in the API, `email.membership_unknown_role`
 in the worker sweep) and is not applied: it creates no role, and it never
-removes or changes the role the member already has. A membership that is
-deleted or no longer active in WorkOS still removes the role.
+removes or changes the role the member already has. It carries no information
+about the role, so it also never hides another event that does.
+
+The role always follows from the membership events received, whatever order
+WorkOS delivers them in, in the API and in the worker sweep alike:
+
+- For each membership, the newest event that is a deletion, a status other
+  than `active`, or an active status with one of the five slugs counts. A
+  deletion is final for that membership id. An older event of this kind that
+  arrives after a newer event with an unknown slug still counts.
+- The member's role is the role of the newest active membership with one of
+  the five slugs.
+- With no such membership, a membership that is deleted or no longer active
+  in WorkOS removes the role. A deletion also removes the member's brand
+  grants, including when the member was added again and that event arrived
+  first; a suspension keeps them.
+- A member for whom only unknown slugs were ever received keeps the role
+  already held, if any.
 
 ## 2. Plan (dry run)
 
