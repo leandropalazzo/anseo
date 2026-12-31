@@ -281,7 +281,8 @@ fn cli_help_prints_subcommands() {
 #[test]
 fn init_yes_tier_0_bring_up_exits_zero() {
     // --yes → tier 0 → no server to start → exits 0 cleanly.
-    // DATABASE_URL is not set in CI; tier 0 still exits 0 (just prints a hint).
+    // CI sets DATABASE_URL, but the `anseo()` helper removes it for the spawned
+    // process; tier 0 still exits 0 (just prints a hint).
     let dir = TempDir::new().unwrap();
     anseo()
         .args(["init", "--yes", "--dir"])
@@ -351,13 +352,14 @@ fn init_yes_with_timeout_secs_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_adopt_instance_flag_exits_zero() {
-    // --adopt-instance is accepted by the CLI. DATABASE_URL is removed for this
-    // process, so preflight skips the DB check and the command exits 0 cleanly.
-    // Without that, a test run that sets DATABASE_URL would let this command
-    // rewrite the sentinel that parallel `init` tests share.
+    // --adopt-instance is accepted by the CLI. The `anseo()` helper removes
+    // DATABASE_URL for this process, so preflight skips the DB check and the
+    // command exits 0 cleanly. Without that, a test run that sets DATABASE_URL
+    // would let this command rewrite the sentinel that parallel `init` tests
+    // share. What the flag does against a database is tested in
+    // `preflight_db.rs`.
     let dir = TempDir::new().unwrap();
     anseo()
-        .env_remove("DATABASE_URL")
         .args(["init", "--yes", "--adopt-instance", "--dir"])
         .arg(dir.path())
         .assert()
@@ -366,14 +368,15 @@ fn init_yes_with_adopt_instance_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_reinit_flag_exits_zero() {
-    // --reinit is accepted by the CLI. DATABASE_URL is removed for this
-    // process, so preflight skips the DB check and the command exits 0 cleanly.
-    // Without that, a test run that sets DATABASE_URL would let this command
-    // delete the sentinel row and file that parallel `init` tests share, and
-    // those tests could then fail with "DB sentinel mismatch".
+    // --reinit is accepted by the CLI. The `anseo()` helper removes
+    // DATABASE_URL for this process, so preflight skips the DB check and the
+    // command exits 0 cleanly. Without that, a test run that sets DATABASE_URL
+    // would let this command delete the sentinel row and file that parallel
+    // `init` tests share, and those tests could then fail with "DB sentinel
+    // mismatch". What the flag does against a database is tested in
+    // `preflight_db.rs`.
     let dir = TempDir::new().unwrap();
     anseo()
-        .env_remove("DATABASE_URL")
         .args(["init", "--yes", "--reinit", "--dir"])
         .arg(dir.path())
         .assert()
@@ -397,11 +400,13 @@ fn config_error_exits_with_code_64() {
 /// back to the age-file and in-memory legs.
 ///
 /// It also never inherits `DATABASE_URL`. A test run usually sets that
-/// variable for the database tests of other crates; with it, every `anseo`
-/// process spawned here would run its preflight against that one shared
-/// database, and `prompt run` would store rows in it, so parallel tests could
-/// fail on each other (sentinel mismatch, duplicate prompt name). No test in
-/// this directory needs a database through the spawned binary.
+/// variable for the database tests of other crates. With it, every
+/// `anseo init` spawned by the smoke tests would run its preflight (only
+/// `init` runs it) against that one shared database, and every
+/// `anseo prompt run` would store its rows there, so parallel tests could
+/// fail on each other (sentinel mismatch, duplicate prompt name). The spawned
+/// binary gets a database in `preflight_db.rs` instead: a private one per
+/// test, for the preflight and for the rows of `prompt run`.
 fn with_keyring_disabled(mut cmd: Command) -> Command {
     cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
     cmd.env_remove("DATABASE_URL");

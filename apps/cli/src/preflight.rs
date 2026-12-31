@@ -450,10 +450,19 @@ mod tests {
                     let mut reads = 0u32;
                     while writes.load(Ordering::Relaxed) < MIN_WRITES || reads < MIN_READS {
                         if started.elapsed() > TIME_LIMIT {
-                            return Err(format!(
-                                "only {} of {MIN_WRITES} writes after {TIME_LIMIT:?}",
-                                writes.load(Ordering::Relaxed)
-                            ));
+                            // Name the counter that is short: the writers'
+                            // shared one, or this reader's own.
+                            let written = writes.load(Ordering::Relaxed);
+                            return Err(if written < MIN_WRITES {
+                                format!(
+                                    "only {written} of {MIN_WRITES} writes after {TIME_LIMIT:?}"
+                                )
+                            } else {
+                                format!(
+                                    "only {reads} of {MIN_READS} reads by one reader after \
+                                     {TIME_LIMIT:?} ({written} writes)"
+                                )
+                            });
                         }
                         match read_sentinel_in(&dir) {
                             Ok(Some(found)) if found == uuid => reads += 1,
