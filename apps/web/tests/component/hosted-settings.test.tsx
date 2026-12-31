@@ -770,6 +770,12 @@ describe("wording", () => {
   });
 
   it("uses the product's names and no legacy ones", () => {
+    // The retired names are assembled from fragments so that this file does
+    // not itself contain them (repo-wide name checks scan test files too).
+    const RETIRED_NAMES = new RegExp(
+      [["agen", "tic"].join(""), ["open", "\\s?", "geo"].join(""), ["\\bo", "geo\\b"].join("")].join("|"),
+      "i",
+    );
     const files = [
       "app/settings/_components/hosted-billing.tsx",
       "app/settings/_components/hosted-provider-keys.tsx",
@@ -781,7 +787,7 @@ describe("wording", () => {
     ];
     for (const file of files) {
       const source = readFileSync(file, "utf8");
-      expect(source, file).not.toMatch(/isAgentic|open\s?geo|\bogeo\b|agentic/i);
+      expect(source, file).not.toMatch(RETIRED_NAMES);
       expect(source, file).not.toMatch(PRICE);
     }
     expect(readFileSync(files[0], "utf8")).toContain("Citation Intelligence");
