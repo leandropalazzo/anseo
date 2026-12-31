@@ -1,4 +1,4 @@
-//! Integration tests for `ogeo mcp install-config`.
+//! Integration tests for `anseo mcp install-config`.
 
 use anseo_cli::commands::mcp::{run_install_config, InstallConfigArgs};
 use tempfile::tempdir;

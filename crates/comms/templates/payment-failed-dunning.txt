@@ -1,0 +1,21 @@
+We could not process your payment
+
+Hi {{first_name}}, the latest payment for the {{org_name}} subscription did not go through. This can happen when a card expires, has insufficient funds, or is declined by the bank.
+
+Plan:         {{plan_name}}
+Amount due:   {{amount_due}} {{currency}}
+Attempt:      {{attempt_count}}
+Next retry:   {{retry_date}}
+
+Please update your payment method to keep your plan and scheduled runs active. If payment is still outstanding after {{grace_period_end}}, paid features may be paused. Your data is not deleted because of a failed payment.
+
+Update payment method: {{portal_url}}
+View the invoice: {{invoice_url}}
+
+If you have already paid, no action is needed.
+
+---
+You are receiving this billing notice because you manage billing or own the {{org_name}} organization on Anseo.
+Questions? Write to support@anseo.ai.
+{{legal_entity_name}} · {{registered_address}}
+Privacy: https://anseo.ai/privacy · Terms: https://anseo.ai/terms

@@ -1,0 +1,20 @@
+Welcome to Anseo
+
+Your workspace is ready, {{first_name}}
+
+Thanks for creating {{org_name}} on Anseo. You can now track how AI assistants mention and cite your brand, and fix what stops them from reading your site.
+
+Three good first steps:
+01  Add the domain you want to track.
+02  Add the prompts your customers ask AI assistants.
+03  Run your first check and review the results.
+
+Open your workspace: {{dashboard_url}}
+
+Your plan: {{plan_name}}. You can review usage and credits at any time in your billing settings.
+
+---
+You are receiving this email because an Anseo account was created with this address.
+Questions? Write to support@anseo.ai.
+{{legal_entity_name}} · {{registered_address}}
+Privacy: https://anseo.ai/privacy · Terms: https://anseo.ai/terms

@@ -3,9 +3,9 @@
 //! bind-acceptability guard, and build the [`AppState`] + router.
 //!
 //! Hoisted out of `apps/api/src/main.rs` so the exact same assembly is reused
-//! **in-process** by `ogeo serve` (Story 37.1), which boots the API and the
+//! **in-process** by `anseo serve` (Story 37.1), which boots the API and the
 //! worker in a single binary. The standalone `anseo-api` binary and the
-//! folded `ogeo serve` supervisor share one implementation instead of
+//! folded `anseo serve` supervisor share one implementation instead of
 //! duplicating ~150 lines of seeding/guard logic.
 
 use std::sync::Arc;
@@ -62,12 +62,12 @@ impl BootedParts {
 }
 
 /// Options for [`build_api`]. Mirrors the env-var reads the binary used to do
-/// inline so callers (the binary, `ogeo serve`) can pass values explicitly.
+/// inline so callers (the binary, `anseo serve`) can pass values explicitly.
 pub struct ApiBootConfig {
     pub database_url: String,
     pub bind_addr: String,
     pub config_path: String,
-    /// Story 37.1 — when `ogeo serve` boots the API in-process it injects
+    /// Story 37.1 — when `anseo serve` boots the API in-process it injects
     /// supervisor metadata so `GET /v1/serve/status` can report the active
     /// tier and component liveness. `None` for standalone `anseo-api` binary.
     pub serve_info: Option<std::sync::Arc<ServeInfo>>,
@@ -258,6 +258,18 @@ pub async fn build_parts(opts: ApiBootConfig) -> Result<BootedParts, Box<dyn std
     // A malformed embedded catalog is a build defect: refuse to boot.
     anseo_analytics::semantic::catalog()
         .map_err(|e| anyhow::anyhow!("semantic catalog is invalid: {e}"))?;
+    // Story 66.3. Hosted mode already refused to boot on a bad mail setup;
+    // elsewhere a bad one only disables these emails.
+    let mailer = match anseo_comms::transactional::Mailer::from_env() {
+        Ok(mailer) => mailer.map(Arc::new),
+        Err(err) => {
+            tracing::warn!(event = "email.misconfigured", error = %err);
+            None
+        }
+    };
+    let state = state.with_mailer(mailer).with_workos_webhooks(
+        crate::routes::workos_webhooks::WorkOsWebhookConfig::from_env().map(Arc::new),
+    );
     let mut state = match workos {
         Some(verifier) => state.with_workos(verifier),
         None => state,
@@ -345,6 +357,13 @@ async fn load_and_seed(
                     project = %project_id,
                     "seeded bootstrap API key from ANSEO_BOOTSTRAP_API_KEY (project had no active keys)"
                 );
+                if anseo_core::legacy_compat::is_well_known_dev_bootstrap_default(plaintext) {
+                    tracing::warn!(
+                        event = "service.bootstrap_key_well_known",
+                        "the bootstrap API key is a published dev default; \
+                         set your own ANSEO_BOOTSTRAP_API_KEY before exposing this stack"
+                    );
+                }
                 active_keys = 1;
             }
         }
@@ -439,7 +458,7 @@ pub async fn db_role_readiness(
 /// Bind the booted API to its validated socket and serve until `shutdown`
 /// resolves, then drain in-flight requests (axum graceful shutdown).
 ///
-/// Keeps `axum` confined to this crate so `ogeo serve` (which has no axum dep)
+/// Keeps `axum` confined to this crate so `anseo serve` (which has no axum dep)
 /// can drive the HTTP server through a plain future-based seam.
 pub async fn serve_with_shutdown(
     booted: BootedApi,
@@ -456,7 +475,7 @@ pub async fn serve_with_shutdown(
 /// channel so SSE subscribers see worker lifecycle events. Restarts on error
 /// with a 5s backoff so a transient DB blip never permanently disables SSE.
 ///
-/// Public so `ogeo serve` reuses the exact same bridge when it runs the API and
+/// Public so `anseo serve` reuses the exact same bridge when it runs the API and
 /// worker in one process.
 pub fn spawn_notify_bridge(
     database_url: String,

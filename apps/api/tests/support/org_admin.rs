@@ -12,9 +12,9 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 /// Operator credential configured for every test in this binary.
-pub const OPERATOR_KEY: &str = "ogeo_operator_admin_surface_key_00";
-/// A well-formed project API key (`ogeo_<32 base62>`).
-pub const PROJECT_KEY: &str = "ogeo_OrgAdminSurfaceProjectKey0000000";
+pub const OPERATOR_KEY: &str = "anseo_operator_admin_surface_key_00";
+/// A well-formed project API key (`anseo_<32 base62>`).
+pub const PROJECT_KEY: &str = "anseo_OrgAdminSurfaceProjectKey0000000";
 pub const PROJECT_BRAND: &str = "org-admin-surface-brand";
 
 /// Routes under the org-administration prefixes that are deliberately NOT
@@ -135,7 +135,7 @@ pub async fn fixture(pool: sqlx::PgPool) -> Fixture {
             pid,
             "org-admin-surface",
             &anseo_core::api_key::sha256_hex(PROJECT_KEY),
-            &PROJECT_KEY[5..13],
+            &PROJECT_KEY[6..14],
         )
         .await
         .expect("seed key");

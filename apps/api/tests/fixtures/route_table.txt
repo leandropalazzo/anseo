@@ -212,6 +212,7 @@ POST /v1/verification/check
 POST /v1/verification/start
 POST /v1/verify/:token
 POST /v1/webhooks/stripe
+POST /v1/webhooks/workos
 PUT /v1/dashboards/:id/layout
 PUT /v1/operator/config/benchmark-gate
 PUT /v1/orgs/:org_id/branding

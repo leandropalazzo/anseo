@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use anseo_api::boot::{build_api, serve_with_shutdown, ApiBootConfig};
 use anseo_api::routes::serve_status::ServeInfo;
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use anseo_storage::Storage;
 use anseo_worker::dispatch::{default_run_quota, BillingCreditGate};
 use anseo_worker::run::{load_dispatch_context, run_poll_loop};
@@ -125,7 +125,7 @@ fn resolve_config_path(projects_dir: &Option<std::path::PathBuf>) -> String {
     }
 }
 
-pub async fn run(args: ServeArgs) -> Result<(), OpenGeoError> {
+pub async fn run(args: ServeArgs) -> Result<(), AnseoError> {
     let bind_addr = resolve_bind(&args.bind, args.port);
     let config_path = resolve_config_path(&args.projects_dir);
 
@@ -163,7 +163,7 @@ pub async fn run(args: ServeArgs) -> Result<(), OpenGeoError> {
         serve_info: Some(serve_info),
     })
     .await
-    .map_err(|e| OpenGeoError::Config(format!("failed to boot API: {e}")))?;
+    .map_err(|e| AnseoError::Config(format!("failed to boot API: {e}")))?;
 
     let socket = booted.socket;
 
@@ -179,7 +179,7 @@ pub async fn run(args: ServeArgs) -> Result<(), OpenGeoError> {
     // its pool inside `AppState`). External `DATABASE_URL` for this story.
     let worker_storage =
         Arc::new(Storage::connect(&database_url).await.map_err(|e| {
-            OpenGeoError::Config(format!("worker failed to connect to Postgres: {e}"))
+            AnseoError::Config(format!("worker failed to connect to Postgres: {e}"))
         })?);
     // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
     // in Unlimited when the OSS binary no longer enforces plan-based caps.
@@ -230,7 +230,7 @@ pub async fn run(args: ServeArgs) -> Result<(), OpenGeoError> {
         // Server error: trip shutdown so the worker also stops, then surface it.
         let _ = shutdown_tx.send(true);
         let _ = worker_handle.await;
-        return Err(OpenGeoError::Config(format!("API server error: {err}")));
+        return Err(AnseoError::Config(format!("API server error: {err}")));
     }
 
     // API stopped (graceful). Ensure the worker is also told to stop, then join.

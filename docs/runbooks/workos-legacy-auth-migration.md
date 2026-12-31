@@ -113,10 +113,71 @@ Build the API with `--features workos` (`cargo build --release -p anseo-api
 | `WORKOS_CLIENT_ID` | required |
 | `WORKOS_ISSUER`, `WORKOS_JWKS_URL` | optional; read from the OpenID configuration when unset |
 | `WORKOS_AUDIENCE` | only if a JWT template adds `aud` |
-| `RESEND_API_KEY`, `ANSEO_MAIL_FROM`, `ANSEO_MAIL_REPLY_TO` | required; boot fails without them |
+| `RESEND_API_KEY`, `ANSEO_MAIL_FROM`, `ANSEO_MAIL_REPLY_TO` | required; boot fails without them. `ANSEO_EMAIL_FROM` overrides `ANSEO_MAIL_FROM` |
+| `WORKOS_WEBHOOK_SECRET` | API; `POST /v1/webhooks/workos` answers 503 without it |
+| `WORKOS_API_KEY` | API; fetches the codes and links for the auth emails |
+| `ANSEO_LEGAL_ENTITY_NAME`, `ANSEO_REGISTERED_ADDRESS` | API and worker; no template is sent without both |
+| `ANSEO_DASHBOARD_URL` | API and worker; base of the links in the emails |
+
+The worker sends the credit, dunning and welcome emails, so it needs
+`ANSEO_AUTH_PROVIDER=workos`, the `RESEND_API_KEY` and `ANSEO_MAIL_*` settings
+and the last two rows too. With `ANSEO_AUTH_PROVIDER=workos`, the worker also
+applies WorkOS memberships that arrived before their organization or user was
+mapped. That sweep does not depend on the email settings.
+
+Point a WorkOS webhook at `https://<api host>/v1/webhooks/workos` for
+`email_verification.created`, `password_reset.created`, `invitation.created`,
+`organization_membership.*`, `user.deleted` and `session.revoked`.
 
 In WorkOS, create the role slugs `owner`, `admin`, `billing`, `operator` and
 `viewer`. The default `member` role is refused with 403.
+
+An active membership whose role slug is not one of those five, or that has no
+role slug, is not applied: it creates no role, and it never removes or changes
+the role the member already has. It carries no information about the role, so
+it also never hides another event that does. It is logged as a warning in two
+places:
+
+- `workos_webhook.unknown_role`, in the API log, for each such membership
+  event the webhook handles. It does not matter whether the user and the
+  organization are mapped yet, or whether the event changes what is stored.
+  The line has the event id, the membership id, the WorkOS user id, the WorkOS
+  organization id and the slug (empty when the membership has no role). A
+  repeat delivery of an event that was already processed is answered as
+  `duplicate` and logs nothing more. A delivery that failed and is retried
+  logs the line again. This is the only complete record of unknown slugs: a
+  slug that arrives after a known role for the same membership is not stored,
+  and a slug that arrives before one is replaced by it.
+- `email.membership_unknown_role`, in the worker log, when the sweep applies a
+  member whose stored memberships include one with such a slug. That is the
+  case only while nothing else is known about that membership. The line has
+  the WorkOS user id, the WorkOS organization id and the slug.
+
+So the same slug can appear in both logs: in the API log from the event, and
+in the worker log from the stored row, each time the sweep applies that
+member. Both lines mean the same thing: check the member's role in WorkOS.
+
+The role always follows from the membership events received, whatever order
+WorkOS delivers them in, in the API and in the worker sweep alike:
+
+- For each membership, the newest event that is a deletion, a status other
+  than `active`, or an active status with one of the five slugs counts. A
+  deletion is final for that membership id. An older event of this kind that
+  arrives after a newer event with an unknown slug still counts.
+- Ties are settled by a fixed rule, so the stored state of a membership id is
+  also the same in every delivery order: at the same event time a status
+  other than `active` wins, then the role later in the order `owner`, `admin`,
+  `operator`, `billing`, `viewer` (any other slug ranks below these), then
+  the greater slug text (a missing slug last); of several deletions the
+  earliest is kept.
+- The member's role is the role of the newest active membership with one of
+  the five slugs.
+- With no such membership, a membership that is deleted or no longer active
+  in WorkOS removes the role. A deletion also removes the member's brand
+  grants, once per membership id, including when the member was added again
+  and that event arrived first; a suspension keeps them.
+- A member for whom only unknown slugs were ever received keeps the role
+  already held, if any.
 
 ## 2. Plan (dry run)
 

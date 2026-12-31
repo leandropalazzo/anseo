@@ -280,3 +280,4 @@ export * from './widgetSpecFreshness';
 export * from './widgetSpecParameters';
 export * from './widgetSpecStatus';
 export * from './widgetSpecWidgetSpecVersion';
+export * from './workosWebhookBody';

@@ -280,7 +280,7 @@ export default async function OverviewPage() {
       ) : (
         <EmptyState
           title="No runs yet"
-          message="run a prompt (ogeo prompt run) to populate KPIs for the last 7 days"
+          message="run a prompt (anseo prompt run) to populate KPIs for the last 7 days"
         />
       )}
 
@@ -329,7 +329,7 @@ export default async function OverviewPage() {
           ) : (
             <EmptyState
               title="No runs yet"
-              message="ogeo prompt run · then refresh"
+              message="anseo prompt run · then refresh"
               className="m-[14px]"
             />
           )}

@@ -441,7 +441,7 @@ async fn upgrade_handler(
 }
 
 /// Verify a registry artifact and record the install. The on-disk materialize
-/// and worker hot-load belong to `ogeo plugin install` and Story 41.2's
+/// and worker hot-load belong to `anseo plugin install` and Story 41.2's
 /// load-path; this HTTP surface performs the verification plus audit-record
 /// half so the dashboard install button has a real, signature-checked backend.
 async fn do_install(

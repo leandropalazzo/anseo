@@ -6,7 +6,7 @@ import { useState } from "react";
 import { generateRecommendations } from "@/lib/api";
 
 /** Run the recommendation engine from the UI (Story 19.6 parity with
- *  `ogeo recommend generate`). Persists results and refreshes the list. */
+ *  `anseo recommend generate`). Persists results and refreshes the list. */
 export function GenerateButton() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
