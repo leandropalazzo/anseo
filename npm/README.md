@@ -31,7 +31,7 @@ The audit checks 10 open rules in three groups:
 
 `identity.llms_txt` passes when `/llms.txt` returns a 2xx response, or when the page has a `<meta name="robots">` tag and a crawler token such as `noai` or `gptbot` appears anywhere in its HTML. The audit does not read `robots.txt`.
 
-The same binary also has early commands for tracking a brand in LLM answers: `anseo init` creates the project files, `anseo prompt run` sends your prompts to the configured providers (needs provider keys; runs are saved only when `DATABASE_URL` points to PostgreSQL), and `anseo report generate` shows mention sentiment from saved runs (needs `DATABASE_URL`; its run totals always show 0 in this version). `anseo check visibility` is not available yet: it evaluates nothing and always exits with code 2, so do not use it in CI. See the [CLI manual](https://anseo.ai/docs/cli).
+The same binary also has early commands for tracking a brand in LLM answers. `anseo init` creates the project files; in an interactive terminal it can also start a local server or Docker Compose. `anseo prompt run` sends your prompts to the configured providers (needs provider keys; runs are saved only when `DATABASE_URL` points to PostgreSQL). `anseo report generate` needs `DATABASE_URL` and shows mention sentiment only for runs made through the Anseo API or its scheduled worker. Runs saved by `anseo prompt run` have no extracted mentions, so they add nothing to the report, and the report's run totals always show 0 in this version. `anseo check visibility` is not available yet: it evaluates nothing and always exits with code 2, so do not use it in CI. See the [CLI manual](https://anseo.ai/docs/cli).
 
 ## How this package works
 
