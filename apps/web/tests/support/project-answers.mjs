@@ -2,8 +2,9 @@
 // `fake-api.mjs`, for the hosted browser tests. Field names and value types
 // follow the Rust types behind the paths (apps/api/src/routes,
 // apps/api/src/setup_probe.rs, crates/analytics,
-// crates/crawler-ingest/src/metrics.rs). The API does not give two of these
-// answers today: the empty brand list and the `complete` ratio, see below.
+// crates/crawler-ingest/src/metrics.rs). The values are samples. The API does
+// not give all of them today, for example the empty brand list, the tool list
+// with only one tool and the `complete` ratio, see below.
 
 export const RUN_ID = "01JWJ5V7M00000000000000RN1";
 
@@ -216,7 +217,8 @@ export function emptyProjectAnswer(pathname) {
 }
 
 /**
- * The same for a project with data, or `undefined` for a path not listed above.
+ * The same for a project with data, or `undefined` for a path that is not in
+ * `PROJECT_WITH_DATA`.
  * @param {string} pathname
  * @returns {unknown}
  */
