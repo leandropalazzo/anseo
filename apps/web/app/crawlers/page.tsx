@@ -60,8 +60,9 @@ export default async function CrawlersPage({
   }
 
   const hasBots = (metrics?.bots.length ?? 0) > 0;
-  // Log ingest needs a machine token, which hosted users do not have.
-  const canIngest = !isHostedMode();
+  // Hosted, the API takes logs only with a project API key, and the dashboard
+  // calls it as the signed-in user.
+  const hosted = isHostedMode();
 
   return (
     <section data-testid="crawlers-page" className="space-y-[12px]">
@@ -90,10 +91,13 @@ export default async function CrawlersPage({
       />
 
       {!hasBots ? (
-        canIngest ? (
-          <ConnectSource projectName={primaryBrand} />
+        hosted ? (
+          <EmptyState
+            title="No crawler activity yet"
+            hint="You cannot connect a log source from this dashboard."
+          />
         ) : (
-          <EmptyState title="No crawler activity yet" hint="Verified AI-crawler hits appear here." />
+          <ConnectSource projectName={primaryBrand} />
         )
       ) : (
         <>
@@ -168,7 +172,10 @@ export default async function CrawlersPage({
           </p>
         )}
         {!ratio || ratio.bots.length === 0 ? (
-          <EmptyState title="No crawl-to-refer data" hint="CLI parity: anseo crawlers --ratio" />
+          <EmptyState
+            title="No crawl-to-refer data"
+            hint={hosted ? undefined : "CLI parity: anseo crawlers --ratio"}
+          />
         ) : (
           <table className="w-full border-collapse text-[length:var(--font-size-sm)]">
             <thead>
@@ -193,7 +200,7 @@ export default async function CrawlersPage({
         )}
       </Card>
 
-      {hasBots && canIngest && <ConnectSource projectName={primaryBrand} />}
+      {hasBots && !hosted && <ConnectSource projectName={primaryBrand} />}
     </section>
   );
 }

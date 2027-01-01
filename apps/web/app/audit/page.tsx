@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/auth/mode";
 import { rethrowRedirect } from "@/lib/auth/rethrow";
 import { Card } from "@/components/ui/card";
 import { PageHeader } from "@/components/ui/page-header";
@@ -32,7 +33,17 @@ export default async function AuditPage() {
         title="Site Audit"
         description={<>Crawl{" "}{brandName ? <span className="text-[color:var(--text)]">{brandName}</span> : "your"}{" "}owned pages and score citation-readiness against open, in-tree heuristics.</>}
       />
-      <AuditRunner initialTarget={siteUrl} brandName={brandName} />
+      <AuditRunner
+        initialTarget={siteUrl}
+        brandName={brandName}
+        cliHint={
+          isHostedMode() ? undefined : (
+            <p className="mt-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+              CLI parity: anseo audit &lt;url&gt; · MCP: audit tool
+            </p>
+          )
+        }
+      />
 
       {history.length > 0 && (
         <Card eyebrow="history" title="Past audits">

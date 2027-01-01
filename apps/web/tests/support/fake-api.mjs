@@ -4,6 +4,8 @@
 
 import { createServer } from "node:http";
 
+import { emptyProjectAnswer, projectWithDataAnswer } from "./project-answers.mjs";
+
 export const ORG_PROJECTS = {
   org_test_a: ["alpha-brand", "alpha-second"],
   org_test_b: ["beta-brand"],
@@ -30,8 +32,14 @@ export function claimsOf(authorization) {
  * `brand` replaces the brand the data mock tracks (it uses the product's own
  * name) in what it serves, so the hosted screens and screenshots show a
  * customer brand that cannot be mistaken for the product.
+ *
+ * `emptyProject` names a project that has no data yet. `project-answers.mjs` has
+ * one list of answers for it and one for the projects with data. When
+ * `emptyProject` is given, a GET that passes the sign-in checks is answered from
+ * the first list if it selects that project, and otherwise from the second. A
+ * path that is not in that list is answered as without `emptyProject`.
  */
-export async function startFakeApi({ port = 0, upstream, brand } = {}) {
+export async function startFakeApi({ port = 0, upstream, brand, emptyProject } = {}) {
   const state = {
     /** @type {Recorded[]} */
     requests: [],
@@ -73,6 +81,13 @@ export async function startFakeApi({ port = 0, upstream, brand } = {}) {
       }
       if (url.pathname === "/v1/projects" && req.method === "GET") {
         return send(200, { projects: projects.map((name) => ({ name })) });
+      }
+      if (emptyProject && req.method === "GET") {
+        const answer =
+          selected === emptyProject
+            ? emptyProjectAnswer(url.pathname)
+            : projectWithDataAnswer(url.pathname);
+        if (answer !== undefined) return send(200, answer);
       }
     }
 

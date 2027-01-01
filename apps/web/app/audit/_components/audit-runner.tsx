@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -16,9 +16,13 @@ const SEVERITY_COLOR: Record<string, string> = {
 export function AuditRunner({
   initialTarget,
   brandName,
+  cliHint,
 }: {
   initialTarget?: string;
   brandName?: string;
+  /** Names the CLI command and the MCP tool for an audit. Self-host only, so it
+   *  comes from the server instead of being part of this bundle. */
+  cliHint?: ReactNode;
 }) {
   const router = useRouter();
   const [target, setTarget] = useState(initialTarget ?? "");
@@ -83,9 +87,7 @@ export function AuditRunner({
             {loading ? "Auditing…" : "Audit"}
           </button>
         </form>
-        <p className="mt-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-          CLI parity: anseo audit &lt;url&gt; · MCP: audit tool
-        </p>
+        {cliHint}
         {error && (
           <p className="mt-[8px] text-[length:var(--font-size-sm)] text-[color:var(--danger)]">
             {error}

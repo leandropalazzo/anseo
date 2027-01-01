@@ -79,13 +79,25 @@ mapped user, organization and role for each person who should see data.
 
 ## Not available when hosted
 
-Site analytics, setup (including provider API keys and ClickHouse), the plugin
-marketplace and installer, hallucination review, the developer overview,
-per-tool MCP call logs, crawler ingest, and the source-connection panel on
-Crawlers. The navigation does not offer them. Settings shows only Projects,
-Providers and Brand, and onboarding skips the deployment step. The `anseo` CLI
-drives a self-host install, so the Overview page (including its CLI card), the
-onboarding steps and the command palette show no CLI command when hosted.
+The hosted dashboard does not have site analytics, setup (including provider API
+keys and ClickHouse), the plugin marketplace and installer, hallucination
+review, the developer overview, per-tool MCP call logs, crawler ingest, or the
+source-connection panel on Crawlers. The navigation does not offer them.
+Settings shows only Projects, Providers and Brand, and onboarding skips the
+deployment step.
+
+The `anseo` CLI drives a self-host install, so the product's own text on hosted
+pages and in the command palette names no CLI command, terminal instruction or
+local config file. That includes the API messages these pages show. Text written
+by people, AI models or provider services, such as prompts and answers, is shown
+as it is. Self-host shows the commands as before.
+
+Four hosted pages say what the dashboard cannot do: replay a run (run detail, Raw
+JSON), add an alert rule or change its condition, target or channels (Alerts,
+Rules), connect a log source (Crawlers, when there is no activity) and connect an
+MCP client (MCP). The sentences are about the dashboard only. The hosted API
+accepts new alert rules, and with a project API key also crawler logs and the
+calls of an MCP client.
 
 **Hosted customers cannot manage provider keys, analytics model keys or billing
 from the dashboard UI.** The dashboard has no screen for any of the three. The

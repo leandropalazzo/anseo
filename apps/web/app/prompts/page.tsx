@@ -1,6 +1,7 @@
 "use client";
 
 import { useHosted } from "@/components/auth/hosted-context";
+import Link from "next/link";
 import { useEffect, useState, useTransition } from "react";
 import { Plus, Trash2 } from "lucide-react";
 
@@ -546,9 +547,21 @@ export default function PromptsPage() {
               </div>
             </Card>
 
-            {!isDraft && text.trim() && (
+            {!hosted && !isDraft && text.trim() && (
               <Card eyebrow="run from CLI" title="Copy as command">
                 <CodeBlock lang="bash" code={`anseo run --prompt "${text}"`} />
+              </Card>
+            )}
+            {hosted && !isDraft && text.trim() && (
+              <Card eyebrow="run" title="Run this prompt">
+                <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
+                  Create a new schedule with this prompt on the{" "}
+                  <Link href="/schedules" className="text-[color:var(--text)] underline">
+                    Schedules
+                  </Link>{" "}
+                  page, then choose Run now on that schedule. The schedule also runs at its
+                  set times until you pause or delete it. Runs can use credits.
+                </p>
               </Card>
             )}
           </>

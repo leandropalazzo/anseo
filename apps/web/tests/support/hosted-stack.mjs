@@ -24,6 +24,7 @@ const api = await startFakeApi({
   port: API_PORT,
   upstream: `http://127.0.0.1:${DATA_PORT}`,
   brand: "Northwind",
+  emptyProject: "alpha-second",
 });
 // The fake records every request; nothing reads that here.
 setInterval(() => api.state.requests.splice(0), 10_000).unref();

@@ -432,10 +432,16 @@ async fn run_schedule_now(
     org_context: Option<Extension<OrgContext>>,
 ) -> Result<Json<RunNowResponse>, (StatusCode, Json<serde_json::Value>)> {
     let Some(config) = state.config.as_ref() else {
+        // A hosted user has no access to the server's config file.
+        let message = if state.auth_provider.is_workos() {
+            "this server is not configured to run schedules"
+        } else {
+            "no project config loaded; cannot run schedules until `anseo.yaml` is readable"
+        };
         return Err(err(
             StatusCode::SERVICE_UNAVAILABLE,
             "config_unavailable",
-            "no project config loaded; cannot run schedules until `anseo.yaml` is readable",
+            message,
         ));
     };
     let Some(registry) = state.provider_registry.as_ref() else {
@@ -695,6 +701,58 @@ async fn fetch_schedules(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AuthProvider;
+
+    /// The answer to Run now from a server that has no config loaded. The
+    /// config is checked before the database is used, so the pool never connects.
+    async fn run_now_without_config(provider: AuthProvider) -> (StatusCode, serde_json::Value) {
+        let pool = sqlx::PgPool::connect_lazy("postgres://anseo:anseo@127.0.0.1:1/__schedules__")
+            .expect("connect_lazy does no IO");
+        let project = ProjectId::new();
+        let (events, _) = tokio::sync::broadcast::channel(1);
+        let state = AppState::new(
+            std::sync::Arc::new(anseo_storage::Storage::from_pool(pool)),
+            project,
+            events,
+            std::sync::Arc::new("test".to_string()),
+        )
+        .with_auth_provider(provider);
+        let (status, Json(body)) = run_schedule_now(
+            Extension(AuthenticatedProject(project)),
+            State(state),
+            Path(Uuid::new_v4()),
+            None,
+        )
+        .await
+        .expect_err("no config is loaded");
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn run_now_without_config_names_no_file_when_hosted() {
+        let (status, body) = run_now_without_config(AuthProvider::Workos).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "config_unavailable",
+                "message": "this server is not configured to run schedules",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn run_now_without_config_names_the_file_in_self_host() {
+        let (status, body) = run_now_without_config(AuthProvider::Legacy).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "error": "config_unavailable",
+                "message": "no project config loaded; cannot run schedules until `anseo.yaml` is readable",
+            })
+        );
+    }
 
     /// D4: `RunNowResponse` must serialize `paused_count` in the JSON wire
     /// format so callers can distinguish paused-insufficient-credits cells from
