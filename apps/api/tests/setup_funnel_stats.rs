@@ -389,7 +389,10 @@ async fn database_failure_is_reported_not_passed_off_as_null(pool: PgPool) {
 
     let stats = f.stats().await;
     let error = stats["error"].as_str().expect("error must be set");
-    assert!(error.starts_with("activation probe failed: "), "{error}");
+    // A fixed text: the database error detail (it would name the table) stays
+    // in the server log.
+    assert_eq!(error, "activation probe failed");
+    assert!(!stats.to_string().contains("prompt_runs"), "{stats}");
     for figure in ["init_at", "first_live_run_at", "seconds_to_first_run"] {
         assert_eq!(stats[figure], Value::Null, "{figure}");
     }

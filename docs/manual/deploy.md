@@ -203,6 +203,6 @@ Runs from `--use-mock-provider` and test seeding were stored under a real provid
 | `activation_state` | The same value as in `/v1/setup/status`. | Never. |
 | `telemetry_mode` | Always `local`. | Never. |
 
-The answer is always HTTP 200. If the database could not be read, the object also has an `error` string, the three figures are `null` and `activation_state` is `needs_setup`; `null` then means "unknown", not "not yet".
+The answer is always HTTP 200. If the database could not be read, the object also has an `error` string, the three figures are `null` and `activation_state` is `needs_setup`; `null` then means "unknown", not "not yet". The `error` string is a fixed text (`activation probe failed`, or `activation probe timed out after 1000ms`); the database error detail is written to the API log only.
 
 **These figures stay on your instance.** They are computed from your own database when you ask for them and returned to you. Anseo does not collect them: nothing stores them or sends them anywhere.

@@ -237,7 +237,9 @@ async fn first_live_run_at(pool: &sqlx::PgPool) -> Result<Option<DateTime<Utc>>,
 }
 
 /// Reads [`ActivationFacts`], bounded by `DEFAULT_PROBE_TIMEOUT`. The error is
-/// a message for the caller to report or log.
+/// a fixed message for the caller to report or log. It never holds the database
+/// error text (that can name tables or the database user): the detail is logged
+/// here and stays on the server.
 async fn read_activation_facts(state: &AppState) -> Result<ActivationFacts, String> {
     let pool = state.storage.pool();
     let fut = async {
@@ -248,7 +250,10 @@ async fn read_activation_facts(state: &AppState) -> Result<ActivationFacts, Stri
     };
     match timeout(DEFAULT_PROBE_TIMEOUT, fut).await {
         Ok(Ok(facts)) => Ok(facts),
-        Ok(Err(e)) => Err(format!("activation probe failed: {e}")),
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "activation probe failed");
+            Err("activation probe failed".to_string())
+        }
         Err(_) => Err(format!(
             "activation probe timed out after {}ms",
             DEFAULT_PROBE_TIMEOUT.as_millis()
@@ -302,7 +307,8 @@ pub struct FunnelStats {
 /// figures, log them, or send them to Anseo or to anyone else.
 ///
 /// Best effort, like [`probe_all`]: a database failure is reported in `error`
-/// with HTTP 200, never as a silent null.
+/// with HTTP 200, never as a silent null. `error` is a fixed text; the database
+/// error detail goes to this server's log only, never to the caller.
 pub async fn probe_funnel_stats(state: &AppState) -> FunnelStats {
     let (facts, api_keys) = tokio::join!(read_activation_facts(state), probe_api_keys());
     funnel_stats_for(facts, &api_keys)
@@ -1081,7 +1087,7 @@ mod activation_tests {
 
         let assert_unknown = |stats: FunnelStats, expected: &str| {
             let error = stats.error.expect("error must be set");
-            assert!(error.contains(expected), "{error}");
+            assert_eq!(error, expected);
             assert_eq!(stats.init_at, None);
             assert_eq!(stats.first_live_run_at, None);
             assert_eq!(stats.seconds_to_first_run, None);
@@ -1093,7 +1099,10 @@ mod activation_tests {
             .execute(&mut *blocker)
             .await
             .expect("lock sentinel");
-        assert_unknown(funnel(&pool, true).await, "timed out after 1000ms");
+        assert_unknown(
+            funnel(&pool, true).await,
+            "activation probe timed out after 1000ms",
+        );
         blocker.rollback().await.expect("rollback");
 
         // `undefined_table` is an ordinary null for the sentinel table only.
