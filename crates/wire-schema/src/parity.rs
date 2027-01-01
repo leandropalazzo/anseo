@@ -438,7 +438,7 @@ pub const REGISTRY: &[Capability] = &[
         id: "list_plugins",
         summary: "List currently-installed plugins with version + signature status.",
         coverage: &[
-            SurfaceCoverage::Cli("ogeo plugin list"),
+            SurfaceCoverage::Cli("anseo plugin list"),
             SurfaceCoverage::WebApi("/v1/plugins"),
             SurfaceCoverage::Mcp("list_plugins"),
         ],
@@ -449,7 +449,7 @@ pub const REGISTRY: &[Capability] = &[
         summary: "Install a plugin from the live registry (checksum + signature \
              verified) by id.",
         coverage: &[
-            SurfaceCoverage::Cli("ogeo plugin install"),
+            SurfaceCoverage::Cli("anseo plugin install"),
             SurfaceCoverage::WebApi("/v1/plugins/install"),
             SurfaceCoverage::Mcp("install_plugin"),
         ],

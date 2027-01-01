@@ -1,6 +1,6 @@
 /**
  * "DEMO DATA" pill — shown on any surface that is rendering mock data because
- * the dashboard launched in demo mode (`OGEO_DEMO=1`, see `lib/data-source.ts`).
+ * the dashboard launched in demo mode (`ANSEO_DEMO=1`, see `lib/data-source.ts`).
  * Deliberately high-contrast (warn tone) so it's obvious the figures aren't
  * live. Matches the Signal design tokens used across `app/_components`.
  */

@@ -1,4 +1,4 @@
-//! `anseo` — Anseo command-line interface (previously `ogeo`).
+//! `anseo` — Anseo command-line interface.
 
 use anseo_cli::commands::export::ExportSub;
 use anseo_cli::{
@@ -6,7 +6,7 @@ use anseo_cli::{
     McpSub, PluginSub, ProjectSub, PromptSub, RecommendSub, ReportSub, ScheduleSub, SuiteSub,
     WebhookSub, WorkerSub,
 };
-use anseo_core::{telemetry::init_tracing, ExitCode, OpenGeoError};
+use anseo_core::{telemetry::init_tracing, AnseoError, ExitCode};
 use clap::Parser;
 
 fn main() {
@@ -20,7 +20,7 @@ fn main() {
     // project (ADR-004 precedence: it overrides the working-dir selector).
     let project_override = cli.project;
 
-    let result: Result<(), OpenGeoError> = match cli.command {
+    let result: Result<(), AnseoError> = match cli.command {
         Command::Init(args) => commands::init::run(args),
         Command::Login(args) => commands::login::run(args),
         Command::Prompt { sub } => match sub {
@@ -130,9 +130,9 @@ fn main() {
     }
 }
 
-fn run_async<F>(fut: F) -> Result<(), OpenGeoError>
+fn run_async<F>(fut: F) -> Result<(), AnseoError>
 where
-    F: std::future::Future<Output = Result<(), OpenGeoError>>,
+    F: std::future::Future<Output = Result<(), AnseoError>>,
 {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

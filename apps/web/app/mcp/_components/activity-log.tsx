@@ -9,7 +9,7 @@ export function ActivityLog({ calls }: { calls: McpCallRow[] }) {
       <Card eyebrow="recent calls" title="Activity log">
         <p className="text-[length:var(--font-size-sm)] text-[color:var(--text-faint)]">
           No tool calls recorded yet. Start the MCP server with{" "}
-          <code className="font-[family-name:var(--font-mono)]">ogeo mcp serve</code>{" "}
+          <code className="font-[family-name:var(--font-mono)]">anseo mcp serve</code>{" "}
           and connect Claude Desktop.
         </p>
       </Card>

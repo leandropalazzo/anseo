@@ -1,7 +1,7 @@
 //! Story 27.8 — Hosted import + tenant backfill.
 //!
 //! POST /v1/orgs/:org_id/import/bundle
-//!     Accepts a gzip-compressed JSON bundle (produced by `ogeo export bundle`)
+//!     Accepts a gzip-compressed JSON bundle (produced by `anseo export bundle`)
 //!     and idempotently inserts projects, prompts, and prompt runs into the
 //!     target org. Provider keys are NEVER restored from the bundle (AC-3).
 //!
@@ -32,7 +32,7 @@ pub fn v1_router() -> Router<AppState> {
     )
 }
 
-/// Mirrors the bundle format from `ogeo export bundle` (Story 27.7).
+/// Mirrors the bundle format from `anseo export bundle` (Story 27.7).
 #[derive(Debug, Deserialize)]
 struct Bundle {
     bundle_version: String,

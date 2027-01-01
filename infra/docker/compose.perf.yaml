@@ -1,4 +1,4 @@
-# OpenGEO Phase 3 — live perf-ladder Compose overlay (Story 0.2).
+# Anseo Phase 3 — live perf-ladder Compose overlay (Story 0.2).
 #
 # Brings up the substrate needed to run the live webhook NFR ladder
 # (`scripts/perf-live-burst.sh` + `tests/load/k6/scenarios/webhook_burst_live.js`)

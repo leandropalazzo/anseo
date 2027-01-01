@@ -99,7 +99,7 @@ export function StepInit({ onNext }: StepInitProps) {
         <div className="mb-[6px] label-eyebrow text-[color:var(--text-faint)]">
           or run from CLI:
         </div>
-        <CodeBlock lang="bash" code={"ogeo init --local\nogeo compose up"} />
+        <CodeBlock lang="bash" code={"anseo init --local\nanseo compose up"} />
       </div>
       <div className="mt-[16px] flex justify-end">
         <Button

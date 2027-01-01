@@ -20,7 +20,7 @@
 //!
 //! Auto-disable: when a delivery transitions to `dropped`, this function
 //! checks `count_consecutive_dropped` and disables the webhook when the
-//! threshold trips. The CLI's `ogeo webhook reenable` is the only path
+//! threshold trips. The CLI's `anseo webhook reenable` is the only path
 //! back to active per architecture §5.4.
 
 use anseo_storage::repositories::webhook_deliveries::PendingDelivery;

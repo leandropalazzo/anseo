@@ -81,7 +81,7 @@ export interface GenerateResult {
 }
 
 /** POST /v1/recommendations/generate — assemble live project facts, run the
- *  in-process engine, and persist (dedup-aware). Mirrors `ogeo recommend
+ *  in-process engine, and persist (dedup-aware). Mirrors `anseo recommend
  *  generate`. */
 export async function generateRecommendations(): Promise<GenerateResult> {
   // Same-origin proxy → the Next server attaches the operator key (the browser
