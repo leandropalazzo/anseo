@@ -2388,9 +2388,10 @@ async fn brand_rename_is_refused_while_the_secret_store_holds_project_secrets(ad
     assert_eq!(json_body(&text)["project_id"], new.to_string());
 }
 
-/// Self-host renames exactly as before Story 70.3.
+/// Story 70.4 — a self-host rename updates the same references as a hosted one
+/// and is refused with the same codes.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
-async fn self_host_rename_is_unchanged(admin: PgPool) {
+async fn self_host_rename_matches_hosted(admin: PgPool) {
     use anseo_core::{prompt_id_for, provider_secret_key, InMemoryStore, Secret, SecretStore};
     let a = tenant_fixture(&admin, "legacy").await;
     tenant_fixture(&admin, "taken").await;
@@ -2412,7 +2413,7 @@ async fn self_host_rename_is_unchanged(admin: PgPool) {
             events,
             Arc::new(a.brand.clone()),
         )
-        .with_secret_store(store),
+        .with_secret_store(store.clone()),
     );
     let own = Some(a.brand.as_str());
 
@@ -2451,7 +2452,7 @@ async fn self_host_rename_is_unchanged(admin: PgPool) {
         .unwrap()
     };
 
-    // A prompt rename leaves the recommendation's prompt id alone.
+    // A prompt rename carries the recommendation's prompt id along.
     let (status, text) = call_with_key(
         &api,
         "PUT",
@@ -2462,15 +2463,8 @@ async fn self_host_rename_is_unchanged(admin: PgPool) {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{text}");
-    assert_eq!(affected().await, a.prompt.to_string());
     let second = prompt_id_for(&a.brand, "second-prompt");
-    sqlx::query(
-        "UPDATE recommendations SET payload = jsonb_build_object('affected_prompt_id', $1::text)",
-    )
-    .bind(second.to_string())
-    .execute(&admin)
-    .await
-    .unwrap();
+    assert_eq!(affected().await, second.to_string());
 
     let ingest = || {
         Some(
@@ -2488,29 +2482,46 @@ async fn self_host_rename_is_unchanged(admin: PgPool) {
     let uri = "/v1/setup/brand";
     let body = Some(json!({"name": "brand-taken"}));
     let (status, text) = call_with_key(&api, "PUT", uri, &key, own, body).await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
-    assert!(text.contains("rename_failed"), "{text}");
-    assert!(text.contains("duplicate key"), "{text}");
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("rename_blocked_has_secrets"), "{text}");
 
-    // Neither the stored secret nor the verdicts stop the rename.
-    let body = Some(json!({"name": "legacy-renamed"}));
+    let rename = || Some(json!({"name": "legacy-renamed"}));
+    let (status, text) = call_with_key(&api, "PUT", uri, &key, own, rename()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("rename_blocked_has_secrets"), "{text}");
+    store
+        .remove(&provider_secret_key(&old.to_string(), "openai"))
+        .unwrap();
+
+    let (status, text) = call_with_key(&api, "PUT", uri, &key, own, rename()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("rename_blocked_has_verdicts"), "{text}");
+    sqlx::query("DELETE FROM accuracy_verdicts")
+        .execute(&admin)
+        .await
+        .unwrap();
+
+    let body = Some(json!({"name": "brand-taken"}));
     let (status, text) = call_with_key(&api, "PUT", uri, &key, own, body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    assert!(text.contains("project_exists"), "{text}");
+    assert!(!text.contains("duplicate key"), "{text}");
+
+    let (status, text) = call_with_key(&api, "PUT", uri, &key, own, rename()).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let new = project_id_for_name("legacy-renamed");
     assert_eq!(json_body(&text)["project_id"], new.to_string());
     assert_eq!(json_body(&text)["restart_required"], true);
 
-    let audits: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_runs")
+    let audit: Uuid = sqlx::query_scalar("SELECT project_id FROM audit_runs")
         .fetch_one(&admin)
         .await
         .unwrap();
-    assert_eq!(audits, 0);
-    let verdict: Uuid = sqlx::query_scalar("SELECT project_id FROM accuracy_verdicts")
-        .fetch_one(&admin)
-        .await
-        .unwrap();
-    assert_eq!(verdict, old_uuid);
-    assert_eq!(affected().await, second.to_string());
+    assert_eq!(audit, brand_uuid(new));
+    assert_eq!(
+        affected().await,
+        prompt_id_for("legacy-renamed", "second-prompt").to_string()
+    );
     let prompts = Storage::from_pool(admin.clone())
         .prompts()
         .list_by_project(new)
@@ -2521,7 +2532,7 @@ async fn self_host_rename_is_unchanged(admin: PgPool) {
         prompt_id_for("legacy-renamed", "second-prompt")
     );
 
-    // The ingest rate-limit window stays with the old id.
+    // The ingest rate-limit window follows the project.
     let (status, text) = call_with_key(
         &api,
         "POST",
@@ -2531,7 +2542,77 @@ async fn self_host_rename_is_unchanged(admin: PgPool) {
         ingest(),
     )
     .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{text}");
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+}
+
+/// Story 70.4 — a record stored under another organization refuses a hosted
+/// rename with the same 409, whether row security hides the record from the
+/// database role or the role sees it and `tenant_org_parent_guard` rejects the
+/// move.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_rename_is_refused_for_a_record_of_another_organization(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, restricted) = app(&admin).await;
+    let (_idp, verifier) = verifier().await;
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let bypassing = AppState::new(
+        Arc::new(Storage::from_pool(admin.clone())),
+        ProjectId::new(),
+        events,
+        Arc::new("unused".to_string()),
+    )
+    .with_workos(verifier);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let uri = "/v1/setup/brand";
+    let rename = || Some(json!({"name": "renamed-brand"}));
+
+    // The guard refuses this insert too, so seed the row without it.
+    let trigger = "ALTER TABLE audit_runs DISABLE TRIGGER zz_tenant_org_guard_insert";
+    admin.execute(trigger).await.unwrap();
+    sqlx::query(
+        "INSERT INTO audit_runs (id, org_id, project_id, target, overall_score, pages_crawled, report) \
+         VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
+    )
+    .bind(b.org)
+    .bind(brand_uuid(a.project))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin
+        .execute(trigger.replace("DISABLE", "ENABLE").as_str())
+        .await
+        .unwrap();
+    let rows = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT string_agg(r, '|' ORDER BY r) FROM ( \
+             SELECT to_jsonb(t)::text AS r FROM projects t \
+             UNION ALL SELECT to_jsonb(t)::text FROM prompts t \
+             UNION ALL SELECT to_jsonb(t)::text FROM brand_grants t \
+             UNION ALL SELECT to_jsonb(t)::text FROM audit_runs t) rows",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+    let before = rows().await;
+
+    for (role, state) in [("restricted", restricted), ("bypassing", bypassing)] {
+        let api = router(state.with_secret_store(Arc::new(anseo_core::InMemoryStore::new())));
+        let (status, text) = call(&api, "PUT", uri, &owner, Some(&a.brand), rename()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{role}: {text}");
+        assert_eq!(
+            json_body(&text),
+            json!({
+                "error": "rename_blocked_unmovable_rows",
+                "message": "some of this project's records cannot be moved, \
+                            so the brand was not renamed",
+            }),
+            "{role}"
+        );
+        assert_eq!(rows().await, before, "{role}");
+    }
 }
 
 /// A hosted rename carries the ingest rate-limit window to the new id.

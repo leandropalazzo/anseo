@@ -217,8 +217,8 @@ for dockerfile in \
   "$ROOT/apps/worker/Dockerfile" \
   "$ROOT/apps/web/Dockerfile"
 do
-  require_absent "$dockerfile" "OPENGEO_KEYRING_PASSPHRASE"
-  require_absent "$dockerfile" "ANSEO_KEYRING_PASSPHRASE"
+  # Bare suffix: also catches the variable under its pre-rename prefix.
+  require_absent "$dockerfile" "_KEYRING_PASSPHRASE"
   require_absent "$dockerfile" ":dev"
 done
 

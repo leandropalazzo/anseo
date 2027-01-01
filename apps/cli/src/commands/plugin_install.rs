@@ -1,9 +1,9 @@
-//! Story 17.5 — `ogeo plugin {install, list, remove, upgrade}` runtime.
+//! Story 17.5 — `anseo plugin {install, list, remove, upgrade}` runtime.
 //!
 //! The pipeline is split out from the clap handlers so it is unit-testable
 //! against a fixture registry + ephemeral DB (`#[sqlx::test]`): the handlers in
 //! [`super::plugin`] are thin wrappers that supply the real registry, the
-//! `~/.config/opengeo` home, and the compile-pinned root keys.
+//! `~/.config/anseo` home, and the compile-pinned root keys.
 //!
 //! Install (signed path, arch §5.4):
 //!   1. fetch artifacts from the registry,
@@ -259,7 +259,7 @@ pub async fn list_installed(
 
 pub async fn remove_plugin(pool: &PgPool, home: &Path, id: &str) -> Result<(), PluginError> {
     let removed = PluginInstallsRepo::new(pool)
-        .mark_removed(id, Some("ogeo plugin remove"))
+        .mark_removed(id, Some("anseo plugin remove"))
         .await
         .map_err(|e| PluginError::Db(e.to_string()))?;
     if removed == 0 {

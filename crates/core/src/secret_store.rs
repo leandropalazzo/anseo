@@ -62,7 +62,7 @@ use base64::Engine as _;
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::Secret;
+use crate::{legacy_compat, Secret};
 
 /// Service identifier used by the `keyring` backend. Stable across versions
 /// so a user's stored keys survive upgrades.
@@ -75,7 +75,7 @@ pub const AGE_PASSPHRASE_ENV: &str = "ANSEO_KEYRING_PASSPHRASE";
 /// Deprecated alias for [`AGE_PASSPHRASE_ENV`]. Accepted for one release;
 /// will be removed in the next major version.
 #[deprecated(since = "0.7.0", note = "use ANSEO_KEYRING_PASSPHRASE instead")]
-pub const AGE_PASSPHRASE_ENV_LEGACY: &str = "OPENGEO_KEYRING_PASSPHRASE";
+pub const AGE_PASSPHRASE_ENV_LEGACY: &str = crate::legacy_compat::LEGACY_KEYRING_PASSPHRASE_ENV[0];
 
 /// Errors returned by any [`SecretStore`] backend.
 ///
@@ -119,9 +119,9 @@ pub enum SecretStoreError {
     MalformedEnvelope(String),
 }
 
-impl From<SecretStoreError> for crate::OpenGeoError {
+impl From<SecretStoreError> for crate::AnseoError {
     fn from(err: SecretStoreError) -> Self {
-        crate::OpenGeoError::Auth(err.to_string())
+        crate::AnseoError::Auth(err.to_string())
     }
 }
 
@@ -222,6 +222,13 @@ pub trait SecretStore: Send + Sync {
     /// a subsequent `get` for the same provider returns
     /// [`SecretStoreError::NotFound`].
     fn remove(&self, provider: &str) -> Result<(), SecretStoreError>;
+    /// Like [`Self::get`], for callers that must not mistake an unreadable
+    /// backend for an absent secret. By default this is `get`; a backend whose
+    /// `get` can report an unreadable store as [`SecretStoreError::NotFound`]
+    /// must override it.
+    fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        self.get(provider)
+    }
     /// Short human-readable backend name for logs (NEVER the secret).
     fn backend_name(&self) -> &'static str;
 
@@ -722,7 +729,7 @@ fn map_keyring(err: keyring::Error) -> SecretStoreError {
 /// `dirs::config_dir()` (e.g. `~/.config` on Linux, `~/Library/Application
 /// Support` on macOS).
 ///
-/// Pre-rebrand installs stored this file under `<config-dir>/opengeo/`. New
+/// Pre-rebrand installs stored this file under another directory. New
 /// writes land in the `anseo/` path above; the legacy path is added to the
 /// default chain as a READ fallback (see [`legacy_secrets_path`] and
 /// [`default_chain`]) so existing provider keys keep resolving.
@@ -742,10 +749,11 @@ impl AgeFileStore {
     }
 
     fn read_passphrase() -> Result<secrecy::SecretString, SecretStoreError> {
-        // Check new ANSEO_* name first, then fall back to deprecated OPENGEO_* alias.
-        let raw = std::env::var(AGE_PASSPHRASE_ENV)
-            .or_else(|_| std::env::var("OPENGEO_KEYRING_PASSPHRASE"))
-            .map_err(|_| SecretStoreError::MissingPassphrase)?;
+        let raw = legacy_compat::env_with_fallback(
+            AGE_PASSPHRASE_ENV,
+            legacy_compat::LEGACY_KEYRING_PASSPHRASE_ENV,
+        )
+        .ok_or(SecretStoreError::MissingPassphrase)?;
         Ok(secrecy::SecretString::new(raw))
     }
 
@@ -924,6 +932,22 @@ impl SecretStore for AgeFileStore {
         self.encrypt_map(&map)
     }
 
+    /// Strict read: a secrets file that cannot even be inspected (for example
+    /// in a config directory the process may not search) is an error, not an
+    /// absent file. Only a missing file or a dangling symlink counts as absent.
+    fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        match std::fs::metadata(&self.path) {
+            Ok(_) => self.get(provider),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(SecretStoreError::NotFound {
+                provider: provider.to_string(),
+            }),
+            Err(e) => Err(SecretStoreError::Io {
+                backend: "age-file",
+                source: e,
+            }),
+        }
+    }
+
     fn remove(&self, provider: &str) -> Result<(), SecretStoreError> {
         let mut map = self.decrypt_map()?;
         // Absent key → nothing to rewrite; idempotent success.
@@ -943,14 +967,16 @@ fn default_secrets_path() -> Option<PathBuf> {
     secrets_path_under("anseo")
 }
 
-/// Pre-rebrand secrets path under the legacy `opengeo/` config subdirectory.
+/// Pre-rebrand secrets path under the legacy config subdirectory.
 ///
 /// Existing deployments wrote their age-encrypted provider keys here before the
-/// OpenGEO → Anseo rebrand. [`default_chain`] adds an [`AgeFileStore`] rooted at
-/// this path as a READ fallback (only when the file exists) so those keys keep
-/// resolving; new writes always target [`default_secrets_path`] (`anseo/`).
+/// Anseo rebrand. [`default_chain`] adds an [`AgeFileStore`] rooted at
+/// this path as a READ fallback (when the file exists or cannot be inspected)
+/// so those keys keep resolving. New writes reach it only if every earlier
+/// backend refuses them, including the one at [`default_secrets_path`]
+/// (`anseo/`).
 fn legacy_secrets_path() -> Option<PathBuf> {
-    secrets_path_under("opengeo")
+    secrets_path_under(legacy_compat::LEGACY_DIR_NAME)
 }
 
 /// Resolve `<config-dir>/<subdir>/secrets.age` for the current platform.
@@ -1049,6 +1075,25 @@ impl std::fmt::Debug for ChainedStore {
 }
 
 impl SecretStore for ChainedStore {
+    /// A secret found by any leg is returned. Otherwise a leg that failed (for
+    /// example a secrets file without its passphrase, or an OS keyring that is
+    /// locked, denied or unavailable) is an error, because a secret it holds
+    /// cannot be ruled out. On a host without a usable keyring, setting
+    /// `ANSEO_DISABLE_KEYRING=1` keeps that leg out of [`default_chain`].
+    fn get_strict(&self, provider: &str) -> Result<Secret, SecretStoreError> {
+        let mut unreadable = None;
+        for leg in &self.legs {
+            match leg.get_strict(provider) {
+                Ok(secret) => return Ok(secret),
+                Err(SecretStoreError::NotFound { .. }) => {}
+                Err(e) => unreadable = Some(e),
+            }
+        }
+        Err(unreadable.unwrap_or(SecretStoreError::NotFound {
+            provider: provider.to_string(),
+        }))
+    }
+
     fn get(&self, provider: &str) -> Result<Secret, SecretStoreError> {
         let mut last_err: Option<SecretStoreError> = None;
         let mut saw_not_found = false;
@@ -1164,13 +1209,13 @@ pub const DISABLE_KEYRING_ENV: &str = "ANSEO_DISABLE_KEYRING";
 /// Deprecated alias for [`DISABLE_KEYRING_ENV`]. Accepted for one release;
 /// will be removed in the next major version.
 #[deprecated(since = "0.7.0", note = "use ANSEO_DISABLE_KEYRING instead")]
-pub const DISABLE_KEYRING_ENV_LEGACY: &str = "OPENGEO_DISABLE_KEYRING";
+pub const DISABLE_KEYRING_ENV_LEGACY: &str = crate::legacy_compat::LEGACY_DISABLE_KEYRING_ENV[0];
 
 fn keyring_disabled() -> bool {
-    // Check new ANSEO_* name first, then fall back to deprecated OPENGEO_* alias.
-    let val = std::env::var(DISABLE_KEYRING_ENV)
-        .ok()
-        .or_else(|| std::env::var("OPENGEO_DISABLE_KEYRING").ok());
+    let val = legacy_compat::env_with_fallback(
+        DISABLE_KEYRING_ENV,
+        legacy_compat::LEGACY_DISABLE_KEYRING_ENV,
+    );
     matches!(val.as_deref(), Some("1") | Some("true") | Some("yes"))
 }
 
@@ -1185,15 +1230,23 @@ pub fn default_chain() -> ChainedStore {
     if let Some(file) = AgeFileStore::default_path() {
         legs.push(Box::new(file));
     }
-    // Back-compat: pre-rebrand installs stored secrets under `<config>/opengeo/`.
-    // Add that path as a READ fallback (only when the file actually exists) so
-    // existing provider keys keep resolving after the rename. It sits AFTER the
-    // `anseo/` leg, so `set`/`set_durable` (first accepting/durable leg wins)
-    // always write to the new path, while `remove` (fans out to every leg)
-    // still clears the old file too. Mirrors the legacy env-var and
+    // Back-compat: pre-rebrand installs stored secrets under another
+    // directory. Add that path as a READ fallback (when the file exists or
+    // cannot be inspected) so existing provider keys keep resolving after the
+    // rename. It sits AFTER the `anseo/` leg, so `set`/`set_durable` (first
+    // accepting leg wins) write here only if every earlier leg refuses, while
+    // `remove` (fans out to every leg) still clears the old file too. Mirrors
+    // the legacy env-var and
     // legacy-provider-key fallbacks elsewhere in this module.
     if let Some(legacy) = legacy_secrets_path() {
-        if legacy.exists() {
+        // Keep the leg when the path cannot be inspected, so a strict read
+        // reports it instead of treating it as absent. A missing file reads
+        // as empty.
+        let absent = matches!(
+            std::fs::metadata(&legacy),
+            Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+        );
+        if !absent {
             legs.push(Box::new(AgeFileStore::at(legacy)));
         }
     }
@@ -1206,7 +1259,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    /// The age-file tests mutate the process-global `OPENGEO_KEYRING_PASSPHRASE`
+    /// The age-file tests mutate the process-global `ANSEO_KEYRING_PASSPHRASE`
     /// env var. Cargo runs tests in a binary in parallel by default, so without
     /// serialization two age tests can clobber each other's env and one sees
     /// `MissingPassphrase`. This mutex serializes any test that touches the
@@ -1287,6 +1340,109 @@ mod tests {
             .unwrap();
         let chain = ChainedStore::new(vec![Box::new(inner_first), Box::new(inner_second)]);
         assert_eq!(chain.get("anthropic").unwrap().expose(), "sk-anthropic");
+    }
+
+    #[test]
+    fn strict_read_reports_an_unreadable_secrets_file_or_keyring() {
+        let dir = tempfile::tempdir().unwrap();
+        let damaged = dir.path().join("secrets.age");
+        std::fs::write(&damaged, b"not an age file").unwrap();
+        let unreadable_keyring =
+            ChainedStore::new(vec![Box::new(FailingLeg), Box::new(InMemoryStore::new())]);
+        assert!(matches!(
+            unreadable_keyring.get("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
+        let strict = unreadable_keyring.get_strict("openai");
+        assert!(matches!(
+            strict,
+            Err(SecretStoreError::Backend {
+                backend: "keyring",
+                ..
+            })
+        ));
+
+        // A secret another leg holds is still returned.
+        let memory = InMemoryStore::new();
+        memory
+            .set("openai", Secret::new("sk-openai".to_string()))
+            .unwrap();
+        let found = ChainedStore::new(vec![Box::new(FailingLeg), Box::new(memory)]);
+        assert_eq!(found.get_strict("openai").unwrap().expose(), "sk-openai");
+
+        let chain = ChainedStore::new(vec![
+            Box::new(AgeFileStore::at(damaged)),
+            Box::new(InMemoryStore::new()),
+        ]);
+        assert!(matches!(
+            chain.get("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
+        let strict = chain.get_strict("openai");
+        assert!(strict.is_err());
+        assert!(!matches!(strict, Err(SecretStoreError::NotFound { .. })));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_read_reports_a_secrets_file_it_cannot_inspect() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("config");
+        std::fs::create_dir(&parent).unwrap();
+        let file = parent.join("secrets.age");
+        std::fs::write(&file, b"ciphertext").unwrap();
+        let store = AgeFileStore::at(file);
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root bypasses directory permissions; nothing to assert then.
+        if std::fs::read_dir(&parent).is_ok() {
+            std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let plain = store.get("openai");
+        let strict = store.get_strict("openai");
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(plain, Err(SecretStoreError::NotFound { .. })));
+        assert!(matches!(strict, Err(SecretStoreError::Io { .. })));
+
+        // A missing file is still absent for the strict read.
+        let missing = AgeFileStore::at(dir.path().join("missing.age"));
+        assert!(matches!(
+            missing.get_strict("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strict_read_reports_a_symlinked_secrets_file_it_cannot_inspect() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target_dir = dir.path().join("mounted");
+        std::fs::create_dir(&target_dir).unwrap();
+        let target = target_dir.join("secrets.age");
+        std::fs::write(&target, b"ciphertext").unwrap();
+        let link = dir.path().join("secrets.age");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let store = AgeFileStore::at(link.clone());
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&target_dir).is_ok() {
+            std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            return;
+        }
+        let plain = store.get("openai");
+        let strict = store.get_strict("openai");
+        std::fs::set_permissions(&target_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(plain, Err(SecretStoreError::NotFound { .. })));
+        assert!(matches!(strict, Err(SecretStoreError::Io { .. })));
+
+        // A dangling symlink is still absent.
+        let dangling = dir.path().join("dangling.age");
+        std::os::unix::fs::symlink(dir.path().join("nowhere.age"), &dangling).unwrap();
+        assert!(matches!(
+            AgeFileStore::at(dangling).get_strict("openai"),
+            Err(SecretStoreError::NotFound { .. })
+        ));
     }
 
     /// Leg that always errors with a Backend failure — models an unavailable
@@ -1552,7 +1708,7 @@ mod tests {
         let _env_guard = AGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::NamedTempFile::new().unwrap();
         // Use a unique passphrase env var for this test so we don't clash
-        // with an ambient one — but the impl reads OPENGEO_KEYRING_PASSPHRASE
+        // with an ambient one — but the impl reads ANSEO_KEYRING_PASSPHRASE
         // by name, so we just set it for the duration.
         let prior = std::env::var_os(AGE_PASSPHRASE_ENV);
         std::env::set_var(AGE_PASSPHRASE_ENV, "test-passphrase");
@@ -1702,6 +1858,55 @@ mod tests {
         restore("XDG_CONFIG_HOME", prior_xdg);
         restore(AGE_PASSPHRASE_ENV, prior_pass);
         restore(DISABLE_KEYRING_ENV, prior_dis);
+    }
+
+    #[test]
+    fn legacy_env_and_secrets_path_still_resolve() {
+        let _env_guard = AGE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let legacy_pass = legacy_compat::LEGACY_KEYRING_PASSPHRASE_ENV[0];
+        let legacy_disable = legacy_compat::LEGACY_DISABLE_KEYRING_ENV[0];
+        let names = [
+            "XDG_CONFIG_HOME",
+            AGE_PASSPHRASE_ENV,
+            DISABLE_KEYRING_ENV,
+            legacy_pass,
+            legacy_disable,
+        ];
+        let prior: Vec<_> = names.iter().map(std::env::var_os).collect();
+
+        // A pre-rename install: only the old env names and the old file.
+        let dir = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", dir.path());
+        std::env::remove_var(AGE_PASSPHRASE_ENV);
+        std::env::remove_var(DISABLE_KEYRING_ENV);
+        std::env::set_var(legacy_pass, "old-passphrase");
+        std::env::set_var(legacy_disable, "1");
+        let old_file = dir
+            .path()
+            .join(legacy_compat::LEGACY_DIR_NAME)
+            .join("secrets.age");
+        AgeFileStore::at(&old_file)
+            .set("openai", Secret::new("sk-old"))
+            .unwrap();
+        assert!(keyring_disabled());
+        assert_eq!(default_chain().get("openai").unwrap().expose(), "sk-old");
+
+        // The ANSEO_* names win when both are set.
+        std::env::set_var(DISABLE_KEYRING_ENV, "0");
+        assert!(!keyring_disabled());
+        std::env::set_var(AGE_PASSPHRASE_ENV, "new-passphrase");
+        use secrecy::ExposeSecret as _;
+        assert_eq!(
+            AgeFileStore::read_passphrase().unwrap().expose_secret(),
+            "new-passphrase"
+        );
+
+        for (name, value) in names.iter().zip(prior) {
+            match value {
+                Some(v) => std::env::set_var(name, v),
+                None => std::env::remove_var(name),
+            }
+        }
     }
 
     #[test]

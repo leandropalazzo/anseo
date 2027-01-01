@@ -1,4 +1,4 @@
-# OpenGEO SDK codegen — Story 12.3.
+# Anseo SDK codegen — Story 12.3.
 #
 # Pinned generator versions (bumps go through a deliberate PR with the
 # regenerated SDK diffs).

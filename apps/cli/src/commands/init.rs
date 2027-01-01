@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anseo_core::OpenGeoError;
+use anseo_core::AnseoError;
 use clap::Args;
 
 use crate::preflight::{run_preflight, PreflightOpts};
@@ -125,7 +125,7 @@ pub fn tier_description(tier: u8) -> &'static str {
 ///
 /// Prints the detected recommendation and waits for the user to press Enter
 /// (accept) or type 0/1/2 (change). Re-prompts on invalid input.
-fn prompt_tier(recommended: u8) -> Result<u8, OpenGeoError> {
+fn prompt_tier(recommended: u8) -> Result<u8, AnseoError> {
     let desc = tier_description(recommended);
     loop {
         print!(
@@ -133,13 +133,13 @@ fn prompt_tier(recommended: u8) -> Result<u8, OpenGeoError> {
         );
         std::io::stdout()
             .flush()
-            .map_err(|e| OpenGeoError::Config(format!("stdout flush failed: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("stdout flush failed: {e}")))?;
 
         let mut line = String::new();
         std::io::stdin()
             .lock()
             .read_line(&mut line)
-            .map_err(|e| OpenGeoError::Config(format!("failed to read tier input: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("failed to read tier input: {e}")))?;
 
         match line.trim() {
             "" => return Ok(recommended),
@@ -169,7 +169,7 @@ pub fn is_port_listening(port: u16) -> bool {
 /// Spawn `anseo serve --projects-dir <dir>` as a fully detached background
 /// process. Dropping the returned `Child` does NOT kill the child — the process
 /// is independent from its parent's lifetime.
-fn spawn_serve(dir: &Path) -> Result<(), OpenGeoError> {
+fn spawn_serve(dir: &Path) -> Result<(), AnseoError> {
     Command::new("anseo")
         .args(["serve", "--projects-dir"])
         .arg(dir)
@@ -177,7 +177,7 @@ fn spawn_serve(dir: &Path) -> Result<(), OpenGeoError> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| OpenGeoError::Config(format!("failed to spawn `anseo serve`: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to spawn `anseo serve`: {e}")))?;
     Ok(())
 }
 
@@ -186,7 +186,7 @@ fn spawn_serve(dir: &Path) -> Result<(), OpenGeoError> {
 /// 1. `<dir>/infra/docker/compose.yml` — source checkout
 /// 2. `<dir>/compose.yml` — standalone already downloaded
 /// 3. Download `https://anseo.ai/compose.yml` to `<dir>/compose.yml`
-pub fn resolve_compose_path(dir: &Path) -> Result<PathBuf, OpenGeoError> {
+pub fn resolve_compose_path(dir: &Path) -> Result<PathBuf, AnseoError> {
     let infra = dir.join("infra/docker/compose.yml");
     if infra.exists() {
         return Ok(infra);
@@ -200,14 +200,14 @@ pub fn resolve_compose_path(dir: &Path) -> Result<PathBuf, OpenGeoError> {
 }
 
 /// Download `compose.yml` (and `.env.example` → `.env` if absent) from anseo.ai.
-fn download_compose(dir: &Path) -> Result<(), OpenGeoError> {
+fn download_compose(dir: &Path) -> Result<(), AnseoError> {
     eprintln!("Downloading compose.yml from anseo.ai...");
     let bytes = reqwest::blocking::get("https://anseo.ai/compose.yml")
-        .map_err(|e| OpenGeoError::Config(format!("failed to fetch compose.yml: {e}")))?
+        .map_err(|e| AnseoError::Config(format!("failed to fetch compose.yml: {e}")))?
         .bytes()
-        .map_err(|e| OpenGeoError::Config(format!("failed to read compose.yml response: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to read compose.yml response: {e}")))?;
     std::fs::write(dir.join("compose.yml"), &bytes)
-        .map_err(|e| OpenGeoError::Config(format!("failed to write compose.yml: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to write compose.yml: {e}")))?;
 
     if !dir.join(".env").exists() {
         eprintln!("Downloading .env.example from anseo.ai...");
@@ -222,15 +222,15 @@ fn download_compose(dir: &Path) -> Result<(), OpenGeoError> {
 
 /// Run `docker compose -f <compose_path> up -d`. Propagates the exit code as
 /// an error if compose exits non-zero.
-fn run_compose_up(compose_path: &Path) -> Result<(), OpenGeoError> {
+fn run_compose_up(compose_path: &Path) -> Result<(), AnseoError> {
     let status = Command::new("docker")
         .args(["compose", "-f"])
         .arg(compose_path)
         .args(["up", "-d"])
         .status()
-        .map_err(|e| OpenGeoError::Config(format!("failed to run `docker compose up -d`: {e}")))?;
+        .map_err(|e| AnseoError::Config(format!("failed to run `docker compose up -d`: {e}")))?;
     if !status.success() {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "`docker compose up -d` failed (exit {:?})",
             status.code()
         )));
@@ -244,7 +244,7 @@ fn run_compose_up(compose_path: &Path) -> Result<(), OpenGeoError> {
 /// - **Tier 1**: TCP-probe port 8080. If clear, spawn `anseo serve` detached.
 ///   If already listening, print "already running" and skip.
 /// - **Tier 2**: Resolve compose file and run `docker compose up -d`.
-pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), OpenGeoError> {
+pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), AnseoError> {
     match tier {
         0 => {
             if std::env::var("DATABASE_URL").is_err() {
@@ -271,7 +271,7 @@ pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), OpenGeoError> {
             eprintln!("  Run `docker compose ps` to watch service health.");
         }
         _ => {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "unknown tier {tier}; expected 0, 1, or 2"
             )));
         }
@@ -281,7 +281,7 @@ pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), OpenGeoError> {
 
 // ─── Main command ─────────────────────────────────────────────────────────────
 
-pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
+pub fn run(args: InitArgs) -> Result<(), AnseoError> {
     let dir = args
         .dir
         .clone()
@@ -289,7 +289,7 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
 
     if !dir.exists() {
         std::fs::create_dir_all(&dir).map_err(|e| {
-            OpenGeoError::Config(format!(
+            AnseoError::Config(format!(
                 "failed to create target directory `{}`: {e}",
                 dir.display()
             ))
@@ -302,11 +302,10 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
     // a prior `anseo init` crashed after scaffold but before bring-up completed.
     let existing_yaml = dir.join("anseo.yaml");
     let tier = if existing_yaml.exists() && !args.force {
-        let contents = std::fs::read_to_string(&existing_yaml).map_err(|e| {
-            OpenGeoError::Config(format!("failed to read existing anseo.yaml: {e}"))
-        })?;
+        let contents = std::fs::read_to_string(&existing_yaml)
+            .map_err(|e| AnseoError::Config(format!("failed to read existing anseo.yaml: {e}")))?;
         let cfg = anseo_core::Config::from_yaml_str(&contents)
-            .map_err(|e| OpenGeoError::Config(format!("existing anseo.yaml is invalid: {e}")))?;
+            .map_err(|e| AnseoError::Config(format!("existing anseo.yaml is invalid: {e}")))?;
         let t = cfg.tier;
         eprintln!(
             "Found existing anseo.yaml (Tier {} — {}). Resuming bring-up.",
@@ -334,7 +333,7 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
             .collect();
 
         if !preexisting.is_empty() && args.no_overwrite {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "refusing to overwrite existing file(s): {}",
                 preexisting.join(", ")
             )));
@@ -354,7 +353,7 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
                 planned_writes.push((name, contents.as_ref()));
             } else {
                 // FR-10: "on decline, exits non-zero without partial overwrite".
-                return Err(OpenGeoError::Config(format!(
+                return Err(AnseoError::Config(format!(
                     "init declined: existing `{name}` would have been overwritten"
                 )));
             }
@@ -404,18 +403,18 @@ pub fn run(args: InitArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-fn write_file(path: &Path, contents: &str) -> Result<(), OpenGeoError> {
+fn write_file(path: &Path, contents: &str) -> Result<(), AnseoError> {
     std::fs::write(path, contents)
-        .map_err(|e| OpenGeoError::Config(format!("failed to write `{}`: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("failed to write `{}`: {e}", path.display())))?;
     Ok(())
 }
 
 /// Prompt the user. Returns `Ok(true)` on confirm, `Ok(false)` on decline.
 /// In a non-TTY environment we never prompt — overwriting an existing file
 /// in a script context requires `--force` to be explicit.
-fn confirm_overwrite(name: &str) -> Result<bool, OpenGeoError> {
+fn confirm_overwrite(name: &str) -> Result<bool, AnseoError> {
     if !std::io::stdin().is_terminal() {
-        return Err(OpenGeoError::Config(format!(
+        return Err(AnseoError::Config(format!(
             "`{name}` already exists; refusing to overwrite without --force in non-interactive mode"
         )));
     }
@@ -424,7 +423,7 @@ fn confirm_overwrite(name: &str) -> Result<bool, OpenGeoError> {
         .with_prompt(prompt)
         .default(false)
         .interact()
-        .map_err(|e| OpenGeoError::Config(format!("interactive prompt failed: {e}")))
+        .map_err(|e| AnseoError::Config(format!("interactive prompt failed: {e}")))
 }
 
 #[cfg(test)]

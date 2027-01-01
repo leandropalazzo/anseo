@@ -714,8 +714,8 @@ async fn backfill_adopts_hosted_projects_without_organization_id(pool: PgPool) {
         .execute(&pool)
         .await
         .expect("conflict");
-    // `rename_on_empty` is for a brand without runs, and it does not move
-    // ground-truth facts.
+    // `rename_on_empty` is for a brand without runs, so remove the run and the
+    // rows that hang from it.
     let renamable = api_created_project(&pool, a).await;
     for sql in [
         "DELETE FROM anonymous_contributions WHERE prompt_run_id = $1",
@@ -730,6 +730,8 @@ async fn backfill_adopts_hosted_projects_without_organization_id(pool: PgPool) {
             .await
             .expect("no runs");
     }
+    // The rename below would move the ground-truth facts too (Story 70.4). They
+    // are deleted because this test does not check them; `brand_config.rs` does.
     sqlx::query("DELETE FROM brand_ground_truth_facts WHERE project_id = $1")
         .bind(renamable.project)
         .execute(&pool)

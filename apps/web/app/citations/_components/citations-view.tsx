@@ -42,7 +42,7 @@ export interface CitationsViewProps {
   score: CitationScore | null;
   /** Per-domain hourly frequency series (7d) keyed by domain. */
   trend?: Record<string, CitationTrendPoint[]>;
-  /** True when `rows`/`graph` are mock data shown under `OGEO_DEMO=1`. */
+  /** True when `rows`/`graph` are mock data shown under `ANSEO_DEMO=1`. */
   isDemo: boolean;
   /** True when there is no live data and the dashboard is not in demo mode. */
   isEmpty: boolean;

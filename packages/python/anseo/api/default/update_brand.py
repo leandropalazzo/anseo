@@ -82,9 +82,10 @@ def sync_detailed(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
-     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
-    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
-    and 503 vault_unavailable and secret_store_unavailable.
+     A rename can be refused with 409 rename_blocked_has_runs, rename_blocked_has_verdicts,
+    rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, or with 503
+    vault_unavailable or secret_store_unavailable, in self-host and hosted mode alike. A refused rename
+    changes nothing.
 
     Args:
         x_anseo_project (str | Unset):
@@ -119,9 +120,10 @@ def sync(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
-     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
-    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
-    and 503 vault_unavailable and secret_store_unavailable.
+     A rename can be refused with 409 rename_blocked_has_runs, rename_blocked_has_verdicts,
+    rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, or with 503
+    vault_unavailable or secret_store_unavailable, in self-host and hosted mode alike. A refused rename
+    changes nothing.
 
     Args:
         x_anseo_project (str | Unset):
@@ -151,9 +153,10 @@ async def asyncio_detailed(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
-     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
-    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
-    and 503 vault_unavailable and secret_store_unavailable.
+     A rename can be refused with 409 rename_blocked_has_runs, rename_blocked_has_verdicts,
+    rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, or with 503
+    vault_unavailable or secret_store_unavailable, in self-host and hosted mode alike. A refused rename
+    changes nothing.
 
     Args:
         x_anseo_project (str | Unset):
@@ -186,9 +189,10 @@ async def asyncio(
     """Update brand config. Changing the name re-derives project_id (allowed only before the first run) and
     sets restart_required.
 
-     In every mode a rename is refused with 409 rename_blocked_has_runs once the project has prompt runs.
-    Hosted mode only: 409 rename_blocked_has_verdicts, rename_blocked_has_secrets and project_exists,
-    and 503 vault_unavailable and secret_store_unavailable.
+     A rename can be refused with 409 rename_blocked_has_runs, rename_blocked_has_verdicts,
+    rename_blocked_has_secrets, rename_blocked_unmovable_rows or project_exists, or with 503
+    vault_unavailable or secret_store_unavailable, in self-host and hosted mode alike. A refused rename
+    changes nothing.
 
     Args:
         x_anseo_project (str | Unset):

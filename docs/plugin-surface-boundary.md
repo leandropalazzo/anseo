@@ -14,10 +14,6 @@ namespaced identifiers — they cannot mint new MCP tools, new Web routes, or ne
 CLI verbs.** That is a design choice, not a gap, and it is the **one accepted
 parity exception** in the whole system.
 
-> **Naming note.** This doc uses the **Anseo** product name. The CLI binary
-> ships as `anseo` (canonical); `ogeo` remains a deprecated alias. Commands
-> below use the canonical `anseo` form.
-
 ---
 
 ## The accepted parity exceptions

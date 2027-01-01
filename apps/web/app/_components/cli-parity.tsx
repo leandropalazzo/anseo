@@ -28,8 +28,8 @@ export function CliParity() {
           <ParityLabel icon={<Terminal size={11} strokeWidth={1.5} />}>CLI</ParityLabel>
           <CodeBlock
             lang="bash"
-            code={`ogeo prompt run --prompt vector-db
-ogeo report generate --window 7d`}
+            code={`anseo prompt run --prompt vector-db
+anseo report generate --window 7d`}
           />
         </div>
         <div>

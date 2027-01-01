@@ -185,12 +185,45 @@ routes. The new columns are nullable and can stay.
 
 ### Self-host (`legacy`, the default)
 
-Unchanged. An API key keeps single-tenant behavior: no caller context is created, so role checks are skipped and the key is allowed every capability (allow-all RBAC). Tenant routes take a project API key in `X-Anseo-API-Key` (the
+Authentication is unchanged. An API key keeps single-tenant behavior: no caller context is created, so role checks are skipped and the key is allowed every capability (allow-all RBAC). Tenant routes take a project API key in `X-Anseo-API-Key` (the
 deprecated header alias still works). Access tokens are not accepted. The
-operator surfaces take `ANSEO_OPERATOR_API_KEY`. Brand and prompt renames
-behave as before. The new rename cases `409 project_exists`,
-`409 rename_blocked_has_verdicts`, `409 rename_blocked_has_secrets`,
-`503 vault_unavailable` and `503 secret_store_unavailable` are hosted-only.
+operator surfaces take `ANSEO_OPERATOR_API_KEY`.
+
+Brand and prompt renames changed in Story 70.4: they now use the same code as
+when hosted, except that self-host checks the secret store more strictly (see
+`503 secret_store_unavailable` below). A brand rename moves the project's
+records that the database role can see, including grants, project-scoped BYO
+keys, audit runs, crawler events, ground-truth facts and recommendations, and
+updates dashboard references, all in one transaction. It is refused, changing
+nothing, with:
+
+- `409 rename_blocked_has_runs` once the project has prompt runs;
+- `409 rename_blocked_has_verdicts` if it has accuracy verdicts that the
+  database role can see;
+- `409 rename_blocked_has_secrets` while the secret store holds a provider
+  secret or benchmark key tied to the project id. Back those secrets up and
+  remove them, rename, then save them again under the new project id;
+- `409 rename_blocked_unmovable_rows` if some records cannot be moved. There are
+  two causes. Records in a table with a foreign key to projects were not moved,
+  because the database role is subject to row security and cannot see them, for
+  example default-organization ground-truth facts that carry no organization. Or
+  the database role can see a record, such as an audit run or a recommendation,
+  that is stored under another organization than the project, and the database's
+  organization guard rejects the move. The API log then names the table;
+- `409 project_exists` if the name is taken;
+- `503 vault_unavailable` if project-scoped BYO keys cannot be encrypted again;
+- `503 secret_store_unavailable` if a backend of the secret store cannot be read
+  and no other backend holds the secret being looked up. Examples are a secrets
+  file whose passphrase is missing or wrong, and an OS keyring that is locked,
+  denied or unavailable. On a host without a usable keyring, set
+  `ANSEO_DISABLE_KEYRING=1` to leave the keyring out of the secret store.
+
+Any other database error answers 500 and also changes nothing: `rename_failed`
+from the rename transaction, `storage_error` from the checks before it.
+
+A database role that is subject to row security does not detect accuracy
+verdicts, grants or recommendations that it cannot see. The rename then succeeds
+and those records keep the old project id.
 
 ### Hosted (`workos`)
 
@@ -251,8 +284,13 @@ key, whether a project key or the operator key, answers
   cannot be renamed and answers `409 rename_blocked_has_verdicts`. If the
   secret store holds a provider secret or benchmark key tied to the project
   id, the rename answers `409 rename_blocked_has_secrets`; if the store cannot
-  be read, it answers `503 secret_store_unavailable`. These rename cases are
-  hosted-only.
+  be read, it answers `503 secret_store_unavailable`. When hosted, a backend
+  that cannot be read counts as empty as long as another backend answers. If
+  row security hides records from the database role in a table with a foreign
+  key to projects, or the database's organization guard rejects moving a record
+  that is stored under another organization than the project, the rename answers
+  `409 rename_blocked_unmovable_rows` and changes nothing. The self-host section
+  above lists the same codes and the records a rename does not detect.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.

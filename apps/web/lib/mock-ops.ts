@@ -126,8 +126,6 @@ export const FIRST_RUN_LOG: ReadonlyArray<string> = [
 
 // ─── Onboarding: defaults ────────────────────────────────────────────────────
 
-export const ONBOARDED_FLAG = "opengeo:onboarded";
-
 export const DEFAULT_BRAND = "Pinecone";
 export const DEFAULT_BRAND_ALIASES = "pinecone, pinecone.io, pc-vector";
 export const DEFAULT_COMPETITORS: ReadonlyArray<string> = [

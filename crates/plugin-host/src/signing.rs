@@ -496,9 +496,9 @@ mod sign_roundtrip_tests {
 /// The compile-pinned first-party root public keys (§5.4.2). Set
 /// `ANSEO_ROOT_PUBKEY` at build time to a comma-separated list of 64-char hex
 /// Ed25519 public keys (multiple supported for rotation). Empty when unset.
-/// The deprecated name `OPENGEO_ROOT_PUBKEY` is also checked for back-compat.
+/// The pre-rename variable is also checked for back-compat.
 pub fn pinned_root_pubkeys() -> Vec<[u8; 32]> {
-    match option_env!("ANSEO_ROOT_PUBKEY").or(option_env!("OPENGEO_ROOT_PUBKEY")) {
+    match anseo_core::legacy_compat::root_pubkey_build_env() {
         None => Vec::new(),
         Some(raw) => raw
             .split(',')

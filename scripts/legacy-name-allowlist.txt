@@ -1,0 +1,27 @@
+# Files allowed to contain a pre-rename name. Read by scripts/check-no-legacy-names.sh.
+#
+# Format: <tracked path>  # <reason>
+# One explicit file per line. No globs, directories or patterns.
+
+# Compatibility code
+crates/core/src/legacy_compat.rs  # the only Rust compatibility module: old key prefix, headers, env names, paths and stable hash inputs, with their tests
+apps/web/lib/legacy-compat.ts  # the only web compatibility module: old env flags and the old onboarding localStorage key
+infra/standalone/compose.yml  # the public-bind preflight must still refuse the previous well-known dev bootstrap key
+analytics/internal/scripts/check_pii.py  # the PII guard must still detect API keys issued with the previous key prefix; a standalone Python script cannot import the Rust module
+
+# Compatibility tests that spell the old inputs
+apps/web/lib/legacy-compat.test.ts  # proves the old env flags and onboarding key are still honored
+
+# Unchanged by decision
+LICENSE  # copyright holder line, left as is by PM decision (29 December 2026)
+
+# Applied migrations: their checksums are recorded in deployed databases, so even comments cannot change
+crates/storage/migrations/20260525120000_initial.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260528120000_schedules_and_webhooks.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260528130000_api_keys.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260528200000_prompts_unique_name.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260530100000_mcp_tool_calls.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260530110000_analytics_migration_state.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260531140000_etl_jobs.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260601120000_brand_config.sql  # applied migration, old name in comments only
+crates/storage/migrations/20260602140000_audit_runs.sql  # applied migration, old name in comments only

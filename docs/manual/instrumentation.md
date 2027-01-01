@@ -96,7 +96,7 @@ A one-liner `observeRun(config, run)` function is also exported for fire-and-for
 Standard library only. Source: [`packages/sdk-go/`](https://github.com/leandropalazzo/anseo/tree/main/packages/sdk-go).
 
 ```go
-import observe "github.com/opengeo/opengeo/packages/sdk-go"
+import observe "github.com/leandropalazzo/anseo/packages/sdk-go"
 
 observer, _ := observe.New(observe.Config{
     BaseURL: "https://anseo.internal",
@@ -119,7 +119,7 @@ if err != nil {
 fmt.Println(result.RunID, result.Contribution.Status)
 ```
 
-> **Naming note.** The Go module is still published under the legacy `github.com/opengeo/opengeo/packages/sdk-go` import path (the import statement above reflects the real, current path); the TypeScript package already ships as `@anseo/observe`. Both SDKs send the canonical `X-Anseo-*` headers, and the server also accepts the legacy `X-OpenGEO-*` spellings for back-compat (see below). The Go import path migrates with the broader Anseo rebrand; this page uses canonical `anseo.ai` hostnames and `ANSEO_*` env-var conventions throughout.
+> **Naming note.** The Go module path is `github.com/leandropalazzo/anseo/packages/sdk-go`; the TypeScript package is `@anseo/observe`. All SDKs send the canonical `X-Anseo-*` headers.
 
 ---
 
@@ -166,8 +166,8 @@ Headers:
 | Header | Value |
 |---|---|
 | `content-type` | `application/json` |
-| `X-Anseo-API-Key` | the operator's API key (canonical; server also accepts legacy `X-OpenGEO-API-Key`) |
-| `X-Anseo-Project` | the project/brand name, **only when `project` is set** (canonical; legacy `X-OpenGEO-Project`) |
+| `X-Anseo-API-Key` | the operator's API key (canonical; the server also accepts the pre-rename header) |
+| `X-Anseo-Project` | the project/brand name, **only when `project` is set** (canonical; the server also accepts the pre-rename header) |
 
 The API key is the **sole** auth — there is no separate SDK credential.
 

@@ -1,16 +1,16 @@
-//! `ogeo report generate` — FR-14.
+//! `anseo report generate` — FR-14.
 //!
 //! Phase 1 deliberately keeps this a thin shell over the storage layer; the
 //! richer mention/citation/visibility roll-ups land with Epic 3.
 //!
 //! Without a DATABASE_URL we still respond with a structured empty report
-//! (zero runs) so users running `ogeo init` followed by `ogeo report generate`
+//! (zero runs) so users running `anseo init` followed by `anseo report generate`
 //! get a useful skeleton, not a panic.
 
 use std::path::PathBuf;
 
 use anseo_analytics::sentiment::SentimentPoint;
-use anseo_core::{Config, OpenGeoError};
+use anseo_core::{AnseoError, Config};
 use anseo_storage::Storage;
 use clap::{Args, ValueEnum};
 
@@ -36,7 +36,7 @@ pub enum ReportFormat {
     Markdown,
 }
 
-pub async fn run(args: ReportArgs) -> Result<(), OpenGeoError> {
+pub async fn run(args: ReportArgs) -> Result<(), AnseoError> {
     // Parse --since for validation; we don't query DB rows yet but we want
     // bad inputs to fail at command-parse time.
     let window = parse_duration(&args.since)?;
@@ -57,7 +57,7 @@ pub async fn run(args: ReportArgs) -> Result<(), OpenGeoError> {
 
     match args.format {
         ReportFormat::Human => {
-            println!("OpenGEO report");
+            println!("Anseo report");
             println!("  window:    {}", args.since);
             println!("  total runs: 0");
             println!("  succeeded:  0");
@@ -84,7 +84,7 @@ pub async fn run(args: ReportArgs) -> Result<(), OpenGeoError> {
             println!("{}", serde_json::to_string_pretty(&stub).unwrap());
         }
         ReportFormat::Markdown => {
-            println!("# OpenGEO report");
+            println!("# Anseo report");
             println!();
             println!("| field | value |");
             println!("|---|---|");
@@ -121,7 +121,7 @@ pub async fn run(args: ReportArgs) -> Result<(), OpenGeoError> {
     Ok(())
 }
 
-async fn load_sentiment(args: &ReportArgs, days: i32) -> Result<Vec<SentimentPoint>, OpenGeoError> {
+async fn load_sentiment(args: &ReportArgs, days: i32) -> Result<Vec<SentimentPoint>, AnseoError> {
     let Some(url) = std::env::var("DATABASE_URL").ok() else {
         return Ok(Vec::new());
     };
@@ -134,23 +134,23 @@ async fn load_sentiment(args: &ReportArgs, days: i32) -> Result<Vec<SentimentPoi
         Err(_) => return Ok(Vec::new()),
     };
     let cfg = Config::from_yaml_str(&yaml)
-        .map_err(|e| OpenGeoError::Config(format!("could not parse {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("could not parse {}: {e}", path.display())))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
     anseo_analytics::sentiment::sentiment_points(&storage, cfg.project_id(), days)
         .await
-        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!(e)))
+        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))
 }
 
 /// Parse `7d` / `24h` / `60m` / `90s`. Returns the duration in seconds.
-fn parse_duration(s: &str) -> Result<u64, OpenGeoError> {
+fn parse_duration(s: &str) -> Result<u64, AnseoError> {
     if s.is_empty() {
-        return Err(OpenGeoError::Config("--since must not be empty".into()));
+        return Err(AnseoError::Config("--since must not be empty".into()));
     }
     let (digits, suffix) = s.split_at(s.len() - 1);
     let n: u64 = digits.parse().map_err(|_| {
-        OpenGeoError::Config(format!(
+        AnseoError::Config(format!(
             "--since `{s}` must be of the form N[s|m|h|d] (e.g. 24h, 7d)"
         ))
     })?;
@@ -160,7 +160,7 @@ fn parse_duration(s: &str) -> Result<u64, OpenGeoError> {
         "h" => 3600,
         "d" => 86_400,
         _ => {
-            return Err(OpenGeoError::Config(format!(
+            return Err(AnseoError::Config(format!(
                 "--since `{s}` has unknown unit; use s / m / h / d"
             )))
         }
