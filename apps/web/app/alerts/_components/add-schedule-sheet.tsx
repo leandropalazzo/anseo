@@ -78,7 +78,7 @@ export function AddScheduleSheet({
    *  configured yet so the form is never submittable with an empty set. */
   configuredProviders?: ReadonlyArray<string>;
   /** Replaces the prompt picker when no prompt is declared. Comes from the
-   *  server, which knows whether the reader has the CLI. */
+   *  server, which knows whether it runs in hosted mode. */
   noPromptsHint: ReactNode;
 }) {
   const defaultProviders =

@@ -1,6 +1,8 @@
 // Hiding the CLI from hosted users must not change what self-host shows. The
-// snapshots were recorded from the code as it was before that change, so a
-// difference here is a change to the self-host product.
+// snapshots were recorded from the code as it was before that change. If nothing
+// else changed (this test, its answers in `cli-pages.tsx` and
+// `project-answers.mjs`, a library), a difference here is a change to the
+// self-host product.
 
 import { fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

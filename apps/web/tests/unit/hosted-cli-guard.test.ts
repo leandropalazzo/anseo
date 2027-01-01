@@ -1,16 +1,20 @@
-// Fails when a string that names a CLI command is added to the dashboard
-// without deciding what a hosted user sees instead.
+// Fails when a string in the dashboard source (`app`, `components`, `lib`)
+// matches a pattern in `cli-copy.ts`, unless an exception below applies. The
+// aim is that whoever adds a command decides what a hosted user sees instead.
 //
-// It parses the source, so comments do not count, and looks at every string
-// literal, template and piece of JSX text. One that matches must be
-//   - in the self-host branch of a check on `hosted` / `isHostedMode()`,
-//   - under a route that answers "not available" when hosted, or
+// It parses the source, so comments do not count, and looks at string literals,
+// the text in templates and JSX text. One that matches must be
+//   - in the self-host branch of a `?:` or `&&` check on `hosted` or
+//     `isHostedMode()`,
+//   - in the folder of a route that answers "not available" when hosted. These
+//     files are skipped, even a part that an open page also uses, or
 //   - in a file listed below. A test checks the reason for each listed file,
 //     except for the two sample data files in `lib`.
 //
 // It cannot see a command assembled at run time from harmless pieces, text that
 // comes from the API, or a wrong value behind the name `hosted`. The hosted
-// browser test reads the rendered pages for those.
+// browser test reads rendered pages, where these can show, but the API there is
+// a stand-in.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -46,7 +50,7 @@ const REMOVED_CHOICES: Record<string, { file: string; chooser: string; rule: Reg
   },
 };
 
-/** Sample data and files no page imports. */
+/** Sample data, and a file that nothing imports. */
 const NOT_SHOWN_HOSTED: Record<string, string> = {
   "app/prompts/_components/schedule-editor.tsx": "imported by nothing",
   "lib/mock.ts": "demo data, which hosted mode never uses",
@@ -73,7 +77,8 @@ const parse = (file: string, text = read(file)) =>
 
 const isHosted = (node: ts.Expression): boolean => /^(hosted|isHostedMode\(\))$/.test(node.getText());
 
-/** True when `node` holding means the page is not hosted. */
+/** True for `!hosted` and `!isHostedMode()`, alone or joined to other conditions
+ *  with `&&`. When such a condition holds, the page is not hosted. */
 function impliesSelfHost(node: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(node)) return impliesSelfHost(node.expression);
   if (ts.isPrefixUnaryExpression(node)) {
@@ -109,7 +114,7 @@ function walk(node: ts.Node, visit: (node: ts.Node) => void): void {
   node.forEachChild((child) => walk(child, visit));
 }
 
-/** Every string that names a command outside a self-host branch. */
+/** The strings that match a pattern and are not in a self-host branch. */
 function undecided(source: ts.SourceFile): string[] {
   const found: string[] = [];
   walk(source, (node) => {
@@ -125,9 +130,9 @@ function undecided(source: ts.SourceFile): string[] {
   return found;
 }
 
-/** Screens that answer "not available" when hosted, and the parts only they use. */
+/** Files in the folder of a route that answers "not available" when hosted. */
 const closedScreen = (file: string) => {
-  const route = `/${file.replace(/^app\//, "").replace(/\[[^\]]+\]/, "sample")}`;
+  const route = `/${file.replace(/^app\//, "").replace(/\/page\.tsx$/, "").replace(/\[[^\]]+\]/, "sample")}`;
   return file.startsWith("app/") && !route.startsWith("/mcp/_") && isHostedUnavailable(route);
 };
 
@@ -137,7 +142,7 @@ const LISTED = new Set([
   ...Object.keys(NOT_SHOWN_HOSTED),
 ]);
 
-/** Each place a component is rendered, with whether that place is self-host only. */
+/** The JSX tags of a component, with whether each is in a self-host branch. */
 const usages = (component: string) =>
   FILES.flatMap((file) => {
     const places: { file: string; selfHost: boolean }[] = [];

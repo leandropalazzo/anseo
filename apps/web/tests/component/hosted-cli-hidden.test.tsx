@@ -1,6 +1,6 @@
 // Hosted customers have no CLI, so no hosted page names a command, a terminal
-// or a local config file. What self-host shows is in
-// `selfhost-cli-unchanged.test.tsx`.
+// or a local config file. `selfhost-cli-unchanged.test.tsx` checks the same pages
+// in self-host; three more self-host cases are in this file.
 
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

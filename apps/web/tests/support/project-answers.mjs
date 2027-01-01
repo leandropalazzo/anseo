@@ -1,11 +1,13 @@
-// API answers for the component tests and, through `fake-api.mjs`, the hosted
-// browser tests. Fields and values are those of the Rust types behind each path
-// (apps/api/src/routes, apps/api/src/setup_probe.rs, crates/analytics,
-// crates/crawler-ingest/src/metrics.rs). The exceptions are marked below.
+// API answers for the tests that use `cli-pages.tsx` and, through
+// `fake-api.mjs`, for the hosted browser tests. Field names and value types
+// follow the Rust types behind the paths (apps/api/src/routes,
+// apps/api/src/setup_probe.rs, crates/analytics,
+// crates/crawler-ingest/src/metrics.rs). The API does not give two of these
+// answers today: the empty brand list and the `complete` ratio, see below.
 
 export const RUN_ID = "01JWJ5V7M00000000000000RN1";
 
-/** What the scheduler stores for a run of a provider that has no key. */
+/** What the scheduler can store for a run of a provider that has no key. */
 export const NO_KEY_MESSAGE = "no client registered for `openai`; run `anseo login openai`";
 
 const RUN_PATH = `/api/runs/${RUN_ID}`;
@@ -67,8 +69,9 @@ const EMPTY_PROJECT = {
   "/v1/alert-rules": { items: [] },
   "/v1/anomalies": { items: [], trace_id: "01JW00000000000000000000T1" },
   "/v1/audit/runs": { items: [] },
-  // The API always lists the project's own brand. Without it the Overview shows
-  // its "No runs yet" texts, as it does when this read fails.
+  // When the API answers this read, the list has the project's own brand. With no
+  // brand and no runs, the Overview shows "No runs yet" in place of its KPI tiles,
+  // as it does when there are no runs and this read fails.
   "/v1/brands": { items: [] },
   "/v1/crawlers/metrics": {
     ...CRAWLER_WINDOW,
@@ -122,8 +125,10 @@ const EMPTY_PROJECT = {
   },
 };
 
-// For a project that has data: a failed run, and the reads the data mock
-// (`e2e/mock-api-server.mjs`) answers with `{}`. The data mock answers the rest.
+// For a project that has data: a failed run, and some of the reads for which the
+// data mock (`e2e/mock-api-server.mjs`) has no answer of the right shape. In the
+// hosted browser tests, `fake-api.mjs` sends the reads it cannot answer itself to
+// the data mock.
 const PROJECT_WITH_DATA = {
   ...runAnswers({
     status: "failed",
@@ -172,8 +177,8 @@ const PROJECT_WITH_DATA = {
     error_paths: [{ path: "/old", hits: 1, error_hits: 1 }],
     trend: [{ day: "2026-05-31", hits: 12 }],
   },
-  // `complete` is the other state the API's type has. Today the API always
-  // answers `crawls_only`, with no ratio; the empty project has that one.
+  // `complete` is the other state the API's type has. Today the API builds this
+  // answer with `crawls_only` and no ratio; the empty project has that state.
   "/v1/crawlers/ratio": {
     ...CRAWLER_WINDOW,
     state: "complete",
@@ -211,7 +216,7 @@ export function emptyProjectAnswer(pathname) {
 }
 
 /**
- * The same for a project with data, or `undefined` where the data mock answers.
+ * The same for a project with data, or `undefined` for a path not listed above.
  * @param {string} pathname
  * @returns {unknown}
  */

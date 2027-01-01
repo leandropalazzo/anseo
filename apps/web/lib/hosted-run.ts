@@ -1,4 +1,4 @@
-// A run of a provider that has no key fails with a message that ends in a CLI
+// A run of a provider that has no key can fail with a message that ends in a CLI
 // command (`unregistered_record` in crates/providers/src/orchestrator.rs). The
 // scheduler stores it with the run, as `raw_response.error_message`. Hosted users
 // have no CLI, so their run page shows the reason without the command.

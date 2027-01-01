@@ -14,7 +14,8 @@ import { expect, test } from "../e2e/fixtures";
 import { CLI_COMMAND, TERMINAL_HINT } from "../support/cli-copy";
 import { RUN_ID } from "../support/project-answers.mjs";
 
-/** Self-host copy that the two patterns alone might let through. */
+/** Self-host copy. The entries with "CLI" also match `TERMINAL_HINT`; the two
+ *  patterns alone would let the others through. */
 const SELF_HOST_COPY = [
   "Copy as command",
   "run from CLI",
@@ -80,7 +81,7 @@ const SCREENS: Screen[] = [
     page: byTestId("onboarding-page"),
     open: (page) => ONBOARDING_STEPS.map((id) => () => page.getByTestId(`step-nav-${id}`).click()),
   },
-  // Not linked anywhere, but it opens for anyone who types the address.
+  // Not linked anywhere, but a signed-in user can open it by typing the address.
   {
     path: "/_design-sandbox",
     page: (page) => page.getByRole("heading", { name: "Foundation primitives" }),
@@ -121,7 +122,8 @@ async function settled(page: Page) {
   await expect(page.getByText(/^Loading/).filter({ visible: true })).toHaveCount(0);
 }
 
-/** Reads the whole document: text, attributes, and the data React was sent. */
+/** Reads the document as HTML: text, attributes and inline scripts. The scripts
+ *  hold the data React was sent when the document was loaded. */
 async function expectNoCommand(page: Page, where: string) {
   const html = await page.content();
   const found = [CLI_COMMAND, TERMINAL_HINT].flatMap((pattern) =>

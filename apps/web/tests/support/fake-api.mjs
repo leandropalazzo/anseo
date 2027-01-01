@@ -33,9 +33,11 @@ export function claimsOf(authorization) {
  * name) in what it serves, so the hosted screens and screenshots show a
  * customer brand that cannot be mistaken for the product.
  *
- * `emptyProject` names a project that has no data yet. When it is given, reads
- * listed in `project-answers.mjs` are answered from there, for it and for the
- * projects with data.
+ * `emptyProject` names a project that has no data yet. `project-answers.mjs` has
+ * one list of answers for it and one for the projects with data. When
+ * `emptyProject` is given, a GET that passes the sign-in checks is answered from
+ * the first list if it selects that project, and otherwise from the second. A
+ * path that is not in that list is answered as without `emptyProject`.
  */
 export async function startFakeApi({ port = 0, upstream, brand, emptyProject } = {}) {
   const state = {

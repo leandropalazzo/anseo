@@ -21,7 +21,7 @@ const PROMPT = {
 /** Paths answered as for a project with data. Empty it after each test. */
 export const withData = new Set<string>();
 
-/** Stands in for `getJson`: an unknown path is a mistake in the test. */
+/** Stands in for `getJson`. It throws for a path that has no answer. */
 export async function emptyProject(path: string): Promise<unknown> {
   const pathname = path.split("?")[0];
   const answer = withData.has(pathname) ? projectWithDataAnswer(pathname) : emptyProjectAnswer(pathname);

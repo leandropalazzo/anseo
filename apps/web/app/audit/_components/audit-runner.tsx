@@ -20,8 +20,8 @@ export function AuditRunner({
 }: {
   initialTarget?: string;
   brandName?: string;
-  /** The same audit as a CLI command. Self-host only, so it comes from the
-   *  server instead of being part of this bundle. */
+  /** Names the CLI command and the MCP tool for an audit. Self-host only, so it
+   *  comes from the server instead of being part of this bundle. */
   cliHint?: ReactNode;
 }) {
   const router = useRouter();

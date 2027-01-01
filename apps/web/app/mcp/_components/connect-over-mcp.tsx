@@ -13,7 +13,7 @@ const CLAUDE_DESKTOP_CONFIG = `{
   }
 }`;
 
-/** Self-host only: both steps start the local MCP server binary. */
+/** Self-host only: both steps need the local MCP server binary. */
 export function ConnectOverMcp() {
   return (
     <Card eyebrow="setup" title="Connect over MCP">
