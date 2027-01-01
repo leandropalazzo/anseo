@@ -344,9 +344,11 @@ WorkOS user id is the external id without `anseo-selfserve:`.
 **Before sign-ups open.** Do all of this before the switch is on for real
 users:
 
-1. Try the full flow against a real WorkOS environment. This has never been
-   done from this repository; the tests use a local fake. Compare the result of
-   EVERY step with the expected one; looking for 503 is not enough.
+1. Try the full flow against a real WorkOS environment. First create the role
+   slugs there (item 3) and point its webhook at this API (section 1.2). This
+   has never been done from this repository; the tests use a local fake.
+   Compare the result of EVERY step with the expected one; looking for 503 is
+   not enough.
    `docs/hosted-web-auth.md` ("Trial steps") has the steps in full. The
    letters are the same there.
 
