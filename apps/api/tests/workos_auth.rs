@@ -4652,7 +4652,6 @@ async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
 /// event routes, not even for the caller's own organization.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn customers_cannot_reach_operator_credit_and_stripe_routes(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
