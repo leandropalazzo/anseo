@@ -168,7 +168,21 @@ Each prompt run records its provenance in `prompt_runs.source`: `live` for a rea
 **Runs of placeholder text never activate an instance either.** `anseo init` scaffolds a placeholder brand (`Your Brand`) and an example prompt whose text is an instruction to you. `anseo prompt run`, `POST /v1/prompt-runs` and schedules send them like any other text, so such a run is real provider traffic, but it says nothing about your brand. It is stored and shown like every run; only `activation_state` and the funnel figures below leave it out. A run is left out when:
 
 - its prompt text had the same words as the example prompt when the run was made (spacing and line breaks do not matter), whatever the brand. The prompt's name does not matter. The answer is recorded with the run in `prompt_runs.example_prompt`, so replacing the text later does not change it. For a run pushed through `POST /v1/ingest/run`, the text declared for that prompt at that moment is what counts;
-- or its project's brand is `Your Brand` (case and surrounding spaces do not matter), whatever the prompt. Setting your own `brand.name` in `anseo.yaml` starts a new project: runs of the old one stay left out, and runs of the new one count.
+- or its project's brand is `Your Brand` (case and surrounding spaces do not matter), whatever the prompt. Runs already stored under that project stay left out.
+
+**Moving from the placeholder brand to your own.** A run counts only if its project has your own brand, and a stored run stays in its project.
+
+For `anseo prompt run` with `DATABASE_URL` set, it is enough to edit `anseo.yaml`: set `brand.name` and replace the example prompt. The next run is stored under the new brand's project, which is created if it does not exist. A provider key that was stored for the old brand has to be stored again ([CLI manual](cli.md#anseo-init), "Stored keys and the brand name").
+
+For the API server and schedules, editing the file is not enough. If the database has exactly one active project when the API server starts, the server uses that project's stored brand instead of the one in `anseo.yaml`. `POST /v1/prompt-runs` stores a run under the project of the API key, and a schedule runs for the project it was created in. Once the `Your Brand` project has runs, move to a new project:
+
+1. Edit the `anseo.yaml` that the server reads, as above.
+2. With `DATABASE_URL` set to the server's database, run `anseo prompt run --config <that file>`. It calls your providers, then stores the new project, the prompts of the file and the runs.
+3. Create an API key for the new project: `anseo api key create --name <name> --config <that file>`. Do this before the restart: if the new project has no active key and `ANSEO_BOOTSTRAP_API_KEY` still holds the old project's key, the API server does not start (`duplicate key value`).
+4. Restart the API server and the worker. With two active projects, the API server takes the brand from the file.
+5. Send `POST /v1/prompt-runs` with the new key and with `X-Anseo-Project: <your brand>`. The header is needed while more than one project is active, but it does not choose the project of the run: a request with an old key still stores the run under the old project. Create your schedules again with `POST /v1/schedules`, the new key and the same header. The old project's schedules keep running until you pause or delete them.
+
+While the `Your Brand` project has no runs at all, `PUT /v1/setup/brand` can rename it instead; restart the API server afterwards. Once it has runs, a new name is refused with 409.
 
 **Upgrading an instance that already has runs of the example prompt.** Migration `20261230180000_prompt_runs_example_prompt` marks an older run when its prompt still has the example text at the time of the migration. If you had already replaced the text, the older run cannot be recognised and counts as real. To correct one, set `example_prompt = TRUE` on it by id. An instance whose only live runs used placeholder text goes from `activated` back to `onboarding_complete`.
 

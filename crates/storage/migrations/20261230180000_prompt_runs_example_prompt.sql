@@ -7,17 +7,22 @@
 -- `GET /v1/setup/funnel-stats`) leave it out.
 --
 -- Why a column: the text a run sent is stored nowhere on the run, and
--- `prompts.text` is overwritten in place when anseo.yaml changes. Replacing
--- the example text and keeping the prompt's name is the normal way forward,
--- and it would turn every earlier example run into a real one after the fact.
+-- `prompts.text` is overwritten in place, by `anseo prompt run` after a change
+-- of anseo.yaml or by an edit through the API. Replacing the example text and
+-- keeping the prompt's name is the normal way forward, and it would turn
+-- every earlier example run into a real one after the fact.
 -- So each writer records the answer when it stores the run, from the text
 -- that was sent. The rule itself lives in one place, `is_example_prompt_text`
 -- in crates/core/src/placeholder.rs.
 --
--- The other half of the placeholder rule, the brand, needs no column. A new
--- brand.name in anseo.yaml makes a new project, and the API refuses to rename
--- a project that has runs (only case and surrounding spaces may change), so
--- `projects.name` of a stored run still says which brand it was for.
+-- The other half of the placeholder rule, the brand, needs no column. A run
+-- belongs to a project, and a project's id is derived from its brand name.
+-- After a change of brand.name in anseo.yaml, `anseo prompt run` stores its
+-- runs under another project. The API server does not follow the file when the
+-- database has exactly one active project at start-up: it uses that project's
+-- stored brand. The API refuses to rename a project that has runs (only case
+-- and surrounding spaces may change). So `projects.name` of a stored run still
+-- says which brand it was for.
 --
 -- NOT NULL DEFAULT FALSE: an INSERT that omits the column stores "not the
 -- example". Every writer in the product code names the column.

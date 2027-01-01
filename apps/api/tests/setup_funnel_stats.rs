@@ -562,8 +562,10 @@ async fn replacing_the_example_text_does_not_reclassify_earlier_runs(pool: PgPoo
     );
 }
 
-/// Setting `brand.name` after a run makes a new project. The placeholder
-/// project keeps its name and its runs stay out.
+/// After a change of `brand.name`, `anseo prompt run` stores its runs under a
+/// new project. The placeholder project keeps its name and its runs stay out.
+/// (The API server's start-up, which prefers a sole project's stored brand
+/// over the file, is not part of this test.)
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn renaming_the_brand_after_a_run_does_not_reclassify_it(pool: PgPool) {
     create_sentinel_table(&pool).await;
