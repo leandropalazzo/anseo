@@ -23,7 +23,7 @@ pub const ROLE: &str = "operator_console_api";
 pub const OPERATOR_KEY: &str = "operator-console-test-key";
 pub const ACTOR: &str = "ops@console";
 /// A well-formed project API key.
-pub const PROJECT_KEY: &str = "ogeo_OperatorConsoleProjectKey0000000";
+pub const PROJECT_KEY: &str = "anseo_OperatorConsoleProjectKey0000000";
 /// Made up for these tests.
 pub const WEBHOOK_SECRET: &str = "whsec_operator_console_test";
 pub const PRO_PRICE: &str = "price_pro_monthly_test";
@@ -186,7 +186,7 @@ pub async fn assert_operator_only(
                 project,
                 "console",
                 &anseo_core::api_key::sha256_hex(PROJECT_KEY),
-                &PROJECT_KEY[5..13],
+                &PROJECT_KEY[6..14],
             )
             .await
             .expect("project key");
