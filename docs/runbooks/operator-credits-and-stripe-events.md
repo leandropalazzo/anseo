@@ -19,18 +19,30 @@ Every request needs two headers:
 
 - `X-Anseo-API-Key`: the value of `ANSEO_OPERATOR_API_KEY`. Without a key the
   answer is 401, with any other key 403; both have an empty body.
-- `X-Anseo-Operator-Actor`: the person making the request, at most 200 bytes.
-  Without it the answer is `401 operator_actor_required`. The API records the
-  value as given; the caller must fill it from a signed-in user.
+- `X-Anseo-Operator-Actor`: the person making the request, as ASCII text of at
+  most 200 bytes. When it is missing, blank or not ASCII, the answer is
+  `401 operator_actor_required`. The API does not check who the value names; the
+  caller must fill it from a signed-in user.
 
-Other refusals are `{"error": "<code>", "message": "<text>"}`. A failure inside
-the database is `500 storage_error`; the cause is only in the server log.
+Refusals by the routes themselves are `{"error": "<code>", "message": "<text>"}`.
+A failure inside the database is `500 storage_error`; the cause is only in the
+server log. A request can also be refused before it reaches the route, in
+another form:
+
+- 401 or 403 with an empty body, as above.
+- 503 with an empty body when `ANSEO_OPERATOR_API_KEY` is not set.
+- On a hosted deployment, `400 mixed_credentials`, with `detail` instead of
+  `message`, when a bearer token and a key are sent together.
+- A plain-text 400 when an id in the path is not valid UTF-8.
+
+On the two POST routes, a body that is too large is `413 invalid_body` and one
+that is not sent as JSON is `415 invalid_body`.
 
 ## Amounts
 
-Amounts are whole quarter-credits: 4 `qcr` are 1 credit. Each `*_qcr` integer
-comes with the same amount in credits as an exact decimal string, so
-`"delta_qcr": -1` comes with `"delta_credits": "-0.25"`.
+Amounts are whole quarter-credits: 4 `qcr` are 1 credit. In a response, each
+`*_qcr` value comes with the same amount in credits as an exact decimal string,
+so `"delta_qcr": -1` comes with `"delta_credits": "-0.25"`.
 
 ## Lists
 
@@ -62,19 +74,29 @@ fails.
 
 One transaction writes one `manual_adjustment` ledger row, whose `ref_id` is the
 idempotency key, the new balance, and one `operator.credits.adjusted` audit
-event. Top-up expiries and a monthly renewal that are due are booked first.
+event. Top-up expiries, the monthly renewal of an annual subscription and the
+end of a cancelled subscription are booked first when they are due. They have
+ledger rows of their own.
 
 - **Idempotency.** The key belongs to the organization and never expires. The
   first request answers 201. The same request again answers 200 with
   `"replayed": true` and the first result, also when another operator sends it.
-  The same key with another delta, bucket or reason is
-  `409 idempotency_key_conflict`.
+  A repeat writes nothing. The same key with another delta, bucket or reason is
+  `409 idempotency_key_conflict`. Invalid input (400) and a positive top-up
+  delta (422) are refused before the key is looked up, so they get their own
+  answer also when the key was used.
 - **Never below zero.** A bucket that holds too little is
   `409 insufficient_credits`. The other bucket is not used.
 - **Top-up credits can only be removed.** They belong to a purchase with an
   expiry date, so a positive delta is `422 topup_credit_not_supported`. A
   negative delta takes from the purchase that expires first.
-- A balance that would be too large is `422 balance_out_of_range`.
+- **No balance yet.** A positive adjustment creates the balance with that amount
+  and nothing else. For an annual subscription the first renewal is then 30 days
+  away.
+- The grant for a paid subscription invoice and the monthly renewal of an annual
+  subscription set the monthly balance to the plan's allowance. What is left of
+  an earlier monthly adjustment is then replaced.
+- A monthly balance that would be too large is `422 balance_out_of_range`.
 
 A refused request writes nothing and does not use up its key.
 
@@ -85,28 +107,30 @@ well-formed event id. Logging never changes the webhook's answer: if it fails,
 the cause goes to the server log as `stripe_event_log.write_failed` and the
 event is processed as usual.
 
-There is one entry per event id. Each delivery and each replay is an attempt
-below it.
+There is one entry per event id. Each logged delivery and each replay that
+started is an attempt below it.
 
 | Outcome | Meaning |
 |---|---|
-| `received` | An attempt started and recorded no result. It is running or was interrupted. |
+| `received` | No result is recorded. The attempt is running, was interrupted, or its result could not be written. |
 | `processed` | Applied, including events that call for no change, such as an unpaid checkout |
-| `duplicate` | The event had been applied before |
+| `duplicate` | The event had been handled before: applied, or skipped as `ignored_stale` |
 | `ignored_stale` | Skipped: `newer_event_applied` or `other_subscription` |
-| `ignored_unhandled` | `event_type_not_handled`, or `org_unresolved` when the event names neither an organization nor a customer |
+| `ignored_unhandled` | `event_type_not_handled`, or `org_unresolved` when the event names neither a valid organization id nor a customer |
 | `failed` | Not applied; `failure_reason` is a fixed code |
 
-An entry that is `processed` or `ignored_stale` keeps that outcome. Later
-duplicates raise `duplicate_count`; the filter `outcome=duplicate` finds them
-too.
+An entry that is `processed` or `ignored_stale` keeps that outcome. Duplicate
+deliveries raise `duplicate_count`; duplicate replays do not. The filter
+`outcome=duplicate` also finds events with a `duplicate_count` above zero.
 
-**What is stored.** Only the fields that processing reads: the event type and
-time, Stripe ids, the organization id, amounts, currency, quantities, periods,
-statuses and similar fixed words, and the plan, pack, purchase type and
-auto-top-up flag from metadata. Each value is stored only if it has the expected
-form. Emails, names, card details, other metadata and the signature are not
-stored. Deliveries without a valid signature are not logged at all.
+**What is stored.** Only fields from a fixed allow-list. For an event type
+without a handler these are the event id, type and time. For the other types the
+list covers what processing reads: also Stripe ids, the organization id, amounts,
+currency, quantities, periods, statuses and similar fixed words, the
+cancellation flag, and the plan, pack, purchase type and auto-top-up flag from
+metadata. A value is stored only if it has the form its field must have. The
+fields for emails, names and card details, other metadata and the signature are
+not on the list. Deliveries without a valid signature are not logged at all.
 
 There is no automatic deletion. `stripe_event_log` and `stripe_event_attempts`
 are under forced row security that no tenant scope satisfies.
@@ -120,18 +144,24 @@ Fix the cause first, then replay with a reason:
 ```
 
 A replay runs the same code as the webhook. `stripe_events` and
-`stripe_payment_dedup` decide whether the event applies, so an applied event is
-a `duplicate` and grants nothing, and a failed event is applied once, also when
-two replays run at the same time.
+`stripe_payment_dedup` keep an event from being applied twice, also when two
+replays run at the same time. So replaying an event that was handled before
+grants nothing. Its outcome is then `duplicate`, or `failed` when a check that
+comes before the duplicate test fails: for example, the invoice of a paid
+subscription checkout is read from Stripe first. The entry keeps its outcome.
 
 - 200 means the replay ran. Read `replay.outcome`: it can be `failed` again.
 - `409 event_not_replayable`: the event was `ignored_unhandled`.
-- `422 stored_payload_incomplete`: a value that processing needs was not
-  stored. Resend the event from Stripe.
+- `422 stored_payload_incomplete`: something that processing reads was not
+  stored, or was already missing from the event. Resend the event from Stripe;
+  in the second case that fails in the same way, and the event itself must be
+  corrected.
 - `500 storage_error`: the replay did not run, or its result could not be
-  recorded. Check the event, then repeat; an applied event is not applied again.
+  recorded, or the event could not be read afterwards. Check the event, then
+  repeat; an applied event is not applied again.
 
-Every replay that ran is an attempt with actor, reason and result, and raises
-`replay_count`. If it resolved the event to an existing organization, it is also
-an `operator.stripe_event.replayed` event in `org_audit_events`. Refused replays
-are not recorded.
+Every replay that started is an attempt with actor and reason, and raises
+`replay_count`. Its result is there too, unless it could not be recorded; then
+the attempt stays `received`. A recorded result for an existing organization is
+also an `operator.stripe_event.replayed` event in `org_audit_events`. Refused
+replays are not recorded.

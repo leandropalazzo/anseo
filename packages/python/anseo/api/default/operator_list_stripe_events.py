@@ -96,6 +96,10 @@ def _parse_response(
 
         return response_500
 
+    if response.status_code == 503:
+        response_503 = cast(Any, None)
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -128,7 +132,8 @@ def sync_detailed(
     """Logged Stripe events, last received first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         type_ (str | Unset):
@@ -181,7 +186,8 @@ def sync(
     """Logged Stripe events, last received first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         type_ (str | Unset):
@@ -229,7 +235,8 @@ async def asyncio_detailed(
     """Logged Stripe events, last received first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         type_ (str | Unset):
@@ -280,7 +287,8 @@ async def asyncio(
     """Logged Stripe events, last received first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         type_ (str | Unset):

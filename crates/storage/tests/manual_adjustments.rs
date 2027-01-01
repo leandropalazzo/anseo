@@ -4,6 +4,7 @@
 //! inspects. Every adjustment runs through `restricted`, whose connections act
 //! as a NOSUPERUSER NOBYPASSRLS role.
 
+use anseo_storage::repositories::billing::BillingRepo;
 use anseo_storage::repositories::credits::{
     Adjustment, AdjustmentOutcome, AdjustmentRequest, CreditBucket, CreditError, CreditsRepo,
     TopupPack,
@@ -289,6 +290,160 @@ async fn a_bucket_never_goes_below_zero_and_a_refusal_writes_nothing(admin: PgPo
         }
     ));
     assert_eq!(books(&admin, empty).await, (vec![], vec![], vec![], 0));
+}
+
+/// A Pro subscription, renewed every `interval`, whose credits never arrived:
+/// there is no balance row.
+async fn subscribe(admin: &PgPool, org_id: Uuid, interval: &str) {
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+         (org_id, plan, seat_count, stripe_subscription_id, monthly_allowance_qcr, \
+          billing_interval, synced_at) \
+         VALUES ($1, 'pro', 1, 'sub_' || $1::text, 16800, $2, now())",
+    )
+    .bind(org_id)
+    .bind(interval)
+    .execute(admin)
+    .await
+    .expect("entitlement");
+}
+
+async fn renew(pool: &PgPool, org_id: Uuid) -> bool {
+    let mut tx = pool.begin().await.expect("tx");
+    sqlx::query("SELECT set_config('app.org', $1, true)")
+        .bind(org_id.to_string())
+        .execute(&mut *tx)
+        .await
+        .expect("scope");
+    let renewed = BillingRepo::new(pool)
+        .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+        .await
+        .expect("renewal");
+    tx.commit().await.expect("commit");
+    renewed
+}
+
+/// The balance row an adjustment creates is not due for a renewal: neither the
+/// adjustment nor what follows it grants the plan's allowance.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_adjustment_without_a_balance_row_grants_only_itself(admin: PgPool) {
+    let pool = restricted(&admin).await;
+    let credits = CreditsRepo::new(&pool);
+    for interval in ["year", "month"] {
+        let org_id = org(&admin).await;
+        subscribe(&admin, org_id, interval).await;
+
+        // A debit finds nothing, is refused and creates no row.
+        let error = credits
+            .adjust_credits_atomic(request(org_id, CreditBucket::Monthly, -1, "debit"))
+            .await
+            .expect_err("nothing to take");
+        assert!(
+            matches!(
+                error,
+                CreditError::InsufficientCredits {
+                    available_qcr: 0,
+                    ..
+                }
+            ),
+            "{interval}: {error:?}"
+        );
+        assert_eq!(books(&admin, org_id).await, (vec![], vec![], vec![], 0));
+
+        let adjustment = applied(
+            credits
+                .adjust_credits_atomic(request(org_id, CreditBucket::Monthly, 8, "credit"))
+                .await
+                .expect("credit"),
+        );
+        assert_eq!(adjustment.monthly_remaining_qcr, 8, "{interval}");
+        let expected = (
+            vec![(8, 0)],
+            vec![(
+                8,
+                "monthly".to_string(),
+                "manual_adjustment".to_string(),
+                Some("credit".to_string()),
+                None,
+            )],
+            vec![],
+            1,
+        );
+        assert_eq!(books(&admin, org_id).await, expected, "{interval}");
+
+        let error = credits
+            .debit_credits_atomic(org_id, 9, None, None)
+            .await
+            .expect_err("only 8 qcr are there");
+        assert!(
+            matches!(
+                error,
+                CreditError::InsufficientCredits {
+                    available_qcr: 8,
+                    ..
+                }
+            ),
+            "{interval}: {error:?}"
+        );
+        assert!(!renew(&pool, org_id).await, "{interval}");
+        assert_eq!(books(&admin, org_id).await, expected, "{interval}");
+    }
+}
+
+/// What is due on an existing balance row is booked before the adjustment, and
+/// is not booked when the adjustment is refused.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_due_renewal_or_cancellation_comes_before_the_adjustment(admin: PgPool) {
+    let pool = restricted(&admin).await;
+    let credits = CreditsRepo::new(&pool);
+    for (canceled, booked, base) in [
+        (false, (16_750, "monthly_grant"), 16_800),
+        (true, (-50, "subscription_canceled"), 0),
+    ] {
+        let org_id = org(&admin).await;
+        subscribe(&admin, org_id, "year").await;
+        if canceled {
+            sqlx::query(
+                "UPDATE org_entitlements SET cancel_at_period_end = true, \
+                 current_period_end = now() - interval '1 hour' WHERE org_id = $1",
+            )
+            .bind(org_id)
+            .execute(&admin)
+            .await
+            .expect("cancellation");
+        }
+        sqlx::query(
+            "INSERT INTO org_credit_balances \
+             (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at) \
+             VALUES ($1, 50, 0, now() - interval '1 hour')",
+        )
+        .bind(org_id)
+        .execute(&admin)
+        .await
+        .expect("balance");
+        let before = books(&admin, org_id).await;
+
+        credits
+            .adjust_credits_atomic(request(org_id, CreditBucket::Monthly, -16_801, "k"))
+            .await
+            .expect_err("below zero");
+        assert_eq!(books(&admin, org_id).await, before);
+
+        let adjustment = applied(
+            credits
+                .adjust_credits_atomic(request(org_id, CreditBucket::Monthly, 8, "k"))
+                .await
+                .expect("credit"),
+        );
+        assert_eq!(adjustment.monthly_remaining_qcr, base + 8);
+        let (balance, ledger, _, _) = books(&admin, org_id).await;
+        assert_eq!(balance, [(base + 8, 0)]);
+        let mut rows: Vec<_> = ledger.iter().map(|r| (r.0, r.2.as_str())).collect();
+        rows.sort_unstable();
+        let mut expected = [booked, (8, "manual_adjustment")];
+        expected.sort_unstable();
+        assert_eq!(rows, expected);
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -23,11 +23,12 @@ class OperatorStripeEvent:
         event_type (str):
         failure_reason (None | str): A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.
         org_id (None | UUID): Null when the event was not resolved to an organization.
-        outcome (OperatorStripeEventOutcome): `received` means the attempt has not recorded a result: it is running, or
-            it was interrupted.
+        outcome (OperatorStripeEventOutcome): `received` means that no result is recorded: the attempt is running, was
+            interrupted, or its result could not be written.
         received_at (datetime.datetime):
         replay_count (int):
-        replayable (bool): The stored payload holds everything processing needs.
+        replayable (bool): The event type has a handler and the stored payload holds everything processing reads. An
+            `ignored_unhandled` event is not replayed even so.
         source (OperatorStripeEventSource): The webhook route that received the event: `/v1/webhooks/stripe` or the one
             with the organization in its path.
         updated_at (datetime.datetime):

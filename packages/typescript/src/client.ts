@@ -3976,10 +3976,15 @@ export type operatorListOrgCreditsResponse500 = {
   status: 500
 }
 
+export type operatorListOrgCreditsResponse503 = {
+  data: void
+  status: 503
+}
+
 export type operatorListOrgCreditsResponseSuccess = (operatorListOrgCreditsResponse200) & {
   headers: Headers;
 };
-export type operatorListOrgCreditsResponseError = (operatorListOrgCreditsResponse400 | operatorListOrgCreditsResponse401 | operatorListOrgCreditsResponse403 | operatorListOrgCreditsResponse500) & {
+export type operatorListOrgCreditsResponseError = (operatorListOrgCreditsResponse400 | operatorListOrgCreditsResponse401 | operatorListOrgCreditsResponse403 | operatorListOrgCreditsResponse500 | operatorListOrgCreditsResponse503) & {
   headers: Headers;
 };
 
@@ -4001,7 +4006,7 @@ export const getOperatorListOrgCreditsUrl = (params?: OperatorListOrgCreditsPara
 }
 
 /**
- * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
  * @summary Run Credit balances of all organizations, newest organization first. Each organization returned gets an audit event.
  */
 export const operatorListOrgCredits = async (params?: OperatorListOrgCreditsParams, options?: RequestInit): Promise<operatorListOrgCreditsResponse> => {
@@ -4052,6 +4057,11 @@ export type operatorAdjustCreditsResponse409 = {
   status: 409
 }
 
+export type operatorAdjustCreditsResponse413 = {
+  data: Error
+  status: 413
+}
+
 export type operatorAdjustCreditsResponse415 = {
   data: Error
   status: 415
@@ -4067,10 +4077,15 @@ export type operatorAdjustCreditsResponse500 = {
   status: 500
 }
 
+export type operatorAdjustCreditsResponse503 = {
+  data: void
+  status: 503
+}
+
 export type operatorAdjustCreditsResponseSuccess = (operatorAdjustCreditsResponse200 | operatorAdjustCreditsResponse201) & {
   headers: Headers;
 };
-export type operatorAdjustCreditsResponseError = (operatorAdjustCreditsResponse400 | operatorAdjustCreditsResponse401 | operatorAdjustCreditsResponse403 | operatorAdjustCreditsResponse404 | operatorAdjustCreditsResponse409 | operatorAdjustCreditsResponse415 | operatorAdjustCreditsResponse422 | operatorAdjustCreditsResponse500) & {
+export type operatorAdjustCreditsResponseError = (operatorAdjustCreditsResponse400 | operatorAdjustCreditsResponse401 | operatorAdjustCreditsResponse403 | operatorAdjustCreditsResponse404 | operatorAdjustCreditsResponse409 | operatorAdjustCreditsResponse413 | operatorAdjustCreditsResponse415 | operatorAdjustCreditsResponse422 | operatorAdjustCreditsResponse500 | operatorAdjustCreditsResponse503) & {
   headers: Headers;
 };
 
@@ -4085,7 +4100,7 @@ export const getOperatorAdjustCreditsUrl = (orgId: string,) => {
 }
 
 /**
- * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
  * @summary Add or remove Run Credits of one organization. Writes one `manual_adjustment` ledger entry and one audit event, once per idempotency key.
  */
 export const operatorAdjustCredits = async (orgId: string,
@@ -4132,10 +4147,15 @@ export type operatorListCreditLedgerResponse500 = {
   status: 500
 }
 
+export type operatorListCreditLedgerResponse503 = {
+  data: void
+  status: 503
+}
+
 export type operatorListCreditLedgerResponseSuccess = (operatorListCreditLedgerResponse200) & {
   headers: Headers;
 };
-export type operatorListCreditLedgerResponseError = (operatorListCreditLedgerResponse400 | operatorListCreditLedgerResponse401 | operatorListCreditLedgerResponse403 | operatorListCreditLedgerResponse404 | operatorListCreditLedgerResponse500) & {
+export type operatorListCreditLedgerResponseError = (operatorListCreditLedgerResponse400 | operatorListCreditLedgerResponse401 | operatorListCreditLedgerResponse403 | operatorListCreditLedgerResponse404 | operatorListCreditLedgerResponse500 | operatorListCreditLedgerResponse503) & {
   headers: Headers;
 };
 
@@ -4158,7 +4178,7 @@ export const getOperatorListCreditLedgerUrl = (orgId: string,
 }
 
 /**
- * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
  * @summary Run Credit ledger of one organization, newest first. Each page read gets an audit event.
  */
 export const operatorListCreditLedger = async (orgId: string,
@@ -4200,10 +4220,15 @@ export type operatorListStripeEventsResponse500 = {
   status: 500
 }
 
+export type operatorListStripeEventsResponse503 = {
+  data: void
+  status: 503
+}
+
 export type operatorListStripeEventsResponseSuccess = (operatorListStripeEventsResponse200) & {
   headers: Headers;
 };
-export type operatorListStripeEventsResponseError = (operatorListStripeEventsResponse400 | operatorListStripeEventsResponse401 | operatorListStripeEventsResponse403 | operatorListStripeEventsResponse500) & {
+export type operatorListStripeEventsResponseError = (operatorListStripeEventsResponse400 | operatorListStripeEventsResponse401 | operatorListStripeEventsResponse403 | operatorListStripeEventsResponse500 | operatorListStripeEventsResponse503) & {
   headers: Headers;
 };
 
@@ -4225,7 +4250,7 @@ export const getOperatorListStripeEventsUrl = (params?: OperatorListStripeEvents
 }
 
 /**
- * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
  * @summary Logged Stripe events, last received first. One entry per event id.
  */
 export const operatorListStripeEvents = async (params?: OperatorListStripeEventsParams, options?: RequestInit): Promise<operatorListStripeEventsResponse> => {
@@ -4271,10 +4296,15 @@ export type operatorGetStripeEventResponse500 = {
   status: 500
 }
 
+export type operatorGetStripeEventResponse503 = {
+  data: void
+  status: 503
+}
+
 export type operatorGetStripeEventResponseSuccess = (operatorGetStripeEventResponse200) & {
   headers: Headers;
 };
-export type operatorGetStripeEventResponseError = (operatorGetStripeEventResponse400 | operatorGetStripeEventResponse401 | operatorGetStripeEventResponse403 | operatorGetStripeEventResponse404 | operatorGetStripeEventResponse500) & {
+export type operatorGetStripeEventResponseError = (operatorGetStripeEventResponse400 | operatorGetStripeEventResponse401 | operatorGetStripeEventResponse403 | operatorGetStripeEventResponse404 | operatorGetStripeEventResponse500 | operatorGetStripeEventResponse503) & {
   headers: Headers;
 };
 
@@ -4289,7 +4319,7 @@ export const getOperatorGetStripeEventUrl = (eventId: string,) => {
 }
 
 /**
- * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
  * @summary One logged Stripe event with its stored payload, deliveries and replays.
  */
 export const operatorGetStripeEvent = async (eventId: string, options?: RequestInit): Promise<operatorGetStripeEventResponse> => {
@@ -4335,6 +4365,11 @@ export type operatorReplayStripeEventResponse409 = {
   status: 409
 }
 
+export type operatorReplayStripeEventResponse413 = {
+  data: Error
+  status: 413
+}
+
 export type operatorReplayStripeEventResponse415 = {
   data: Error
   status: 415
@@ -4350,10 +4385,15 @@ export type operatorReplayStripeEventResponse500 = {
   status: 500
 }
 
+export type operatorReplayStripeEventResponse503 = {
+  data: void
+  status: 503
+}
+
 export type operatorReplayStripeEventResponseSuccess = (operatorReplayStripeEventResponse200) & {
   headers: Headers;
 };
-export type operatorReplayStripeEventResponseError = (operatorReplayStripeEventResponse400 | operatorReplayStripeEventResponse401 | operatorReplayStripeEventResponse403 | operatorReplayStripeEventResponse404 | operatorReplayStripeEventResponse409 | operatorReplayStripeEventResponse415 | operatorReplayStripeEventResponse422 | operatorReplayStripeEventResponse500) & {
+export type operatorReplayStripeEventResponseError = (operatorReplayStripeEventResponse400 | operatorReplayStripeEventResponse401 | operatorReplayStripeEventResponse403 | operatorReplayStripeEventResponse404 | operatorReplayStripeEventResponse409 | operatorReplayStripeEventResponse413 | operatorReplayStripeEventResponse415 | operatorReplayStripeEventResponse422 | operatorReplayStripeEventResponse500 | operatorReplayStripeEventResponse503) & {
   headers: Headers;
 };
 
@@ -4368,8 +4408,8 @@ export const getOperatorReplayStripeEventUrl = (eventId: string,) => {
 }
 
 /**
- * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
- * @summary Process a logged Stripe event again, with the code of the webhook routes. An event that was applied before is a `duplicate` and grants nothing.
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
+ * @summary Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when a check that comes before the duplicate test fails.
  */
 export const operatorReplayStripeEvent = async (eventId: string,
     operatorStripeReplayRequest: OperatorStripeReplayRequest, options?: RequestInit): Promise<operatorReplayStripeEventResponse> => {

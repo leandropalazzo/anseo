@@ -4,15 +4,17 @@
 --    manual adjustment (ref_id of a 'manual_adjustment' row) unique within its
 --    organization. No other ledger reason is affected.
 --
--- 2. stripe_event_log: one row per Stripe event whose signature was verified,
---    with its current outcome and the allow-listed payload a replay needs.
+-- 2. stripe_event_log: one row per logged Stripe event, whose signature was
+--    verified, with its current outcome and an allow-listed part of its
+--    payload for a replay.
 --
--- 3. stripe_event_attempts: one row per delivery and per operator replay of
---    such an event, so a repeated delivery or a replay never hides an earlier
---    outcome.
+-- 3. stripe_event_attempts: one row per recorded delivery and per operator
+--    replay of such an event, so a repeated delivery or a replay never hides an
+--    earlier outcome.
 --
--- stripe_events and stripe_payment_dedup are not changed. They alone decide
--- whether an event is applied; the two tables below only describe it.
+-- stripe_events and stripe_payment_dedup are not changed. They stay what keeps
+-- an event from being applied twice; the two tables below describe what
+-- happened to it.
 --
 -- Access rules for stripe_event_log and stripe_event_attempts
 -- -----------------------------------------------------------
@@ -57,9 +59,11 @@ CREATE TABLE stripe_event_log (
     -- A fixed code from the API source, never an error text.
     failure_reason  TEXT        NULL CHECK (failure_reason ~ '^[a-z0-9_]{1,64}$'),
     payload         JSONB       NOT NULL,
-    -- True when the stored payload parses to the same event as the delivery.
+    -- True when the event type has a handler and the stored payload parses to
+    -- the same data as the event Stripe sent.
     replayable      BOOLEAN     NOT NULL,
-    -- Which webhook route received it: 'global' is /v1/webhooks/stripe,
+    -- Which webhook route received it (until the outcome is final, the last
+    -- one): 'global' is /v1/webhooks/stripe,
     -- 'org_path' is /v1/orgs/:org_id/billing/stripe-webhook.
     source          TEXT        NOT NULL CHECK (source IN ('global', 'org_path')),
     received_at     TIMESTAMPTZ NOT NULL DEFAULT now(),

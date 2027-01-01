@@ -1,8 +1,9 @@
 //! Story 65.3 — request and response rules shared by the operator credit and
 //! Stripe event routes.
 //!
-//! Every refusal is `{"error": <code>, "message": <text>}`. Neither carries
-//! database or Stripe error text.
+//! Every refusal built here is `{"error": <code>, "message": <text>}` and
+//! carries no database or Stripe error text. The gates in front of these routes
+//! and axum's path extractor can refuse a request earlier, in their own form.
 
 use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
@@ -42,8 +43,9 @@ pub(crate) fn storage_error(error: impl std::fmt::Display) -> ApiError {
     )
 }
 
-/// The person behind the operator key. These routes audit by actor, so a
-/// request without one is refused.
+/// The person behind the operator key. The operator credit and Stripe event
+/// routes all call this, also those that record nothing, so a request without an
+/// actor is refused.
 pub(crate) fn require_actor(operator: &AuthenticatedOperator) -> Result<&str, ApiError> {
     let actor = operator.actor.as_deref().ok_or_else(|| {
         refuse(

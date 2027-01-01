@@ -2,13 +2,13 @@
 //! them.
 //!
 //! `stripe_event_log` has one row per event; `stripe_event_attempts` has one
-//! row per delivery and per operator replay. Both tables are under forced row
+//! row per recorded delivery and per operator replay. Both are under forced row
 //! security and admit only transactions that set `app.stripe_event_log`, which
 //! only this module does (see the header of
 //! `20261230190000_credit_adjustments_and_stripe_event_log.sql`).
 //!
-//! The log describes what happened. It never decides whether an event is
-//! applied: that stays with `stripe_events` and `stripe_payment_dedup`.
+//! The log describes what happened. What keeps an event from being applied
+//! twice stays `stripe_events` and `stripe_payment_dedup`.
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -23,7 +23,7 @@ pub const REPLAY_AUDIT_ACTION: &str = "operator.stripe_event.replayed";
 /// What one attempt to process an event led to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventOutcome {
-    /// An attempt started and has not finished.
+    /// An attempt started and no result is recorded.
     Received,
     Processed,
     /// The event was already recorded in `stripe_events`.
@@ -146,8 +146,9 @@ pub struct StripeEventAttemptRow {
 #[derive(Debug, Clone, Default)]
 pub struct StripeEventFilter {
     pub event_type: Option<String>,
-    /// `Duplicate` selects events delivered again after they were applied,
-    /// whatever their own outcome is. Every other value selects by outcome.
+    /// `Duplicate` selects events whose outcome is `duplicate` and events with a
+    /// duplicate delivery, whatever their own outcome is. Every other value
+    /// selects by outcome alone.
     pub outcome: Option<EventOutcome>,
     pub org_id: Option<Uuid>,
     pub from: Option<DateTime<Utc>>,
@@ -169,7 +170,7 @@ impl<'a> StripeEventLogRepo<'a> {
     }
 
     /// A transaction that may use the log tables. It waits at most two seconds
-    /// for a lock, so a blocked log table cannot hold up a webhook.
+    /// for each lock, so a blocked log table cannot hold up a webhook for long.
     async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
         let mut tx = self.pool.begin().await?;
         sqlx::query(
@@ -191,7 +192,7 @@ impl<'a> StripeEventLogRepo<'a> {
         Ok(attempt_id)
     }
 
-    /// Record a delivery that needed no processing, start and result together.
+    /// Record a delivery that was not processed, start and result together.
     pub async fn record_delivery(
         &self,
         event: &LoggedEvent,
@@ -367,8 +368,8 @@ async fn start_delivery_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     event: &LoggedEvent,
 ) -> Result<Uuid, sqlx::Error> {
-    // While the event is not applied, a replay follows the rules of the route
-    // that received it last.
+    // Until the event is `processed` or `ignored_stale`, a replay follows the
+    // rules of the route that received it last.
     sqlx::query(
         "INSERT INTO stripe_event_log AS log \
              (event_id, event_type, org_id, outcome, payload, replayable, source) \
@@ -402,7 +403,7 @@ async fn start_delivery_in_tx(
 /// `processed` and `ignored_stale` mean the event is in `stripe_events`, so no
 /// later attempt replaces them. `duplicate` means the same without knowing the
 /// first result, so only one of those two replaces it. Any other outcome is
-/// replaced by the latest attempt.
+/// replaced by that of the attempt finished last.
 async fn finish_attempt_in_tx(
     tx: &mut Transaction<'_, Postgres>,
     attempt_id: Uuid,

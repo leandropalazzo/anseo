@@ -3,7 +3,7 @@
 //! Mounted behind `require_operator_key`; every route also needs the
 //! `X-Anseo-Operator-Actor` header. A replay runs the stored event through
 //! [`super::stripe_processing`], the code the webhook routes use, so
-//! `stripe_events` and `stripe_payment_dedup` decide whether it applies.
+//! `stripe_events` and `stripe_payment_dedup` keep it from granting twice.
 
 use anseo_billing::webhook_parser::parse_verified_event;
 use anseo_storage::repositories::stripe_event_log::{
@@ -129,7 +129,8 @@ async fn replay_event(
         return Err(refuse(
             StatusCode::CONFLICT,
             "event_not_replayable",
-            "the event was ignored because nothing handles it; there is nothing to replay",
+            "the event was ignored: its type has no handler, or it names neither a valid \
+             organization id nor a customer",
         ));
     }
     let parsed = Some(&event.payload)
@@ -140,7 +141,7 @@ async fn replay_event(
             refuse(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "stored_payload_incomplete",
-                "the stored payload does not hold everything processing needs; \
+                "the stored payload does not hold everything processing reads; \
                  resend the event from Stripe instead",
             )
         })?;

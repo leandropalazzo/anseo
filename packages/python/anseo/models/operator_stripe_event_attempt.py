@@ -25,8 +25,8 @@ class OperatorStripeEventAttempt:
         finished_at (datetime.datetime | None): Null while no result is recorded.
         id (UUID):
         kind (OperatorStripeEventAttemptKind):
-        outcome (OperatorStripeEventAttemptOutcome): `received` means the attempt has not recorded a result: it is
-            running, or it was interrupted.
+        outcome (OperatorStripeEventAttemptOutcome): `received` means that no result is recorded: the attempt is
+            running, was interrupted, or its result could not be written.
         reason (None | str): Why the event was replayed. Null for a delivery.
         started_at (datetime.datetime):
     """

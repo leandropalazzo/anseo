@@ -23,7 +23,7 @@ export interface OperatorStripeEventAttempt {
   finished_at: string | null;
   id: string;
   kind: OperatorStripeEventAttemptKind;
-  /** `received` means the attempt has not recorded a result: it is running, or it was interrupted. */
+  /** `received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written. */
   outcome: OperatorStripeEventAttemptOutcome;
   /**
      * Why the event was replayed. Null for a delivery.

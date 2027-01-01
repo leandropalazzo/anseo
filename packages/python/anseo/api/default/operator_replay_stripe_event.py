@@ -67,6 +67,11 @@ def _parse_response(
 
         return response_409
 
+    if response.status_code == 413:
+        response_413 = Error.from_dict(response.json())
+
+        return response_413
+
     if response.status_code == 415:
         response_415 = Error.from_dict(response.json())
 
@@ -81,6 +86,10 @@ def _parse_response(
         response_500 = Error.from_dict(response.json())
 
         return response_500
+
+    if response.status_code == 503:
+        response_503 = cast(Any, None)
+        return response_503
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -106,11 +115,13 @@ def sync_detailed(
     body: OperatorStripeReplayRequest,
     x_anseo_operator_actor: str,
 ) -> Response[Any | Error | OperatorStripeReplayResult]:
-    """Process a logged Stripe event again, with the code of the webhook routes. An event that was applied
-    before is a `duplicate` and grants nothing.
+    """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
+    before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
+    a check that comes before the duplicate test fails.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         event_id (str):
@@ -145,11 +156,13 @@ def sync(
     body: OperatorStripeReplayRequest,
     x_anseo_operator_actor: str,
 ) -> Any | Error | OperatorStripeReplayResult | None:
-    """Process a logged Stripe event again, with the code of the webhook routes. An event that was applied
-    before is a `duplicate` and grants nothing.
+    """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
+    before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
+    a check that comes before the duplicate test fails.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         event_id (str):
@@ -179,11 +192,13 @@ async def asyncio_detailed(
     body: OperatorStripeReplayRequest,
     x_anseo_operator_actor: str,
 ) -> Response[Any | Error | OperatorStripeReplayResult]:
-    """Process a logged Stripe event again, with the code of the webhook routes. An event that was applied
-    before is a `duplicate` and grants nothing.
+    """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
+    before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
+    a check that comes before the duplicate test fails.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         event_id (str):
@@ -216,11 +231,13 @@ async def asyncio(
     body: OperatorStripeReplayRequest,
     x_anseo_operator_actor: str,
 ) -> Any | Error | OperatorStripeReplayResult | None:
-    """Process a logged Stripe event again, with the code of the webhook routes. An event that was applied
-    before is a `duplicate` and grants nothing.
+    """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
+    before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
+    a check that comes before the duplicate test fails.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         event_id (str):

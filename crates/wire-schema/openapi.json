@@ -3302,12 +3302,12 @@
             "type": "integer"
           },
           "idempotency_key": {
-            "description": "Not blank, at most 200 bytes. Unique within the organization.",
+            "description": "Not blank, at most 200 bytes. Surrounding whitespace is removed. Unique within the organization.",
             "minLength": 1,
             "type": "string"
           },
           "reason": {
-            "description": "Not blank, at most 1000 bytes.",
+            "description": "Not blank, at most 1000 bytes. Surrounding whitespace is removed.",
             "minLength": 1,
             "type": "string"
           }
@@ -3360,12 +3360,12 @@
             "type": "integer"
           },
           "engine_tier": {
-            "description": "Engine tier of a run debit.",
+            "description": "Engine tier of a run debit or its refund.",
             "nullable": true,
             "type": "string"
           },
           "expires_at": {
-            "description": "Expiry of the credits a grant added.",
+            "description": "Expiry of the credits a top-up purchase added.",
             "format": "date-time",
             "nullable": true,
             "type": "string"
@@ -3383,7 +3383,7 @@
             "type": "string"
           },
           "topup_allocation_id": {
-            "description": "The top-up purchase the entry belongs to.",
+            "description": "The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase covers the entry.",
             "format": "uuid",
             "nullable": true,
             "type": "string"
@@ -3556,7 +3556,7 @@
             "type": "string"
           },
           "outcome": {
-            "description": "`received` means the attempt has not recorded a result: it is running, or it was interrupted.",
+            "description": "`received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written.",
             "enum": [
               "received",
               "processed",
@@ -3576,7 +3576,7 @@
             "type": "integer"
           },
           "replayable": {
-            "description": "The stored payload holds everything processing needs.",
+            "description": "The event type has a handler and the stored payload holds everything processing reads. An `ignored_unhandled` event is not replayed even so.",
             "type": "boolean"
           },
           "source": {
@@ -3637,7 +3637,7 @@
             "type": "string"
           },
           "outcome": {
-            "description": "`received` means the attempt has not recorded a result: it is running, or it was interrupted.",
+            "description": "`received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written.",
             "enum": [
               "received",
               "processed",
@@ -3722,7 +3722,7 @@
         "additionalProperties": false,
         "properties": {
           "reason": {
-            "description": "Not blank, at most 1000 bytes.",
+            "description": "Not blank, at most 1000 bytes. Surrounding whitespace is removed.",
             "minLength": 1,
             "type": "string"
           }
@@ -9067,11 +9067,11 @@
     },
     "/v1/operator/credits/orgs": {
       "get": {
-        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
         "operationId": "operatorListOrgCredits",
         "parameters": [
           {
-            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9138,6 +9138,9 @@
               }
             },
             "description": "`storage_error`."
+          },
+          "503": {
+            "description": "The operator key is not configured. Empty body."
           }
         },
         "summary": "Run Credit balances of all organizations, newest organization first. Each organization returned gets an audit event."
@@ -9145,11 +9148,11 @@
     },
     "/v1/operator/credits/orgs/{org_id}/adjustments": {
       "post": {
-        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
         "operationId": "operatorAdjustCredits",
         "parameters": [
           {
-            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9233,7 +9236,17 @@
                 }
               }
             },
-            "description": "`insufficient_credits`, or `idempotency_key_conflict` when the key was used for a different delta, bucket or reason. Nothing is written."
+            "description": "`insufficient_credits`, or `idempotency_key_conflict` when the key was used for a different delta, bucket or reason. Invalid input (400) and a positive top-up delta (422) are refused before the key is looked up. Nothing is written."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_body`: the body is too large."
           },
           "415": {
             "content": {
@@ -9243,7 +9256,7 @@
                 }
               }
             },
-            "description": "`invalid_body`: the content type is not application/json."
+            "description": "`invalid_body`: the content type is not JSON."
           },
           "422": {
             "content": {
@@ -9264,6 +9277,9 @@
               }
             },
             "description": "`storage_error`."
+          },
+          "503": {
+            "description": "The operator key is not configured. Empty body."
           }
         },
         "summary": "Add or remove Run Credits of one organization. Writes one `manual_adjustment` ledger entry and one audit event, once per idempotency key."
@@ -9271,11 +9287,11 @@
     },
     "/v1/operator/credits/orgs/{org_id}/ledger": {
       "get": {
-        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
         "operationId": "operatorListCreditLedger",
         "parameters": [
           {
-            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9403,6 +9419,9 @@
               }
             },
             "description": "`storage_error`."
+          },
+          "503": {
+            "description": "The operator key is not configured. Empty body."
           }
         },
         "summary": "Run Credit ledger of one organization, newest first. Each page read gets an audit event."
@@ -9410,11 +9429,11 @@
     },
     "/v1/operator/stripe/events": {
       "get": {
-        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
         "operationId": "operatorListStripeEvents",
         "parameters": [
           {
-            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9433,7 +9452,7 @@
             }
           },
           {
-            "description": "Only this outcome. `duplicate` also finds events that were applied and delivered again.",
+            "description": "Only this outcome. `duplicate` also finds events that were handled before and delivered again.",
             "in": "query",
             "name": "outcome",
             "required": false,
@@ -9537,6 +9556,9 @@
               }
             },
             "description": "`storage_error`."
+          },
+          "503": {
+            "description": "The operator key is not configured. Empty body."
           }
         },
         "summary": "Logged Stripe events, last received first. One entry per event id."
@@ -9544,11 +9566,11 @@
     },
     "/v1/operator/stripe/events/{event_id}": {
       "get": {
-        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
         "operationId": "operatorGetStripeEvent",
         "parameters": [
           {
-            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9612,6 +9634,9 @@
               }
             },
             "description": "`storage_error`."
+          },
+          "503": {
+            "description": "The operator key is not configured. Empty body."
           }
         },
         "summary": "One logged Stripe event with its stored payload, deliveries and replays."
@@ -9619,11 +9644,11 @@
     },
     "/v1/operator/stripe/events/{event_id}/replay": {
       "post": {
-        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
         "operationId": "operatorReplayStripeEvent",
         "parameters": [
           {
-            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9698,6 +9723,16 @@
             },
             "description": "`event_not_replayable`: the event was `ignored_unhandled`."
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_body`: the body is too large."
+          },
           "415": {
             "content": {
               "application/json": {
@@ -9706,7 +9741,7 @@
                 }
               }
             },
-            "description": "`invalid_body`: the content type is not application/json."
+            "description": "`invalid_body`: the content type is not JSON."
           },
           "422": {
             "content": {
@@ -9716,7 +9751,7 @@
                 }
               }
             },
-            "description": "`stored_payload_incomplete`: the stored payload does not hold everything processing needs."
+            "description": "`stored_payload_incomplete`: the stored payload does not hold everything processing reads."
           },
           "500": {
             "content": {
@@ -9727,9 +9762,12 @@
               }
             },
             "description": "`storage_error`."
+          },
+          "503": {
+            "description": "The operator key is not configured. Empty body."
           }
         },
-        "summary": "Process a logged Stripe event again, with the code of the webhook routes. An event that was applied before is a `duplicate` and grants nothing."
+        "summary": "Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when a check that comes before the duplicate test fails."
       }
     },
     "/v1/plugins/install": {

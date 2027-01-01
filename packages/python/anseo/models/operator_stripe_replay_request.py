@@ -12,7 +12,7 @@ T = TypeVar("T", bound="OperatorStripeReplayRequest")
 class OperatorStripeReplayRequest:
     """
     Attributes:
-        reason (str): Not blank, at most 1000 bytes.
+        reason (str): Not blank, at most 1000 bytes. Surrounding whitespace is removed.
     """
 
     reason: str

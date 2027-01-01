@@ -1,16 +1,20 @@
 //! Story 65.3 — the part of a verified Stripe event that may be stored.
 //!
-//! [`store_event`] builds a new JSON value from an allow-list: the fields
-//! [`parse_verified_event`] reads, and nothing else. Numbers and booleans are
-//! copied as such. A string is copied only when it has the exact shape the
-//! field must have: a Stripe id with the field's prefix, a UUID, a currency
-//! code, or one of a fixed set of words. Anything else is left out, wherever
-//! it occurs, so an email, a card detail or a secret in an unexpected place is
-//! not stored.
+//! [`store_event`] builds a new JSON value from an allow-list. It covers the
+//! fields [`parse_verified_event`] reads, and is wider in places: the same six
+//! metadata keys are copied for every handled type, and the same fields of every
+//! invoice line, also where the parser does not read them.
+//!
+//! Integers and booleans are copied as such. A string is copied only when it
+//! has the shape its field must have: a Stripe id with the field's prefix, a
+//! UUID, a currency code, an event type (lowercase words joined by dots), or one
+//! of a fixed set of words. Any other string is left out. None of these shapes
+//! admits an email address.
 //!
 //! Leaving a value out can change what the event means. `replayable` is true
-//! only when the stored payload parses to the same [`ParsedEvent`] data as the
-//! original, so an event that lost something cannot be replayed.
+//! only when the stored payload parses to the same [`EventData`] as the
+//! original, so an event that lost something the parser reads cannot be
+//! replayed.
 
 use serde_json::{json, Map, Value};
 
@@ -361,7 +365,7 @@ mod tests {
         object
     }
 
-    /// Every supported type keeps exactly what the parser reads.
+    /// The stored form of each supported type parses to the same data.
     #[test]
     fn supported_events_survive_storage_unchanged() {
         let subscription = json!({
@@ -420,8 +424,8 @@ mod tests {
         }
     }
 
-    /// A value of the wrong shape is dropped even in an allowed field, and the
-    /// event is then not replayable.
+    /// A value of the wrong shape is dropped even in an allowed field. When the
+    /// parser reads that field, the event is then not replayable.
     #[test]
     fn misplaced_values_are_dropped_and_block_replay() {
         for hidden in [

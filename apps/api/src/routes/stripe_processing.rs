@@ -2,12 +2,13 @@
 //!
 //! Webhook deliveries ([`deliver`]) and operator replays ([`replay`]) both go
 //! through [`process`], which applies the event with the handlers in
-//! [`super::billing`]. This module also writes the outcome of every attempt to
+//! [`super::billing`]. This module also writes the outcomes to
 //! `stripe_event_log`.
 //!
-//! The log never influences a webhook response: when writing it fails, the
-//! failure goes to the server log and processing continues. A replay is the
-//! opposite: it does not start unless its actor and reason are recorded.
+//! The log does not change the status or body of a webhook response: when
+//! writing it fails, the failure goes to the server log and processing
+//! continues. A replay is the opposite: it does not start unless its actor and
+//! reason are recorded.
 
 use anseo_billing::stored_event::store_event;
 use anseo_billing::webhook_parser::{ParsedEvent, WebhookParseError};
@@ -37,7 +38,7 @@ pub(crate) enum Handled {
     OtherSubscription,
     /// Already recorded in `stripe_events`.
     Duplicate,
-    /// The event names neither an organization nor a customer.
+    /// The event names neither a valid organization id nor a customer.
     OrgUnresolved,
 }
 
@@ -73,7 +74,8 @@ async fn process(
     (handled.map(|_| ()), result)
 }
 
-/// Process a webhook delivery and log it. The result is the webhook's response.
+/// Process a webhook delivery and log it. An error is the webhook's response;
+/// on success the route answers with its own status.
 pub(crate) async fn deliver(
     state: &AppState,
     source: EventSource,

@@ -21,12 +21,13 @@ class OperatorCreditLedgerEntry:
         created_at (datetime.datetime):
         delta_credits (str): The same amount in credits, as an exact decimal string.
         delta_qcr (int): Quarter-credits: 4 are one credit.
-        engine_tier (None | str): Engine tier of a run debit.
-        expires_at (datetime.datetime | None): Expiry of the credits a grant added.
+        engine_tier (None | str): Engine tier of a run debit or its refund.
+        expires_at (datetime.datetime | None): Expiry of the credits a top-up purchase added.
         id (UUID):
         reason (str):
         ref_id (None | str): What caused the entry; for `manual_adjustment` the idempotency key.
-        topup_allocation_id (None | UUID): The top-up purchase the entry belongs to.
+        topup_allocation_id (None | UUID): The top-up purchase the entry belongs to. Null for the monthly bucket, and
+            when no single purchase covers the entry.
     """
 
     bucket: OperatorCreditLedgerEntryBucket

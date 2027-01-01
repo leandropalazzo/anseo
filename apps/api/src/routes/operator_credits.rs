@@ -5,10 +5,12 @@
 //! `X-Anseo-Operator-Actor` header. The tenant tables are under forced row
 //! security: each organization is read or changed in its own transaction with a
 //! transaction-local `app.org`, and its `org_audit_events` row is part of that
-//! transaction. A request whose audit row cannot be written fails.
+//! transaction. A request whose audit row cannot be written fails. A repeated
+//! adjustment changes nothing and adds no audit row.
 //!
-//! Amounts are whole quarter-credits (`*_qcr`, 1 credit = 4 qcr) next to the
-//! same amount as an exact decimal string of credits (`*_credits`).
+//! Responses give amounts as whole quarter-credits (`*_qcr`, 1 credit = 4 qcr)
+//! next to the same amount as an exact decimal string of credits
+//! (`*_credits`).
 
 use anseo_billing::{plan_limits, Plan};
 use anseo_storage::repositories::credits::{
@@ -71,8 +73,8 @@ async fn list_balances(
 
 fn overview_json(org: &OrgCreditOverview) -> Value {
     // As in `GET /v1/billing/credits`, no entitlement means the free plan. The
-    // allowance comes from the plan table, which is what grants use; `None` is
-    // unlimited.
+    // allowance comes from the plan table, as does the grant for a paid invoice;
+    // `None` is unlimited.
     let plan: Plan = org
         .plan
         .as_deref()
@@ -253,7 +255,7 @@ fn adjustment_refused(error: CreditError) -> ApiError {
         CreditError::Overflow => refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
             "balance_out_of_range",
-            "the resulting balance is too large",
+            "the adjustment or the resulting balance is outside the supported range",
         ),
         CreditError::UnknownOrganization => org_not_found(),
         other => storage_error(other),

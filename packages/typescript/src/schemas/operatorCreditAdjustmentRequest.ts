@@ -9,12 +9,12 @@ export interface OperatorCreditAdjustmentRequest {
   /** Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`. */
   delta_qcr: number;
   /**
-     * Not blank, at most 200 bytes. Unique within the organization.
+     * Not blank, at most 200 bytes. Surrounding whitespace is removed. Unique within the organization.
      * @minLength 1
      */
   idempotency_key: string;
   /**
-     * Not blank, at most 1000 bytes.
+     * Not blank, at most 1000 bytes. Surrounding whitespace is removed.
      * @minLength 1
      */
   reason: string;

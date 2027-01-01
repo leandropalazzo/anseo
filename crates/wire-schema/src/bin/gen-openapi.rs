@@ -2499,7 +2499,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         "ignored_unhandled",
         "failed"
     ]);
-    let outcome = json!({ "type": "string", "enum": attempt_outcomes, "description": "`received` means the attempt has not recorded a result: it is running, or it was interrupted." });
+    let outcome = json!({ "type": "string", "enum": attempt_outcomes, "description": "`received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written." });
     let failure_reason = nullable(
         string.clone(),
         "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
@@ -2530,9 +2530,9 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "id": uuid, "delta_qcr": qcr, "delta_credits": credits, "bucket": bucket,
             "reason": string,
             "ref_id": nullable(string.clone(), "What caused the entry; for `manual_adjustment` the idempotency key."),
-            "engine_tier": nullable(string.clone(), "Engine tier of a run debit."),
-            "topup_allocation_id": nullable(uuid.clone(), "The top-up purchase the entry belongs to."),
-            "expires_at": nullable(time.clone(), "Expiry of the credits a grant added."),
+            "engine_tier": nullable(string.clone(), "Engine tier of a run debit or its refund."),
+            "topup_allocation_id": nullable(uuid.clone(), "The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase covers the entry."),
+            "expires_at": nullable(time.clone(), "Expiry of the credits a top-up purchase added."),
             "created_at": time
         })),
         "OperatorCreditLedgerPage": shape(json!({
@@ -2545,8 +2545,8 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "properties": {
                 "delta_qcr": { "type": "integer", "format": "int32", "description": "Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`." },
                 "bucket": bucket,
-                "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes." },
-                "idempotency_key": { "type": "string", "minLength": 1, "description": "Not blank, at most 200 bytes. Unique within the organization." }
+                "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes. Surrounding whitespace is removed." },
+                "idempotency_key": { "type": "string", "minLength": 1, "description": "Not blank, at most 200 bytes. Surrounding whitespace is removed. Unique within the organization." }
             }
         },
         "OperatorCreditAdjustment": shape(json!({
@@ -2565,7 +2565,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "org_id": nullable(uuid.clone(), "Null when the event was not resolved to an organization."),
             "outcome": outcome, "failure_reason": failure_reason,
             "source": { "type": "string", "enum": ["global", "org_path"], "description": "The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path." },
-            "replayable": { "type": "boolean", "description": "The stored payload holds everything processing needs." },
+            "replayable": { "type": "boolean", "description": "The event type has a handler and the stored payload holds everything processing reads. An `ignored_unhandled` event is not replayed even so." },
             "replay_count": count, "duplicate_count": count,
             "received_at": time, "updated_at": time
         })),
@@ -2591,7 +2591,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "type": "object",
             "additionalProperties": false,
             "required": ["reason"],
-            "properties": { "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes." } }
+            "properties": { "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes. Surrounding whitespace is removed." } }
         },
         "OperatorStripeReplayResult": shape(json!({
             "replay": shape(json!({
@@ -2611,7 +2611,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
     let actor = json!({
         "name": "X-Anseo-Operator-Actor", "in": "header", "required": true,
         "schema": { "type": "string", "minLength": 1 },
-        "description": "The person making the request, recorded in the audit trail. At most 200 bytes."
+        "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes."
     });
     let limit = query(
         "limit",
@@ -2628,7 +2628,8 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
     let org_id = path_parameter("org_id", &uuid);
     let event_id = path_parameter("event_id", &string);
 
-    // Every route: the operator credential, the actor and a plain 500.
+    // Every route: the operator credential, the actor, the 503 without a
+    // configured credential and a plain 500.
     let operation = |operation_id: &str,
                      summary: &str,
                      parameters: Vec<&Value>,
@@ -2638,12 +2639,13 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         let mut operation = json!({
             "operationId": operation_id,
             "summary": summary,
-            "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+            "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.",
             "parameters": all,
             "responses": {
                 "401": { "description": "No key, or `operator_actor_required`." },
                 "403": { "description": "The key is not the operator key." },
-                "500": response("`storage_error`.", "Error")
+                "500": response("`storage_error`.", "Error"),
+                "503": { "description": "The operator key is not configured. Empty body." }
             }
         });
         if let (Some(target), Value::Object(responses)) =
@@ -2658,10 +2660,9 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "required": true,
             "content": { "application/json": { "schema": reference(schema) } }
         });
-        operation["responses"]["415"] = response(
-            "`invalid_body`: the content type is not application/json.",
-            "Error",
-        );
+        operation["responses"]["413"] = response("`invalid_body`: the body is too large.", "Error");
+        operation["responses"]["415"] =
+            response("`invalid_body`: the content type is not JSON.", "Error");
         operation
     };
 
@@ -2699,7 +2700,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
                 "201": response("Applied.", "OperatorCreditAdjustmentResult"),
                 "400": response("`invalid_org_id`, `invalid_body`, `invalid_delta_qcr`, `invalid_bucket`, `invalid_reason`, `invalid_idempotency_key` or `invalid_operator_actor`.", "Error"),
                 "404": response("`org_not_found`.", "Error"),
-                "409": response("`insufficient_credits`, or `idempotency_key_conflict` when the key was used for a different delta, bucket or reason. Nothing is written.", "Error"),
+                "409": response("`insufficient_credits`, or `idempotency_key_conflict` when the key was used for a different delta, bucket or reason. Invalid input (400) and a positive top-up delta (422) are refused before the key is looked up. Nothing is written.", "Error"),
                 "422": response("`topup_credit_not_supported` or `balance_out_of_range`. Nothing is written.", "Error")
             }),
         ), "OperatorCreditAdjustmentRequest") },
@@ -2708,7 +2709,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "Logged Stripe events, last received first. One entry per event id.",
             vec![
                 &query("type", string.clone(), "Only this exact event type."),
-                &query("outcome", json!({ "type": "string", "enum": attempt_outcomes }), "Only this outcome. `duplicate` also finds events that were applied and delivered again."),
+                &query("outcome", json!({ "type": "string", "enum": attempt_outcomes }), "Only this outcome. `duplicate` also finds events that were handled before and delivered again."),
                 &query("org_id", uuid.clone(), "Only events of this organization."),
                 &from, &to, &limit, &cursor,
             ],
@@ -2729,14 +2730,14 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         ) },
         "/v1/operator/stripe/events/{event_id}/replay": { "post": body(operation(
             "operatorReplayStripeEvent",
-            "Process a logged Stripe event again, with the code of the webhook routes. An event that was applied before is a `duplicate` and grants nothing.",
+            "Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when a check that comes before the duplicate test fails.",
             vec![&event_id],
             json!({
                 "200": response("The replay ran and was recorded. `replay.outcome` can be `failed`.", "OperatorStripeReplayResult"),
                 "400": response("`invalid_body`, `invalid_reason` or `invalid_operator_actor`.", "Error"),
                 "404": response("`stripe_event_not_found`.", "Error"),
                 "409": response("`event_not_replayable`: the event was `ignored_unhandled`.", "Error"),
-                "422": response("`stored_payload_incomplete`: the stored payload does not hold everything processing needs.", "Error")
+                "422": response("`stored_payload_incomplete`: the stored payload does not hold everything processing reads.", "Error")
             }),
         ), "OperatorStripeReplayRequest") }
     });

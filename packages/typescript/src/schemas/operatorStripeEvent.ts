@@ -20,12 +20,12 @@ export interface OperatorStripeEvent {
      * @nullable
      */
   org_id: string | null;
-  /** `received` means the attempt has not recorded a result: it is running, or it was interrupted. */
+  /** `received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written. */
   outcome: OperatorStripeEventOutcome;
   received_at: string;
   /** @minimum 0 */
   replay_count: number;
-  /** The stored payload holds everything processing needs. */
+  /** The event type has a handler and the stored payload holds everything processing reads. An `ignored_unhandled` event is not replayed even so. */
   replayable: boolean;
   /** The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path. */
   source: OperatorStripeEventSource;

@@ -5,7 +5,7 @@
 
 export interface OperatorStripeReplayRequest {
   /**
-     * Not blank, at most 1000 bytes.
+     * Not blank, at most 1000 bytes. Surrounding whitespace is removed.
      * @minLength 1
      */
   reason: string;

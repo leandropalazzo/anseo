@@ -698,7 +698,8 @@ async fn effects(admin: &PgPool, org_id: Uuid) -> Vec<Option<String>> {
 }
 
 /// A replay does what the delivery would have done, on both webhook routes.
-/// Each event is first rejected by a database that refuses `stripe_events`.
+/// For the second organization, each event is first rejected by a database that
+/// refuses `stripe_events`, and then replayed.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn a_replay_has_the_same_effect_as_a_delivery(admin: PgPool) {
     let app = app_on(&restricted(&admin).await, Some(PRO_PRICE));
@@ -844,6 +845,11 @@ async fn refused_replays_run_nothing(admin: PgPool) {
             (400, "invalid_body"),
         ),
         ("evt_ok", None, (400, "invalid_body")),
+        (
+            "evt_ok",
+            Some(json!({ "reason": "x".repeat(3 << 20) })),
+            (413, "invalid_body"),
+        ),
         ("evt_none", reason(), (404, "stripe_event_not_found")),
         ("%00", reason(), (404, "stripe_event_not_found")),
         ("evt_unhandled", reason(), (409, "event_not_replayable")),
@@ -860,6 +866,10 @@ async fn refused_replays_run_nothing(admin: PgPool) {
         refusal(&app, "GET", &format!("{EVENTS}/evt_none"), None).await,
         (404, "stripe_event_not_found".into())
     );
+    // Not valid UTF-8: refused before the route, as plain text.
+    let (status, body) = operator(&app, "POST", &uri("%FF"), reason()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.is_string(), "{body}");
     assert_eq!(
         count(&admin, "SELECT sum(replay_count) FROM stripe_event_log").await,
         0

@@ -4,7 +4,7 @@
  */
 
 /**
- * `received` means the attempt has not recorded a result: it is running, or it was interrupted.
+ * `received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written.
  */
 export type OperatorStripeEventAttemptOutcome = typeof OperatorStripeEventAttemptOutcome[keyof typeof OperatorStripeEventAttemptOutcome];
 

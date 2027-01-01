@@ -395,6 +395,16 @@ async fn an_adjustment_applies_once_and_is_audited(admin: PgPool) {
             (409, "insufficient_credits"),
         ),
         (adjustment(-1, "topup", "k3"), (409, "insufficient_credits")),
+        // A positive top-up delta is refused before the used key is looked up;
+        // the balance is checked after it.
+        (
+            adjustment(1, "topup", "k1"),
+            (422, "topup_credit_not_supported"),
+        ),
+        (
+            adjustment(i64::from(i32::MAX), "monthly", "k1"),
+            (409, "idempotency_key_conflict"),
+        ),
         (
             adjustment(1, "topup", "k3"),
             (422, "topup_credit_not_supported"),
@@ -484,6 +494,11 @@ async fn an_invalid_adjustment_writes_nothing(admin: PgPool) {
     ];
     let (status, text) = send(&app, "POST", &uri, &headers, b"{}".to_vec()).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{text}");
+    let huge = adjustment(5, "monthly", &"k".repeat(3 << 20));
+    assert_eq!(
+        refusal(&app, "POST", &uri, Some(huge)).await,
+        (413, "invalid_body".into())
+    );
 
     for table in ["credit_ledger", "org_credit_balances", "org_audit_events"] {
         assert_eq!(

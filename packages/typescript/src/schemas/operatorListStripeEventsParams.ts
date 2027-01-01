@@ -10,7 +10,7 @@ export type OperatorListStripeEventsParams = {
  */
 type?: string;
 /**
- * Only this outcome. `duplicate` also finds events that were applied and delivered again.
+ * Only this outcome. `duplicate` also finds events that were handled before and delivered again.
  */
 outcome?: OperatorListStripeEventsOutcome;
 /**

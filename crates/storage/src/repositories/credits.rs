@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
 
+use crate::repositories::billing::MONTHLY_RENEWAL_STEP;
 use crate::repositories::org_scope::begin_in_org;
 
 // ---------------------------------------------------------------------------
@@ -171,8 +172,6 @@ pub enum CreditError {
 // Manual adjustments (Story 65.3)
 // ---------------------------------------------------------------------------
 
-/// `credit_ledger.reason` of a manual adjustment.
-pub const MANUAL_ADJUSTMENT_REASON: &str = "manual_adjustment";
 /// `org_audit_events.action` of a manual adjustment.
 pub const ADJUSTMENT_AUDIT_ACTION: &str = "operator.credits.adjusted";
 
@@ -985,23 +984,26 @@ impl<'a> CreditsRepo<'a> {
 
     /// Apply one manual adjustment to one bucket, with exactly one
     /// `manual_adjustment` ledger row and one audit event, all in one
-    /// transaction. Every error rolls the whole transaction back.
+    /// transaction. A refused or repeated request writes nothing.
     ///
     /// - The unique index `credit_ledger_manual_adjustment_key_idx` admits one
     ///   row per organization and key. The same key with the same delta, bucket
-    ///   and reason returns the first result; with any other value it returns
-    ///   `IdempotencyKeyConflict`.
+    ///   and reason returns the first result; with another delta, bucket or
+    ///   reason it is `IdempotencyKeyConflict`. What is invalid whatever the
+    ///   balance is (a blank field, a zero delta, a positive top-up delta, an
+    ///   unknown organization) is refused before the key is looked up.
     /// - A result below zero in the chosen bucket is `InsufficientCredits`; the
     ///   other bucket is never used.
-    /// - As for a debit, due top-up expiries and a due monthly renewal apply
-    ///   before the adjustment.
+    /// - As for a debit, due top-up expiries, a due monthly renewal and the due
+    ///   end of a cancelled subscription apply before the adjustment.
     /// - A negative top-up delta consumes allocations in the order of
     ///   `debit_credits_atomic`. The ledger row names the allocation when it is
     ///   the only source; the audit event lists every allocation used.
     /// - A positive top-up delta is `TopupCreditUnsupported`: an allocation
     ///   needs a pack SKU and an expiry, and an adjustment has neither.
     /// - A missing balance row is created for a positive delta and counts as
-    ///   zero for a negative one.
+    ///   zero for a negative one. The new row is not due for a renewal: its
+    ///   first one is a full [`MONTHLY_RENEWAL_STEP`] away.
     pub async fn adjust_credits_atomic(
         &self,
         request: AdjustmentRequest<'_>,
@@ -1040,10 +1042,11 @@ impl<'a> CreditsRepo<'a> {
             sqlx::query(
                 "INSERT INTO org_credit_balances \
                  (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
-                 VALUES ($1, 0, 0, now(), now()) \
+                 VALUES ($1, 0, 0, $2, now()) \
                  ON CONFLICT (org_id) DO NOTHING",
             )
             .bind(org_id)
+            .bind(Utc::now() + MONTHLY_RENEWAL_STEP)
             .execute(&mut *tx)
             .await?;
         }

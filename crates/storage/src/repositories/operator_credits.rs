@@ -1,9 +1,9 @@
 //! Story 65.3 — operator reads of Run Credit balances and ledgers.
 //!
-//! The tenant tables are under forced row security. Each read opens one
-//! transaction per organization, scoped with a transaction-local `app.org`,
-//! and writes one `org_audit_events` row in that same transaction. When the
-//! audit row cannot be written the read fails.
+//! The tenant tables are under forced row security. Each organization is read
+//! in its own transaction, scoped with a transaction-local `app.org`, which also
+//! writes one `org_audit_events` row. When the audit row cannot be written the
+//! read fails.
 
 use chrono::{DateTime, Utc};
 use serde_json::json;
@@ -86,7 +86,7 @@ impl<'a> OperatorCreditsRepo<'a> {
     }
 
     /// Organizations by `created_at` then `id`, newest first, strictly after
-    /// the given position, with their stored balances.
+    /// the given position, with their balances.
     ///
     /// `organizations` carries no row security. Nothing but the audit rows is
     /// written: expiries and renewals that are due stay due.

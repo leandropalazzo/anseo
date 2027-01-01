@@ -156,8 +156,8 @@ pub async fn refusal(app: &Router, method: &str, uri: &str, body: Option<Value>)
     (status.as_u16(), code)
 }
 
-/// Every credential that is not the operator key is refused, and so is the
-/// operator key without an actor.
+/// Credentials other than the operator key are refused, and so is the operator
+/// key without an actor or with one that is too long.
 pub async fn assert_operator_only(
     admin: &PgPool,
     app: &Router,

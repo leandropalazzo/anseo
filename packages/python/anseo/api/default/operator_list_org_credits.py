@@ -63,6 +63,10 @@ def _parse_response(
 
         return response_500
 
+    if response.status_code == 503:
+        response_503 = cast(Any, None)
+        return response_503
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -91,7 +95,8 @@ def sync_detailed(
     an audit event.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         limit (int | Unset):  Default: 50.
@@ -130,7 +135,8 @@ def sync(
     an audit event.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         limit (int | Unset):  Default: 50.
@@ -164,7 +170,8 @@ async def asyncio_detailed(
     an audit event.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         limit (int | Unset):  Default: 50.
@@ -201,7 +208,8 @@ async def asyncio(
     an audit event.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
-    the 403 for any other key have an empty body.
+    the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
+    with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
 
     Args:
         limit (int | Unset):  Default: 50.
