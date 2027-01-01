@@ -1,10 +1,12 @@
 // Hosted customers have no CLI, so no hosted page shows a command, a terminal
-// hint or a local config file. The pages in `SCREENS` are opened as the
-// operator, the test user with the most access, once for a project with data
-// and once for one without: self-host names most commands in its empty states.
-// The recommendation detail, the dashboards and the shared dashboard are
-// checked for the project with data only. This file does not check the sign-in
-// pages (`/signup`, `/no-workspace`, `/select-organization`, `/sign-in-again`).
+// hint or a local config file. The pages in `SCREENS` are checked for a project
+// with data and for one without, because self-host names some commands only in
+// its empty states. The recommendation detail, the dashboards, the shared
+// dashboard and the command palette are checked for the project with data only.
+// Every test signs in as alice, an operator. No test user here has a higher
+// role. The shared dashboard is opened signed out. This file does not check the
+// sign-in pages (`/signup`, `/no-workspace`, `/select-organization`,
+// `/sign-in-again`).
 
 import type { Locator, Page } from "@playwright/test";
 

@@ -38,8 +38,8 @@ const CRAWLER_WINDOW = {
   window_end: "2026-06-01T00:00:00Z",
 };
 
-// A project that has no data yet. Self-host names most CLI commands in the empty
-// states this produces. One run can be opened by its address; no list has it.
+// A project that has no data yet. Self-host names some CLI commands only in the
+// empty states this produces. One run can be opened by its address; no list has it.
 const EMPTY_PROJECT = {
   ...runAnswers({ status: "ok", error_kind: null, raw_response: { text: "an answer" } }),
   "/api/runs": { runs: [] },
