@@ -66,8 +66,9 @@ def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[Error | ListBYOKeysResponse200]:
-    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or
-    Enterprise plan.
+    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext; `key_hint` is the last
+    four characters). Allowed on every plan; the keys are used for runs on the Agency and Enterprise
+    plans only.
 
     Args:
         project_id (UUID):
@@ -96,8 +97,9 @@ def sync(
     *,
     client: AuthenticatedClient | Client,
 ) -> Error | ListBYOKeysResponse200 | None:
-    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or
-    Enterprise plan.
+    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext; `key_hint` is the last
+    four characters). Allowed on every plan; the keys are used for runs on the Agency and Enterprise
+    plans only.
 
     Args:
         project_id (UUID):
@@ -121,8 +123,9 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
 ) -> Response[Error | ListBYOKeysResponse200]:
-    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or
-    Enterprise plan.
+    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext; `key_hint` is the last
+    four characters). Allowed on every plan; the keys are used for runs on the Agency and Enterprise
+    plans only.
 
     Args:
         project_id (UUID):
@@ -149,8 +152,9 @@ async def asyncio(
     *,
     client: AuthenticatedClient | Client,
 ) -> Error | ListBYOKeysResponse200 | None:
-    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or
-    Enterprise plan.
+    """Story 60.3 — List BYO provider API key metadata for a project (no plaintext; `key_hint` is the last
+    four characters). Allowed on every plan; the keys are used for runs on the Agency and Enterprise
+    plans only.
 
     Args:
         project_id (UUID):

@@ -18,6 +18,7 @@ import { chooseProject, probeProjects, type ProjectProbe } from "@/lib/auth/api-
 import { refuseIncompleteBody } from "@/lib/auth/body-limit";
 import { appOrigin, getAuthMode } from "@/lib/auth/mode";
 import { AUTH_ROUTES, HEALTH_PATH, isSharePath, isStaticPath } from "@/lib/auth/paths";
+import { secureCookies } from "@/lib/auth/project-cookie";
 import { coalesceRefreshes } from "@/lib/auth/refresh-coalescer";
 import { PROJECT_COOKIE, PROJECT_COOKIE_MAX_AGE } from "@/lib/projects";
 
@@ -106,19 +107,13 @@ function issuedSession(headers: Headers): string | undefined {
   return line?.slice(prefix.length).split(";")[0] || undefined;
 }
 
-function isHttps(request: NextRequest): boolean {
-  return (
-    request.nextUrl.protocol === "https:" ||
-    (process.env.NEXT_PUBLIC_WORKOS_REDIRECT_URI ?? "").startsWith("https:")
-  );
-}
-
+/** Setting and expiring use this one line, so a cookie is cleared as it was set. */
 function setCookieLine(request: NextRequest, name: string, value: string, maxAge: number): string {
   const domain =
     name === sessionCookieName() && process.env.WORKOS_COOKIE_DOMAIN
       ? `; Domain=${process.env.WORKOS_COOKIE_DOMAIN}`
       : "";
-  const secure = isHttps(request) ? "; Secure" : "";
+  const secure = secureCookies(request) ? "; Secure" : "";
   return `${name}=${encodeURIComponent(value)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${domain}${secure}`;
 }
 

@@ -59,9 +59,10 @@ function cookieStore() {
       else jar.delete(write.name);
       current.headers.set("cookie", cookieHeader(jar));
     },
-    delete: (target: string | { name: string }) => {
-      const name = typeof target === "string" ? target : target.name;
-      current.writes.push({ name, value: "", options: { maxAge: 0 } });
+    delete: (target: string | ({ name: string } & Record<string, unknown>)) => {
+      const { name, ...attributes } = typeof target === "string" ? { name: target } : target;
+      // Next.js expires the cookie with whatever attributes the caller named.
+      current.writes.push({ name, value: "", options: { ...attributes, maxAge: 0 } });
       jar.delete(name);
       current.headers.set("cookie", cookieHeader(jar));
     },

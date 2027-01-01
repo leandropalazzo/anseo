@@ -35,6 +35,33 @@ export const DEFAULT_USERS = {
     accessTtl: 3,
     hidden: true,
   },
+  // Story 66.7: the roles the settings screens distinguish, in Org A (Agency
+  // plan in the fake API), and an owner in Org C (Free plan).
+  olivia: {
+    id: "user_test_olivia",
+    email: "olivia@example.test",
+    memberships: [{ organizationId: "org_test_a", name: "Org A", role: "owner" }],
+  },
+  adam: {
+    id: "user_test_adam",
+    email: "adam@example.test",
+    memberships: [{ organizationId: "org_test_a", name: "Org A", role: "admin" }],
+  },
+  bill: {
+    id: "user_test_bill",
+    email: "bill@example.test",
+    memberships: [{ organizationId: "org_test_a", name: "Org A", role: "billing" }],
+  },
+  vera: {
+    id: "user_test_vera",
+    email: "vera@example.test",
+    memberships: [{ organizationId: "org_test_a", name: "Org A", role: "viewer" }],
+  },
+  pat: {
+    id: "user_test_pat",
+    email: "pat@example.test",
+    memberships: [{ organizationId: "org_test_c", name: "Org C", role: "owner" }],
+  },
   stranger: {
     id: "user_test_stranger",
     email: "stranger@example.test",

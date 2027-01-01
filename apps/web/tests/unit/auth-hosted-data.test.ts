@@ -185,7 +185,7 @@ describe("a refusal passed to the browser", () => {
       headers: { "X-Internal": "upstream", "Set-Cookie": "upstream=1" },
     });
     const { GET } = await import("@/app/api/projects/select/route");
-    const response = await GET();
+    const response = await GET(request("/api/projects/select"));
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: "organization_selection_required" });
     expect(response.headers.get("cache-control")).toBe("no-store");

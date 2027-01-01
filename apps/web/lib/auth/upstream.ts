@@ -20,6 +20,7 @@ import {
   unmappedIdentity,
 } from "./api-probe";
 import { isHostedMode } from "./mode";
+import { expiredProjectCookieOptions, expiredSessionCookieOptions } from "./project-cookie";
 import { coalesceRefreshes } from "./refresh-coalescer";
 
 export interface ApiRequest {
@@ -77,7 +78,7 @@ async function staleProject(path: string, token: string, method: string): Promis
 
 async function projectUnavailable(): Promise<Response> {
   const { cookies } = await import("next/headers");
-  (await cookies()).delete(PROJECT_COOKIE);
+  (await cookies()).set(PROJECT_COOKIE, "", expiredProjectCookieOptions());
   return Response.json(
     {
       error: "project_unavailable",
@@ -103,9 +104,8 @@ export async function clearSession(): Promise<void> {
   const { cookies } = await import("next/headers");
   const store = await cookies();
   const name = process.env.WORKOS_COOKIE_NAME || "wos-session";
-  const domain = process.env.WORKOS_COOKIE_DOMAIN || undefined;
-  store.set(name, "", { path: "/", maxAge: 0, httpOnly: true, sameSite: "lax", domain });
-  store.delete(PROJECT_COOKIE);
+  store.set(name, "", expiredSessionCookieOptions());
+  store.set(PROJECT_COOKIE, "", expiredProjectCookieOptions());
 }
 
 /**

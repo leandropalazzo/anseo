@@ -896,3 +896,258 @@ async fn rejected_scheduled_run_persists_reason_without_debit_or_call(pool: sqlx
     .expect("count debits");
     assert_eq!(debits, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Story 66.7 — a stored key is not used on a plan without own keys
+// ---------------------------------------------------------------------------
+
+/// The scheduled run of a downgraded organization whose own key is still
+/// stored: the key is not resolved, no provider is called and nothing is
+/// charged. The run is recorded as failed, with the reason.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn scheduled_run_does_not_use_a_stored_key_after_a_downgrade(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_with_schedule(&pool).await;
+    let key_id = Uuid::new_v4();
+    let (ciphertext, nonce) = anseo_core::vault_cipher::encrypt_key(
+        &[0x42; 32],
+        key_id,
+        org_id,
+        Some(project_uuid),
+        "openrouter",
+        b"sk-stored-key-wxyz",
+    )
+    .expect("encrypt");
+    sqlx::query(
+        "INSERT INTO org_provider_keys \
+         (id, org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, $3, 'openrouter', $4, $5, 'wxyz')",
+    )
+    .bind(key_id)
+    .bind(org_id)
+    .bind(project_uuid)
+    .bind(ciphertext)
+    .bind(&nonce as &[u8])
+    .execute(&pool)
+    .await
+    .expect("store key");
+    sqlx::query("UPDATE schedules SET providers = $2 WHERE project_id = $1")
+        .bind(project_uuid)
+        .bind(serde_json::json!(["openrouter:openai/gpt-4o-mini"]))
+        .execute(&pool)
+        .await
+        .expect("set schedule provider");
+
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            1000,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("downgrade-grant"),
+        )
+        .await
+        .expect("grant credits");
+    let gate: Arc<dyn PreFlightHook> = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+
+    for plan in ["free", "pro", "starter"] {
+        sqlx::query("UPDATE org_entitlements SET plan = $2 WHERE org_id = $1")
+            .bind(org_id)
+            .bind(plan)
+            .execute(&pool)
+            .await
+            .expect("downgrade");
+        assert!(
+            matches!(
+                gate.try_resolve_byo(org_id, project_uuid, "openrouter")
+                    .await,
+                Err(PreFlightError::ByokIneligible)
+            ),
+            "{plan}: the stored key must not be resolved"
+        );
+    }
+
+    let provider = Arc::new(CountingProvider::default());
+    let mut registry: ProviderRegistry = std::collections::HashMap::new();
+    registry.insert(ProviderName::Openrouter, provider.clone());
+    fan_out_dispatch(
+        &storage,
+        &test_config(),
+        &registry,
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        Some(gate),
+    )
+    .await
+    .expect("fan_out_dispatch must not error");
+
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT r.status, r.raw_response FROM prompt_runs r \
+         JOIN prompts p ON p.id = r.prompt_id WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_all(&pool)
+    .await
+    .expect("read prompt_runs");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "failed", "{rows:?}");
+    assert!(
+        rows[0].1["error_message"]
+            .as_str()
+            .is_some_and(|m| m.contains("auto_byok_requires_agency_or_enterprise")),
+        "{rows:?}"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(monthly_balance(&storage, org_id).await, 1000);
+    let debits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'debit'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count debits");
+    assert_eq!(debits, 0);
+}
+
+/// `byo_key` on a plan without own keys: the plan is checked before the key is
+/// looked up, so a schedule's run is recorded as failed while a key is stored
+/// and after it is removed alike, on its cadence and when started by hand.
+/// Another mode repairs the schedule.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn scheduled_byo_key_run_fails_after_a_downgrade_with_or_without_the_key(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_with_schedule(&pool).await;
+    let key_id = Uuid::new_v4();
+    let (ciphertext, nonce) = anseo_core::vault_cipher::encrypt_key(
+        &[0x42; 32],
+        key_id,
+        org_id,
+        Some(project_uuid),
+        "openai",
+        b"sk-stored-key-wxyz",
+    )
+    .expect("encrypt");
+    sqlx::query(
+        "INSERT INTO org_provider_keys \
+         (id, org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, $3, 'openai', $4, $5, 'wxyz')",
+    )
+    .bind(key_id)
+    .bind(org_id)
+    .bind(project_uuid)
+    .bind(ciphertext)
+    .bind(&nonce as &[u8])
+    .execute(&pool)
+    .await
+    .expect("store key");
+    sqlx::query("UPDATE org_entitlements SET plan = 'pro' WHERE org_id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await
+        .expect("downgrade");
+    let schedule_id: Uuid = sqlx::query_scalar(
+        "UPDATE schedules SET credential_mode = 'byo_key' WHERE project_id = $1 RETURNING id",
+    )
+    .bind(project_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("set mode");
+
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            1000,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("downgrade-grant"),
+        )
+        .await
+        .expect("grant credits");
+    let gate: Arc<dyn PreFlightHook> = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+    let config = test_config();
+    let registry = mock_registry();
+    let run_now = || {
+        anseo_scheduler::dispatch::run_schedule_now(
+            &pool,
+            &storage,
+            &config,
+            &registry,
+            schedule_id,
+            project_uuid,
+            "test-run-now",
+            chrono::Utc::now(),
+            Some(org_id),
+            Some(Arc::clone(&gate)),
+        )
+    };
+
+    // On its cadence, with the key stored.
+    fan_out_dispatch(
+        &storage,
+        &config,
+        &registry,
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        Some(Arc::clone(&gate)),
+    )
+    .await
+    .expect("fan_out_dispatch must not error");
+    // Started by hand: with the key stored, then with the key removed.
+    let with_key = run_now().await.expect("run now").expect("schedule");
+    sqlx::query("DELETE FROM org_provider_keys WHERE org_id = $1")
+        .bind(org_id)
+        .execute(&pool)
+        .await
+        .expect("remove key");
+    let without_key = run_now().await.expect("run now").expect("schedule");
+    for outcome in [with_key, without_key] {
+        assert_eq!(
+            (outcome.prompt_run_count, outcome.failed_run_count),
+            (1, 1),
+            "{outcome:?}"
+        );
+    }
+
+    let rows: Vec<(String, Option<String>, serde_json::Value)> = sqlx::query_as(
+        "SELECT r.status, r.error_kind, r.raw_response FROM prompt_runs r \
+         JOIN prompts p ON p.id = r.prompt_id WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_all(&pool)
+    .await
+    .expect("read prompt_runs");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (status, kind, raw) in &rows {
+        assert_eq!(status, "failed", "{rows:?}");
+        assert_eq!(kind.as_deref(), Some("provider_unauthorized"), "{rows:?}");
+        assert!(
+            raw["error_message"]
+                .as_str()
+                .is_some_and(|m| m.contains("byok_requires_agency_or_enterprise")),
+            "{rows:?}"
+        );
+    }
+    assert_eq!(monthly_balance(&storage, org_id).await, 1000);
+
+    // No key is stored now, so both other modes run on managed credits.
+    for mode in ["auto", "managed"] {
+        sqlx::query("UPDATE schedules SET credential_mode = $2 WHERE id = $1")
+            .bind(schedule_id)
+            .bind(mode)
+            .execute(&pool)
+            .await
+            .expect("set mode");
+        let before = monthly_balance(&storage, org_id).await;
+        let outcome = run_now().await.expect("run now").expect("schedule");
+        assert_eq!(
+            (outcome.prompt_run_count, outcome.failed_run_count),
+            (1, 0),
+            "{mode}: {outcome:?}"
+        );
+        assert!(monthly_balance(&storage, org_id).await < before, "{mode}");
+    }
+}

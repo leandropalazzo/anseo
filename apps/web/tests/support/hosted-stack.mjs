@@ -8,13 +8,9 @@
 import { randomBytes } from "node:crypto";
 
 import { startFakeApi } from "./fake-api.mjs";
+import { API_PORT, APP_PORT, DATA_PORT, WORKOS_PORT } from "./hosted-ports.mjs";
 import { startMockWorkOs } from "./mock-workos.mjs";
 import { run, stopOnExit } from "./process-group.mjs";
-
-const APP_PORT = Number(process.env.HOSTED_APP_PORT ?? 3100);
-const WORKOS_PORT = APP_PORT + 1;
-const API_PORT = APP_PORT + 2;
-const DATA_PORT = APP_PORT + 3;
 
 stopOnExit();
 
@@ -24,6 +20,8 @@ const api = await startFakeApi({
   port: API_PORT,
   upstream: `http://127.0.0.1:${DATA_PORT}`,
   brand: "Northwind",
+  // Lets the settings browser tests choose an organization's plan (Story 66.7).
+  testControl: true,
 });
 // The fake records every request; nothing reads that here.
 setInterval(() => api.state.requests.splice(0), 10_000).unref();

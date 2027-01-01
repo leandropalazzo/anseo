@@ -78,7 +78,9 @@ describe.each(CROSS_ORIGIN)("a mutation with %s", (_, headers) => {
 
 describe("a mutation from this origin", () => {
   it.each(HANDLERS)("$name is not refused", async ({ name, method, handler }) => {
-    const { sealed } = await sessionCookie(hosted, "alice");
+    // An Owner: the fake API refuses other roles some of the billing and key
+    // routes with a 403 of its own (Story 66.7), which would say nothing here.
+    const { sealed } = await sessionCookie(hosted, "olivia");
     const incoming = request("/api/x", { cookies: new Map([["wos-session", sealed]]) });
     const { proxy } = await import("@/proxy");
     serve(forwardedHeaders(incoming, await proxy(incoming)));

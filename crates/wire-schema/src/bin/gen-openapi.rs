@@ -1473,7 +1473,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                     "200": response("Answer.", "AnalyticsAskResponse"),
                     "400": error("Invalid question."),
                     "401": unauthorized,
-                    "403": error("`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."),
+                    "403": error("`byok_requires_agency_or_enterprise` (the organization's own endpoint is in use but its plan does not include one; there is no fallback to the managed default), missing `org:read`, or a recipe this operator is not permitted to read."),
                     "429": response("Per-organization fair-use cap; see Retry-After.", "AnalyticsFairUseError"),
                     "502": error("`analytics_llm_error`: unusable model response."),
                     "503": error("`analytics_llm_unavailable`, `recipe_unavailable`, fair-use state unavailable, or service_unavailable when a capability, plan, or caller-resolution check could not be completed.")
@@ -1482,7 +1482,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             "/v1/analytics/byok": {
                 "get": {
                     "operationId": "getAnalyticsByok",
-                    "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key.",
+                    "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four characters. Hosted: every organization role except Billing may read it; a project API key may not.",
                     "parameters": [project],
                     "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "401": unauthorized, "403": byok_forbidden }
                 },
@@ -1507,7 +1507,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
                 "responses": {
                     "200": { "description": "Switched.", "content": { "application/json": { "schema": { "type": "object", "properties": { "use_managed_default": { "type": "boolean" } } } } } },
                     "401": unauthorized,
-                    "403": error("Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."),
+                    "403": error("Hosted: requires an Owner or Admin. Allowed on every plan: `byok_requires_agency_or_enterprise` is returned only when the request has no organization. Or `brand_forbidden`."),
                     "404": error("Not configured, or project_not_found: unknown or ambiguous X-Anseo-Project, or no header and not exactly one active project.")
                 }
             } }

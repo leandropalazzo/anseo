@@ -82,7 +82,8 @@ def sync_detailed(
     client: AuthenticatedClient | Client,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[AnalyticsByokConfig | Error]:
-    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key.
+    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four
+    characters. Hosted: every organization role except Billing may read it; a project API key may not.
 
      Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
 
@@ -113,7 +114,8 @@ def sync(
     client: AuthenticatedClient | Client,
     x_anseo_project: str | Unset = UNSET,
 ) -> AnalyticsByokConfig | Error | None:
-    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key.
+    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four
+    characters. Hosted: every organization role except Billing may read it; a project API key may not.
 
      Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
 
@@ -139,7 +141,8 @@ async def asyncio_detailed(
     client: AuthenticatedClient | Client,
     x_anseo_project: str | Unset = UNSET,
 ) -> Response[AnalyticsByokConfig | Error]:
-    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key.
+    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four
+    characters. Hosted: every organization role except Billing may read it; a project API key may not.
 
      Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
 
@@ -168,7 +171,8 @@ async def asyncio(
     client: AuthenticatedClient | Client,
     x_anseo_project: str | Unset = UNSET,
 ) -> AnalyticsByokConfig | Error | None:
-    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key.
+    """BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four
+    characters. Hosted: every organization role except Billing may read it; a project API key may not.
 
      Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
 

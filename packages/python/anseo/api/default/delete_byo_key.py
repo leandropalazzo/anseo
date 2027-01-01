@@ -88,8 +88,9 @@ def sync_detailed(
     provider: str,
     scope: DeleteBYOKeyScope | Unset = DeleteBYOKeyScope.PROJECT,
 ) -> Response[Any | Error]:
-    """Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan.
-    Returns 204 on success, 404 when no key exists for the given provider.
+    """Story 60.3 — Hard-delete a BYO provider API key for a project. Allowed on every plan, so a
+    downgraded organization can remove its stored keys. Returns 204 on success, 404 when no key exists
+    for the given provider.
 
     Args:
         project_id (UUID):
@@ -126,8 +127,9 @@ def sync(
     provider: str,
     scope: DeleteBYOKeyScope | Unset = DeleteBYOKeyScope.PROJECT,
 ) -> Any | Error | None:
-    """Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan.
-    Returns 204 on success, 404 when no key exists for the given provider.
+    """Story 60.3 — Hard-delete a BYO provider API key for a project. Allowed on every plan, so a
+    downgraded organization can remove its stored keys. Returns 204 on success, 404 when no key exists
+    for the given provider.
 
     Args:
         project_id (UUID):
@@ -159,8 +161,9 @@ async def asyncio_detailed(
     provider: str,
     scope: DeleteBYOKeyScope | Unset = DeleteBYOKeyScope.PROJECT,
 ) -> Response[Any | Error]:
-    """Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan.
-    Returns 204 on success, 404 when no key exists for the given provider.
+    """Story 60.3 — Hard-delete a BYO provider API key for a project. Allowed on every plan, so a
+    downgraded organization can remove its stored keys. Returns 204 on success, 404 when no key exists
+    for the given provider.
 
     Args:
         project_id (UUID):
@@ -195,8 +198,9 @@ async def asyncio(
     provider: str,
     scope: DeleteBYOKeyScope | Unset = DeleteBYOKeyScope.PROJECT,
 ) -> Any | Error | None:
-    """Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan.
-    Returns 204 on success, 404 when no key exists for the given provider.
+    """Story 60.3 — Hard-delete a BYO provider API key for a project. Allowed on every plan, so a
+    downgraded organization can remove its stored keys. Returns 204 on success, 404 when no key exists
+    for the given provider.
 
     Args:
         project_id (UUID):

@@ -9,6 +9,11 @@
 //!   POST   /v1/projects/:project_id/providers/byo-key  — upsert (create or rotate)
 //!   GET    /v1/projects/:project_id/providers/byo-key  — list metadata (no plaintext)
 //!   DELETE /v1/projects/:project_id/providers/byo-key  — hard-delete a key
+//!
+//! Storing or rotating a key needs an Agency or Enterprise plan. Listing and
+//! deleting do not, so a downgraded organization can see and remove the keys it
+//! stored. The pre-flight hooks that resolve a stored key for a provider call
+//! check the plan again and refuse to use it.
 
 use anseo_billing::Plan;
 use anseo_core::access::caps;
@@ -139,6 +144,10 @@ pub struct ByoKeyEntry {
 #[derive(Debug, Serialize)]
 pub struct ListByoKeysResponse {
     pub keys: Vec<ByoKeyEntry>,
+    /// `Some(false)` when the plan does not include own keys: the listed keys
+    /// are stored but not used. Left out on Agency and Enterprise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usable_on_plan: Option<bool>,
 }
 
 fn byok_forbidden() -> (StatusCode, Json<serde_json::Value>) {
@@ -167,9 +176,8 @@ fn authz_err(r: axum::response::Response) -> (StatusCode, Json<serde_json::Value
 }
 
 /// Apply due subscription lifecycle helpers (cancellation / renewal) and
-/// then read the org's current plan.  Returns `Err(403)` for
-/// Free/Starter/Pro, `Ok(Plan)` for Agency/Enterprise.
-pub(crate) async fn require_byok_plan(
+/// then read the org's current plan. An org without an entitlement is Free.
+async fn current_plan(
     state: &AppState,
     org_id: Uuid,
 ) -> Result<Plan, (StatusCode, Json<serde_json::Value>)> {
@@ -192,11 +200,18 @@ pub(crate) async fn require_byok_plan(
         .await
         .map_err(|e| internal_err(e.to_string()))?;
 
-    let plan: Plan = entitlement
+    Ok(entitlement
         .as_ref()
         .and_then(|e| e.plan.parse().ok())
-        .unwrap_or(Plan::Free);
+        .unwrap_or(Plan::Free))
+}
 
+/// The org's current plan, or `Err(403)` for Free/Starter/Pro.
+pub(crate) async fn require_byok_plan(
+    state: &AppState,
+    org_id: Uuid,
+) -> Result<Plan, (StatusCode, Json<serde_json::Value>)> {
+    let plan = current_plan(state, org_id).await?;
     if !plan.allows_byok() {
         return Err(byok_forbidden());
     }
@@ -346,6 +361,9 @@ async fn upsert_byo_key(
 }
 
 /// GET /v1/projects/:project_id/providers/byo-key — list key metadata (no plaintext).
+///
+/// Allowed on every plan. `usable_on_plan` is `false` when the plan does not
+/// include using the listed keys.
 async fn list_byo_keys(
     Path(project_id): Path<Uuid>,
     State(state): State<AppState>,
@@ -372,8 +390,8 @@ async fn list_byo_keys(
         .await
         .map_err(authz_err)?;
 
-    require_byok_plan(&state, ctx.org_id).await?;
     verify_project(&state, project_id, ctx.org_id).await?;
+    let plan = current_plan(&state, ctx.org_id).await?;
 
     let rows = state
         .storage
@@ -394,10 +412,15 @@ async fn list_byo_keys(
         })
         .collect();
 
-    Ok(Json(ListByoKeysResponse { keys }))
+    Ok(Json(ListByoKeysResponse {
+        keys,
+        usable_on_plan: (!plan.allows_byok()).then_some(false),
+    }))
 }
 
 /// DELETE /v1/projects/:project_id/providers/byo-key — hard-delete a key.
+///
+/// Allowed on every plan, so a downgraded organization can remove its keys.
 async fn delete_byo_key(
     Path(project_id): Path<Uuid>,
     State(state): State<AppState>,
@@ -424,8 +447,6 @@ async fn delete_byo_key(
     enforce_capability(&state, Some(ctx), caps::API_KEY_REVOKE)
         .await
         .map_err(authz_err)?;
-
-    require_byok_plan(&state, ctx.org_id).await?;
 
     // Verify path project_id belongs to this org unconditionally.
     verify_project(&state, project_id, ctx.org_id).await?;

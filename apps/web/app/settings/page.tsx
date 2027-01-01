@@ -1,8 +1,8 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { Bot, Box, Cloud, Database, FolderTree, Lock, Search, Sparkles, Tag } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Bot, Box, Cloud, Cpu, Database, FolderTree, KeyRound, Lock, Search, Sparkles, Tag } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 
 import { useHosted } from "@/components/auth/hosted-context";
@@ -10,12 +10,16 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ICON_DEFAULTS } from "@/lib/icons";
 import { clearOnboardedFlag } from "@/lib/legacy-compat";
+import { accessFor, NO_ACCESS, type SettingsAccess } from "@/lib/settings/access";
 
 import { BillingSection } from "./_components/billing";
 import { BrandSection } from "./_components/brand";
 import { ProjectsSection } from "./_components/projects";
 import { DeploySection } from "./_components/deploy";
 import { ExtractorsSection } from "./_components/extractors";
+import { HostedAnalyticsKeysSection } from "./_components/hosted-analytics-keys";
+import { HostedBillingSection } from "./_components/hosted-billing";
+import { HostedProviderKeysSection } from "./_components/hosted-provider-keys";
 import { PrivacySection } from "./_components/privacy";
 import { ProvidersSection } from "./_components/providers";
 import { TeamSection } from "./_components/team";
@@ -28,7 +32,10 @@ type SectionId =
   | "deploy"
   | "extract"
   | "team"
-  | "billing";
+  | "billing"
+  // Hosted only (Story 66.7).
+  | "provider-keys"
+  | "analytics-keys";
 
 interface SectionMeta {
   id: SectionId;
@@ -50,11 +57,57 @@ const SECTIONS: ReadonlyArray<SectionMeta> = [
 /** Sections that exist in both modes; the rest describe a local deployment. */
 const HOSTED_SECTIONS: ReadonlySet<SectionId> = new Set(["projects", "providers", "brand"]);
 
+/**
+ * Hosted screens for billing and keys (Story 66.7), each offered only to roles
+ * that can read it. Self-host never shows them.
+ */
+const HOSTED_ONLY: ReadonlyArray<SectionMeta & { offered: (access: SettingsAccess) => boolean }> = [
+  { id: "provider-keys", label: "Project provider keys", icon: KeyRound, offered: (a) => a.keyList },
+  { id: "analytics-keys", label: "Analytics model keys", icon: Cpu, offered: (a) => a.keyList },
+  { id: "billing", label: "Billing", icon: Box, offered: (a) => a.billingRead },
+];
+
 export default function SettingsPage() {
   const hosted = useHosted();
-  const sections = hosted ? SECTIONS.filter((s) => HOSTED_SECTIONS.has(s.id)) : SECTIONS;
   const router = useRouter();
   const [section, setSection] = useState<SectionId>("projects");
+  // Nothing more is offered until the signed-in user's role is known.
+  const [access, setAccess] = useState<SettingsAccess>(NO_ACCESS);
+  const [returned, setReturned] = useState<"success" | "cancelled" | null>(null);
+
+  useEffect(() => {
+    if (!hosted) return;
+    let cancelled = false;
+    // Stripe returns to `?section=billing&checkout=...`.
+    const query = new URLSearchParams(window.location.search);
+    const asked = query.get("section");
+    const outcome = query.get("checkout");
+    fetch("/api/settings/access", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((body: { role?: unknown } | null) => {
+        if (cancelled) return;
+        const granted = accessFor(body?.role);
+        setAccess(granted);
+        const target = HOSTED_ONLY.find((s) => s.id === asked && s.offered(granted));
+        if (target) {
+          setSection(target.id);
+          if (target.id === "billing" && (outcome === "success" || outcome === "cancelled")) setReturned(outcome);
+        } else if (granted.billingRead && !granted.keyList) {
+          // A Billing member can read nothing else here: open on billing.
+          setSection("billing");
+        }
+      })
+      .catch(() => {
+        /* the role stays unknown and nothing more is offered */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [hosted]);
+
+  const sections: ReadonlyArray<SectionMeta> = hosted
+    ? [...SECTIONS.filter((s) => HOSTED_SECTIONS.has(s.id)), ...HOSTED_ONLY.filter((s) => s.offered(access))]
+    : SECTIONS;
 
   const rerunOnboarding = () => {
     try {
@@ -68,7 +121,11 @@ export default function SettingsPage() {
   return (
     <section
       data-testid="settings-page"
-      className="grid gap-[12px] [grid-template-columns:200px_1fr]"
+      className={
+        hosted
+          ? "grid grid-cols-1 gap-[12px] md:[grid-template-columns:200px_minmax(0,1fr)]"
+          : "grid gap-[12px] [grid-template-columns:200px_1fr]"
+      }
     >
       <div className="flex flex-col gap-[12px]">
         <Card padding={false} title="Settings">
@@ -133,7 +190,16 @@ export default function SettingsPage() {
         {section === "deploy" && <DeploySection />}
         {section === "extract" && <ExtractorsSection />}
         {section === "team" && <TeamSection />}
-        {section === "billing" && <BillingSection />}
+        {!hosted && section === "billing" && <BillingSection />}
+        {hosted && section === "billing" && access.billingRead && (
+          <HostedBillingSection access={access} returned={returned} />
+        )}
+        {hosted && section === "provider-keys" && access.keyList && (
+          <HostedProviderKeysSection access={access} />
+        )}
+        {hosted && section === "analytics-keys" && access.keyList && (
+          <HostedAnalyticsKeysSection access={access} />
+        )}
       </div>
     </section>
   );

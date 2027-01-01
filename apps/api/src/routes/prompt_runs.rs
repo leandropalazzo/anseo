@@ -40,8 +40,11 @@ pub struct CreatePromptRunRequest {
     pub provider: String,
     #[serde(default)]
     pub triggered_by: Option<String>,
-    /// `"auto"` (default) = managed key; `"managed"` = explicit managed;
-    /// `"byo_key"` = use org's BYO key (Agency/Enterprise only).
+    /// Applies when the request has an organization. `"auto"` (default) = the
+    /// org's stored BYO key when there is one (Agency/Enterprise only; on
+    /// another plan the run fails), otherwise managed; `"managed"` = always
+    /// managed; `"byo_key"` = always the org's BYO key (Agency/Enterprise only;
+    /// on another plan the answer is 403).
     #[serde(default)]
     pub credential_mode: Option<String>,
     /// Optional provider-specific parameters (e.g. `{"web_search": true}`).

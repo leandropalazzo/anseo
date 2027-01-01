@@ -11,7 +11,7 @@ use anseo_api::billing_gate::BillingCreditGate;
 use anseo_api::boot::{build_parts, db_role_readiness, ApiBootConfig};
 use anseo_api::middleware::route_access::{route_rule, Access, ProjectSource};
 use anseo_api::middleware::workos_auth::{is_known_role, role_permits, AccessTokenVerifier};
-use anseo_api::{router, AppState, AuthProvider};
+use anseo_api::{AppState, AuthProvider};
 use anseo_authn::{WorkOsConfig, WorkOsTokenVerifier};
 use anseo_authz::matrix::{is_allowed, Capability, Role, ALL_CAPABILITIES};
 use anseo_core::access::AllowAll;
@@ -50,6 +50,113 @@ const CLIENT_ID: &str = "client_test";
 fn rsa_key() -> &'static RsaPrivateKey {
     static KEY: OnceLock<RsaPrivateKey> = OnceLock::new();
     KEY.get_or_init(|| RsaPrivateKey::new(&mut rand::thread_rng(), 2048).expect("rsa key"))
+}
+
+// ── Process-wide state shared by every test of this binary ──────────────────
+//
+// The tests run in parallel threads of one process, and the server reads the
+// environment (operator key, provider master key, plugin registry, the secret
+// store's location and passphrase) at request time. So the environment is
+// written in exactly one place, `test_env`, exactly once, before the first
+// router exists; no test changes it afterwards. The secret store it points at
+// is filled inside that same initialiser and is only read from then on.
+// `shared_state_is_written_only_by_the_initialiser` keeps it that way.
+
+const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
+
+/// Fixture tag of the one project that has a benchmark KEK in the secret
+/// store. Only `no_write_route_changes_another_organization_or_sibling_project`
+/// may use it: every other test relies on its projects having no key there.
+const SEALED_TAG: &str = "sealed";
+
+struct TestEnv {
+    /// Home of the secret store and of the plugin directory, for the whole run.
+    _config_home: tempfile::TempDir,
+    /// The key stored for the `SEALED_TAG` project.
+    sealed_kek: anseo_benchmark::ProjectKek,
+}
+
+fn test_env() -> &'static TestEnv {
+    static ENV: OnceLock<TestEnv> = OnceLock::new();
+    ENV.get_or_init(|| {
+        // A throwaway secret file, never the developer's own store or keychain.
+        let config_home = tempfile::tempdir().unwrap();
+        std::env::set_var("XDG_CONFIG_HOME", config_home.path());
+        std::env::set_var("ANSEO_KEYRING_PASSPHRASE", "isolation-test");
+        std::env::set_var("ANSEO_DISABLE_KEYRING", "1");
+        // Provider keys are sealed with this.
+        std::env::set_var(
+            "ANSEO_PROVIDER_KEY_MASTER_KEY",
+            "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
+        );
+        // The operator-credential surfaces read their key from the environment.
+        std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY);
+
+        // The stub plugin registry outlives every test's own runtime.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async move {
+                    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                    axum::serve(listener, plugin_registry()).await.unwrap()
+                })
+        });
+        std::env::set_var("ANSEO_PLUGIN_REGISTRY_URL", url);
+
+        // The only write to the secret store, made before any test can read it.
+        let sealed_kek = anseo_benchmark::ProjectKek::load_or_create(
+            &anseo_core::default_chain(),
+            &project_id_for_name(&format!("brand-{SEALED_TAG}")).to_string(),
+        )
+        .unwrap();
+        TestEnv {
+            _config_home: config_home,
+            sealed_kek,
+        }
+    })
+}
+
+/// The server's router. Every request of this binary goes through one, so the
+/// shared environment is in place before anything reads it.
+fn router(state: AppState) -> Router {
+    test_env();
+    anseo_api::router(state)
+}
+
+/// Shared state changes only inside `test_env` (and its helpers have none).
+#[test]
+fn shared_state_is_written_only_by_the_initialiser() {
+    let source = include_str!("workos_auth.rs");
+    let start = source.find("fn test_env() -> ").expect("test_env");
+    let end = start + source[start..].find("\n}\n").expect("end of test_env");
+    let initialiser = &source[start..end];
+    for needle in [
+        concat!("set", "_var("),
+        concat!("remove", "_var("),
+        concat!("default", "_chain("),
+    ] {
+        assert_eq!(
+            source.matches(needle).count(),
+            initialiser.matches(needle).count(),
+            "`{needle}` outside test_env"
+        );
+        assert!(!include_str!("support/route_table.rs").contains(needle));
+    }
+    assert!(!initialiser.contains(concat!("remove", "_var(")));
+    // One call to the real router: the wrapper above.
+    assert_eq!(source.matches(concat!("anseo_api::", "router(")).count(), 1);
+    // The sealed project belongs to one test, under either spelling of its tag.
+    let uses = |tag: &str| {
+        let fixture = format!("tenant_fixture(&admin, {tag})");
+        source.matches(&fixture).count()
+    };
+    assert_eq!(uses("SEALED_TAG"), 1);
+    assert_eq!(uses(&format!("{SEALED_TAG:?}")), 0);
 }
 
 /// The server's slug checks agree with the RBAC matrix.
@@ -1189,6 +1296,7 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
     let database = options.get_database().expect("test database");
 
     // A public bind is accepted only if the key is visible to the boot reads.
+    test_env();
     let parts = build_parts(ApiBootConfig {
         database_url: format!("{server}/{database}?options[role]={APP_ROLE}"),
         bind_addr: "0.0.0.0:0".into(),
@@ -1202,14 +1310,6 @@ async fn server_boots_under_the_restricted_role(admin: PgPool) {
 }
 
 // ── Restricted-role coverage for API-key and operator paths ─────────────────
-
-const OPERATOR_KEY: &str = "operator-key-workos-auth-tests";
-
-/// The operator-credential surfaces read their key from the environment.
-fn configure_operator_key() {
-    static SET: std::sync::Once = std::sync::Once::new();
-    SET.call_once(|| std::env::set_var("ANSEO_OPERATOR_API_KEY", OPERATOR_KEY));
-}
 
 async fn operator_call(
     app: &Router,
@@ -1296,7 +1396,6 @@ async fn manual_schedule_run_is_tenant_scoped(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     let (_idp, pool, state) = app(&admin).await;
     let api = router(state);
@@ -1374,7 +1473,6 @@ async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn operator_reads_span_organizations(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     let b = tenant_fixture(&admin, "bbb").await;
     let domain = "acme.example";
@@ -2092,10 +2190,6 @@ async fn hosted_audits_fetch_only_public_web_addresses(admin: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_brand_rename_keeps_grants_keys_history_and_dashboards(admin: PgPool) {
     use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
     let a = tenant_fixture(&admin, "aaa").await;
     tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -3160,7 +3254,6 @@ async fn mixed_credentials_are_refused_on_every_tenant_surface(admin: PgPool) {
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let (_idp, _pool, state) = app(&admin).await;
@@ -3205,7 +3298,6 @@ async fn mixed_credentials_are_refused_on_every_operator_surface(admin: PgPool) 
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
@@ -3241,7 +3333,7 @@ async fn mixed_credentials_are_refused_however_the_bearer_is_written(admin: PgPo
 
 /// A local plugin registry holding one unsigned plugin, `acme`, so the plugin
 /// routes never leave the machine.
-async fn serve_plugin_registry() {
+fn plugin_registry() -> Router {
     use axum::routing::get;
     use sha2::{Digest, Sha256};
 
@@ -3253,7 +3345,7 @@ async fn serve_plugin_registry() {
         "[[plugin]]\nid = \"acme\"\nversion = \"1.0.0\"\nsha256 = \"{}\"\n",
         hex::encode(Sha256::digest(WASM))
     );
-    let registry = Router::new()
+    Router::new()
         .route("/index.toml", get(move || async move { index }))
         .route(
             "/plugins/acme/1.0.0/manifest.yaml",
@@ -3262,11 +3354,7 @@ async fn serve_plugin_registry() {
         .route(
             "/plugins/acme/1.0.0/entrypoint.wasm",
             get(|| async { WASM }),
-        );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, registry).await.unwrap() });
-    std::env::set_var("ANSEO_PLUGIN_REGISTRY_URL", url);
+        )
 }
 
 /// Site analytics and the plugin surface belong to the platform operator when
@@ -3274,7 +3362,6 @@ async fn serve_plugin_registry() {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
     const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     for role in ROLES {
         member(&admin, &format!("user_{role}"), role, &[&a]).await;
@@ -3282,7 +3369,6 @@ async fn platform_state_needs_the_operator_key_when_hosted(admin: PgPool) {
     let key = api_key(&admin, &a).await;
     let (_idp, _pool, state) = app(&admin).await;
     let api = router(state);
-    serve_plugin_registry().await;
 
     for (method, uri) in [
         ("GET", "/v1/analytics/site-overview"),
@@ -3389,12 +3475,21 @@ async fn signed_in_users_reach_billing_byok_and_legacy_reads(admin: PgPool) {
         assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
     }
 
-    // Past authentication: the plan gate answers for the caller's own project.
+    // Past authentication: this organization has no plan. It may list its keys,
+    // and the plan gate answers a write for the caller's own project.
     let own = format!("/v1/projects/{}/providers/byo-key", brand_uuid(a.project));
     let (status, body) = call(&api, "GET", &own, &tok("owner"), None, None).await;
-    assert!(
-        body.contains("byok_requires_agency_or_enterprise"),
-        "{status} {body}"
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json_body(&body),
+        json!({"keys": [], "usable_on_plan": false})
+    );
+    let set = Some(json!({"provider": "openai", "api_key": "sk-test-key-abcdefgh"}));
+    let (status, body) = call(&api, "POST", &own, &tok("owner"), None, set).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        json_body(&body)["error"],
+        "byok_requires_agency_or_enterprise"
     );
     let other = format!("/v1/projects/{}/providers/byo-key", brand_uuid(b.project));
     let (status, body) = call(&api, "GET", &other, &tok("owner"), None, None).await;
@@ -3905,10 +4000,6 @@ async fn signed_in_users_open_stripe_sessions_by_role(admin: PgPool) {
 /// their own organization's projects only.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
     let a = tenant_fixture(&admin, "aaa").await;
     let b = tenant_fixture(&admin, "bbb").await;
     member(&admin, "user_a", "owner", &[&a]).await;
@@ -3956,6 +4047,321 @@ async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
 
     let (status, text) = call(&api, "DELETE", &delete(&own), &owner, None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
+
+async fn set_plan(admin: &PgPool, org: Uuid, plan: &str) {
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES ($1, $2, 1) \
+         ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan",
+    )
+    .bind(org)
+    .bind(plan)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// Store an encrypted key whose last four characters are `wxyz`.
+async fn store_provider_key(admin: &PgPool, org: Uuid, project: Option<Uuid>, provider: &str) {
+    let id = Uuid::new_v4();
+    let (ciphertext, nonce) = anseo_core::vault_cipher::encrypt_key(
+        &[0x42; 32],
+        id,
+        org,
+        project,
+        provider,
+        b"sk-stored-NEVER-SHOWN-wxyz",
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO org_provider_keys \
+         (id, org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'wxyz')",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .bind(provider)
+    .bind(ciphertext)
+    .bind(&nonce as &[u8])
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+async fn store_analytics_config(admin: &PgPool, org: Uuid) {
+    store_provider_key(admin, org, None, "analytics_llm").await;
+    sqlx::query(
+        "INSERT INTO analytics_llm_configs (org_id, base_url, model) \
+         VALUES ($1, 'https://llm.example.test/v1', 'model-a')",
+    )
+    .bind(org)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// Everything stored for the organization's keys, as text.
+async fn stored_keys(admin: &PgPool, org: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT k::text FROM org_provider_keys k WHERE org_id = $1 \
+         UNION ALL SELECT c::text FROM analytics_llm_configs c WHERE org_id = $1 ORDER BY 1",
+    )
+    .bind(org)
+    .fetch_all(admin)
+    .await
+    .unwrap()
+}
+
+/// Story 66.7, PM decision 8 (a): every role that may list provider keys reads
+/// the analytics key metadata an Owner reads, and nothing more.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn analytics_key_metadata_is_read_by_every_role_that_lists_keys(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ROLES {
+        // The configuration is the organization's: no brand grant is needed.
+        member_without_grant(&admin, &format!("user_{role}"), role, &a).await;
+    }
+    let key = api_key(&admin, &a).await;
+    set_plan(&admin, a.org, "agency").await;
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+
+    for mount in ["/v1", "/api/v1"] {
+        let uri = format!("{mount}/analytics/byok");
+        for stored in [false, true] {
+            if stored {
+                store_analytics_config(&admin, a.org).await;
+            }
+            let (status, text) = call(&api, "GET", &uri, &tok("owner"), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            let seen = json_body(&text);
+            if stored {
+                // All an Owner is shown of the key is its last four characters.
+                assert!(seen["updated_at"].is_string(), "{text}");
+                assert_eq!(
+                    seen,
+                    json!({
+                        "configured": true,
+                        "base_url": "https://llm.example.test/v1",
+                        "model": "model-a",
+                        "key_hint": "wxyz",
+                        "use_managed_default": false,
+                        "updated_at": seen["updated_at"],
+                    })
+                );
+            } else {
+                assert_eq!(seen, json!({"configured": false}));
+            }
+            for role in ["viewer", "operator", "admin"] {
+                let (status, answer) = call(&api, "GET", &uri, &tok(role), None, None).await;
+                assert_eq!(status, StatusCode::OK, "{role} {uri}: {answer}");
+                assert_eq!(answer, text, "{role} {uri}");
+            }
+            let (status, answer) = call(&api, "GET", &uri, &tok("billing"), None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(json_body(&answer)["error"], "auth_forbidden", "{answer}");
+            // A project's API key does not read the organization's configuration.
+            let (status, answer) = call_with_key(&api, "GET", &uri, &key, None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(json_body(&answer)["error"], "auth_forbidden", "{answer}");
+        }
+        sqlx::query("DELETE FROM analytics_llm_configs")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM org_provider_keys")
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+
+    // The plan still decides after the role.
+    store_analytics_config(&admin, a.org).await;
+    for plan in ["free", "starter", "pro"] {
+        set_plan(&admin, a.org, plan).await;
+        for role in ROLES {
+            let uri = "/v1/analytics/byok";
+            let (status, text) = call(&api, "GET", uri, &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{plan} {role}: {text}");
+            let code = if role == "billing" {
+                "auth_forbidden"
+            } else {
+                "byok_requires_agency_or_enterprise"
+            };
+            assert_eq!(json_body(&text)["error"], code, "{plan} {role}: {text}");
+        }
+    }
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+/// Story 66.7, PM decision 8 (a): reading the metadata gives no role a write.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn analytics_key_writes_stay_with_owners_and_admins(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ROLES {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    set_plan(&admin, a.org, "agency").await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    // Refused for its empty model, after the role and the plan were accepted.
+    let set = json!({"base_url": "https://llm.example.test/v1", "api_key": "sk-new-abcdefgh", "model": ""});
+
+    for mount in ["/v1", "/api/v1"] {
+        let uri = format!("{mount}/analytics/byok");
+        let default = format!("{uri}/use-managed-default");
+        let writes = [
+            ("POST", &uri, Some(set.clone())),
+            ("POST", &default, None),
+            ("DELETE", &uri, None),
+        ];
+        store_analytics_config(&admin, a.org).await;
+        let before = stored_keys(&admin, a.org).await;
+        for role in ["billing", "operator", "viewer"] {
+            for (method, uri, body) in &writes {
+                let (status, text) = call(&api, method, uri, &tok(role), None, body.clone()).await;
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{role} {method} {uri}: {text}"
+                );
+                assert_eq!(
+                    json_body(&text)["error"],
+                    "auth_forbidden",
+                    "{role} {method} {uri}: {text}"
+                );
+            }
+        }
+        assert_eq!(stored_keys(&admin, a.org).await, before);
+
+        for role in ["owner", "admin"] {
+            let (status, text) =
+                call(&api, "POST", &uri, &tok(role), None, Some(set.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{role}: {text}");
+            assert_eq!(json_body(&text)["error"], "validation_failed", "{role}");
+            let (status, text) = call(&api, "POST", &default, &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{role}: {text}");
+            assert_eq!(json_body(&text), json!({"use_managed_default": true}));
+            let (status, text) = call(&api, "DELETE", &uri, &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{role}: {text}");
+            assert!(stored_keys(&admin, a.org).await.is_empty(), "{role}");
+            if role == "owner" {
+                store_analytics_config(&admin, a.org).await;
+            }
+        }
+    }
+}
+
+/// Story 66.7, PM decision 8 (d): after a downgrade the same roles list and
+/// remove the stored provider keys as before it, and none can set or rotate.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_downgraded_organization_lists_and_removes_its_provider_keys(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    sqlx::query("UPDATE projects SET organization_id = org_id WHERE id = $1")
+        .bind(a.project)
+        .execute(&admin)
+        .await
+        .unwrap();
+    for role in ROLES {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    let project = brand_uuid(a.project);
+    let uri = format!("/v1/projects/{project}/providers/byo-key");
+    let remove_own = format!("{uri}?provider=openai");
+    let remove_shared = format!("{uri}?provider=mistral&scope=organization");
+
+    for plan in ["agency", "free", "starter", "pro"] {
+        set_plan(&admin, a.org, plan).await;
+        let lower = plan != "agency";
+        for role in ROLES {
+            sqlx::query("DELETE FROM org_provider_keys")
+                .execute(&admin)
+                .await
+                .unwrap();
+            store_provider_key(&admin, a.org, Some(project), "openai").await;
+            store_provider_key(&admin, a.org, None, "mistral").await;
+            let before = stored_keys(&admin, a.org).await;
+            let as_role = tok(role);
+            let who = format!("{plan} {role}");
+            let (lists, removes, removes_shared) = match role {
+                "owner" | "admin" => (true, true, true),
+                "operator" => (true, true, false),
+                "viewer" => (true, false, false),
+                _ => (false, false, false),
+            };
+
+            let listed = |text: &str| -> Vec<String> {
+                let body = json_body(text);
+                assert_eq!(
+                    body.get("usable_on_plan"),
+                    lower.then_some(&json!(false)),
+                    "{who}: {text}"
+                );
+                let mut providers: Vec<String> = body["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|k| k["provider"].as_str().unwrap().to_string())
+                    .collect();
+                providers.sort();
+                providers
+            };
+            let (status, text) = call(&api, "GET", &uri, &as_role, None, None).await;
+            assert!(!text.contains("NEVER-SHOWN"), "{who}: {text}");
+            if lists {
+                assert_eq!(status, StatusCode::OK, "{who}: {text}");
+                assert_eq!(listed(&text), ["mistral", "openai"], "{who}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {text}");
+                assert_eq!(json_body(&text)["error"], "auth_forbidden", "{who}");
+            }
+
+            if lower {
+                for provider in ["openai", "anthropic"] {
+                    let set = json!({"provider": provider, "api_key": "sk-new-key-abcdefgh"});
+                    let (status, text) = call(&api, "POST", &uri, &as_role, None, Some(set)).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {text}");
+                    let code = if removes {
+                        "byok_requires_agency_or_enterprise"
+                    } else {
+                        "auth_forbidden"
+                    };
+                    assert_eq!(json_body(&text)["error"], code, "{who}: {text}");
+                }
+                assert_eq!(stored_keys(&admin, a.org).await, before, "{who}");
+            }
+
+            for (target, allowed) in [(&remove_shared, removes_shared), (&remove_own, removes)] {
+                let (status, text) = call(&api, "DELETE", target, &as_role, None, None).await;
+                if allowed {
+                    assert_eq!(status, StatusCode::NO_CONTENT, "{who} {target}: {text}");
+                } else {
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who} {target}: {text}");
+                    assert_eq!(json_body(&text)["error"], "auth_forbidden", "{who}");
+                }
+            }
+            if lists {
+                let (_, text) = call(&api, "GET", &uri, &as_role, None, None).await;
+                let left: &[&str] = match (removes_shared, removes) {
+                    (true, _) => &[],
+                    (false, true) => &["mistral"],
+                    _ => &["mistral", "openai"],
+                };
+                assert_eq!(listed(&text), left, "{who}");
+            } else {
+                assert_eq!(stored_keys(&admin, a.org).await, before, "{who}");
+            }
+        }
+    }
     assert_eq!(residual_app_org(&pool).await, "");
 }
 
@@ -4512,7 +4918,6 @@ async fn brand_grants_hold_on_every_project_route(admin: PgPool) {
 /// the operator key.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
-    configure_operator_key();
     let a = tenant_fixture(&admin, "aaa").await;
     member(&admin, "user_a", "owner", &[&a]).await;
     let key = api_key(&admin, &a).await;
@@ -4536,6 +4941,7 @@ async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
         let shares = format!("{mount}/dashboards/{dashboard}/share-links");
         refused.push(("DELETE", format!("{shares}/{link_id}")));
         refused.push(("POST", shares));
+        refused.push(("GET", format!("{mount}/analytics/byok")));
         refused.push(("POST", format!("{mount}/analytics/byok")));
         refused.push(("DELETE", format!("{mount}/analytics/byok")));
         refused.push((
@@ -5063,20 +5469,10 @@ fn assert_unchanged(before: &[(String, String)], after: &[(String, String)], con
 /// request works on the caller's own project.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn no_write_route_changes_another_organization_or_sibling_project(admin: PgPool) {
-    // Provider keys are sealed with this; the benchmark KEK goes to a
-    // throwaway secret file, never the developer's own store.
-    static SECRETS: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let secrets = SECRETS.get_or_init(|| tempfile::tempdir().unwrap());
-    std::env::set_var("XDG_CONFIG_HOME", secrets.path());
-    std::env::set_var("ANSEO_KEYRING_PASSPHRASE", "isolation-test");
-    std::env::set_var("ANSEO_DISABLE_KEYRING", "1");
-    std::env::set_var(
-        "ANSEO_PROVIDER_KEY_MASTER_KEY",
-        "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI=",
-    );
-
     // ---- two organizations: A with projects a1 and a2, B with b1 ----------
-    let tenant_a = tenant_fixture(&admin, "aaa").await;
+    // a1 is the sealed project: its benchmark KEK is in the shared secret
+    // store, so no other test uses this fixture tag.
+    let tenant_a = tenant_fixture(&admin, SEALED_TAG).await;
     let tenant_b = tenant_fixture(&admin, "bbb").await;
     let second = add_project(&admin, tenant_a.org, "brand-second").await;
     let tenant_a2 = Tenant {
@@ -5123,10 +5519,11 @@ async fn no_write_route_changes_another_organization_or_sibling_project(admin: P
     let bearer_a_as_b = token("user_a", Some(&tenant_b.workos_org), Some("owner"));
 
     // ---- the server, with every write route able to succeed ----------------
-    let config = anseo_core::Config::from_yaml_str(
-        "schema_version: \"0.1\"\nbrand:\n  name: brand-aaa\n\
+    let config = anseo_core::Config::from_yaml_str(&format!(
+        "schema_version: \"0.1\"\nbrand:\n  name: {}\n\
          prompts:\n  - name: seed-a1\n    text: q\nproviders:\n  - name: openai\n",
-    )
+        tenant_a.brand
+    ))
     .unwrap();
     let mut mock = MockProvider::new(ProviderName::Openai)
         .accept_model("gpt-4o-mini")
@@ -5222,12 +5619,8 @@ async fn no_write_route_changes_another_organization_or_sibling_project(admin: P
 
     // ---- a1's sealed contribution and the verified domain it resolves to ----
     let verification = "verification-token-a1";
-    let kek = anseo_benchmark::ProjectKek::load_or_create(
-        &anseo_core::default_chain(),
-        &a1.project.to_string(),
-    )
-    .unwrap();
-    let payload = anseo_benchmark::Redactor::new(&kek, anseo_benchmark::TERMS_VERSION)
+    let kek = &test_env().sealed_kek;
+    let payload = anseo_benchmark::Redactor::new(kek, anseo_benchmark::TERMS_VERSION)
         .redact(anseo_benchmark::RawPromptRun {
             project_id: a1.project.to_string(),
             prompt_slug: "seed-a1".into(),

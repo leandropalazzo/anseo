@@ -6,4 +6,6 @@ import type { ListBYOKeys200KeysItem } from './listBYOKeys200KeysItem';
 
 export type ListBYOKeys200 = {
   keys?: ListBYOKeys200KeysItem[];
+  /** `false` when the organization's plan does not include own keys: the listed keys are stored but not used. Absent on the Agency and Enterprise plans. */
+  usable_on_plan?: boolean;
 };

@@ -597,6 +597,65 @@ async fn recipe_server(recipe: &str) -> MockServer {
     server
 }
 
+/// Story 66.7: on a plan without own endpoints, an endpoint stored on an
+/// earlier plan makes the questions of every role fail. An Owner or an Admin
+/// repairs that with the managed default, on each of those plans. An Operator
+/// or a Viewer cannot, and nobody can read the metadata, so a client cannot see
+/// the cause.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn owners_and_admins_repair_refused_questions_after_a_downgrade(pool: PgPool) {
+    let _env = VAULT_ENV.lock().await;
+    std::env::set_var(MASTER_KEY_ENV, MASTER_KEY_B64);
+    let org = seed(&pool).await;
+    let managed = answering_server().await;
+    let customer = answering_server().await;
+    let save =
+        json!({"base_url": format!("{}/v1", customer.uri()), "api_key": BYOK_KEY, "model": "own"});
+    let owner = member_app(&pool, org, "owner", false, config(&managed)).await;
+    let admin = member_app(&pool, org, "admin", false, config(&managed)).await;
+    let operator = member_app(&pool, org, "operator", true, config(&managed)).await;
+    let viewer = member_app(&pool, org, "viewer", true, config(&managed)).await;
+    let switch = "/v1/analytics/byok/use-managed-default";
+    let plan_refusal = "byok_requires_agency_or_enterprise";
+
+    let mut answered = 0;
+    for plan in ["free", "starter", "pro"] {
+        for (role, repairer) in [("owner", &owner), ("admin", &admin)] {
+            let who = format!("{plan} {role}");
+            entitle(&pool, org, "agency").await;
+            let (status, _, body) =
+                call(repairer, "POST", "/v1/analytics/byok", Some(save.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            entitle(&pool, org, plan).await;
+
+            for member in [&owner, &admin, &operator, &viewer] {
+                let (status, _, body) = ask(member).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {body}");
+                assert_eq!(body["error"], plan_refusal, "{who}");
+                let (status, _, body) = call(member, "GET", "/v1/analytics/byok", None).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {body}");
+                assert_eq!(body["error"], plan_refusal, "{who}");
+            }
+            for member in [&operator, &viewer] {
+                let (status, _, body) = call(member, "POST", switch, None).await;
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {body}");
+                assert_eq!(body["error"], "auth_forbidden", "{who}");
+            }
+            assert_eq!(request_count(&managed).await, answered, "{who}");
+
+            let (status, _, body) = call(repairer, "POST", switch, None).await;
+            assert_eq!(status, StatusCode::OK, "{who}: {body}");
+            for member in [repairer, &viewer] {
+                let (status, _, body) = ask(member).await;
+                assert_eq!(status, StatusCode::OK, "{who}: {body}");
+                answered += 1;
+            }
+            assert_eq!(request_count(&managed).await, answered, "{who}");
+        }
+    }
+    assert_eq!(request_count(&customer).await, 0);
+}
+
 const CREDIT_RECIPE: &str = "credit_burn_and_margin_forecast";
 const BRAND_RECIPE: &str = "provider_sov_comparison";
 
