@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Bar } from "@/components/charts/bar";
 import { Sparkline } from "@/components/charts/sparkline";
 import { CHART_RAMP } from "@/lib/chart-colors";
@@ -109,6 +110,7 @@ function SandboxTabs() {
 }
 
 function PrimitivesPanel({ theme }: { theme: Theme }) {
+  const hosted = useHosted();
   const [seg, setSeg] = useState<"local" | "cloud">("local");
   return (
     <Panel theme={theme}>
@@ -208,18 +210,26 @@ function PrimitivesPanel({ theme }: { theme: Theme }) {
         </Card>
 
         <Card title="Code block" eyebrow="ui · code-block">
-          <CodeBlock
-            lang="bash"
-            code={`anseo prompt run --prompt vector-db --provider openai
+          {hosted ? (
+            <CodeBlock lang="json" code={`{ "prompt": "vector-db" }`} />
+          ) : (
+            <CodeBlock
+              lang="bash"
+              code={`anseo prompt run --prompt vector-db --provider openai
 anseo report generate --window 7d --format markdown`}
-          />
+            />
+          )}
         </Card>
 
         <Card title="Empty state" eyebrow="ui · empty-state">
           <EmptyState
             icon={Icon.Box}
             title="No prompts yet"
-            hint="Run `anseo prompt new` to create your first prompt."
+            hint={
+              hosted
+                ? "Create your first prompt."
+                : "Run `anseo prompt new` to create your first prompt."
+            }
             action={<Button variant="primary">New prompt</Button>}
           />
         </Card>

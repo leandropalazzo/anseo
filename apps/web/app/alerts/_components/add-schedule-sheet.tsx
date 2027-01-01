@@ -1,7 +1,7 @@
 "use client";
 
 import { Dialog } from "@base-ui/react/dialog";
-import { useMemo, useState, useTransition } from "react";
+import { useMemo, useState, useTransition, type ReactNode } from "react";
 
 import { ProviderDot } from "@/components/ui/provider-dot";
 import {
@@ -70,12 +70,16 @@ async function createSchedule(payload: Submit) {
 export function AddScheduleSheet({
   declaredPrompts,
   configuredProviders,
+  noPromptsHint,
 }: {
   declaredPrompts: ReadonlyArray<string>;
   /** Provider wire names that have a stored key; the create form defaults to
    *  fanning out across all of them. Falls back to `["openai"]` when none are
    *  configured yet so the form is never submittable with an empty set. */
   configuredProviders?: ReadonlyArray<string>;
+  /** Replaces the prompt picker when no prompt is declared. Comes from the
+   *  server, which knows whether the reader has the CLI. */
+  noPromptsHint: ReactNode;
 }) {
   const defaultProviders =
     configuredProviders && configuredProviders.length > 0
@@ -396,8 +400,7 @@ export function AddScheduleSheet({
               </legend>
               {declaredPrompts.length === 0 ? (
                 <p className="mt-1 text-xs text-[color:var(--text-muted)]">
-                  No prompts declared in this project. Add one with{" "}
-                  <code className="font-mono">anseo prompt add</code>.
+                  {noPromptsHint}
                 </p>
               ) : (
                 <div className="mt-1 flex flex-wrap gap-1.5">

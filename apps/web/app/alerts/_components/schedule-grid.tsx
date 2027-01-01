@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 import { ScheduleCard } from "./schedule-card";
 import { AddScheduleSheet } from "./add-schedule-sheet";
 import { CostProjectionBadge } from "./cost-projection-badge";
@@ -9,6 +11,8 @@ export interface ScheduleGridProps {
   /** Provider wire names with a stored key; the create form defaults to all. */
   configuredProviders: ReadonlyArray<string>;
   apiError: string | null;
+  /** Hosted sign-in: the copy must not name a CLI command. */
+  hosted: boolean;
 }
 
 /**
@@ -24,6 +28,7 @@ export function ScheduleGrid({
   declaredPrompts,
   configuredProviders,
   apiError,
+  hosted,
 }: ScheduleGridProps) {
   const totalProjected = schedules.reduce(
     (sum, s) => sum + (s.projected_monthly_usd ?? 0),
@@ -50,6 +55,22 @@ export function ScheduleGrid({
         <AddScheduleSheet
           declaredPrompts={declaredPrompts}
           configuredProviders={configuredProviders}
+          noPromptsHint={
+            hosted ? (
+              <>
+                No prompts declared in this project. Add one on the{" "}
+                <Link href="/prompts" className="text-[color:var(--text)] underline">
+                  Prompts
+                </Link>{" "}
+                page.
+              </>
+            ) : (
+              <>
+                No prompts declared in this project. Add one with{" "}
+                <code className="font-mono">anseo prompt add</code>.
+              </>
+            )
+          }
         />
       </div>
 
@@ -79,11 +100,17 @@ export function ScheduleGrid({
           data-testid="empty-state"
           className="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[14px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
         >
-          No schedules declared yet. Add one above or with{" "}
-          <code className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)]">
-            anseo schedule add &lt;name&gt; --cron &quot;0 9 * * 1-5&quot;
-          </code>
-          .
+          {hosted ? (
+            "No schedules declared yet. Add one above."
+          ) : (
+            <>
+              No schedules declared yet. Add one above or with{" "}
+              <code className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)]">
+                anseo schedule add &lt;name&gt; --cron &quot;0 9 * * 1-5&quot;
+              </code>
+              .
+            </>
+          )}
         </div>
       ) : null}
     </div>

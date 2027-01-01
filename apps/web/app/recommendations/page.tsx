@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/auth/mode";
 import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 
@@ -73,11 +74,17 @@ export default async function RecommendationsPage() {
             data-testid="recommendations-empty"
             className="text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
           >
-            No active recommendations. Run{" "}
-            <code className="font-[family-name:var(--font-mono)]">
-              anseo recommend generate
-            </code>{" "}
-            to produce them.
+            {isHostedMode() ? (
+              "No active recommendations. Use Generate to produce them."
+            ) : (
+              <>
+                No active recommendations. Run{" "}
+                <code className="font-[family-name:var(--font-mono)]">
+                  anseo recommend generate
+                </code>{" "}
+                to produce them.
+              </>
+            )}
           </div>
         </Card>
       ) : (

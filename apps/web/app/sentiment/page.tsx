@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/auth/mode";
 import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 
@@ -92,7 +93,11 @@ export default async function SentimentPage({
       {rolls.length === 0 ? (
         <EmptyState
           title="No classified mentions yet"
-          hint="Run prompts so the extractor can classify mention tone. CLI parity: anseo report --since 30d"
+          hint={
+            isHostedMode()
+              ? "Run prompts so the extractor can classify mention tone."
+              : "Run prompts so the extractor can classify mention tone. CLI parity: anseo report --since 30d"
+          }
         />
       ) : (
         <div className="grid grid-cols-1 gap-[12px] md:grid-cols-2">

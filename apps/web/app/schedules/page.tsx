@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/auth/mode";
 import { rethrowRedirect } from "@/lib/auth/rethrow";
 import {
   fetchDeclaredPrompts,
@@ -52,6 +53,7 @@ export default async function SchedulesPage() {
           declaredPrompts={declaredPrompts}
           configuredProviders={configuredProviders}
           apiError={apiError}
+          hosted={isHostedMode()}
         />
       </Card>
     </section>

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { FileCode, Plus } from "lucide-react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Pill } from "@/components/ui/pill";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -25,6 +26,7 @@ const TD_CLASS =
 
 export function AlertRules({ rules }: AlertRulesProps) {
   const router = useRouter();
+  const hosted = useHosted();
   // Name of the rule whose status toggle is in flight.
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,31 +47,37 @@ export function AlertRules({ rules }: AlertRulesProps) {
 
   return (
     <div>
-      <div className="flex items-center justify-between border-b border-[color:var(--hairline)] px-[14px] py-[10px]">
-        <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-          defined in alerts.yaml
-        </span>
-        <div className="flex gap-[6px]">
-          <Button
-            size="sm"
-            variant="ghost"
-            leadingIcon={
-              <FileCode size={11} strokeWidth={ICON_DEFAULTS.strokeWidth} />
-            }
-          >
-            Edit YAML
-          </Button>
-          <Button
-            size="sm"
-            variant="primary"
-            leadingIcon={
-              <Plus size={11} strokeWidth={ICON_DEFAULTS.strokeWidth} />
-            }
-          >
-            New rule
-          </Button>
+      {hosted ? (
+        <p className="m-0 border-b border-[color:var(--hairline)] px-[14px] py-[10px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
+          Adding and editing alert rules is not available in the hosted product yet.
+        </p>
+      ) : (
+        <div className="flex items-center justify-between border-b border-[color:var(--hairline)] px-[14px] py-[10px]">
+          <span className="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
+            defined in alerts.yaml
+          </span>
+          <div className="flex gap-[6px]">
+            <Button
+              size="sm"
+              variant="ghost"
+              leadingIcon={
+                <FileCode size={11} strokeWidth={ICON_DEFAULTS.strokeWidth} />
+              }
+            >
+              Edit YAML
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              leadingIcon={
+                <Plus size={11} strokeWidth={ICON_DEFAULTS.strokeWidth} />
+              }
+            >
+              New rule
+            </Button>
+          </div>
         </div>
-      </div>
+      )}
 
       {error && (
         <div
@@ -86,7 +94,11 @@ export function AlertRules({ rules }: AlertRulesProps) {
           <EmptyState
             icon={FileCode}
             title="No alert rules yet."
-            hint="Define rules in alerts.yaml to be notified when anomalies fire."
+            hint={
+              hosted
+                ? undefined
+                : "Define rules in alerts.yaml to be notified when anomalies fire."
+            }
           />
         </div>
       ) : (

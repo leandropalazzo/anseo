@@ -1,3 +1,4 @@
+import { isHostedMode } from "@/lib/auth/mode";
 import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -92,6 +93,7 @@ export default async function RunDetailPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
+  const hosted = isHostedMode();
 
   let run: RunDetail;
   try {
@@ -191,13 +193,15 @@ export default async function RunDetailPage({
           </div>
           <div className="flex flex-shrink-0 gap-[6px]">
             <CopyButton value={run.id}>Copy run id</CopyButton>
-            <Button
-              variant="ghost"
-              size="sm"
-              leadingIcon={<Code size={11} strokeWidth={1.5} />}
-            >
-              CLI
-            </Button>
+            {!hosted && (
+              <Button
+                variant="ghost"
+                size="sm"
+                leadingIcon={<Code size={11} strokeWidth={1.5} />}
+              >
+                CLI
+              </Button>
+            )}
             <Button
               variant="primary"
               size="sm"
@@ -219,7 +223,7 @@ export default async function RunDetailPage({
           citationsSlot={
             <CitationsPanel citations={citations} isDemo={isDemo} />
           }
-          rawSlot={<RawPanel run={run} />}
+          rawSlot={<RawPanel run={run} hosted={hosted} />}
           provenanceSlot={<ProvenancePanel steps={liveProvenance} />}
         />
       </Card>

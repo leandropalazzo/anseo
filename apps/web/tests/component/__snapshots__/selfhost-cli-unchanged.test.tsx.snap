@@ -1,0 +1,3201 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`self-host output > alert rules 1`] = `
+<section
+  class="flex flex-col gap-[12px]"
+  data-testid="alerts-page"
+>
+  <header
+    class=""
+  >
+    <div>
+      <h1
+        class="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]"
+      >
+        Alerts
+      </h1>
+      <p
+        class="m-0 mt-[2px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Inbox of anomalies and the rules that fired them.
+      </p>
+    </div>
+  </header>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <header
+      class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+    >
+      <div
+        class="flex min-w-0 flex-col gap-[3px]"
+      >
+        <div
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          0 open · 0 rules
+        </div>
+        <div
+          class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+        >
+          Alerts
+        </div>
+      </div>
+      <div
+        class="flex flex-wrap items-center justify-end gap-[6px]"
+      >
+        <div
+          class="flex items-center border-b border-[color:var(--border)]"
+          role="tablist"
+        >
+          <button
+            aria-selected="false"
+            class="relative cursor-pointer appearance-none border-0 bg-transparent px-[12px] py-[8px] font-[family-name:var(--font-body)] text-[length:var(--font-size-sm)] uppercase tracking-[var(--ui-tracking)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+            role="tab"
+            type="button"
+          >
+            Inbox
+            <span
+              class="ml-[6px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+            >
+              0
+            </span>
+          </button>
+          <button
+            aria-selected="true"
+            class="relative cursor-pointer appearance-none border-0 bg-transparent px-[12px] py-[8px] font-[family-name:var(--font-body)] text-[length:var(--font-size-sm)] uppercase tracking-[var(--ui-tracking)] text-[color:var(--text)]"
+            role="tab"
+            type="button"
+          >
+            Rules
+            <span
+              class="ml-[6px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+            >
+              0
+            </span>
+            <span
+              aria-hidden="true"
+              class="absolute inset-x-[8px] -bottom-px h-[2px] bg-[color:var(--accent)]"
+            />
+          </button>
+        </div>
+      </div>
+    </header>
+    <div
+      class=""
+    >
+      <div>
+        <div
+          class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+        >
+          <span
+            class="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            defined in alerts.yaml
+          </span>
+          <div
+            class="flex gap-[6px]"
+          >
+            <button
+              class="inline-flex cursor-pointer items-center justify-center gap-[6px] border font-[family-name:var(--font-body)] leading-tight disabled:cursor-not-allowed disabled:opacity-50 bg-transparent text-[color:var(--text-muted)] border-transparent hover:text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)] px-[8px] py-[3px] text-[length:var(--font-size-xs)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-file-code"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+                />
+                <path
+                  d="M14 2v5a1 1 0 0 0 1 1h5"
+                />
+                <path
+                  d="M10 12.5 8 15l2 2.5"
+                />
+                <path
+                  d="m14 12.5 2 2.5-2 2.5"
+                />
+              </svg>
+              Edit YAML
+            </button>
+            <button
+              class="inline-flex cursor-pointer items-center justify-center gap-[6px] border font-[family-name:var(--font-body)] leading-tight disabled:cursor-not-allowed disabled:opacity-50 bg-[color:var(--accent)] text-[color:var(--accent-ink)] border-[color:var(--accent)] hover:opacity-90 px-[8px] py-[3px] text-[length:var(--font-size-xs)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-plus"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M5 12h14"
+                />
+                <path
+                  d="M12 5v14"
+                />
+              </svg>
+              New rule
+            </button>
+          </div>
+        </div>
+        <div
+          class="p-[14px]"
+        >
+          <div
+            class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center"
+          >
+            <div
+              class="inline-flex border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[10px] text-[color:var(--text-faint)]"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-file-code"
+                fill="none"
+                height="18"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="18"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <path
+                  d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"
+                />
+                <path
+                  d="M14 2v5a1 1 0 0 0 1 1h5"
+                />
+                <path
+                  d="M10 12.5 8 15l2 2.5"
+                />
+                <path
+                  d="m14 12.5 2 2.5-2 2.5"
+                />
+              </svg>
+            </div>
+            <div
+              class="mt-[12px] text-[length:var(--font-size-base)] text-[color:var(--text)]"
+            >
+              No alert rules yet.
+            </div>
+            <div
+              class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+            >
+              Define rules in alerts.yaml to be notified when anomalies fire.
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</section>
+`;
+
+exports[`self-host output > audit 1`] = `
+<section
+  class="space-y-[12px]"
+  data-testid="audit-page"
+>
+  <header
+    class=""
+  >
+    <div>
+      <h1
+        class="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]"
+      >
+        Site Audit
+      </h1>
+      <p
+        class="m-0 mt-[2px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Crawl
+         
+        <span
+          class="text-[color:var(--text)]"
+        >
+          Northwind
+        </span>
+         
+        owned pages and score citation-readiness against open, in-tree heuristics.
+      </p>
+    </div>
+  </header>
+  <div
+    class="space-y-[12px]"
+  >
+    <section
+      class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+    >
+      <header
+        class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+      >
+        <div
+          class="flex min-w-0 flex-col gap-[3px]"
+        >
+          <div
+            class="label-eyebrow text-[color:var(--text-faint)]"
+          >
+            target · Northwind
+          </div>
+          <div
+            class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+          >
+            Run a citation-readiness audit
+          </div>
+        </div>
+      </header>
+      <div
+        class="p-[14px]"
+      >
+        <p
+          class="mb-[8px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+        >
+          Tip: set 
+          Northwind
+          ’s website in
+           
+          <a
+            class="text-[color:var(--accent)] underline-offset-2 hover:underline"
+            href="/settings"
+          >
+            Settings → Brand
+          </a>
+           
+          to prefill this target.
+        </p>
+        <form
+          class="flex items-center gap-[8px]"
+        >
+          <input
+            class="flex-1 border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[10px] py-[7px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)] outline-none focus:border-[color:var(--border-strong)]"
+            data-testid="audit-target-input"
+            placeholder="https://example.com or sitemap URL"
+            value=""
+          />
+          <button
+            class="border border-[color:var(--border-strong)] bg-[color:var(--accent)] px-[14px] py-[7px] text-[length:var(--font-size-sm)] text-[color:var(--accent-ink)] disabled:opacity-50"
+            data-testid="audit-run-button"
+            disabled=""
+            type="submit"
+          >
+            Audit
+          </button>
+        </form>
+        <p
+          class="mt-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+        >
+          CLI parity: anseo audit &lt;url&gt; · MCP: audit tool
+        </p>
+      </div>
+    </section>
+    <div
+      class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center"
+    >
+      <div
+        class="inline-flex border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[10px] text-[color:var(--text-faint)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-box"
+          fill="none"
+          height="18"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="18"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+          />
+          <path
+            d="m3.3 7 8.7 5 8.7-5"
+          />
+          <path
+            d="M12 22V12"
+          />
+        </svg>
+      </div>
+      <div
+        class="mt-[12px] text-[length:var(--font-size-base)] text-[color:var(--text)]"
+      >
+        No audit run yet
+      </div>
+      <div
+        class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+      >
+        Enter a URL above to score Identity, Extractability, and Corroboration.
+      </div>
+    </div>
+  </div>
+</section>
+`;
+
+exports[`self-host output > command palette 1`] = `
+<div
+  aria-label="Command palette"
+  aria-modal="true"
+  class="w-[640px] max-w-[92vw] overflow-hidden border border-[color:var(--border-strong)] bg-[color:var(--bg-elev)] shadow-[var(--shadow-pop)]"
+  role="dialog"
+>
+  <div
+    class="flex items-center gap-[8px] border-b border-[color:var(--border)] px-[14px] py-[12px]"
+  >
+    <svg
+      aria-hidden="true"
+      class="lucide lucide-search text-[color:var(--text-muted)]"
+      fill="none"
+      height="13"
+      stroke="currentColor"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="1.5"
+      viewBox="0 0 24 24"
+      width="13"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path
+        d="m21 21-4.34-4.34"
+      />
+      <circle
+        cx="11"
+        cy="11"
+        r="8"
+      />
+    </svg>
+    <input
+      class="flex-1 border-0 bg-transparent font-[family-name:var(--font-body)] text-[14px] text-[color:var(--text)] outline-0 placeholder:text-[color:var(--text-faint)]"
+      data-testid="command-palette-input"
+      placeholder="Type a command, prompt, or CLI snippet…"
+      type="text"
+      value=""
+    />
+    <kbd
+      class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+    >
+      esc
+    </kbd>
+  </div>
+  <div
+    class="max-h-[360px] overflow-auto p-[6px]"
+  >
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Overview
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G O
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Runs
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G R
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Visibility
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G V
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Citations
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G C
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Competitors
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G K
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Recommendations
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G D
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Alerts
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G A
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Dashboards
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G L
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Sentiment
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G T
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Accuracy
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G Y
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Audit
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G U
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Site Analytics
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G Z
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Crawlers
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G W
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Prompts
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G P
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Schedules
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G H
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to MCP
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G M
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Marketplace
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G B
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Go to Settings
+        </div>
+      </span>
+      <kbd
+        class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+      >
+        G S
+      </kbd>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--bg-sunken)] text-[color:var(--text-muted)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-terminal"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M12 19h8"
+          />
+          <path
+            d="m4 17 6-6-6-6"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Run prompt
+        </div>
+        <div
+          class="mt-[1px] font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]"
+        >
+          $ 
+          anseo run --prompt vector-db
+        </div>
+      </span>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--bg-sunken)] text-[color:var(--text-muted)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-terminal"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M12 19h8"
+          />
+          <path
+            d="m4 17 6-6-6-6"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          List schedules
+        </div>
+        <div
+          class="mt-[1px] font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]"
+        >
+          $ 
+          anseo schedule list
+        </div>
+      </span>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--bg-sunken)] text-[color:var(--text-muted)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-terminal"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M12 19h8"
+          />
+          <path
+            d="m4 17 6-6-6-6"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Run benchmark
+        </div>
+        <div
+          class="mt-[1px] font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]"
+        >
+          $ 
+          anseo benchmark
+        </div>
+      </span>
+    </button>
+    <button
+      class="flex w-full cursor-pointer items-center gap-[10px] border-0 bg-transparent px-[10px] py-[8px] text-left text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)]"
+      type="button"
+    >
+      <span
+        class="inline-flex h-[22px] w-[22px] items-center justify-center border border-[color:var(--border)] bg-[color:var(--accent-soft)] text-[color:var(--accent)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-sparkles"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"
+          />
+          <path
+            d="M20 2v4"
+          />
+          <path
+            d="M22 4h-4"
+          />
+          <circle
+            cx="4"
+            cy="20"
+            r="2"
+          />
+        </svg>
+      </span>
+      <span
+        class="min-w-0 flex-1"
+      >
+        <div
+          class="text-[length:var(--font-size-sm)]"
+        >
+          Toggle theme
+        </div>
+      </span>
+    </button>
+  </div>
+  <div
+    class="flex items-center gap-[8px] border-t border-[color:var(--border)] px-[12px] py-[6px] font-[family-name:var(--font-mono)] text-[11px] text-[color:var(--text-faint)]"
+  >
+    <kbd
+      class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+    >
+      ↑
+    </kbd>
+    <kbd
+      class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+    >
+      ↓
+    </kbd>
+    navigate
+    <span
+      class="opacity-50"
+    >
+      ·
+    </span>
+    <kbd
+      class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+    >
+      ↵
+    </kbd>
+    run
+    <span
+      class="opacity-50"
+    >
+      ·
+    </span>
+    <kbd
+      class="inline-flex items-center justify-center min-w-4 px-[5px] py-[1px] border border-[color:var(--border)] bg-[color:var(--bg-elev-2)] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] leading-[1.4] text-[color:var(--text-muted)]"
+    >
+      ⌘C
+    </kbd>
+    copy CLI
+  </div>
+</div>
+`;
+
+exports[`self-host output > crawlers 1`] = `
+<section
+  class="space-y-[12px]"
+  data-testid="crawlers-page"
+>
+  <header
+    class="flex items-baseline justify-between gap-[12px]"
+  >
+    <div>
+      <h1
+        class="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]"
+      >
+        Crawlers
+      </h1>
+      <p
+        class="m-0 mt-[2px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        AI-bot hits on 
+        your site
+         from your server logs and CDN, plus crawl-to-referral ratio.
+      </p>
+    </div>
+    <div
+      class="flex items-center border border-[color:var(--border)]"
+    >
+      <a
+        class="px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+        href="/crawlers?days=7"
+      >
+        7
+        d
+      </a>
+      <a
+        aria-current="page"
+        class="px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] bg-[color:var(--bg-elev-2)] text-[color:var(--text)]"
+        href="/crawlers?days=30"
+      >
+        30
+        d
+      </a>
+      <a
+        class="px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+        href="/crawlers?days=90"
+      >
+        90
+        d
+      </a>
+    </div>
+  </header>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <div
+      aria-hidden="true"
+      class="absolute inset-y-0 left-0 w-[2px] bg-[color:var(--accent)]"
+    />
+    <header
+      class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+    >
+      <div
+        class="flex min-w-0 flex-col gap-[3px]"
+      >
+        <div
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          connect a source
+        </div>
+        <div
+          class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+        >
+          Wire crawler hits to this project
+        </div>
+      </div>
+    </header>
+    <div
+      class="p-[14px]"
+    >
+      <p
+        class="text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Crawler metrics populate once AI-bot hits from your own server logs or CDN reach this project. Paste a slice of access-log lines to ingest now, or point a standing adapter at the project for continuous capture.
+      </p>
+      <div
+        class="mt-[12px] grid gap-[6px]"
+      >
+        <div
+          class="flex items-center justify-between"
+        >
+          <span
+            class="label-eyebrow text-[color:var(--text-faint)]"
+          >
+            paste access-log lines
+          </span>
+          <select
+            aria-label="log format"
+            class="border border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[6px] py-[3px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text)]"
+          >
+            <option
+              value="combined"
+            >
+              combined
+            </option>
+            <option
+              value="common"
+            >
+              common
+            </option>
+          </select>
+        </div>
+        <textarea
+          class="w-full resize-y border border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[8px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text)] outline-none focus:border-[color:var(--border-strong)]"
+          data-testid="crawler-ingest-textarea"
+          placeholder="66.249.66.1 - - [02/Jun/2026:10:00:00 +0000] "GET /docs HTTP/1.1" 200 1024 "-" "Mozilla/5.0 (compatible; GPTBot/1.0)""
+          rows="5"
+        />
+        <div
+          class="flex items-center gap-[10px]"
+        >
+          <button
+            class="border border-[color:var(--border-strong)] bg-[color:var(--accent)] px-[12px] py-[6px] text-[length:var(--font-size-sm)] text-[color:var(--accent-ink)] disabled:opacity-50"
+            data-testid="crawler-ingest-button"
+            disabled=""
+            type="button"
+          >
+            Ingest lines
+          </button>
+        </div>
+      </div>
+      <div
+        class="mt-[14px]"
+      >
+        <span
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          or run a standing adapter
+        </span>
+        <div
+          class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+        >
+          <div
+            class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            <span
+              class="uppercase tracking-[var(--ui-tracking)]"
+            >
+              bash
+            </span>
+            <button
+              aria-label="Copy code"
+              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-copy"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="14"
+                  x="8"
+                  y="8"
+                />
+                <path
+                  d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                />
+              </svg>
+              copy
+            </button>
+          </div>
+          <pre
+            class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+          >
+            # continuously tail your access log into this project
+anseo crawlers --config anseo.yaml   # read metrics
+# adapters: nginx/Apache logs, Cloudflare Logpush/Workers, Fastly, CloudFront, GA4
+# privacy mode defaults to hashed (GDPR-safe self-host)
+          </pre>
+        </div>
+      </div>
+    </div>
+  </section>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <div
+      aria-hidden="true"
+      class="absolute inset-y-0 left-0 w-[2px] bg-[color:var(--accent)]"
+    />
+    <header
+      class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+    >
+      <div
+        class="flex min-w-0 flex-col gap-[3px]"
+      >
+        <div
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          ratio
+        </div>
+        <div
+          class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+        >
+          Crawl-to-refer ratio
+        </div>
+      </div>
+    </header>
+    <div
+      class="p-[14px]"
+    >
+      <div
+        class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center"
+      >
+        <div
+          class="inline-flex border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[10px] text-[color:var(--text-faint)]"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-box"
+            fill="none"
+            height="18"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="18"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+            />
+            <path
+              d="m3.3 7 8.7 5 8.7-5"
+            />
+            <path
+              d="M12 22V12"
+            />
+          </svg>
+        </div>
+        <div
+          class="mt-[12px] text-[length:var(--font-size-base)] text-[color:var(--text)]"
+        >
+          No crawl-to-refer data
+        </div>
+        <div
+          class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+        >
+          CLI parity: anseo crawlers --ratio
+        </div>
+      </div>
+    </div>
+  </section>
+</section>
+`;
+
+exports[`self-host output > design sandbox 1`] = `
+<section
+  class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+>
+  <header
+    class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+  >
+    <div
+      class="flex min-w-0 flex-col gap-[3px]"
+    >
+      <div
+        class="label-eyebrow text-[color:var(--text-faint)]"
+      >
+        ui · code-block
+      </div>
+      <div
+        class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+      >
+        Code block
+      </div>
+    </div>
+  </header>
+  <div
+    class="p-[14px]"
+  >
+    <div
+      class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+    >
+      <div
+        class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+      >
+        <span
+          class="uppercase tracking-[var(--ui-tracking)]"
+        >
+          bash
+        </span>
+        <button
+          aria-label="Copy code"
+          class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+          type="button"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-copy"
+            fill="none"
+            height="11"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="11"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect
+              height="14"
+              rx="2"
+              ry="2"
+              width="14"
+              x="8"
+              y="8"
+            />
+            <path
+              d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+            />
+          </svg>
+          copy
+        </button>
+      </div>
+      <pre
+        class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+      >
+        anseo prompt run --prompt vector-db --provider openai
+anseo report generate --window 7d --format markdown
+      </pre>
+    </div>
+  </div>
+</section>
+`;
+
+exports[`self-host output > design sandbox 2`] = `
+<section
+  class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+>
+  <header
+    class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+  >
+    <div
+      class="flex min-w-0 flex-col gap-[3px]"
+    >
+      <div
+        class="label-eyebrow text-[color:var(--text-faint)]"
+      >
+        ui · empty-state
+      </div>
+      <div
+        class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+      >
+        Empty state
+      </div>
+    </div>
+  </header>
+  <div
+    class="p-[14px]"
+  >
+    <div
+      class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center"
+    >
+      <div
+        class="inline-flex border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[10px] text-[color:var(--text-faint)]"
+      >
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-box"
+          fill="none"
+          height="18"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="18"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+          />
+          <path
+            d="m3.3 7 8.7 5 8.7-5"
+          />
+          <path
+            d="M12 22V12"
+          />
+        </svg>
+      </div>
+      <div
+        class="mt-[12px] text-[length:var(--font-size-base)] text-[color:var(--text)]"
+      >
+        No prompts yet
+      </div>
+      <div
+        class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+      >
+        Run \`anseo prompt new\` to create your first prompt.
+      </div>
+      <div
+        class="mt-[14px]"
+      >
+        <button
+          class="inline-flex cursor-pointer items-center justify-center gap-[6px] border font-[family-name:var(--font-body)] leading-tight disabled:cursor-not-allowed disabled:opacity-50 bg-[color:var(--accent)] text-[color:var(--accent-ink)] border-[color:var(--accent)] hover:opacity-90 px-[10px] py-[5px] text-[length:var(--font-size-sm)]"
+          type="button"
+        >
+          New prompt
+        </button>
+      </div>
+    </div>
+  </div>
+</section>
+`;
+
+exports[`self-host output > mcp 1`] = `
+<section
+  class="flex flex-col gap-[12px]"
+  data-testid="mcp-page"
+>
+  <header
+    class=""
+  >
+    <div>
+      <h1
+        class="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]"
+      >
+        MCP Server
+      </h1>
+      <p
+        class="m-0 mt-[2px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Tools exposed to AI agents over the Model Context Protocol — the same surfaces as the Web UI, served by the Anseo MCP server.
+      </p>
+    </div>
+  </header>
+  <div
+    class="grid gap-[12px] [grid-template-columns:240px_1fr]"
+  >
+    <section
+      class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+    >
+      <header
+        class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+      >
+        <div
+          class="flex min-w-0 flex-col gap-[3px]"
+        >
+          <div
+            class="label-eyebrow text-[color:var(--text-faint)]"
+          >
+            1 tools exposed
+          </div>
+          <div
+            class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+          >
+            MCP tools
+          </div>
+        </div>
+      </header>
+      <div
+        class=""
+      >
+        <div
+          class="flex items-center gap-[6px] border-b border-[color:var(--hairline)] px-[10px] py-[6px]"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-search"
+            fill="none"
+            height="11"
+            stroke="var(--text-faint)"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="11"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="m21 21-4.34-4.34"
+            />
+            <circle
+              cx="11"
+              cy="11"
+              r="8"
+            />
+          </svg>
+          <input
+            class="flex-1 border-0 bg-transparent font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text)] outline-0"
+            placeholder="filter"
+            value=""
+          />
+        </div>
+        <div
+          class="flex flex-col"
+        >
+          <div>
+            <div
+              class="border-b border-[color:var(--hairline)] bg-[color:var(--bg-sunken)] px-[12px] py-[4px] label-eyebrow text-[color:var(--text-faint)]"
+            >
+              Visibility
+            </div>
+            <button
+              class="cursor-pointer appearance-none border-0 border-b border-[color:var(--hairline)] px-[12px] py-[8px] text-left bg-[color:var(--bg-elev-2)]"
+              data-testid="mcp-tool-get_visibility"
+              style="border-left: 2px solid var(--accent);"
+              type="button"
+            >
+              <div
+                class="font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] text-[color:var(--text)]"
+              >
+                get_visibility
+              </div>
+              <div
+                class="mt-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+              >
+                (prompt: string)
+              </div>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <div
+      class="flex flex-col gap-[12px]"
+    >
+      <section
+        class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+      >
+        <header
+          class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+        >
+          <div
+            class="flex min-w-0 flex-col gap-[3px]"
+          >
+            <div
+              class="label-eyebrow text-[color:var(--text-faint)]"
+            >
+              tool · get_visibility
+            </div>
+            <div
+              class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+            >
+              Return visibility trend points for a prompt.
+            </div>
+          </div>
+        </header>
+        <div
+          class="p-[14px]"
+        >
+          <div
+            class="grid grid-cols-2 gap-[14px]"
+          >
+            <div>
+              <div
+                class="mb-[6px] label-eyebrow text-[color:var(--text-faint)]"
+              >
+                signature
+              </div>
+              <div
+                class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+              >
+                <div
+                  class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+                >
+                  <span
+                    class="uppercase tracking-[var(--ui-tracking)]"
+                  >
+                    typescript
+                  </span>
+                </div>
+                <pre
+                  class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+                >
+                  function get_visibility(prompt: string): Result
+                </pre>
+              </div>
+            </div>
+            <div>
+              <div
+                class="mb-[6px] label-eyebrow text-[color:var(--text-faint)]"
+              >
+                example call
+              </div>
+              <div
+                class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+              >
+                <div
+                  class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+                >
+                  <span
+                    class="uppercase tracking-[var(--ui-tracking)]"
+                  >
+                    json
+                  </span>
+                </div>
+                <pre
+                  class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+                >
+                  { "tool": "get_visibility", "args": { "prompt": "vector-db", "days": 7 } }
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <section
+        class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+      >
+        <header
+          class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+        >
+          <div
+            class="flex min-w-0 flex-col gap-[3px]"
+          >
+            <div
+              class="label-eyebrow text-[color:var(--text-faint)]"
+            >
+              setup
+            </div>
+            <div
+              class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+            >
+              Connect over MCP
+            </div>
+          </div>
+        </header>
+        <div
+          class="p-[14px]"
+        >
+          <p
+            class="m-0 text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text-muted)]"
+          >
+            These tools are served by the Anseo MCP server, not the web UI. Start the server, then register it with an MCP client such as Claude Desktop. Calls then appear in the activity log below.
+          </p>
+          <div
+            class="mt-[12px] flex flex-col gap-[10px]"
+          >
+            <div>
+              <div
+                class="mb-[6px] label-eyebrow text-[color:var(--text-faint)]"
+              >
+                start the server
+              </div>
+              <div
+                class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+              >
+                <div
+                  class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+                >
+                  <span
+                    class="uppercase tracking-[var(--ui-tracking)]"
+                  >
+                    bash
+                  </span>
+                  <button
+                    aria-label="Copy code"
+                    class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+                    type="button"
+                  >
+                    <svg
+                      aria-hidden="true"
+                      class="lucide lucide-copy"
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="1.5"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <rect
+                        height="14"
+                        rx="2"
+                        ry="2"
+                        width="14"
+                        x="8"
+                        y="8"
+                      />
+                      <path
+                        d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                      />
+                    </svg>
+                    copy
+                  </button>
+                </div>
+                <pre
+                  class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+                >
+                  anseo mcp serve
+                </pre>
+              </div>
+            </div>
+            <div>
+              <div
+                class="mb-[6px] label-eyebrow text-[color:var(--text-faint)]"
+              >
+                claude_desktop_config.json
+              </div>
+              <div
+                class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+              >
+                <div
+                  class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+                >
+                  <span
+                    class="uppercase tracking-[var(--ui-tracking)]"
+                  >
+                    json
+                  </span>
+                  <button
+                    aria-label="Copy code"
+                    class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+                    type="button"
+                  >
+                    <svg
+                      aria-hidden="true"
+                      class="lucide lucide-copy"
+                      fill="none"
+                      height="11"
+                      stroke="currentColor"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      stroke-width="1.5"
+                      viewBox="0 0 24 24"
+                      width="11"
+                      xmlns="http://www.w3.org/2000/svg"
+                    >
+                      <rect
+                        height="14"
+                        rx="2"
+                        ry="2"
+                        width="14"
+                        x="8"
+                        y="8"
+                      />
+                      <path
+                        d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                      />
+                    </svg>
+                    copy
+                  </button>
+                </div>
+                <pre
+                  class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+                >
+                  {
+  "mcpServers": {
+    "anseo": {
+      "command": "anseo-mcp",
+      "env": {
+        "ANSEO_API_KEY": "YOUR_API_KEY_HERE",
+        "ANSEO_API_URL": "http://127.0.0.1:8080"
+      }
+    }
+  }
+}
+                </pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <header
+      class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+    >
+      <div
+        class="flex min-w-0 flex-col gap-[3px]"
+      >
+        <div
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          recent calls
+        </div>
+        <div
+          class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+        >
+          Activity log
+        </div>
+      </div>
+    </header>
+    <div
+      class="p-[14px]"
+    >
+      <p
+        class="text-[length:var(--font-size-sm)] text-[color:var(--text-faint)]"
+      >
+        No tool calls recorded yet. Start the MCP server with
+         
+        <code
+          class="font-[family-name:var(--font-mono)]"
+        >
+          anseo mcp serve
+        </code>
+         
+        and connect Claude Desktop.
+      </p>
+    </div>
+  </section>
+</section>
+`;
+
+exports[`self-host output > overview 1`] = `
+<section
+  class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+>
+  <div
+    aria-hidden="true"
+    class="absolute inset-y-0 left-0 w-[2px] bg-[color:var(--accent)]"
+  />
+  <header
+    class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+  >
+    <div
+      class="flex min-w-0 flex-col gap-[3px]"
+    >
+      <div
+        class="label-eyebrow text-[color:var(--text-faint)]"
+      >
+        parity
+      </div>
+      <div
+        class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+      >
+        CLI ⇄ Web ⇄ MCP
+      </div>
+    </div>
+    <div
+      class="flex flex-wrap items-center justify-end gap-[6px]"
+    >
+      <a
+        class="inline-flex items-center gap-[5px] border border-[color:var(--border)] px-[8px] py-[4px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+        href="/mcp"
+      >
+        Open MCP 
+        <svg
+          aria-hidden="true"
+          class="lucide lucide-arrow-right"
+          fill="none"
+          height="11"
+          stroke="currentColor"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          stroke-width="1.5"
+          viewBox="0 0 24 24"
+          width="11"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <path
+            d="M5 12h14"
+          />
+          <path
+            d="m12 5 7 7-7 7"
+          />
+        </svg>
+      </a>
+    </div>
+  </header>
+  <div
+    class="p-[14px]"
+  >
+    <div
+      class="grid grid-cols-3 gap-[12px]"
+    >
+      <div>
+        <div
+          class="label-eyebrow mb-[6px] inline-flex items-center gap-[6px] text-[color:var(--text-faint)]"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-terminal"
+            fill="none"
+            height="11"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="11"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M12 19h8"
+            />
+            <path
+              d="m4 17 6-6-6-6"
+            />
+          </svg>
+          CLI
+        </div>
+        <div
+          class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+        >
+          <div
+            class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            <span
+              class="uppercase tracking-[var(--ui-tracking)]"
+            >
+              bash
+            </span>
+            <button
+              aria-label="Copy code"
+              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-copy"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="14"
+                  x="8"
+                  y="8"
+                />
+                <path
+                  d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                />
+              </svg>
+              copy
+            </button>
+          </div>
+          <pre
+            class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+          >
+            anseo prompt run --prompt vector-db
+anseo report generate --window 7d
+          </pre>
+        </div>
+      </div>
+      <div>
+        <div
+          class="label-eyebrow mb-[6px] inline-flex items-center gap-[6px] text-[color:var(--text-faint)]"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-globe"
+            fill="none"
+            height="11"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="11"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <circle
+              cx="12"
+              cy="12"
+              r="10"
+            />
+            <path
+              d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"
+            />
+            <path
+              d="M2 12h20"
+            />
+          </svg>
+          Web
+        </div>
+        <div
+          class="border border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+        >
+          <div>
+            → overview / runs / visibility
+          </div>
+          <div>
+            → ⌘K command palette
+          </div>
+          <div>
+            → deep links to every run
+          </div>
+        </div>
+      </div>
+      <div>
+        <div
+          class="label-eyebrow mb-[6px] inline-flex items-center gap-[6px] text-[color:var(--text-faint)]"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-bot"
+            fill="none"
+            height="11"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="11"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <path
+              d="M12 8V4H8"
+            />
+            <rect
+              height="12"
+              rx="2"
+              width="16"
+              x="4"
+              y="8"
+            />
+            <path
+              d="M2 14h2"
+            />
+            <path
+              d="M20 14h2"
+            />
+            <path
+              d="M15 13v2"
+            />
+            <path
+              d="M9 13v2"
+            />
+          </svg>
+          MCP (agent)
+        </div>
+        <div
+          class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+        >
+          <div
+            class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            <span
+              class="uppercase tracking-[var(--ui-tracking)]"
+            >
+              json
+            </span>
+            <button
+              aria-label="Copy code"
+              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-copy"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="14"
+                  x="8"
+                  y="8"
+                />
+                <path
+                  d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                />
+              </svg>
+              copy
+            </button>
+          </div>
+          <pre
+            class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+          >
+            { "tool": "get_visibility",
+  "prompt": "vector-db", "days": 7 }
+          </pre>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+`;
+
+exports[`self-host output > overview 2`] = `
+<div
+  class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center m-[14px]"
+>
+  <div
+    class="inline-flex border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[10px] text-[color:var(--text-faint)]"
+  >
+    <svg
+      aria-hidden="true"
+      class="lucide lucide-box"
+      fill="none"
+      height="18"
+      stroke="currentColor"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="1.5"
+      viewBox="0 0 24 24"
+      width="18"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path
+        d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+      />
+      <path
+        d="m3.3 7 8.7 5 8.7-5"
+      />
+      <path
+        d="M12 22V12"
+      />
+    </svg>
+  </div>
+  <div
+    class="mt-[12px] text-[length:var(--font-size-base)] text-[color:var(--text)]"
+  >
+    No runs yet
+  </div>
+  <div
+    class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+  >
+    anseo prompt run · then refresh
+  </div>
+</div>
+`;
+
+exports[`self-host output > overview 3`] = `
+<p
+  class="m-0 mt-[4px] max-w-[720px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+>
+  Run a prompt (anseo prompt run) to populate the last-7-day window.
+</p>
+`;
+
+exports[`self-host output > overview 4`] = `
+<div
+  class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+>
+  run a prompt (anseo prompt run) to populate KPIs for the last 7 days
+</div>
+`;
+
+exports[`self-host output > prompts 1`] = `
+<section
+  class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+>
+  <header
+    class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+  >
+    <div
+      class="flex min-w-0 flex-col gap-[3px]"
+    >
+      <div
+        class="label-eyebrow text-[color:var(--text-faint)]"
+      >
+        run from CLI
+      </div>
+      <div
+        class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+      >
+        Copy as command
+      </div>
+    </div>
+  </header>
+  <div
+    class="p-[14px]"
+  >
+    <div
+      class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+    >
+      <div
+        class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+      >
+        <span
+          class="uppercase tracking-[var(--ui-tracking)]"
+        >
+          bash
+        </span>
+        <button
+          aria-label="Copy code"
+          class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+          type="button"
+        >
+          <svg
+            aria-hidden="true"
+            class="lucide lucide-copy"
+            fill="none"
+            height="11"
+            stroke="currentColor"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            stroke-width="1.5"
+            viewBox="0 0 24 24"
+            width="11"
+            xmlns="http://www.w3.org/2000/svg"
+          >
+            <rect
+              height="14"
+              rx="2"
+              ry="2"
+              width="14"
+              x="8"
+              y="8"
+            />
+            <path
+              d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+            />
+          </svg>
+          copy
+        </button>
+      </div>
+      <pre
+        class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+      >
+        anseo run --prompt "Which CRM is best?"
+      </pre>
+    </div>
+  </div>
+</section>
+`;
+
+exports[`self-host output > recommendations 1`] = `
+<section
+  class="flex flex-col gap-[12px]"
+  data-testid="recommendations-page"
+>
+  <header
+    class="flex items-baseline justify-between gap-[12px]"
+  >
+    <div>
+      <h1
+        class="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]"
+      >
+        Recommendations
+      </h1>
+      <p
+        class="m-0 mt-[2px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Active recommendations, highest priority first.
+      </p>
+    </div>
+    <div
+      class="flex items-center gap-[8px]"
+    >
+      <button
+        class="border border-[color:var(--border-strong)] bg-[color:var(--accent)] px-[12px] py-[5px] text-[length:var(--font-size-sm)] text-[color:var(--accent-ink)] disabled:opacity-50"
+        data-testid="rec-generate"
+        type="button"
+      >
+        Generate
+      </button>
+    </div>
+  </header>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <div
+      class="p-[14px]"
+    >
+      <div
+        class="text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+        data-testid="recommendations-empty"
+      >
+        No active recommendations. Run
+         
+        <code
+          class="font-[family-name:var(--font-mono)]"
+        >
+          anseo recommend generate
+        </code>
+         
+        to produce them.
+      </div>
+    </div>
+  </section>
+</section>
+`;
+
+exports[`self-host output > run detail 1`] = `
+<div
+  class="flex flex-shrink-0 gap-[6px]"
+>
+  <button
+    aria-label="Copy"
+    class="inline-flex cursor-pointer items-center justify-center gap-[6px] border font-[family-name:var(--font-body)] leading-tight disabled:cursor-not-allowed disabled:opacity-50 bg-transparent text-[color:var(--text-muted)] border-transparent hover:text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)] px-[8px] py-[3px] text-[length:var(--font-size-xs)]"
+    type="button"
+  >
+    <svg
+      aria-hidden="true"
+      class="lucide lucide-copy"
+      fill="none"
+      height="11"
+      stroke="currentColor"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="1.5"
+      viewBox="0 0 24 24"
+      width="11"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <rect
+        height="14"
+        rx="2"
+        ry="2"
+        width="14"
+        x="8"
+        y="8"
+      />
+      <path
+        d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+      />
+    </svg>
+    Copy run id
+  </button>
+  <button
+    class="inline-flex cursor-pointer items-center justify-center gap-[6px] border font-[family-name:var(--font-body)] leading-tight disabled:cursor-not-allowed disabled:opacity-50 bg-transparent text-[color:var(--text-muted)] border-transparent hover:text-[color:var(--text)] hover:bg-[color:var(--bg-elev-2)] px-[8px] py-[3px] text-[length:var(--font-size-xs)]"
+    type="button"
+  >
+    <svg
+      aria-hidden="true"
+      class="lucide lucide-code"
+      fill="none"
+      height="11"
+      stroke="currentColor"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="1.5"
+      viewBox="0 0 24 24"
+      width="11"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path
+        d="m16 18 6-6-6-6"
+      />
+      <path
+        d="m8 6-6 6 6 6"
+      />
+    </svg>
+    CLI
+  </button>
+  <button
+    class="inline-flex cursor-pointer items-center justify-center gap-[6px] border font-[family-name:var(--font-body)] leading-tight disabled:cursor-not-allowed disabled:opacity-50 bg-[color:var(--accent)] text-[color:var(--accent-ink)] border-[color:var(--accent)] hover:opacity-90 px-[8px] py-[3px] text-[length:var(--font-size-xs)]"
+    type="button"
+  >
+    <svg
+      aria-hidden="true"
+      class="lucide lucide-refresh-cw"
+      fill="none"
+      height="11"
+      stroke="currentColor"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      stroke-width="1.5"
+      viewBox="0 0 24 24"
+      width="11"
+      xmlns="http://www.w3.org/2000/svg"
+    >
+      <path
+        d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"
+      />
+      <path
+        d="M21 3v5h-5"
+      />
+      <path
+        d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"
+      />
+      <path
+        d="M8 16H3v5"
+      />
+    </svg>
+    Re-run
+  </button>
+</div>
+`;
+
+exports[`self-host output > run detail 2`] = `
+<div
+  class="grid grid-cols-[1.4fr_1fr] gap-[12px]"
+>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <header
+      class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+    >
+      <div
+        class="flex min-w-0 flex-col gap-[3px]"
+      >
+        <div
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          GET /api/runs/01JRUN0000000000000000OK01
+        </div>
+        <div
+          class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+        >
+          Raw response
+        </div>
+      </div>
+    </header>
+    <div
+      class="p-[14px]"
+    >
+      <div
+        class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+      >
+        <div
+          class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+        >
+          <span
+            class="uppercase tracking-[var(--ui-tracking)]"
+          >
+            json
+          </span>
+          <button
+            aria-label="Copy code"
+            class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+            type="button"
+          >
+            <svg
+              aria-hidden="true"
+              class="lucide lucide-copy"
+              fill="none"
+              height="11"
+              stroke="currentColor"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              stroke-width="1.5"
+              viewBox="0 0 24 24"
+              width="11"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <rect
+                height="14"
+                rx="2"
+                ry="2"
+                width="14"
+                x="8"
+                y="8"
+              />
+              <path
+                d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+              />
+            </svg>
+            copy
+          </button>
+        </div>
+        <pre
+          class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+        >
+          {
+  "id": "01JRUN0000000000000000OK01",
+  "prompt_id": "01JPROMPT00000000000000001",
+  "prompt_name": "best-crm",
+  "provider": "openai",
+  "provider_model_version": "gpt-4o",
+  "started_at": "2026-05-31T09:00:00Z",
+  "finished_at": "2026-05-31T09:00:05Z",
+  "status": "ok",
+  "error_kind": null,
+  "raw_response": {
+    "text": "an answer"
+  },
+  "request_parameters": {}
+}
+        </pre>
+      </div>
+    </div>
+  </section>
+  <section
+    class="relative overflow-hidden border bg-[color:var(--bg-elev)] border-[color:var(--border)]"
+  >
+    <header
+      class="flex items-center justify-between gap-[10px] border-b border-[color:var(--hairline)] px-[14px] py-[10px]"
+    >
+      <div
+        class="flex min-w-0 flex-col gap-[3px]"
+      >
+        <div
+          class="label-eyebrow text-[color:var(--text-faint)]"
+        >
+          reproduce
+        </div>
+        <div
+          class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
+        >
+          Reproduce from CLI / MCP
+        </div>
+      </div>
+    </header>
+    <div
+      class="p-[14px]"
+    >
+      <div
+        class="flex flex-col gap-[10px]"
+      >
+        <div
+          class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+        >
+          <div
+            class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            <span
+              class="uppercase tracking-[var(--ui-tracking)]"
+            >
+              bash
+            </span>
+            <button
+              aria-label="Copy code"
+              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-copy"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="14"
+                  x="8"
+                  y="8"
+                />
+                <path
+                  d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                />
+              </svg>
+              copy
+            </button>
+          </div>
+          <pre
+            class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+          >
+            anseo prompt run --prompt best-crm --provider openai --replay 01JRUN0000000000000000OK01
+          </pre>
+        </div>
+        <div
+          class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+        >
+          <div
+            class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            <span
+              class="uppercase tracking-[var(--ui-tracking)]"
+            >
+              bash
+            </span>
+            <button
+              aria-label="Copy code"
+              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-copy"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="14"
+                  x="8"
+                  y="8"
+                />
+                <path
+                  d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                />
+              </svg>
+              copy
+            </button>
+          </div>
+          <pre
+            class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+          >
+            curl http://localhost:8080/api/runs/01JRUN0000000000000000OK01 | jq
+          </pre>
+        </div>
+        <div
+          class="relative overflow-hidden border border-[color:var(--border)] bg-[color:var(--bg-sunken)]"
+        >
+          <div
+            class="flex items-center justify-between border-b border-[color:var(--hairline)] px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
+          >
+            <span
+              class="uppercase tracking-[var(--ui-tracking)]"
+            >
+              json
+            </span>
+            <button
+              aria-label="Copy code"
+              class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+              type="button"
+            >
+              <svg
+                aria-hidden="true"
+                class="lucide lucide-copy"
+                fill="none"
+                height="11"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                stroke-width="1.5"
+                viewBox="0 0 24 24"
+                width="11"
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                <rect
+                  height="14"
+                  rx="2"
+                  ry="2"
+                  width="14"
+                  x="8"
+                  y="8"
+                />
+                <path
+                  d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"
+                />
+              </svg>
+              copy
+            </button>
+          </div>
+          <pre
+            class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
+          >
+            { "tool": "get_run",
+  "id": "01JRUN0000000000000000OK01" }
+          </pre>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+`;
+
+exports[`self-host output > schedules 1`] = `
+<div
+  class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] p-[14px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+  data-testid="empty-state"
+>
+  No schedules declared yet. Add one above or with
+   
+  <code
+    class="font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)]"
+  >
+    anseo schedule add &lt;name&gt; --cron "0 9 * * 1-5"
+  </code>
+  .
+</div>
+`;
+
+exports[`self-host output > schedules 2`] = `
+<fieldset>
+  <legend
+    class="text-xs uppercase text-[color:var(--text-muted)] tracking-wide"
+  >
+    Prompts (
+    0
+    )
+  </legend>
+  <p
+    class="mt-1 text-xs text-[color:var(--text-muted)]"
+  >
+    No prompts declared in this project. Add one with
+     
+    <code
+      class="font-mono"
+    >
+      anseo prompt add
+    </code>
+    .
+  </p>
+</fieldset>
+`;
+
+exports[`self-host output > sentiment 1`] = `
+<section
+  class="space-y-[12px]"
+  data-testid="sentiment-page"
+>
+  <header
+    class="flex items-baseline justify-between gap-[12px]"
+  >
+    <div>
+      <h1
+        class="m-0 text-[length:var(--font-size-2xl)] font-normal tracking-[var(--display-tracking)] text-[color:var(--text)]"
+      >
+        Sentiment
+      </h1>
+      <p
+        class="m-0 mt-[2px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Tone of every classified brand mention — positive, neutral, or negative — across providers.
+      </p>
+    </div>
+    <div
+      class="flex items-center border border-[color:var(--border)]"
+    >
+      <a
+        class="px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+        href="/sentiment?days=7"
+      >
+        7
+        d
+      </a>
+      <a
+        aria-current="page"
+        class="px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] bg-[color:var(--bg-elev-2)] text-[color:var(--text)]"
+        href="/sentiment?days=30"
+      >
+        30
+        d
+      </a>
+      <a
+        class="px-[10px] py-[5px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)] hover:text-[color:var(--text)]"
+        href="/sentiment?days=90"
+      >
+        90
+        d
+      </a>
+    </div>
+  </header>
+  <div
+    class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center"
+  >
+    <div
+      class="inline-flex border border-[color:var(--border)] bg-[color:var(--bg-elev)] p-[10px] text-[color:var(--text-faint)]"
+    >
+      <svg
+        aria-hidden="true"
+        class="lucide lucide-box"
+        fill="none"
+        height="18"
+        stroke="currentColor"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        stroke-width="1.5"
+        viewBox="0 0 24 24"
+        width="18"
+        xmlns="http://www.w3.org/2000/svg"
+      >
+        <path
+          d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"
+        />
+        <path
+          d="m3.3 7 8.7 5 8.7-5"
+        />
+        <path
+          d="M12 22V12"
+        />
+      </svg>
+    </div>
+    <div
+      class="mt-[12px] text-[length:var(--font-size-base)] text-[color:var(--text)]"
+    >
+      No classified mentions yet
+    </div>
+    <div
+      class="mt-[4px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-muted)]"
+    >
+      Run prompts so the extractor can classify mention tone. CLI parity: anseo report --since 30d
+    </div>
+  </div>
+</section>
+`;
