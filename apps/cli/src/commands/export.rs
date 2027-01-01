@@ -172,7 +172,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), AnseoError> {
     std::fs::write(&out_path, &compressed)
         .map_err(|e| AnseoError::Internal(anyhow::anyhow!("write {}: {e}", out_path.display())))?;
 
-    println!("Bundle written to {}", out_path.display());
+    println!("Bundle written to {}", crate::redact::shown_path(&out_path));
     println!("SHA-256 (uncompressed): {checksum}");
     println!(
         "  {} project(s), {} prompt(s) exported. No provider keys included.",

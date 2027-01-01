@@ -6,11 +6,20 @@
 //! * `install-config` — writes the mcpServers JSON snippet into the
 //!   appropriate client config file.
 
-use std::{net::TcpStream, path::PathBuf, time::Duration};
+use std::{
+    net::{TcpStream, ToSocketAddrs},
+    path::PathBuf,
+    time::Duration,
+};
 
 use anseo_core::AnseoError;
 use clap::Args;
 use serde::{Deserialize, Serialize};
+
+use crate::redact::{
+    is_web_address, looks_like_connection_string, refuse_connection_string, shown_argument,
+    shown_path, shown_web_address, URL_WITH_PASSWORD,
+};
 
 // ---------------------------------------------------------------------------
 // serve
@@ -39,11 +48,15 @@ pub fn run_serve(args: ServeArgs) -> Result<(), AnseoError> {
     )
     .unwrap_or_else(|| "anseo-mcp".to_string());
 
+    // `anseo-mcp` prints a value it cannot use. Its output cannot be checked
+    // here: stdio is its protocol channel.
     let mut argv: Vec<String> = Vec::new();
+    refuse_connection_string("--transport", &args.transport)?;
     argv.push("--transport".into());
     argv.push(args.transport.clone());
 
     if args.transport == "http+sse" {
+        refuse_connection_string("--bind", &args.bind)?;
         argv.push("--bind".into());
         argv.push(args.bind.clone());
     }
@@ -57,8 +70,9 @@ pub fn run_serve(args: ServeArgs) -> Result<(), AnseoError> {
         .status()
         .map_err(|e| {
             AnseoError::Config(format!(
-                "failed to launch {bin}: {e}. \
-                 Ensure `anseo-mcp` is on your PATH or set ANSEO_MCP_BIN."
+                "failed to launch {}: {e}. \
+                 Ensure `anseo-mcp` is on your PATH or set ANSEO_MCP_BIN.",
+                shown_argument(&bin)
             ))
         })?;
 
@@ -80,42 +94,70 @@ pub struct StatusArgs {
     pub base_url: String,
 }
 
-/// Parse `host:port` from a bare URL like `http://127.0.0.1:7071`.
-fn parse_addr(base_url: &str) -> Option<String> {
-    // Strip scheme
-    let without_scheme = base_url
-        .strip_prefix("http://")
-        .or_else(|| base_url.strip_prefix("https://"))
-        .unwrap_or(base_url);
+/// The host and the port of a base URL: `http://127.0.0.1:7071`,
+/// `https://mcp.example` (the port of the scheme) or `127.0.0.1:7071` (a URL
+/// without `http://`). `None` when there is no address in it, or when it is a
+/// URL of another kind.
+fn parse_address(base_url: &str) -> Option<(String, u16)> {
+    let url = if is_web_address(base_url) {
+        reqwest::Url::parse(base_url)
+    } else if base_url.contains("://") || looks_like_connection_string(base_url) {
+        return None;
+    } else {
+        reqwest::Url::parse(&format!("http://{base_url}"))
+    }
+    .ok()?;
+    // An `@` behind the host: the password holds an unencoded `/`, `?` or
+    // `#`, and what was read as the host is the user name.
+    let after_host = [Some(url.path()), url.query(), url.fragment()];
+    if after_host.into_iter().flatten().any(|s| s.contains('@')) {
+        return None;
+    }
+    // An IPv6 address is in brackets in a URL, but not in a socket address.
+    let host = url.host_str()?.trim_matches(['[', ']']).to_string();
+    Some((host, url.port_or_known_default()?))
+}
 
-    // Drop any path component
-    let host_port = without_scheme.split('/').next()?;
-    Some(host_port.to_string())
+/// Connect to the first address of `host` that answers.
+fn probe(host: &str, port: u16) -> std::io::Result<()> {
+    let mut last_error = None;
+    for address in (host, port).to_socket_addrs()? {
+        match TcpStream::connect_timeout(&address, Duration::from_secs(3)) {
+            Ok(_) => return Ok(()),
+            Err(e) => last_error = Some(e),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| std::io::ErrorKind::AddrNotAvailable.into()))
 }
 
 pub fn run_status(args: StatusArgs) -> Result<(), AnseoError> {
-    let addr = match parse_addr(&args.base_url) {
-        Some(a) => a,
-        None => {
-            println!(
-                "MCP server unreachable: could not parse address from {}",
-                args.base_url
-            );
-            return Ok(());
-        }
+    let shown = shown_base_url(&args.base_url);
+    let Some((host, port)) = parse_address(&args.base_url) else {
+        // What stands before an `@` can be a password in any form.
+        let shown = match args.base_url.contains('@') && shown == args.base_url {
+            true => URL_WITH_PASSWORD,
+            false => shown.as_str(),
+        };
+        return Err(AnseoError::Config(format!(
+            "--base-url needs an http or https address such as http://127.0.0.1:7071, \
+             but it is `{shown}`"
+        )));
     };
-
-    match TcpStream::connect_timeout(
-        &addr
-            .parse()
-            .unwrap_or_else(|_| "127.0.0.1:7071".parse().unwrap()),
-        Duration::from_secs(3),
-    ) {
-        Ok(_) => println!("MCP server reachable at {}", args.base_url),
+    match probe(&host, port) {
+        Ok(()) => println!("MCP server reachable at {shown}"),
         Err(e) => println!("MCP server unreachable: {e}"),
     }
-
     Ok(())
+}
+
+/// The base URL for a message. `user:password@host` without `http://` is an
+/// address here too, so it is looked at as one.
+fn shown_base_url(base_url: &str) -> String {
+    let as_url = format!("http://{base_url}");
+    if !base_url.contains("://") && looks_like_connection_string(&as_url) {
+        return shown_web_address(&as_url);
+    }
+    shown_web_address(base_url)
 }
 
 // ---------------------------------------------------------------------------
@@ -275,7 +317,7 @@ pub fn run_install_config(args: InstallConfigArgs) -> Result<(), AnseoError> {
         std::fs::create_dir_all(parent).map_err(|e| {
             AnseoError::Config(format!(
                 "failed to create config dir {}: {e}",
-                parent.display()
+                shown_path(parent)
             ))
         })?;
     }
@@ -284,7 +326,7 @@ pub fn run_install_config(args: InstallConfigArgs) -> Result<(), AnseoError> {
         .map_err(|e| AnseoError::Config(format!("JSON serialization error: {e}")))?;
 
     std::fs::write(&path, json)
-        .map_err(|e| AnseoError::Config(format!("failed to write {}: {e}", path.display())))?;
+        .map_err(|e| AnseoError::Config(format!("failed to write {}: {e}", shown_path(&path))))?;
 
     let label = match args.client.as_str() {
         "claude-desktop" => "Claude Desktop",
@@ -293,6 +335,66 @@ pub fn run_install_config(args: InstallConfigArgs) -> Result<(), AnseoError> {
         other => other,
     };
 
-    println!("Wrote {label} MCP config to: {}", path.display());
+    println!("Wrote {label} MCP config to: {}", shown_path(&path));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_address_of_a_base_url() {
+        for (base_url, address) in [
+            ("http://127.0.0.1:7071", Some(("127.0.0.1", 7071))),
+            ("http://127.0.0.1:7071/some/path", Some(("127.0.0.1", 7071))),
+            ("HTTP://localhost:7071", Some(("localhost", 7071))),
+            ("https://mcp.example", Some(("mcp.example", 443))),
+            ("http://mcp.example", Some(("mcp.example", 80))),
+            ("http://[::1]:7071", Some(("::1", 7071))),
+            ("127.0.0.1:7071", Some(("127.0.0.1", 7071))),
+            ("localhost", Some(("localhost", 80))),
+            ("http://anseo:pw@127.0.0.1:7071", Some(("127.0.0.1", 7071))),
+            ("anseo:pw@127.0.0.1:7071", Some(("127.0.0.1", 7071))),
+            ("", None),
+            ("not an address", None),
+            ("http://", None),
+            ("http://127.0.0.1:99999", None),
+            ("http://anseo:pw/x@127.0.0.1:7071", None),
+            ("http://anseo:12/3@127.0.0.1:7071", None),
+            ("anseo:12/3@127.0.0.1:7071", None),
+            ("ftp://127.0.0.1:7071", None),
+            ("postgres://anseo:pw@127.0.0.1:5432/app", None),
+            ("host=127.0.0.1 password=pw", None),
+            ("password=pw", None),
+        ] {
+            let found = parse_address(base_url);
+            assert_eq!(
+                found.as_ref().map(|(host, port)| (host.as_str(), *port)),
+                address,
+                "{base_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_base_url_is_shown_without_a_password() {
+        for (base_url, shown) in [
+            ("http://127.0.0.1:7071", "http://127.0.0.1:7071"),
+            ("127.0.0.1:7071", "127.0.0.1:7071"),
+            ("not an address", "not an address"),
+            (
+                "http://anseo:pw@127.0.0.1:7071/x",
+                "http://127.0.0.1:7071/x",
+            ),
+            ("anseo:pw@127.0.0.1:7071/x", "http://127.0.0.1:7071/x"),
+            ("anseo:pw/x@127.0.0.1:7071", "<URL with a password>"),
+            (
+                "postgres://anseo:pw@127.0.0.1/app",
+                "postgres://anseo:***@127.0.0.1/app",
+            ),
+        ] {
+            assert_eq!(shown_base_url(base_url), shown);
+        }
+    }
 }

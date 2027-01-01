@@ -18,6 +18,12 @@
 //!   [`redact_error_for_arguments`] keep a connection string that was given
 //!   in the wrong place (a plain argument, a path, the value of another
 //!   option) out of usage errors and command errors.
+//!   [`redact_error_for_environment`] does the same for a path that comes
+//!   from the environment.
+//! - [`refuse_connection_string`] keeps such a value away from a child
+//!   program, which would print it in its own messages.
+//! - [`shown_path`] and [`shown_web_address`] give the text for a path and a
+//!   web address that a command names in a message.
 //!
 //! # What may be shown from a connection string
 //!
@@ -102,12 +108,38 @@
 //!
 //! # A connection string in the wrong place
 //!
-//! An argument looks like a connection string
-//! ([`looks_like_connection_string`]) when it holds `password=`, or `://`
-//! after a scheme that names `postgres`. Such an argument is never shown as it
-//! is: it is shown in its redacted form, or as [`UNPARSEABLE_DATABASE_URL`].
+//! A value looks like a connection string ([`looks_like_connection_string`])
+//! when one of these is true. Letter case does not count.
+//!
+//! - It holds `password`, then any white space or none, then `=`.
+//! - It holds `://` after a scheme that names `postgres`.
+//! - It holds `://` after any scheme, and then a password: a `:` before the
+//!   first `/`, `?` or `#`, and an `@` somewhere behind it. One form does not
+//!   count: in an `http` or `https` URL, a `:` and only digits before the
+//!   `/`, `?` or `#` are a port (`https://host:8080/@user`).
+//!
+//! Such a value is never shown as it is. What is shown is, in this order:
+//!
+//! - the redacted form, when the rules above allow one (only for a `postgres`
+//!   or `postgresql` URL and the key-value form);
+//! - [`URL_WITH_PASSWORD`] for a URL of another scheme. The rules above know
+//!   the parts of a Postgres URL; the parts of another URL can be anything,
+//!   so none of them is shown;
+//! - [`UNPARSEABLE_DATABASE_URL`] for everything else.
+//!
+//! The value itself is not changed: the command uses what the user gave.
+//!
+//! Not recognised: a URL without its scheme (`user:password@host/db`), a
+//! token in the place of the user name (`https://token@host`), and an `http`
+//! or `https` URL whose password starts with digits and then has an unencoded
+//! `/`, `?` or `#`.
+//!
+//! An error text that names such a value is checked for its password. When
+//! the password is not known, because the value cannot be parsed, the whole
+//! text is replaced ([`HIDDEN_ARGUMENT_DETAIL`]).
 
 use std::fmt;
+use std::path::Path;
 
 use anseo_core::AnseoError;
 
@@ -116,6 +148,10 @@ pub const REDACTED: &str = "***";
 
 /// What is shown in place of a connection string that cannot be parsed.
 pub const UNPARSEABLE_DATABASE_URL: &str = "<unparseable database URL>";
+
+/// What is shown in place of a URL that is no Postgres URL and holds a
+/// password.
+pub const URL_WITH_PASSWORD: &str = "<URL with a password>";
 
 /// What is shown in place of an error text when the connection string cannot
 /// be parsed: its secrets are not known, so the text cannot be checked.
@@ -126,6 +162,33 @@ pub const HIDDEN_ERROR_DETAIL: &str = "the database URL could not be parsed, so 
 /// connection string.
 pub const HIDDEN_SECRET_DETAIL: &str = "the error details are hidden, because they contain the \
      database password or another secret value of the database URL";
+
+/// [`HIDDEN_ERROR_DETAIL`] for a value that was not given as the database URL.
+pub const HIDDEN_ARGUMENT_DETAIL: &str = "the error details are hidden, because a value on the \
+     command line or in the environment looks like a connection string with a password and cannot \
+     be parsed";
+
+/// [`HIDDEN_SECRET_DETAIL`] for a value that was not given as the database
+/// URL.
+pub const HIDDEN_ARGUMENT_SECRET_DETAIL: &str = "the error details are hidden, because they \
+     contain a password from the command line or from the environment";
+
+/// The option whose value is the database URL.
+const DATABASE_URL_OPTION: &str = "--database-url";
+
+/// The environment variables that name a directory or a program and can show
+/// up in an error. `DATABASE_URL` is not here: the places that connect to the
+/// database check their errors for it.
+const PATH_VARIABLES: &[&str] = &[
+    "ANSEO_MCP_BIN",
+    "ANSEO_PLUGIN_HOME",
+    "ANSEO_PLUGIN_REGISTRY",
+    "APPDATA",
+    "HOME",
+    "USERPROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+];
 
 /// Connection parameters whose value is shown when it is plain. The names are
 /// the libpq keywords, which are also the URL query parameter names, plus the
@@ -252,38 +315,100 @@ pub fn scrub_tool_output(text: &str, raw_url: &str) -> Scrubbed {
     }
 }
 
-/// Whether `text` looks like a database connection string: it has
-/// `password=` in it (a key-value string, or a URL with that parameter), or
-/// it has `://` after a scheme that names `postgres` (`postgres://`,
-/// `postgresql://`, `jdbc:postgresql://`, `postgresql+driver://`). Letter case
-/// does not count.
+/// Whether `text` looks like a connection string with a password in it, or
+/// like a Postgres URL. The module documentation has the exact rules, under
+/// "A connection string in the wrong place".
 ///
 /// This is the test for values that are not meant to be a connection string
 /// (a command-line argument, a path). It does not say that the text can be
 /// parsed; [`redact_database_url`] decides that.
 pub fn looks_like_connection_string(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("password=")
-        || lower
-            .split_once("://")
-            .is_some_and(|(scheme, _)| scheme.contains("postgres"))
+    has_password_keyword(&lower) || has_revealing_url(&lower)
+}
+
+/// Whether `password`, any white space or none, and `=` follow each other.
+fn has_password_keyword(lower: &str) -> bool {
+    lower
+        .match_indices("password")
+        .any(|(at, word)| lower[at + word.len()..].trim_start().starts_with('='))
+}
+
+/// Whether there is a URL whose scheme names `postgres`, or one of any scheme
+/// with a password.
+fn has_revealing_url(lower: &str) -> bool {
+    lower.match_indices("://").any(|(at, separator)| {
+        let scheme = lower[..at]
+            .rsplit(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.' | ':')))
+            .next()
+            .unwrap_or("");
+        scheme.contains("postgres") || has_url_password(scheme, &lower[at + separator.len()..])
+    })
+}
+
+/// Whether the rest of a URL after `://` has a password in it.
+fn has_url_password(scheme: &str, rest: &str) -> bool {
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(authority_end);
+    if let Some(at) = authority.rfind('@') {
+        // `user:@host` has an empty password.
+        return authority[..at]
+            .split_once(':')
+            .is_some_and(|(_, password)| !password.is_empty());
+    }
+    // No `@` before the path: a `:` is the one before a port, or an unencoded
+    // `/`, `?` or `#` in the password has cut it off from its `@`.
+    let host_and_port = match authority.split_once(']') {
+        Some((address, after)) if address.starts_with('[') => after,
+        _ => authority,
+    };
+    let Some((_, after_colon)) = host_and_port.split_once(':') else {
+        return false;
+    };
+    let is_web_port =
+        matches!(scheme, "http" | "https") && after_colon.chars().all(|c| c.is_ascii_digit());
+    tail.contains('@') && !is_web_port
+}
+
+/// The text to show for a value that looks like a connection string.
+fn shown_connection_string(value: &str) -> String {
+    if let Some(analysis) = Analysis::of(value) {
+        return analysis.redacted;
+    }
+    match value.split_once("://") {
+        Some((scheme, _)) if !scheme.to_ascii_lowercase().contains("postgres") => {
+            URL_WITH_PASSWORD.to_string()
+        }
+        _ => UNPARSEABLE_DATABASE_URL.to_string(),
+    }
+}
+
+/// An argument of the form `--name=value`, split into its parts. Only the
+/// name is looked at; it must be a plain word after the `-`.
+fn split_option(argument: &str) -> Option<(&str, &str)> {
+    argument
+        .split_once('=')
+        .filter(|(name, _)| name.starts_with('-') && is_plain(name, &[]))
 }
 
 /// The text to show for a command-line argument, or `None` when the argument
 /// is shown as it is.
 ///
 /// An argument that looks like a connection string
-/// ([`looks_like_connection_string`]) is shown in its redacted form
-/// ([`redact_database_url`]), which is [`UNPARSEABLE_DATABASE_URL`] when it
-/// cannot be parsed. In `--name=value` only the value is looked at and
-/// replaced.
+/// ([`looks_like_connection_string`]) is shown in its redacted form, or as
+/// one of the fixed texts; see the module documentation. In `--name=value`
+/// only the value is looked at and replaced; for a name that ends in
+/// `password` (`--password=value`) every value is.
 pub fn redact_argument(argument: &str) -> Option<String> {
-    if let Some((name, value)) = argument.split_once('=') {
-        if name.starts_with('-') && looks_like_connection_string(value) {
-            return Some(format!("{name}={}", redact_database_url(value)));
+    if let Some((name, value)) = split_option(argument) {
+        if looks_like_connection_string(value) {
+            return Some(format!("{name}={}", shown_connection_string(value)));
+        }
+        if name.to_ascii_lowercase().ends_with("password") {
+            return Some(format!("{name}={REDACTED}"));
         }
     }
-    looks_like_connection_string(argument).then(|| redact_database_url(argument))
+    looks_like_connection_string(argument).then(|| shown_connection_string(argument))
 }
 
 /// A value the user gave (a path, a name) in the form that is safe to put
@@ -291,6 +416,56 @@ pub fn redact_argument(argument: &str) -> Option<String> {
 /// string. See [`redact_argument`].
 pub fn shown_argument(argument: &str) -> String {
     redact_argument(argument).unwrap_or_else(|| argument.to_string())
+}
+
+/// A path the user gave, or one below it, for a message. `pg_dump` and `psql`
+/// take the connection string as a plain argument, so `anseo db restore
+/// "$DATABASE_URL"` is an easy mistake: then the "path" is a connection
+/// string. A command that creates what is missing even succeeds with it.
+/// See [`shown_argument`].
+pub fn shown_path(path: &Path) -> String {
+    shown_argument(&path.display().to_string())
+}
+
+/// Whether `value` is an `http` or `https` URL by its first characters. A
+/// database connection string never is.
+pub fn is_web_address(value: &str) -> bool {
+    let lower = value.trim_start().to_ascii_lowercase();
+    lower.starts_with("http://") || lower.starts_with("https://")
+}
+
+/// The text for a web address that a command uses and names: unchanged when
+/// it holds no password, otherwise without the user name and the password.
+/// An address that cannot be parsed, or that still looks like a connection
+/// string without them, and every other value, is shown as
+/// [`shown_argument`] shows it.
+pub fn shown_web_address(address: &str) -> String {
+    if !is_web_address(address) || !looks_like_connection_string(address) {
+        return shown_argument(address);
+    }
+    let without_login = reqwest::Url::parse(address).ok().and_then(|mut url| {
+        url.set_username("").ok()?;
+        url.set_password(None).ok()?;
+        // An `@` that is left can come from a password with an unencoded
+        // `/`, `?` or `#`.
+        let text = url.to_string();
+        (!text.contains('@') && !looks_like_connection_string(&text)).then_some(text)
+    });
+    without_login.unwrap_or_else(|| shown_argument(address))
+}
+
+/// Refuse a value that looks like a connection string, before it is given to
+/// a child program: the child prints an argument it cannot use, and its
+/// output goes straight to the terminal. `what` names the value in the error,
+/// for example `--bind`.
+pub fn refuse_connection_string(what: &str, value: &str) -> Result<(), AnseoError> {
+    if !looks_like_connection_string(value) {
+        return Ok(());
+    }
+    Err(AnseoError::Config(format!(
+        "{what} cannot be a connection string, but it is `{}`",
+        shown_argument(value)
+    )))
 }
 
 /// The command-line arguments with every connection string redacted, or
@@ -311,8 +486,8 @@ pub fn redact_arguments(arguments: &[std::ffi::OsString]) -> Option<Vec<std::ffi
             }
             let redacted = match argument.to_str() {
                 Some(text) => redact_argument(text),
-                None => looks_like_connection_string(&argument.to_string_lossy())
-                    .then(|| UNPARSEABLE_DATABASE_URL.to_string()),
+                None => redact_argument(&argument.to_string_lossy())
+                    .map(|_| UNPARSEABLE_DATABASE_URL.to_string()),
             };
             match redacted {
                 Some(text) => {
@@ -330,25 +505,80 @@ pub fn redact_arguments(arguments: &[std::ffi::OsString]) -> Option<Vec<std::ffi
 /// arguments that look like a connection string.
 ///
 /// A command can name an argument in its error, as it is or in another form
-/// (a path that was joined or cleaned). So for each such argument the text
-/// goes through [`redact_database_error`]: the argument is replaced by its
-/// redacted form where it is quoted as a whole; a text that still holds one
-/// of its secrets becomes [`HIDDEN_SECRET_DETAIL`]; and when the argument
-/// cannot be parsed, its secrets are not known and the text becomes
-/// [`HIDDEN_ERROR_DETAIL`]. Without such an argument the text is unchanged.
+/// (a path that was joined or cleaned). So for each such argument:
+///
+/// - the argument is replaced by its shown form where it is quoted as a whole;
+/// - a text that still holds one of its secrets is replaced by
+///   [`HIDDEN_ARGUMENT_SECRET_DETAIL`];
+/// - when the argument cannot be parsed, its secrets are not known, and the
+///   text is replaced by [`HIDDEN_ARGUMENT_DETAIL`].
+///
+/// For the value of `--database-url` the texts that name the database URL are
+/// used instead ([`redact_database_error`]). Without an argument that looks
+/// like a connection string the text is unchanged.
 pub fn redact_error_for_arguments(text: &str, arguments: &[std::ffi::OsString]) -> String {
     let mut shown = text.to_string();
+    let mut previous = String::new();
     for argument in arguments.iter().skip(1) {
         let argument = argument.to_string_lossy();
-        let value = match argument.split_once('=') {
-            Some((name, value)) if name.starts_with('-') && looks_like_connection_string(value) => {
-                value
-            }
-            _ => argument.as_ref(),
+        let (option, value) = match split_option(&argument) {
+            Some((name, value)) if looks_like_connection_string(value) => (name, value),
+            _ => (previous.as_str(), argument.as_ref()),
         };
         if looks_like_connection_string(value) {
-            shown = redact_database_error(&shown, value);
+            shown = if option == DATABASE_URL_OPTION {
+                redact_database_error(&shown, value)
+            } else {
+                match scrub_argument_secrets(&shown, value) {
+                    Scrubbed::Clean(text) => text,
+                    Scrubbed::HoldsSecret => HIDDEN_ARGUMENT_SECRET_DETAIL.to_string(),
+                    Scrubbed::NotParsed => HIDDEN_ARGUMENT_DETAIL.to_string(),
+                }
+            };
         }
+        previous = argument.into_owned();
+    }
+    shown
+}
+
+/// [`scrub_database_secrets`] for a value that was not given as the database
+/// URL. It also knows the password of a URL of another scheme, so an error
+/// that does not name the URL stays readable.
+fn scrub_argument_secrets(text: &str, value: &str) -> Scrubbed {
+    match Analysis::of(value).or_else(|| Analysis::of_other_url(value)) {
+        Some(analysis) => analysis.scrub(text, value),
+        None => Scrubbed::NotParsed,
+    }
+}
+
+/// The text of an error of a command, checked against the environment
+/// variables that name a directory or a program (`HOME`, `ANSEO_MCP_BIN`, ...).
+/// `variable` looks a variable up by name.
+///
+/// The rules are the ones of [`redact_error_for_arguments`], with one
+/// difference: these variables are set for every command, so a value that
+/// cannot be parsed hides the text only when the text holds the value.
+pub fn redact_error_for_environment(
+    text: &str,
+    variable: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> String {
+    let mut shown = text.to_string();
+    for name in PATH_VARIABLES {
+        let Some(value) = variable(name) else {
+            continue;
+        };
+        let value = value.to_string_lossy();
+        if !looks_like_connection_string(&value) {
+            continue;
+        }
+        shown = match scrub_argument_secrets(&shown, &value) {
+            Scrubbed::Clean(text) => text,
+            Scrubbed::HoldsSecret => HIDDEN_ARGUMENT_SECRET_DETAIL.to_string(),
+            Scrubbed::NotParsed if shown.contains(value.as_ref()) => {
+                HIDDEN_ARGUMENT_DETAIL.to_string()
+            }
+            Scrubbed::NotParsed => shown,
+        };
     }
     shown
 }
@@ -608,6 +838,59 @@ impl Analysis {
             secrets,
             shown_values,
             secrets_decode_cleanly: written_secrets.iter().all(|part| decodes_cleanly(part)),
+        })
+    }
+
+    /// A URL of another scheme with a user name and a password. None of its
+    /// parts is shown. Its secrets are the password, and the value of each
+    /// query parameter whose name holds `password`.
+    fn of_other_url(raw: &str) -> Option<Self> {
+        let raw = raw.trim();
+        if raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return None;
+        }
+        let url = reqwest::Url::parse(raw).ok()?;
+        if url.scheme().contains("postgres") || !url.has_authority() {
+            return None;
+        }
+        // As in a Postgres URL: with an `@` behind the host, the end of the
+        // password is not known. A second URL inside is not read at all.
+        let after_host = [Some(url.path()), url.query(), url.fragment()];
+        if after_host
+            .into_iter()
+            .flatten()
+            .any(|s| s.contains('@') || s.contains("://"))
+        {
+            return None;
+        }
+        let in_path_or_fragment = [Some(url.path()), url.fragment()];
+        if in_path_or_fragment
+            .into_iter()
+            .flatten()
+            .any(|s| has_password_keyword(&s.to_ascii_lowercase()))
+        {
+            return None;
+        }
+
+        let mut secrets = Vec::new();
+        for password in [url.password(), written_password(raw)]
+            .into_iter()
+            .flatten()
+        {
+            push_url_text(&mut secrets, password);
+        }
+        for query in [url.query(), written_query(raw)].into_iter().flatten() {
+            for (name, value) in query.split('&').filter_map(|pair| pair.split_once('=')) {
+                if name.to_ascii_lowercase().contains("password") {
+                    push_url_text(&mut secrets, value);
+                }
+            }
+        }
+        Some(Self {
+            redacted: URL_WITH_PASSWORD.to_string(),
+            secrets,
+            shown_values: Vec::new(),
+            secrets_decode_cleanly: true,
         })
     }
 
@@ -1617,6 +1900,25 @@ mod tests {
             "Host=db.example;Password=pw",
             "password=pw",
             "sslpassword=pw",
+            // White space around the `=`, any kind, any letter case.
+            "host=db.example password = pw",
+            "host=db.example password\t=\tpw",
+            "host=db.example PASSWORD   =pw",
+            "Host=db.example;Password = pw",
+            // Any scheme with a password before the `@`.
+            "mysql://anseo:pw@db.example/app",
+            "cockroachdb://anseo:pw@db.example/app",
+            "https://anseo:pw@db.example/hook",
+            "redis://:pw@db.example/0",
+            "mongodb+srv://anseo:pw@db.example/app",
+            "mysql://anseo:pw@[::1]:3306/app",
+            "mysql://anseo:p:w@x@db.example/app",
+            "see https://anseo:pw@db.example/hook for it",
+            "https://db.example/?next=mysql://anseo:pw@db.example/app",
+            // An unencoded `/`, `?` or `#` in the password.
+            "mysql://anseo:p/w@db.example/app",
+            "https://anseo:p?w@db.example/hook",
+            "mysql://anseo:12/3@db.example/app",
         ] {
             assert!(looks_like_connection_string(text), "{text}");
         }
@@ -1625,8 +1927,20 @@ mod tests {
             "backup.sql.gz",
             "/var/backups/postgres/backup.sql.gz",
             "https://example.invalid/postgres?x=1",
-            "mysql://anseo:pw@db.example/app",
+            "mysql://db.example:3306/app",
+            "mysql://anseo@db.example:3306/app",
+            "mysql://anseo:@db.example/app",
+            "https://db.example:8080/hook",
+            "https://db.example:8080/@user",
+            "https://db.example/a:b@c",
+            "https://[::1]:8080/@user",
+            "https://[::1]/a@b",
+            "ssh://git@db.example:22/repo",
+            "git@db.example:acme/repo.git",
+            "mailto:anseo@db.example",
             "host=db.example user=anseo",
+            "forgot my password, what now?",
+            "password",
             "postgres",
             "acme/example@1.2.3",
             "--no-such-flag",
@@ -1672,9 +1986,32 @@ mod tests {
                 format!("jdbc:postgresql://db.example/app?password={MARKER}"),
                 Some(UNPARSEABLE_DATABASE_URL),
             ),
-            // A flag this CLI does not have: the whole argument reads as a
-            // key-value string with a keyword that is not known.
-            (format!("--password={MARKER}"), Some("***")),
+            // A flag this CLI does not have: its name is enough.
+            (format!("--password={MARKER}"), Some("--password=***")),
+            (
+                format!("--db-Password={MARKER} x"),
+                Some("--db-Password=***"),
+            ),
+            (
+                format!("host=db.example password = {MARKER}"),
+                Some("host=db.example password=***"),
+            ),
+            (
+                format!("host=db.example password\t= {MARKER}"),
+                Some(UNPARSEABLE_DATABASE_URL),
+            ),
+            (
+                format!("mysql://anseo:{MARKER}@db.example/app"),
+                Some(URL_WITH_PASSWORD),
+            ),
+            (
+                format!("--bind=https://anseo:{MARKER}@db.example/hook"),
+                Some("--bind=<URL with a password>"),
+            ),
+            (
+                format!("https://anseo:x/{MARKER}@db.example/hook"),
+                Some(URL_WITH_PASSWORD),
+            ),
             (format!("-x{url}"), Some(UNPARSEABLE_DATABASE_URL)),
             ("backup.sql.gz".to_string(), None),
             ("--output=backup.sql.gz".to_string(), None),
@@ -1756,7 +2093,7 @@ mod tests {
         ] {
             assert_eq!(
                 redact_error_for_arguments(&text, &arguments),
-                HIDDEN_SECRET_DETAIL,
+                HIDDEN_ARGUMENT_SECRET_DETAIL,
                 "{text}"
             );
         }
@@ -1782,6 +2119,16 @@ mod tests {
         ] {
             assert_eq!(
                 redact_error_for_arguments(&text, &arguments),
+                HIDDEN_ARGUMENT_DETAIL
+            );
+        }
+        // Where the value is the database URL, the text that names it stays.
+        for arguments in [
+            os(&["anseo", "export", "bundle", "--database-url", &broken]),
+            os(&["anseo", "export", &format!("--database-url={broken}")]),
+        ] {
+            assert_eq!(
+                redact_error_for_arguments("any text", &arguments),
                 HIDDEN_ERROR_DETAIL
             );
         }
@@ -1792,6 +2139,140 @@ mod tests {
         assert_eq!(
             redact_error_for_arguments("failed to open backup `password.sql.gz`", &arguments),
             "failed to open backup `password.sql.gz`"
+        );
+    }
+
+    // ── Round 4 ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn an_error_next_to_a_web_address_with_a_password_stays_readable() {
+        let url = format!("https://anseo:{MARKER}@db.example/hook?a=b");
+        let arguments = os(&["anseo", "webhook", "add", "--target-url", &url]);
+        for (text, shown) in [
+            (
+                "config error: could not read anseo.yaml".to_string(),
+                "config error: could not read anseo.yaml",
+            ),
+            (
+                format!("--target-url `{url}` rejected: no"),
+                "--target-url `<URL with a password>` rejected: no",
+            ),
+            (
+                format!("no such host `anseo:{MARKER}`"),
+                HIDDEN_ARGUMENT_SECRET_DETAIL,
+            ),
+        ] {
+            assert_eq!(redact_error_for_arguments(&text, &arguments), shown);
+        }
+
+        // A password in the query is searched too.
+        let url = format!("https://anseo:x1y2@db.example/?old_password={MARKER}");
+        let arguments = os(&["anseo", "audit", &url]);
+        assert_eq!(
+            redact_error_for_arguments(&format!("bad query {MARKER}"), &arguments),
+            HIDDEN_ARGUMENT_SECRET_DETAIL
+        );
+
+        // The password of these cannot be told from the rest.
+        for url in [
+            format!("https://anseo:x/{MARKER}@db.example/hook"),
+            format!("mysql://anseo:{MARKER}@db.example/a b"),
+            format!("https://a:b@db.example/?next=mysql://anseo:{MARKER}@db.example/app"),
+            format!("https://a:b@db.example/#password={MARKER}"),
+        ] {
+            let arguments = os(&["anseo", "audit", &url]);
+            assert_eq!(
+                redact_error_for_arguments("any text", &arguments),
+                HIDDEN_ARGUMENT_DETAIL,
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_web_address_is_shown_without_its_login() {
+        for (address, shown) in [
+            (
+                format!("https://anseo:{MARKER}@db.example:8443/a?b=c#d"),
+                "https://db.example:8443/a?b=c#d",
+            ),
+            (
+                format!("HTTP://anseo:{MARKER}@db.example"),
+                "http://db.example/",
+            ),
+            // Nothing to hide: not written anew.
+            (
+                "https://DB.example:8080/@user".to_string(),
+                "https://DB.example:8080/@user",
+            ),
+            (
+                format!("https://anseo:x/{MARKER}@db.example/a"),
+                URL_WITH_PASSWORD,
+            ),
+            (
+                format!("https://a:b@db.example/{MARKER}@c"),
+                URL_WITH_PASSWORD,
+            ),
+            (
+                format!("https://db.example/?password={MARKER}"),
+                URL_WITH_PASSWORD,
+            ),
+            (
+                format!("https://a:b@db.example/?x=mysql://c:{MARKER}@d/"),
+                URL_WITH_PASSWORD,
+            ),
+            // No web address.
+            (
+                format!("postgres://anseo:{MARKER}@db.example/app"),
+                "postgres://anseo:***@db.example/app",
+            ),
+            ("fixture/page.html".to_string(), "fixture/page.html"),
+        ] {
+            assert_eq!(shown_web_address(&address), shown, "{address}");
+        }
+    }
+
+    #[test]
+    fn a_connection_string_is_refused_and_named_in_its_redacted_form() {
+        let value = format!("postgres://anseo:{MARKER}@db.example/app");
+        let error = refuse_connection_string("--bind", &value).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "config error: --bind cannot be a connection string, but it is \
+             `postgres://anseo:***@db.example/app`"
+        );
+        assert!(refuse_connection_string("--bind", "127.0.0.1:7071").is_ok());
+    }
+
+    #[test]
+    fn an_error_that_names_a_path_from_the_environment_is_made_safe() {
+        let with = |name: &'static str, value: String| {
+            move |asked: &str| (asked == name).then(|| std::ffi::OsString::from(&value))
+        };
+        let url = format!("postgres://anseo:{MARKER}@db.example/app");
+        assert_eq!(
+            redact_error_for_environment(
+                &format!("cannot write {url}/.cursor/mcp.json"),
+                with("HOME", url.clone())
+            ),
+            "cannot write postgres://anseo:***@db.example/app/.cursor/mcp.json"
+        );
+        // A value that cannot be parsed hides only a text that holds it.
+        let broken = format!("/home/postgres://anseo:{MARKER}@[::1/app");
+        assert_eq!(
+            redact_error_for_environment(
+                &format!("cannot write {broken}/x"),
+                with("XDG_DATA_HOME", broken.clone())
+            ),
+            HIDDEN_ARGUMENT_DETAIL
+        );
+        assert_eq!(
+            redact_error_for_environment("another error", with("XDG_DATA_HOME", broken)),
+            "another error"
+        );
+        assert_eq!(
+            redact_error_for_environment("cannot write /home/me/x", |_| Some("/home/me".into())),
+            "cannot write /home/me/x"
         );
     }
 

@@ -24,6 +24,7 @@ use clap::Args;
 
 use super::plugin_install::{install_plugin, remove_plugin, upgrade_plugin, InstallOptions};
 use super::plugin_registry::FsRegistry;
+use crate::redact::{refuse_connection_string, shown_argument, shown_path};
 
 #[derive(Debug, Args)]
 pub struct ValidateArgs {
@@ -51,7 +52,7 @@ pub fn run_validate(args: ValidateArgs) -> Result<(), AnseoError> {
         Err(errs) => {
             eprintln!(
                 "manifest at {} has {} error(s):",
-                args.path.display(),
+                shown_path(&args.path),
                 errs.len()
             );
             for (i, e) in errs.iter().enumerate() {
@@ -89,9 +90,17 @@ fn resolve_registry(flag: Option<&std::path::Path>) -> Result<FsRegistry, AnseoE
 
 /// `~/.config/anseo` (XDG), overridable via `ANSEO_PLUGIN_HOME` for tests. Same
 /// resolution as the runtime loader, including the pre-rename fallback.
+///
+/// A connection string is refused: the loader writes paths below this
+/// directory into its log events.
 fn plugin_home() -> Result<PathBuf, AnseoError> {
-    anseo_plugin_host::loader::resolve_plugin_home()
-        .ok_or_else(|| AnseoError::Config("cannot determine config home (set HOME)".into()))
+    let home = anseo_plugin_host::loader::resolve_plugin_home()
+        .ok_or_else(|| AnseoError::Config("cannot determine config home (set HOME)".into()))?;
+    refuse_connection_string(
+        "the plugin directory (from ANSEO_PLUGIN_HOME, XDG_CONFIG_HOME or HOME)",
+        &home.to_string_lossy(),
+    )?;
+    Ok(home)
 }
 
 async fn open_pool() -> Result<Storage, AnseoError> {
@@ -170,7 +179,7 @@ fn print_search_results(query: &str, hits: impl Iterator<Item = (String, String,
         println!("{id}@{version}  —  {description}");
     }
     if !any {
-        println!("no plugins match `{query}`");
+        println!("no plugins match `{}`", shown_argument(query));
         println!(
             "the Anseo plugin registry is community-seeded and may be empty; \
              results are cached for up to 1h — pass --refresh to re-check."
@@ -313,7 +322,7 @@ pub async fn run_install(args: InstallArgs) -> Result<(), AnseoError> {
         outcome.id,
         outcome.version,
         outcome.signature_status.as_str(),
-        outcome.install_dir.display()
+        shown_path(&outcome.install_dir)
     );
     println!(
         "restart your worker (e.g. docker compose restart worker) for the plugin to take effect"

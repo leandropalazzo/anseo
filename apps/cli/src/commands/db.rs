@@ -10,12 +10,12 @@
 //! shows no line that holds the password.
 
 use std::io::{BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anseo_core::AnseoError;
 use clap::{Args, Subcommand};
 
-use crate::redact::{scrub_tool_output, shown_argument, DatabaseUrl, Scrubbed};
+use crate::redact::{scrub_tool_output, shown_path, DatabaseUrl, Scrubbed};
 
 #[derive(Debug, Subcommand)]
 pub enum DbSub {
@@ -153,14 +153,6 @@ fn resolve_database_url(arg: Option<DatabaseUrl>) -> Result<DatabaseUrl, AnseoEr
                 "DATABASE_URL not set; pass --database-url or export DATABASE_URL".into(),
             )
         })
-}
-
-/// A path the user gave, for a message. `pg_dump` and `psql` take the
-/// connection string as a plain argument, so `anseo db restore
-/// "$DATABASE_URL"` is an easy mistake: then the "path" is a connection string
-/// and is shown in its redacted form.
-fn shown_path(path: &Path) -> String {
-    shown_argument(&path.display().to_string())
 }
 
 fn default_output_path() -> PathBuf {

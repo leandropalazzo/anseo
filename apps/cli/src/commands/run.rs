@@ -49,11 +49,8 @@ pub struct RunArgs {
 }
 
 pub async fn run(args: RunArgs) -> Result<(), AnseoError> {
-    let config_path = args.config.unwrap_or_else(|| PathBuf::from("anseo.yaml"));
-    let config_path = Config::auto_migrate_config_filename(
-        &config_path,
-        anseo_core::legacy_compat::LEGACY_CONFIG_FILENAME,
-    );
+    let config_path =
+        super::migrated_config_path(args.config.unwrap_or_else(|| PathBuf::from("anseo.yaml")));
     let config = Config::from_path(&config_path)?;
     let filter = build_filter(&args.prompt, &args.provider)?;
 

@@ -171,7 +171,7 @@ Migrate Postgres analytics into ClickHouse pre-aggregated tables (idempotent).
 | Command | Purpose | Key flags |
 |---|---|---|
 | `anseo mcp serve` | Start the MCP server | `--transport stdio\|http+sse` `--bind <addr>` (default `127.0.0.1:7071`) `--allow-public` |
-| `anseo mcp status` | Probe a running server | `--base-url <URL>` (default `http://127.0.0.1:7071`) |
+| `anseo mcp status` | Probe a running server | `--base-url <URL>` (default `http://127.0.0.1:7071`; an `http` or `https` address, anything else is an error) |
 | `anseo mcp tools` | List the registered MCP tools from the local `/v1/mcp/tools` catalog | `--api-url <URL>` (default `http://127.0.0.1:8080`) `--json` |
 | `anseo mcp install-config [client]` | Write an MCP config snippet | `client` = `claude-desktop`(default)\|`cursor`\|`zed` · `--config-path` · `--api-key` (or `ANSEO_API_KEY`) |
 

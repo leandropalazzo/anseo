@@ -18,6 +18,8 @@ use anseo_core::{
 };
 use clap::Args;
 
+use crate::redact::shown_argument;
+
 #[derive(Debug, Args)]
 pub struct LoginArgs {
     /// Provider to authenticate.
@@ -61,9 +63,12 @@ pub fn run(args: LoginArgs) -> Result<(), AnseoError> {
             .map_err(map_store_err)?,
     }
 
+    let provider = shown_argument(&provider.to_string());
     match &project_id {
         Some(pid) => eprintln!(
-            "Stored `{provider}` API key for project `{pid}` via `{}` backend.",
+            "Stored `{provider}` API key for project `{}` via `{}` backend.",
+            // `--project` is not checked against anything.
+            shown_argument(pid),
             store.backend_name()
         ),
         None => eprintln!(
@@ -121,7 +126,10 @@ fn parse_provider(s: &str) -> Result<ProviderName, AnseoError> {
 fn read_secret_from_user(provider: &ProviderName) -> Result<String, AnseoError> {
     use std::io::IsTerminal as _;
     if std::io::stdin().is_terminal() {
-        let prompt = format!("API key for `{provider}` (input hidden): ");
+        let prompt = format!(
+            "API key for `{}` (input hidden): ",
+            shown_argument(&provider.to_string())
+        );
         rpassword::prompt_password(prompt)
             .map_err(|e| AnseoError::Auth(format!("failed to read API key: {e}")))
     } else {

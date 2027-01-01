@@ -310,6 +310,11 @@ impl PgCliSupervisor {
 
 impl ChildPostgres for PgCliSupervisor {
     fn provision(&self) -> Result<(), AnseoError> {
+        // `initdb`, `pg_ctl` and `createdb` print the directory they work in.
+        crate::redact::refuse_connection_string(
+            "the data directory (from XDG_DATA_HOME or HOME)",
+            &self.layout.root.to_string_lossy(),
+        )?;
         std::fs::create_dir_all(self.layout.socket_dir())
             .map_err(|e| AnseoError::Config(format!("failed to create socket dir: {e}")))?;
         if self.layout.is_initialised() {

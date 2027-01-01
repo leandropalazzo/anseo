@@ -8,6 +8,8 @@ use anseo_scheduler::project_schedule_cost;
 use chrono::Utc;
 use clap::{Args, ValueEnum};
 
+use crate::redact::shown_path;
+
 const DEFAULT_CONFIG_PATH: &str = "anseo.yaml";
 
 #[derive(Debug, Args)]
@@ -110,7 +112,7 @@ pub fn run_add(args: AddArgs) -> Result<(), AnseoError> {
     write_atomic(&path, &yaml)?;
     eprintln!(
         "Added schedule to {} (projected monthly cost ${:.2})",
-        path.display(),
+        shown_path(&path),
         projection.cost.projected_monthly_usd
     );
     Ok(())
@@ -164,7 +166,11 @@ pub fn run_remove(args: RemoveArgs) -> Result<(), AnseoError> {
         .map_err(|e| AnseoError::Config(format!("failed to serialize anseo.yaml: {e}")))?;
     let _round_trip = Config::from_yaml_str(&yaml)?;
     write_atomic(&path, &yaml)?;
-    eprintln!("Removed schedule `{}` from {}", args.name, path.display());
+    eprintln!(
+        "Removed schedule `{}` from {}",
+        args.name,
+        shown_path(&path)
+    );
     Ok(())
 }
 

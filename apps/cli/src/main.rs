@@ -1,7 +1,9 @@
 //! `anseo` — Anseo command-line interface.
 
 use anseo_cli::commands::export::ExportSub;
-use anseo_cli::redact::{redact_arguments, redact_error_for_arguments};
+use anseo_cli::redact::{
+    redact_arguments, redact_error_for_arguments, redact_error_for_environment,
+};
 use anseo_cli::{
     commands, AnalyticsSub, ApiKeySub, ApiSub, BenchmarkSub, CheckSub, Cli, Command, DashboardSub,
     McpSub, PluginSub, ProjectSub, PromptSub, RecommendSub, ReportSub, ScheduleSub, SuiteSub,
@@ -130,8 +132,10 @@ fn main() {
         Err(err) => {
             let code = err.exit_code();
             // A command can name one of its arguments in the error. An
-            // argument that is a connection string must not come out that way.
+            // argument that is a connection string must not come out that way,
+            // and neither must a path from the environment that is one.
             let text = redact_error_for_arguments(&err.to_string(), &arguments);
+            let text = redact_error_for_environment(&text, |name| std::env::var_os(name));
             eprintln!("error: {text}");
             std::process::exit(code.into());
         }

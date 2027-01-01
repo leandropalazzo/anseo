@@ -30,6 +30,7 @@ use anseo_core::AnseoError;
 use clap::Args;
 
 use crate::preflight::{run_preflight, PreflightOpts};
+use crate::redact::{refuse_connection_string, shown_path};
 use crate::scaffold::{anseo_yaml, GITIGNORE, README};
 
 /// Default port `anseo serve` binds on (mirrors `DEFAULT_PORT` in serve.rs).
@@ -244,7 +245,13 @@ fn run_compose_up(compose_path: &Path) -> Result<(), AnseoError> {
 /// - **Tier 1**: TCP-probe port 8080. If clear, spawn `anseo serve` detached.
 ///   If already listening, print "already running" and skip.
 /// - **Tier 2**: Resolve compose file and run `docker compose up -d`.
+///
+/// Tier 1 and 2 give the directory to another program, so a connection string
+/// is refused there; see [`refuse_connection_string`].
 pub fn bring_up_tier(tier: u8, dir: &Path) -> Result<(), AnseoError> {
+    if tier >= 1 {
+        refuse_connection_string("--dir", &dir.to_string_lossy())?;
+    }
     match tier {
         0 => {
             if std::env::var("DATABASE_URL").is_err() {
@@ -324,6 +331,10 @@ pub fn run(args: InitArgs) -> Result<(), AnseoError> {
             let recommended = detect_recommended_tier();
             prompt_tier(recommended)?
         };
+        // Before anything is written; `bring_up_tier` would refuse it later.
+        if t >= 1 {
+            refuse_connection_string("--dir", &dir.to_string_lossy())?;
+        }
 
         let files = scaffold_files(t);
         let preexisting: Vec<&str> = files
@@ -369,7 +380,7 @@ pub fn run(args: InitArgs) -> Result<(), AnseoError> {
         eprintln!(
             "Scaffolded Anseo project (Tier {t} — {}) at {}.",
             tier_description(t),
-            dir.display()
+            shown_path(&dir)
         );
         t
     };

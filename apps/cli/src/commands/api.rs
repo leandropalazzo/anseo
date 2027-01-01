@@ -123,7 +123,8 @@ pub async fn run_revoke(args: RevokeArgs) -> Result<(), AnseoError> {
     } else {
         println!(
             "No active API key named `{}` found (already revoked or never existed).",
-            args.name
+            // Not a name of ours, so it can be anything.
+            crate::redact::shown_argument(&args.name)
         );
     }
     Ok(())
