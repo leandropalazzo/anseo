@@ -9470,7 +9470,7 @@
             "$ref": "#/components/responses/Unauthorized"
           },
           "409": {
-            "description": "Rename refused and nothing changed: the project has prompt runs (rename_blocked_has_runs) or accuracy verdicts (rename_blocked_has_verdicts), the secret store holds secrets tied to the project id (rename_blocked_has_secrets), records in a table with a foreign key to projects were not moved, because row security hides them from the API's database role (rename_blocked_unmovable_rows), or the new name is taken (project_exists).",
+            "description": "Rename refused and nothing changed: the project has prompt runs (rename_blocked_has_runs) or accuracy verdicts (rename_blocked_has_verdicts), the secret store holds secrets tied to the project id (rename_blocked_has_secrets), some records cannot be moved, either because row security hides them from the API's database role in a table with a foreign key to projects or because they are stored under another organization than the project and the database's organization guard rejects the move (rename_blocked_unmovable_rows), or the new name is taken (project_exists).",
             "content": {
               "application/json": {
                 "schema": {

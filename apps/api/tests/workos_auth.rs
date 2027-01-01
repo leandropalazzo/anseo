@@ -2545,6 +2545,76 @@ async fn self_host_rename_matches_hosted(admin: PgPool) {
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
 }
 
+/// Story 70.4 — a record stored under another organization refuses a hosted
+/// rename with the same 409, whether row security hides the record from the
+/// database role or the role sees it and `tenant_org_parent_guard` rejects the
+/// move.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn hosted_rename_is_refused_for_a_record_of_another_organization(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    let b = tenant_fixture(&admin, "bbb").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let (_idp, _pool, restricted) = app(&admin).await;
+    let (_idp, verifier) = verifier().await;
+    let (events, _) = tokio::sync::broadcast::channel(8);
+    let bypassing = AppState::new(
+        Arc::new(Storage::from_pool(admin.clone())),
+        ProjectId::new(),
+        events,
+        Arc::new("unused".to_string()),
+    )
+    .with_workos(verifier);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let uri = "/v1/setup/brand";
+    let rename = || Some(json!({"name": "renamed-brand"}));
+
+    // The guard refuses this insert too, so seed the row without it.
+    let trigger = "ALTER TABLE audit_runs DISABLE TRIGGER zz_tenant_org_guard_insert";
+    admin.execute(trigger).await.unwrap();
+    sqlx::query(
+        "INSERT INTO audit_runs (id, org_id, project_id, target, overall_score, pages_crawled, report) \
+         VALUES (gen_random_uuid(), $1, $2, 'https://example.com', 50, 1, '{}')",
+    )
+    .bind(b.org)
+    .bind(brand_uuid(a.project))
+    .execute(&admin)
+    .await
+    .unwrap();
+    admin
+        .execute(trigger.replace("DISABLE", "ENABLE").as_str())
+        .await
+        .unwrap();
+    let rows = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT string_agg(r, '|' ORDER BY r) FROM ( \
+             SELECT to_jsonb(t)::text AS r FROM projects t \
+             UNION ALL SELECT to_jsonb(t)::text FROM prompts t \
+             UNION ALL SELECT to_jsonb(t)::text FROM brand_grants t \
+             UNION ALL SELECT to_jsonb(t)::text FROM audit_runs t) rows",
+        )
+        .fetch_one(&admin)
+        .await
+        .unwrap()
+    };
+    let before = rows().await;
+
+    for (role, state) in [("restricted", restricted), ("bypassing", bypassing)] {
+        let api = router(state.with_secret_store(Arc::new(anseo_core::InMemoryStore::new())));
+        let (status, text) = call(&api, "PUT", uri, &owner, Some(&a.brand), rename()).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{role}: {text}");
+        assert_eq!(
+            json_body(&text),
+            json!({
+                "error": "rename_blocked_unmovable_rows",
+                "message": "some of this project's records cannot be moved, \
+                            so the brand was not renamed",
+            }),
+            "{role}"
+        );
+        assert_eq!(rows().await, before, "{role}");
+    }
+}
+
 /// A hosted rename carries the ingest rate-limit window to the new id.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn hosted_rename_moves_the_ingest_rate_limit(admin: PgPool) {

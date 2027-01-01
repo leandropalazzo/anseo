@@ -13,7 +13,9 @@ use anseo_core::{
 };
 use anseo_storage::models::{ProjectRow, PromptRow};
 use anseo_storage::repositories::org_provider_keys::OrgProviderKeysRepo;
-use anseo_storage::repositories::projects::RENAMED_PROJECT_TABLES;
+use anseo_storage::repositories::projects::{
+    RENAMED_PROJECT_TABLES, RENAME_BLOCKED_BY_UNMOVABLE_ROWS,
+};
 use anseo_storage::Storage;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -524,7 +526,8 @@ async fn snapshot(pool: &PgPool) -> Vec<(&'static str, String)> {
 }
 
 /// `tenant_org_parent_guard` rejects moving a row whose `org_id` differs from
-/// the project's. The rename answers 500 `rename_failed` and rolls back.
+/// the project's. The rename answers 409 `rename_blocked_unmovable_rows` and
+/// rolls back.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn rename_rejected_by_the_parent_guard_rolls_back(pool: PgPool) {
     let host = self_host(&pool, "guarded").await;
@@ -567,6 +570,29 @@ async fn rename_rejected_by_the_parent_guard_rolls_back(pool: PgPool) {
 
         // The guard, not another constraint, is what rejects the move.
         let new = project_id_for_name("guarded-after");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO projects (id, name, organization_id, org_id) \
+             SELECT $1, 'guarded-after', organization_id, org_id FROM projects WHERE id = $2",
+        )
+        .bind(uuid_of(new))
+        .bind(uuid_of(host.project))
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let error = sqlx::query(&format!(
+            "UPDATE {table} SET project_id = $1 WHERE project_id = $2"
+        ))
+        .bind(uuid_of(new))
+        .bind(uuid_of(host.project))
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+        tx.rollback().await.unwrap();
+        let error = error.as_database_error().unwrap();
+        assert_eq!(error.code().as_deref(), Some("23514"), "{table}");
+        assert_eq!(error.constraint(), Some("tenant_org_parent_guard"));
+
         let error = Storage::from_pool(pool.clone())
             .projects()
             .rename_on_empty(
@@ -580,21 +606,27 @@ async fn rename_rejected_by_the_parent_guard_rolls_back(pool: PgPool) {
             )
             .await
             .unwrap_err();
-        let anseo_storage::Error::Sqlx(error) = error else {
-            panic!("{table}: {error:?}");
-        };
-        let error = error.as_database_error().unwrap();
-        assert_eq!(error.code().as_deref(), Some("23514"), "{table}");
-        assert_eq!(error.constraint(), Some("tenant_org_parent_guard"));
+        assert!(
+            matches!(
+                error,
+                anseo_storage::Error::Conflict(RENAME_BLOCKED_BY_UNMOVABLE_ROWS)
+            ),
+            "{table}: {error:?}"
+        );
         assert_eq!(snapshot(&pool).await, before, "{table}");
 
         let (status, text) = host.rename("guarded-after").await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(status, StatusCode::CONFLICT, "{text}");
         assert_eq!(
             serde_json::from_str::<Value>(&text).unwrap(),
-            json!({"error": "rename_failed", "message": "failed to rename the brand"}),
+            json!({
+                "error": "rename_blocked_unmovable_rows",
+                "message": "some of this project's records cannot be moved, \
+                            so the brand was not renamed",
+            }),
             "{table}"
         );
+        assert_no_database_text(&text);
         assert_eq!(snapshot(&pool).await, before, "{table}");
 
         // The source project still accepts a save under its own name.
@@ -618,6 +650,67 @@ async fn rename_rejected_by_the_parent_guard_rolls_back(pool: PgPool) {
 
     // Without those rows the same rename succeeds.
     let (status, text) = host.rename("guarded-after").await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+}
+
+/// Only the guard's refusal to move a row is a 409. The same SQLSTATE from
+/// another constraint, the guard's name with another SQLSTATE, and the guard
+/// rejecting the new project row itself still answer 500 `rename_failed`.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn other_database_rejections_still_answer_rename_failed(pool: PgPool) {
+    let host = self_host(&pool, "rejected").await;
+    seed_history(&pool, &host).await;
+    let assert_rename_failed = || async {
+        let before = snapshot(&pool).await;
+        let (status, text) = host.rename("rejected-after").await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{text}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"error": "rename_failed", "message": "failed to rename the brand"})
+        );
+        assert_eq!(snapshot(&pool).await, before);
+    };
+
+    for (errcode, constraint) in [
+        ("check_violation", "another_check"),
+        ("raise_exception", "tenant_org_parent_guard"),
+    ] {
+        pool.execute(
+            format!(
+                "CREATE OR REPLACE FUNCTION fail_move() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE EXCEPTION 'injected' \
+                 USING ERRCODE = '{errcode}', CONSTRAINT = '{constraint}'; END $$; \
+                 DROP TRIGGER IF EXISTS fail_move ON audit_runs; \
+                 CREATE TRIGGER fail_move AFTER UPDATE ON audit_runs \
+                 FOR EACH ROW EXECUTE FUNCTION fail_move()"
+            )
+            .as_str(),
+        )
+        .await
+        .unwrap();
+        assert_rename_failed().await;
+    }
+    pool.execute("DROP TRIGGER fail_move ON audit_runs")
+        .await
+        .unwrap();
+
+    // A project whose organization_id and org_id name different organizations.
+    // The guard refuses this update too, so make it without the guard.
+    pool.execute(
+        "ALTER TABLE projects DISABLE TRIGGER zz_tenant_org_guard_update; \
+         WITH other AS (INSERT INTO organizations (slug, name) VALUES ('other', 'other') \
+         RETURNING id) UPDATE projects SET organization_id = other.id FROM other; \
+         ALTER TABLE projects ENABLE TRIGGER zz_tenant_org_guard_update",
+    )
+    .await
+    .unwrap();
+    assert_rename_failed().await;
+
+    // With the two organizations equal again, the same rename succeeds.
+    pool.execute("UPDATE projects SET organization_id = org_id")
+        .await
+        .unwrap();
+    let (status, text) = host.rename("rejected-after").await;
     assert_eq!(status, StatusCode::OK, "{text}");
 }
 

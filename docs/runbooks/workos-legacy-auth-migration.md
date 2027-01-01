@@ -203,10 +203,13 @@ nothing, with:
 - `409 rename_blocked_has_secrets` while the secret store holds a provider
   secret or benchmark key tied to the project id. Back those secrets up and
   remove them, rename, then save them again under the new project id;
-- `409 rename_blocked_unmovable_rows` if records in a table with a foreign key to
-  projects were not moved. This happens when the database role is subject to row
-  security and cannot see them, for example default-organization ground-truth
-  facts that carry no organization;
+- `409 rename_blocked_unmovable_rows` if some records cannot be moved. There are
+  two causes. Records in a table with a foreign key to projects were not moved,
+  because the database role is subject to row security and cannot see them, for
+  example default-organization ground-truth facts that carry no organization. Or
+  the database role can see a record, such as an audit run or a recommendation,
+  that is stored under another organization than the project, and the database's
+  organization guard rejects the move. The API log then names the table;
 - `409 project_exists` if the name is taken;
 - `503 vault_unavailable` if project-scoped BYO keys cannot be encrypted again;
 - `503 secret_store_unavailable` if a backend of the secret store cannot be read
@@ -217,9 +220,6 @@ nothing, with:
 
 Any other database error answers 500 and also changes nothing: `rename_failed`
 from the rename transaction, `storage_error` from the checks before it.
-One cause is a record, such as an audit run, that is stored under another
-organization than the project and that the database role can see: the database
-does not let it move.
 
 A database role that is subject to row security does not detect accuracy
 verdicts, grants or recommendations that it cannot see. The rename then succeeds
@@ -287,9 +287,10 @@ key, whether a project key or the operator key, answers
   be read, it answers `503 secret_store_unavailable`. When hosted, a backend
   that cannot be read counts as empty as long as another backend answers. If
   row security hides records from the database role in a table with a foreign
-  key to projects, the rename answers `409 rename_blocked_unmovable_rows` and
-  changes nothing. The self-host section above lists the same codes and the
-  records a rename does not detect.
+  key to projects, or the database's organization guard rejects moving a record
+  that is stored under another organization than the project, the rename answers
+  `409 rename_blocked_unmovable_rows` and changes nothing. The self-host section
+  above lists the same codes and the records a rename does not detect.
 - Brand claims (`POST /v1/entities`, `/v1/verification/start` and
   `/v1/verification/check`) are self-host only, so no tenant can claim a brand
   when hosted.

@@ -251,10 +251,14 @@ impl<'a> ProjectRepo<'a> {
     ///   verdict of the project;
     /// - [`RENAME_BLOCKED_BY_UNMOVABLE_ROWS`] if the final delete finds a row,
     ///   in a table with a foreign key to projects, that was not moved because
-    ///   this connection could not see it;
+    ///   this connection could not see it, or if `tenant_org_parent_guard`
+    ///   rejects moving a row that this connection can see, because the row
+    ///   belongs to another organization than the project;
     /// - [`Error::Vault`] if a provider key cannot be encrypted again;
-    /// - the database error if the database rejects a step, for example a row
-    ///   that `tenant_org_parent_guard` does not let into the new project.
+    /// - the database error if the database rejects a step for any other reason,
+    ///   for example a new name that is already taken, or a project whose own
+    ///   `organization_id` and `org_id` name different organizations, which the
+    ///   guard on `projects` rejects.
     ///
     /// `prompt_id_remap` is `(old_prompt_id, new_prompt_id)` pairs computed by
     /// the caller from the new brand name (prompt ids fold in the brand name).
@@ -390,7 +394,8 @@ impl<'a> ProjectRepo<'a> {
                 .bind(new_id)
                 .bind(old_id)
                 .execute(&mut *tx)
-                .await?;
+                .await
+                .map_err(|e| move_error(table, e))?;
         }
 
         // Dashboards name the brand inside widget parameters and share links.
@@ -464,10 +469,30 @@ impl<'a> ProjectRepo<'a> {
 /// project.
 pub const RENAME_BLOCKED_BY_VERDICTS: &str = "the project has accuracy verdicts";
 
-/// [`Error::Conflict`] reason when a foreign key blocks deleting the old project
-/// row, or that delete takes other rows with it: some rows were not moved to the
-/// new id, for example because row security hides them from this connection.
+/// [`Error::Conflict`] reason when some rows cannot be moved to the new id.
+/// Either `tenant_org_parent_guard` rejects moving a row of another organization
+/// (see `move_error`), or a foreign key blocks deleting the old project row or
+/// that delete takes other rows with it, because rows were not moved, for
+/// example because row security hides them from this connection.
 pub const RENAME_BLOCKED_BY_UNMOVABLE_ROWS: &str = "the project has rows that cannot be moved";
+
+/// The error for a failed move of the rows of `table` to the new project id.
+///
+/// `tenant_org_parent_guard` rejects a row whose `org_id` differs from the
+/// project's. That is a refusal, recognised by both the SQLSTATE and the
+/// constraint name the guard raises; the cause is logged. Any other error is
+/// returned as it is.
+fn move_error(table: &str, e: sqlx::Error) -> Error {
+    let guarded = e.as_database_error().is_some_and(|db| {
+        db.code().as_deref() == Some("23514") && db.constraint() == Some("tenant_org_parent_guard")
+    });
+    if guarded {
+        tracing::warn!(table, error = %e, "brand rename: the organization guard rejected a row");
+        Error::Conflict(RENAME_BLOCKED_BY_UNMOVABLE_ROWS)
+    } else {
+        e.into()
+    }
+}
 
 /// Delete the old row of a renamed project, refusing if that would lose or
 /// strand a row in a table with a foreign key to projects.
@@ -481,8 +506,8 @@ pub const RENAME_BLOCKED_BY_UNMOVABLE_ROWS: &str = "the project has rows that ca
 /// Three tables have row security and a `project_id` without a foreign key:
 /// accuracy_verdicts, brand_grants and recommendations. Rows hidden there are
 /// not detected and keep the old id. A connection that bypasses row security
-/// sees them: the rename is refused for a verdict, moves a grant, and fails on
-/// a recommendation of another organization, which `tenant_org_parent_guard`
+/// sees them: the rename moves a grant, and is refused for a verdict and for a
+/// recommendation of another organization, which `tenant_org_parent_guard`
 /// rejects.
 async fn delete_renamed_project(
     conn: &mut sqlx::PgConnection,

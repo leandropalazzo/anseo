@@ -627,6 +627,77 @@ async fn rename_refuses_default_org_facts_it_cannot_see(pool: PgPool) {
     assert_eq!(snapshot(&pool).await, before);
 }
 
+/// `tenant_org_parent_guard` rejects moving a row that belongs to another
+/// organization than the project, in every table of the rename that it guards.
+#[sqlx::test(migrations = "./migrations")]
+async fn rename_refuses_rows_the_parent_guard_rejects(pool: PgPool) {
+    use anseo_storage::repositories::projects::{
+        RENAMED_PROJECT_TABLES, RENAME_BLOCKED_BY_UNMOVABLE_ROWS,
+    };
+    let s = seed_everything(&pool).await;
+    let original = counts(&pool, s.old).await;
+    let other: Uuid = sqlx::query_scalar(
+        "INSERT INTO organizations (slug, name) VALUES ('other', 'other') RETURNING id",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let guarded: Vec<String> = sqlx::query_scalar(
+        "SELECT tgrelid::regclass::text FROM pg_trigger \
+         WHERE tgname = 'zz_tenant_org_guard_update' \
+           AND tgrelid::regclass::text = ANY ($1) \
+           AND tgrelid <> 'anonymous_contributions'::regclass ORDER BY 1",
+    )
+    .bind(RENAMED_PROJECT_TABLES)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        guarded,
+        [
+            "alert_rules",
+            "api_keys",
+            "audit_runs",
+            "benchmark_consent",
+            "contributions",
+            "notification_targets",
+            "prompts",
+            "recommendations",
+            "schedules",
+            "webhooks",
+        ]
+    );
+    let storage = Storage::from_pool(pool.clone());
+
+    for table in &guarded {
+        // The guard refuses this change too, so make it without the guard.
+        pool.execute(
+            format!(
+                "ALTER TABLE {table} DISABLE TRIGGER zz_tenant_org_guard_update; \
+                 UPDATE {table} SET org_id = '{other}'; \
+                 ALTER TABLE {table} ENABLE TRIGGER zz_tenant_org_guard_update"
+            )
+            .as_str(),
+        )
+        .await
+        .unwrap();
+        let before = snapshot(&pool).await;
+
+        assert_refused(rename(&storage, &s).await, RENAME_BLOCKED_BY_UNMOVABLE_ROWS);
+
+        assert_eq!(snapshot(&pool).await, before, "{table}");
+        sqlx::query(&format!("UPDATE {table} SET org_id = $1"))
+            .bind(s.org)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+
+    // With every row back in the project's organization the rename succeeds.
+    rename(&storage, &s).await.unwrap();
+    assert_moved(&pool, &s, &original).await;
+}
+
 /// A cascading foreign key would delete a row the role cannot see.
 #[sqlx::test(migrations = "./migrations")]
 async fn rename_refuses_to_cascade_delete_a_hidden_row(pool: PgPool) {
