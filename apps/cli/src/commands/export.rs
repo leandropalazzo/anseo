@@ -15,6 +15,8 @@ use flate2::Compression;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::redact::{database_connect_error, DatabaseUrl};
+
 #[derive(Debug, Subcommand)]
 pub enum ExportSub {
     /// Export all brands, prompts, and run history to a portable archive.
@@ -28,8 +30,12 @@ pub struct BundleArgs {
     pub output: Option<PathBuf>,
 
     /// Override `DATABASE_URL`.
-    #[arg(long, env = "DATABASE_URL", value_name = "URL")]
-    pub database_url: Option<String>,
+    ///
+    /// `hide_env_values`: `--help` names the variable but never shows its
+    /// value, which carries the database password. The wrapper type keeps the
+    /// password out of `{:?}` of these arguments.
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true, value_name = "URL")]
+    pub database_url: Option<DatabaseUrl>,
 }
 
 /// Top-level bundle structure written into the archive.
@@ -73,12 +79,12 @@ struct BundleRun {
 pub async fn run_bundle(args: BundleArgs) -> Result<(), AnseoError> {
     let db_url = args
         .database_url
-        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .or_else(|| std::env::var("DATABASE_URL").ok().map(DatabaseUrl::from))
         .ok_or_else(|| AnseoError::Config("DATABASE_URL not set".into()))?;
 
-    let storage = Storage::connect(&db_url)
+    let storage = Storage::connect(db_url.expose())
         .await
-        .map_err(|e| AnseoError::Internal(anyhow::anyhow!("{e}")))?;
+        .map_err(|e| database_connect_error(&e, db_url.expose()))?;
 
     // Collect all projects.
     let project_rows = storage
@@ -166,7 +172,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), AnseoError> {
     std::fs::write(&out_path, &compressed)
         .map_err(|e| AnseoError::Internal(anyhow::anyhow!("write {}: {e}", out_path.display())))?;
 
-    println!("Bundle written to {}", out_path.display());
+    println!("Bundle written to {}", crate::redact::shown_path(&out_path));
     println!("SHA-256 (uncompressed): {checksum}");
     println!(
         "  {} project(s), {} prompt(s) exported. No provider keys included.",

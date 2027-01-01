@@ -20,6 +20,8 @@ use std::path::{Path, PathBuf};
 use anseo_core::{AnseoError, Config, PromptConfig};
 use clap::{Args, ValueEnum};
 
+use crate::redact::shown_path;
+
 const DEFAULT_CONFIG_PATH: &str = "anseo.yaml";
 
 #[derive(Debug, Args)]
@@ -60,8 +62,7 @@ pub enum ListFormat {
 }
 
 fn resolve_config_path(arg: Option<PathBuf>) -> PathBuf {
-    let path = arg.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH));
-    Config::auto_migrate_config_filename(&path, anseo_core::legacy_compat::LEGACY_CONFIG_FILENAME)
+    super::migrated_config_path(arg.unwrap_or_else(|| PathBuf::from(DEFAULT_CONFIG_PATH)))
 }
 
 pub fn run_add(args: AddArgs) -> Result<(), AnseoError> {
@@ -135,7 +136,7 @@ pub fn run_add(args: AddArgs) -> Result<(), AnseoError> {
     write_atomic(&path, &yaml)?;
     eprintln!(
         "Added prompt to {} (total prompts now {})",
-        path.display(),
+        shown_path(&path),
         cfg.prompts.len()
     );
     Ok(())

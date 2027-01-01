@@ -31,6 +31,7 @@ use anseo_worker::run::{load_dispatch_context, run_poll_loop};
 use clap::Args;
 
 use crate::datastore::{resolve_from_env, Datastore};
+use crate::redact::redact_database_error;
 
 /// Default port when neither `--port` nor a port in `--bind` is given.
 const DEFAULT_PORT: u16 = 8080;
@@ -100,6 +101,10 @@ fn public_bind_warning_message(addr: &str) -> String {
 /// (e.g. behind a VPN or in a firewalled private network) to continue.
 fn warn_if_public_bind(addr: &str) {
     if should_warn_public_bind(addr) {
+        // `addr` is what the user gave. It is not checked yet, so it can be
+        // anything, also a connection string put after the wrong flag.
+        let addr = crate::redact::shown_argument(addr);
+        let addr = addr.as_str();
         print!("{}", public_bind_warning_message(addr));
         tracing::warn!(
             event = "serve.public_bind",
@@ -163,7 +168,13 @@ pub async fn run(args: ServeArgs) -> Result<(), AnseoError> {
         serve_info: Some(serve_info),
     })
     .await
-    .map_err(|e| AnseoError::Config(format!("failed to boot API: {e}")))?;
+    .map_err(|e| {
+        // The boot error can be the driver's connection error.
+        AnseoError::Config(format!(
+            "failed to boot API: {}",
+            redact_database_error(&e, &database_url)
+        ))
+    })?;
 
     let socket = booted.socket;
 
@@ -177,10 +188,12 @@ pub async fn run(args: ServeArgs) -> Result<(), AnseoError> {
 
     // Worker substrate: a second Storage handle over its own pool (the API owns
     // its pool inside `AppState`). External `DATABASE_URL` for this story.
-    let worker_storage =
-        Arc::new(Storage::connect(&database_url).await.map_err(|e| {
-            AnseoError::Config(format!("worker failed to connect to Postgres: {e}"))
-        })?);
+    let worker_storage = Arc::new(Storage::connect(&database_url).await.map_err(|e| {
+        AnseoError::Config(format!(
+            "worker failed to connect to Postgres: {}",
+            redact_database_error(&e, &database_url)
+        ))
+    })?);
     // Story 57.3: PlanRunQuota is the transitional default; story 57.14 swaps
     // in Unlimited when the OSS binary no longer enforces plan-based caps.
     let run_quota = default_run_quota(Arc::clone(&worker_storage));

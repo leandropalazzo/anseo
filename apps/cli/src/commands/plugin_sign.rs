@@ -28,6 +28,8 @@ use anseo_core::AnseoError;
 use anseo_plugin_host::signing::{sign_namespace_claim, sign_plugin, Keypair, NamespaceClaim};
 use clap::Args;
 
+use crate::redact::shown_path;
+
 /// `anseo plugin keygen` — generate a fresh Ed25519 keypair.
 #[derive(Debug, Args)]
 pub struct KeygenArgs {
@@ -46,7 +48,7 @@ pub fn run_keygen(args: KeygenArgs) -> Result<(), AnseoError> {
     match args.out {
         Some(path) => {
             write_secret(&path, &kp.secret_hex())?;
-            println!("secret  written to {} (DO NOT COMMIT)", path.display());
+            println!("secret  written to {} (DO NOT COMMIT)", shown_path(&path));
             println!("next: upload it as the `ANSEO_PLUGIN_SIGNING_KEY` secret in anseo-internal.");
         }
         None => {
@@ -135,11 +137,11 @@ pub fn run_sign(args: SignArgs) -> Result<(), AnseoError> {
 
     println!(
         "signed {} ({} bytes wasm)",
-        args.dir.display(),
+        shown_path(&args.dir),
         entrypoint_bytes.len()
     );
-    println!("  wrote {}", sig_path.display());
-    println!("  wrote {}", claim_path.display());
+    println!("  wrote {}", shown_path(&sig_path));
+    println!("  wrote {}", shown_path(&claim_path));
     println!(
         "  root pubkey (must be pinned as ANSEO_ROOT_PUBKEY): {}",
         root.public_hex()

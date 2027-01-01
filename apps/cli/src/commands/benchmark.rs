@@ -512,9 +512,12 @@ async fn open_storage(
             path.display()
         ))
     })?;
-    let storage = Storage::connect(&database_url)
-        .await
-        .map_err(|e| AnseoError::Config(format!("failed to connect to Postgres: {e}")))?;
+    let storage = Storage::connect(&database_url).await.map_err(|e| {
+        AnseoError::Config(format!(
+            "failed to connect to Postgres: {}",
+            crate::redact::redact_database_error(&e, &database_url)
+        ))
+    })?;
     Ok((storage, cfg.project_id()))
 }
 

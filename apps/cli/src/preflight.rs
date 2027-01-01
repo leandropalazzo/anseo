@@ -15,10 +15,14 @@ use anseo_core::AnseoError;
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
+use crate::redact::{redact_database_error, DatabaseUrl};
+
 /// Options forwarded from `InitArgs` to the preflight check.
+#[derive(Debug)]
 pub struct PreflightOpts {
-    /// Value of `DATABASE_URL` env var, if set.
-    pub database_url: Option<String>,
+    /// Value of `DATABASE_URL` env var, if set. The wrapper prints only the
+    /// redacted form, so these options can be logged.
+    pub database_url: Option<DatabaseUrl>,
     /// `--adopt-instance`: adopt DB sentinel as local identity on mismatch.
     pub adopt_instance: bool,
     /// `--reinit`: clear sentinel from DB + local file, then start fresh.
@@ -30,7 +34,7 @@ pub struct PreflightOpts {
 /// Returns immediately when `opts.database_url` is `None` (no DB to check).
 pub fn run_preflight(opts: PreflightOpts) -> Result<(), AnseoError> {
     let url = match opts.database_url {
-        Some(ref u) => u.clone(),
+        Some(ref u) => u.expose().to_string(),
         None => return Ok(()),
     };
 
@@ -179,7 +183,12 @@ async fn check_sentinel(url: &str, adopt: bool, reinit: bool) -> Result<(), Anse
         .acquire_timeout(std::time::Duration::from_secs(5))
         .connect(url)
         .await
-        .map_err(|e| AnseoError::Config(format!("preflight: cannot connect to database: {e}")))?;
+        .map_err(|e| {
+            AnseoError::Config(format!(
+                "preflight: cannot connect to database: {}",
+                redact_database_error(&e, url)
+            ))
+        })?;
 
     // Print DB identity for operator visibility.
     let (db_name, db_user): (String, String) =

@@ -57,6 +57,23 @@ impl Datastore {
     }
 }
 
+/// Written by hand so that `{:?}` can never print the password of an external
+/// `DATABASE_URL`: only the redacted URL is shown.
+impl std::fmt::Debug for Datastore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let variant = match self {
+            Datastore::External(_) => "External",
+            Datastore::Managed(_) => "Managed",
+        };
+        f.debug_tuple(variant)
+            .field(&format_args!(
+                "{}",
+                crate::redact::redact_database_url(self.database_url())
+            ))
+            .finish()
+    }
+}
+
 /// A running managed child Postgres. `Drop` stops the process so a normal
 /// shutdown (or an early return / panic on the way up) never leaks a child.
 pub struct ManagedHandle {
@@ -293,6 +310,11 @@ impl PgCliSupervisor {
 
 impl ChildPostgres for PgCliSupervisor {
     fn provision(&self) -> Result<(), AnseoError> {
+        // `initdb`, `pg_ctl` and `createdb` print the directory they work in.
+        crate::redact::refuse_connection_string(
+            "the data directory (from XDG_DATA_HOME or HOME)",
+            &self.layout.root.to_string_lossy(),
+        )?;
         std::fs::create_dir_all(self.layout.socket_dir())
             .map_err(|e| AnseoError::Config(format!("failed to create socket dir: {e}")))?;
         if self.layout.is_initialised() {
@@ -514,6 +536,20 @@ mod tests {
         assert_eq!(spy.provisioned.load(Ordering::SeqCst), 0);
         assert_eq!(spy.started.load(Ordering::SeqCst), 0);
         assert!(matches!(ds, Datastore::External(_)));
+    }
+
+    #[test]
+    fn debug_of_an_external_datastore_has_no_password() {
+        let spy = SpySupervisor::default();
+        let ds = resolve_datastore(
+            Some("postgres://anseo:S3CRET-MARKER-ds@db.example/app".into()),
+            Box::new(spy),
+        )
+        .unwrap();
+        assert_eq!(
+            format!("{ds:?}"),
+            "External(postgres://anseo:***@db.example/app)"
+        );
     }
 
     #[test]

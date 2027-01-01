@@ -15,6 +15,8 @@ use anseo_core::{AnseoError, Config};
 use anseo_storage::Storage;
 use clap::Args;
 
+use crate::redact::{looks_like_connection_string, shown_argument, shown_web_address};
+
 #[derive(Debug, Args)]
 pub struct AddArgs {
     /// Slug-safe name for the webhook. Used as the display label and
@@ -89,7 +91,8 @@ pub async fn run_add(args: AddArgs) -> Result<(), AnseoError> {
 
     println!("Created webhook `{}`.", args.name);
     println!();
-    println!("    Target URL : {}", args.target_url);
+    // The stored address keeps its user name and password.
+    println!("    Target URL : {}", shown_web_address(&args.target_url));
     println!("    Event kinds: {}", event_kinds.join(", "));
     println!("    Secret     : {secret_b64}");
     println!();
@@ -132,7 +135,10 @@ pub async fn run_list(args: ListArgs) -> Result<(), AnseoError> {
         };
         println!(
             "{:<20} {:<40} {:<10} {}",
-            row.name, row.target_url, status, kinds
+            row.name,
+            shown_web_address(&row.target_url),
+            status,
+            kinds
         );
         if row.disabled {
             if let Some(reason) = row.disabled_reason {
@@ -187,7 +193,8 @@ pub async fn run_reenable(args: ReenableArgs) -> Result<(), AnseoError> {
     } else {
         println!(
             "Webhook `{}` is not disabled (or does not exist); no change made.",
-            args.name
+            // Possibly not a name of ours, so it can be anything.
+            shown_argument(&args.name)
         );
     }
     Ok(())
@@ -206,7 +213,7 @@ async fn connect_storage() -> Result<Storage, AnseoError> {
         .map_err(|_| AnseoError::Config("DATABASE_URL is required for `anseo webhook`".into()))?;
     let storage = Storage::connect(&url)
         .await
-        .map_err(|e| AnseoError::Internal(anyhow::anyhow!(e)))?;
+        .map_err(|e| crate::redact::database_connect_error(&e, &url))?;
     storage
         .migrate()
         .await
@@ -237,6 +244,12 @@ fn parse_event_kinds(raw: &str) -> Result<Vec<String>, AnseoError> {
     }
     for k in &kinds {
         if !SUPPORTED_EVENT_KINDS.contains(&k.as_str()) {
+            // A connection string can hold a `,`. Then `k` is a piece of it
+            // that nobody recognises any more, so all of it is named.
+            let k = match looks_like_connection_string(raw) {
+                true => shown_argument(raw),
+                false => k.clone(),
+            };
             return Err(AnseoError::Config(format!(
                 "unknown event kind `{k}` (supported: {})",
                 SUPPORTED_EVENT_KINDS.join(", ")
@@ -318,6 +331,14 @@ mod tests {
             AnseoError::Config(msg) => assert!(msg.contains("unknown event kind")),
             other => panic!("expected Config error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_event_kinds_does_not_echo_a_piece_of_a_connection_string() {
+        let raw = "postgres://anseo:a,S3CRET-MARKER-kinds@db.example/app";
+        let text = parse_event_kinds(raw).unwrap_err().to_string();
+        assert!(!text.contains("S3CRET"), "{text}");
+        assert!(text.contains("unknown event kind `"), "{text}");
     }
 
     #[test]

@@ -29,3 +29,20 @@ pub mod serve;
 pub mod suite;
 pub mod webhook;
 pub mod worker;
+
+/// The path of the project's config file, after the one-time rename of a
+/// config file that still has its old name.
+///
+/// The rename is skipped when `path` looks like a connection string. Such a
+/// path is a mistake, and the rename would give the file that name (or warn
+/// that it could not) and print it. The command then fails to read the file
+/// and reports that.
+fn migrated_config_path(path: std::path::PathBuf) -> std::path::PathBuf {
+    if crate::redact::looks_like_connection_string(&path.to_string_lossy()) {
+        return path;
+    }
+    anseo_core::Config::auto_migrate_config_filename(
+        &path,
+        anseo_core::legacy_compat::LEGACY_CONFIG_FILENAME,
+    )
+}

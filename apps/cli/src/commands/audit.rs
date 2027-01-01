@@ -6,6 +6,8 @@ use anseo_audit::{crawl_and_audit, evaluate_gate, AuditOptions, FailOn, GateSumm
 use anseo_core::AnseoError;
 use clap::{Args, ValueEnum};
 
+use crate::redact::{looks_like_connection_string, shown_argument, shown_web_address};
+
 #[derive(Debug, Args)]
 pub struct AuditArgs {
     /// URL, sitemap URL, `file://` URL, or local HTML fixture path to audit.
@@ -45,7 +47,9 @@ pub async fn run(args: AuditArgs) -> Result<(), AnseoError> {
     let report = crawl_and_audit(&args.target, options)
         .await
         .map_err(|e| AnseoError::Data(e.to_string()))?;
-    let gate = (!fail_on.is_empty()).then(|| evaluate_gate(&report, &fail_on));
+    let report = hide_passwords(report);
+    let gate =
+        (!fail_on.is_empty()).then(|| hide_rule_names(evaluate_gate(&report, &fail_on), &args));
     let report = match gate.clone() {
         Some(gate) => report.with_gate(gate),
         None => report,
@@ -73,6 +77,27 @@ pub async fn run(args: AuditArgs) -> Result<(), AnseoError> {
     }
 
     Ok(())
+}
+
+/// The report as it is printed: an address in it has no user name and no
+/// password.
+fn hide_passwords(mut report: anseo_audit::AuditReport) -> anseo_audit::AuditReport {
+    report.target = shown_web_address(&report.target);
+    for page in &mut report.pages {
+        page.url = shown_web_address(&page.url);
+    }
+    report
+}
+
+/// The gate summary as it is printed. `--fail-on` takes any text as a rule
+/// name and cuts it at each `,`, so the pieces of a connection string are put
+/// together again before they are looked at.
+fn hide_rule_names(mut gate: GateSummary, args: &AuditArgs) -> GateSummary {
+    let given = args.fail_on.join(",");
+    if looks_like_connection_string(&given) {
+        gate.fail_on = vec![shown_argument(&given)];
+    }
+    gate
 }
 
 fn print_report(report: &anseo_audit::AuditReport) {

@@ -10,6 +10,7 @@ pub mod datastore;
 pub mod handoff;
 pub mod output;
 pub mod preflight;
+pub mod redact;
 pub mod scaffold;
 
 use clap::{Parser, Subcommand};

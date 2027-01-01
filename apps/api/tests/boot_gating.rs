@@ -93,6 +93,32 @@ async fn a_complete_workos_configuration_boots(pool: sqlx::PgPool) {
     }
 }
 
+/// The database driver logs a connection parameter it does not know, with its
+/// value, as a warning. The shared log setup drops that line under every log
+/// filter, so a value such as `sslpassword` never reaches the server's log.
+#[test]
+fn the_value_of_an_unknown_database_parameter_is_not_logged() {
+    // A made-up marker, never a real secret.
+    let marker = "S3CRET-MARKER-api-boot";
+    // The driver reads the parameters in order: it meets `sslpassword`, which
+    // it does not know, and then rejects the URL at `sslmode=bogus`. So the
+    // boot fails at once and no connection is opened.
+    let url = format!("postgres://anseo@127.0.0.1:1/__boot__?sslpassword={marker}&sslmode=bogus");
+    for (variable, filter) in [
+        ("RUST_LOG", "info"),
+        ("ANSEO_LOG", "trace"),
+        ("RUST_LOG", "sqlx_postgres::options::parse=trace"),
+    ] {
+        let text = boot_failure(&[("DATABASE_URL", &url), (variable, filter)]);
+        assert!(
+            !text.contains(marker),
+            "{variable}={filter} logged the value: {text}"
+        );
+        // The boot got as far as the database URL.
+        assert!(text.contains("ssl_mode"), "{variable}={filter}: {text}");
+    }
+}
+
 #[test]
 fn unknown_auth_provider_stops_the_boot() {
     for value in ["bogus", "work-os", "WorkOS2"] {
