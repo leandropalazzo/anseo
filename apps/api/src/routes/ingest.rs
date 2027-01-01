@@ -614,6 +614,9 @@ async fn ingest_run(
         // An externally observed answer from a real model, pushed by the
         // caller's own pipeline; no mock provider is involved on this path.
         source: anseo_storage::models::PromptRunSource::Live,
+        // The request names the prompt but does not carry its text, so the
+        // declared text stands for what the external run asked.
+        example_prompt: anseo_core::placeholder::is_example_prompt_text(&prompt.text),
         organization_id: None,
         tenant_id: None,
         created_at: now,

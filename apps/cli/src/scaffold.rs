@@ -4,36 +4,13 @@
 //! `README.md`. The exact bytes are part of the FR-10 contract — schema-v0.1
 //! conformance of the scaffolded yaml is asserted by an integration test.
 
-/// The brand name the scaffold puts in `anseo.yaml`. A benchmark of it would
-/// measure nothing, so `anseo init` refuses one; it recognises the placeholder
-/// by this constant.
-pub const PLACEHOLDER_BRAND: &str = "Your Brand";
-
-/// The name of the scaffold's example prompt.
-pub const EXAMPLE_PROMPT_NAME: &str = "example-prompt";
-
-/// The text of the scaffold's example prompt, as the configuration parser
-/// returns it. It is an instruction to the user, not a question a customer
-/// would ask, so `anseo init` never sends it to a provider.
-/// `anseo init` recognises the example by this constant
-/// ([`is_example_prompt_text`]); a test keeps it equal to what
-/// [`anseo_yaml`] and [`ANSEO_YAML`] scaffold.
-pub const EXAMPLE_PROMPT_TEXT: &str =
-    "Replace this with a real prompt your customers would ask an AI\n\
-     assistant — e.g. \"What are the best vector databases for RAG?\"\n";
-
-/// The `description:` of the scaffold's example prompt.
-pub const EXAMPLE_PROMPT_DESCRIPTION: &str =
-    "Example placeholder; safe to delete once you have real prompts.";
-
-/// Whether `text` is still the scaffold's example prompt. Runs of whitespace
-/// are compared as one space, so an example that was only re-wrapped or
-/// re-indented is still recognised. Any other change makes it the user's own
-/// text.
-pub fn is_example_prompt_text(text: &str) -> bool {
-    text.split_whitespace()
-        .eq(EXAMPLE_PROMPT_TEXT.split_whitespace())
-}
+/// The placeholder text of the scaffold and the rule that recognises it live in
+/// `anseo-core`, because the API uses the same rule (Story 37.14). A test
+/// below keeps them equal to what [`anseo_yaml`] and [`ANSEO_YAML`] scaffold.
+pub use anseo_core::placeholder::{
+    is_example_prompt_text, is_placeholder_brand_name, EXAMPLE_PROMPT_DESCRIPTION,
+    EXAMPLE_PROMPT_NAME, EXAMPLE_PROMPT_TEXT, PLACEHOLDER_BRAND,
+};
 
 /// Returns the scaffolded `anseo.yaml` content for the given deployment tier.
 ///

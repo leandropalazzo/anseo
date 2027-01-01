@@ -79,7 +79,9 @@ use anseo_providers::{OrchestratorFilter, PromptRunStatus, ProviderRegistry};
 
 use crate::commands::run;
 use crate::config_edit;
-use crate::scaffold::{is_example_prompt_text, PLACEHOLDER_BRAND as SCAFFOLD_BRAND};
+use crate::scaffold::{
+    is_example_prompt_text, is_placeholder_brand_name, PLACEHOLDER_BRAND as SCAFFOLD_BRAND,
+};
 use crate::verdict::{Provenance, Verdict};
 
 /// How many times a prompt is repeated after an entry that cannot be used.
@@ -88,11 +90,7 @@ const MAX_ATTEMPTS: usize = 3;
 /// Whether `config` still carries the scaffold's brand. Compared the way
 /// project ids are derived, so case and surrounding spaces do not matter.
 fn is_placeholder_brand(config: &Config) -> bool {
-    is_placeholder_name(&config.brand.name)
-}
-
-fn is_placeholder_name(name: &str) -> bool {
-    project_id_for_name(name) == project_id_for_name(SCAFFOLD_BRAND)
+    is_placeholder_brand_name(&config.brand.name)
 }
 
 /// The names of the prompts of `config` that still have the scaffold's
@@ -1045,7 +1043,7 @@ fn collect_brand(
                 err,
                 &format!("No brand name entered (attempt {attempt} of {MAX_ATTEMPTS})."),
             );
-        } else if is_placeholder_name(name) {
+        } else if is_placeholder_brand_name(name) {
             note(
                 err,
                 &format!(
@@ -3719,9 +3717,9 @@ providers:
 
     #[test]
     fn placeholder_brand_is_recognised_whatever_its_case_or_spacing() {
-        assert!(is_placeholder_name("Your Brand"));
-        assert!(is_placeholder_name("  your brand "));
-        assert!(!is_placeholder_name("Your Brand Inc"));
+        assert!(is_placeholder_brand_name("Your Brand"));
+        assert!(is_placeholder_brand_name("  your brand "));
+        assert!(!is_placeholder_brand_name("Your Brand Inc"));
         assert!(is_placeholder_brand(
             &Config::from_yaml_str(ANSEO_YAML).unwrap()
         ));

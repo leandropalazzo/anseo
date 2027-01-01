@@ -111,25 +111,30 @@ async fn seed(
     let project_id = config.project_id();
 
     // Index prompts by name for O(1) lookup.
-    let prompts_by_name: std::collections::HashMap<&str, anseo_core::PromptId> = config
+    let prompts_by_name: std::collections::HashMap<&str, (anseo_core::PromptId, &str)> = config
         .prompts
         .iter()
-        .filter_map(|p| config.prompt_id(&p.name).map(|id| (p.name.as_str(), id)))
+        .filter_map(|p| {
+            config
+                .prompt_id(&p.name)
+                .map(|id| (p.name.as_str(), (id, p.text.as_str())))
+        })
         .collect();
 
     let mut records = Vec::with_capacity(req.runs.len());
     for run in req.runs {
-        let prompt_id = *prompts_by_name
-            .get(run.prompt_name.as_str())
-            .ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    format!(
-                        "prompt_name `{}` not present in config_yaml",
-                        run.prompt_name
-                    ),
-                )
-            })?;
+        let (prompt_id, prompt_text) =
+            *prompts_by_name
+                .get(run.prompt_name.as_str())
+                .ok_or_else(|| {
+                    (
+                        StatusCode::BAD_REQUEST,
+                        format!(
+                            "prompt_name `{}` not present in config_yaml",
+                            run.prompt_name
+                        ),
+                    )
+                })?;
         let status = match run.status {
             SeedStatus::Ok => PromptRunStatus::Ok,
             SeedStatus::Failed => PromptRunStatus::Failed,
@@ -184,6 +189,7 @@ async fn seed(
             request_id: RequestId::new(),
             // Seeded rows are synthetic: no provider was called.
             source: PromptRunSource::Mock,
+            example_prompt: anseo_core::placeholder::is_example_prompt_text(prompt_text),
         });
     }
 

@@ -32,6 +32,7 @@ import type {
   CreatePromptRunRequest,
   CreatePromptRunResponse,
   Error,
+  FunnelStats,
   GenerateRecommendationsAccepted,
   GrafanaCrawlerQuery,
   GrafanaCrawlerSeries,
@@ -2665,6 +2666,49 @@ export const getClickhouseInstallStreamUrl = (params: ClickhouseInstallStreamPar
 export const clickhouseInstallStream = async (params: ClickhouseInstallStreamParams, options?: RequestInit): Promise<clickhouseInstallStreamResponse> => {
 
   return fetchClient<clickhouseInstallStreamResponse>(getClickhouseInstallStreamUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type setupFunnelStatsResponse200 = {
+  data: FunnelStats
+  status: 200
+}
+
+export type setupFunnelStatsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setupFunnelStatsResponseSuccess = (setupFunnelStatsResponse200) & {
+  headers: Headers;
+};
+export type setupFunnelStatsResponseError = (setupFunnelStatsResponse401) & {
+  headers: Headers;
+};
+
+export type setupFunnelStatsResponse = (setupFunnelStatsResponseSuccess | setupFunnelStatsResponseError)
+
+export const getSetupFunnelStatsUrl = () => {
+
+
+
+
+  return `/v1/setup/funnel-stats`
+}
+
+/**
+ * @summary Story 37.14 — time from `anseo init` to the first real prompt run, for the whole instance. Computed locally on request and sent nowhere. Answers 200 once the API key is accepted and the project is resolved, also when the figures could then not be read from the database (`error` is set). Answers 401 when the key is missing, malformed, unknown or revoked, or could not be looked up, for example because the database is down. Answers 404 `project_not_found` when X-Anseo-Project names no project of the instance, when it is absent or `default` and the instance does not have exactly one active project, or when the project could not be looked up. A server composed with its own caller resolver and access policy can also answer 403 or 503.
+ */
+export const setupFunnelStats = async ( options?: RequestInit): Promise<setupFunnelStatsResponse> => {
+
+  return fetchClient<setupFunnelStatsResponse>(getSetupFunnelStatsUrl(),
   {
     ...options,
     method: 'GET'

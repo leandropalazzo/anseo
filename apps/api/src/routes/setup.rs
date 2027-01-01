@@ -1,12 +1,24 @@
 #![allow(clippy::doc_overindented_list_items)]
 //! Story 15.1 — `/v1/setup/*` backend endpoints.
 //!
-//! Three endpoints (this story; the remaining 5 land in later 15.x):
+//! Endpoints (the three of Story 15.1, and Story 37.14's; the router below has
+//! the full list):
 //!
 //! - `GET  /v1/setup/status` — synchronous probe of all sections
 //!                             (Postgres, ClickHouse, worker, webhook
 //!                             target, API keys, Docker). Always 200;
 //!                             per-section `state: "unknown"` on failure.
+//! - `GET  /v1/setup/funnel-stats` — time from `anseo init` to the first
+//!                             real run (Story 37.14). Computed locally,
+//!                             sent nowhere. 200 once the API key is accepted
+//!                             and the project is resolved, with an `error`
+//!                             string when the figures could then not be
+//!                             read. 401 when the key is not valid or could
+//!                             not be looked up (database down). 404 when no
+//!                             project resolves, for example with several
+//!                             active projects and no `X-Anseo-Project`.
+//!                             403 or 503 only from a caller resolver and
+//!                             access policy that a composing binary installs.
 //! - `POST /v1/setup/clickhouse/install` — kicks off a mock background
 //!                             state machine and returns 202 + `install_id`.
 //! - `GET  /v1/setup/clickhouse/install-stream?id=<ulid>` — SSE stream
@@ -21,10 +33,10 @@
 //! the wire shape locked so the frontend (Story 15.3) can be built
 //! against a stable contract.
 //!
-//! Auth: routes mount inside the standard `/v1` auth gate (OQ-P3-24
-//! default — same API key as the rest of `/v1`). The `X-Anseo-Project`
-//! header is accepted-but-ignored (same as every other v1 route, per
-//! decision L2 / Story 0.11).
+//! Auth: the routes of [`v1_router`] mount inside the standard `/v1` auth gate
+//! (OQ-P3-24 default — same API key as the rest of `/v1`) and behind
+//! `extractors::project_header_guard`, which resolves the `X-Anseo-Project`
+//! header before the handler runs. [`public_router`] has neither check.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -43,12 +55,13 @@ use ulid::Ulid;
 
 use axum::extract::Path;
 
-use crate::setup_probe::{probe_all, SetupStatus};
+use crate::setup_probe::{probe_all, probe_funnel_stats, FunnelStats, SetupStatus};
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route("/setup/status", get(get_setup_status))
+        .route("/setup/funnel-stats", get(get_funnel_stats))
         .route("/setup/clickhouse/install", post(post_clickhouse_install))
         .route(
             "/setup/clickhouse/install-stream",
@@ -273,6 +286,14 @@ fn persist_clickhouse_endpoint(endpoint: &str, req: &ConnectRequest) -> Result<(
 
 async fn get_setup_status(State(state): State<AppState>) -> Json<SetupStatus> {
     Json(probe_all(&state).await)
+}
+
+// ---------------------------------------------------------------------
+// GET /v1/setup/funnel-stats  (Story 37.14)
+// ---------------------------------------------------------------------
+
+async fn get_funnel_stats(State(state): State<AppState>) -> Json<FunnelStats> {
+    Json(probe_funnel_stats(&state).await)
 }
 
 // ---------------------------------------------------------------------

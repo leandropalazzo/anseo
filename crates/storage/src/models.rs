@@ -130,6 +130,11 @@ pub struct PromptRunRow {
     /// Provenance discriminator (Story 37.15).
     #[sqlx(try_from = "String")]
     pub source: PromptRunSource,
+    /// Whether the run used the scaffold's example prompt (Story 37.14):
+    /// `anseo_core::placeholder::is_example_prompt_text` of the prompt text at
+    /// the time the run was made. Such a run never counts as a real one in
+    /// the activation facts.
+    pub example_prompt: bool,
     pub organization_id: Option<Uuid>,
     pub tenant_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,

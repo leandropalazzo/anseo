@@ -31,7 +31,8 @@ class SetupStatus:
                 needs_onboarding: no provider API key configured. onboarding_complete: a provider API key is configured, but no
                 live prompt run has succeeded yet. activated: at least one successful live prompt run, meaning a run answered by
                 a real provider call. Mock runs (synthetic responses, stored with source `mock`) are excluded: they never move
-                the state to activated, however many succeed.
+                the state to activated, however many succeed. Runs of the text `anseo init` scaffolds (its example prompt, or a
+                project that still has the placeholder brand) are excluded in the same way.
             api_keys (list[SetupStatusApiKeysItem]):
             clickhouse (SetupStatusClickhouse):
             docker (SetupStatusDocker):

@@ -940,6 +940,59 @@
         ],
         "type": "object"
       },
+      "FunnelStats": {
+        "description": "Story 37.14 — activation funnel of the whole instance, computed on every request. The figures stay on the instance: they are returned to the caller and sent nowhere. Returned with 200 once the request has passed the API-key check and the project check. When the figures could then not be read from the database, `error` is present, every figure is null and activation_state is needs_setup.",
+        "properties": {
+          "activation_state": {
+            "description": "The same value, by the same rules, as `activation_state` of GET /v1/setup/status.",
+            "enum": [
+              "needs_setup",
+              "needs_onboarding",
+              "onboarding_complete",
+              "activated"
+            ],
+            "type": "string"
+          },
+          "error": {
+            "description": "Present only when the database could not be read. The null figures then mean unknown, not \"nothing yet\".",
+            "type": "string"
+          },
+          "first_live_run_at": {
+            "description": "Start of the earliest run that succeeded, was answered by a real provider call (source `live`), did not use the example prompt `anseo init` scaffolds, and belongs to a project whose brand is not the scaffold's placeholder. Null when there is none.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "init_at": {
+            "description": "When the instance was initialised: the earliest anseo_sentinel row. Null when there is no such row or table, because `anseo init` has not run against this database. `anseo init --reinit` replaces the row.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "seconds_to_first_run": {
+            "description": "Whole seconds from init_at to first_live_run_at. Zero when the run is older than init_at; null when either is null.",
+            "format": "int64",
+            "minimum": 0,
+            "nullable": true,
+            "type": "integer"
+          },
+          "telemetry_mode": {
+            "description": "Always `local`.",
+            "enum": [
+              "local"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "init_at",
+          "first_live_run_at",
+          "seconds_to_first_run",
+          "activation_state",
+          "telemetry_mode"
+        ],
+        "type": "object"
+      },
       "GateFinding": {
         "type": "object",
         "required": [
@@ -1743,7 +1796,7 @@
         "description": "Story 15.1 — best-effort status probe across all deployment surfaces. Always returned 200; individual sections carry `state: \"unknown\"` + an `error` string on failure (per-probe timeout: 1s; 500ms for Docker).",
         "properties": {
           "activation_state": {
-            "description": "Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: a provider API key is configured, but no live prompt run has succeeded yet. activated: at least one successful live prompt run, meaning a run answered by a real provider call. Mock runs (synthetic responses, stored with source `mock`) are excluded: they never move the state to activated, however many succeed.",
+            "description": "Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: a provider API key is configured, but no live prompt run has succeeded yet. activated: at least one successful live prompt run, meaning a run answered by a real provider call. Mock runs (synthetic responses, stored with source `mock`) are excluded: they never move the state to activated, however many succeed. Runs of the text `anseo init` scaffolds (its example prompt, or a project that still has the placeholder brand) are excluded in the same way.",
             "enum": [
               "needs_setup",
               "needs_onboarding",
@@ -4620,6 +4673,32 @@
           }
         },
         "summary": "Story 15.1 — SSE stream of install progress events keyed by `id` (the ULID returned from POST /v1/setup/clickhouse/install). Closes when state reaches `complete` or `failed`."
+      }
+    },
+    "/v1/setup/funnel-stats": {
+      "get": {
+        "operationId": "setupFunnelStats",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProjectHeader"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FunnelStats"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          }
+        },
+        "summary": "Story 37.14 — time from `anseo init` to the first real prompt run, for the whole instance. Computed locally on request and sent nowhere. Answers 200 once the API key is accepted and the project is resolved, also when the figures could then not be read from the database (`error` is set). Answers 401 when the key is missing, malformed, unknown or revoked, or could not be looked up, for example because the database is down. Answers 404 `project_not_found` when X-Anseo-Project names no project of the instance, when it is absent or `default` and the instance does not have exactly one active project, or when the project could not be looked up. A server composed with its own caller resolver and access policy can also answer 403 or 503."
       }
     },
     "/v1/setup/status": {

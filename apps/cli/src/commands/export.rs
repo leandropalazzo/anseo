@@ -68,6 +68,9 @@ struct BundleRun {
     /// `prompt_runs.source` (`live` | `mock`), so a reader of the bundle can
     /// tell a mock run from a live one. Additive within bundle major version 1.
     source: &'static str,
+    /// `prompt_runs.example_prompt`: the run used the scaffold's example
+    /// prompt. Additive within bundle major version 1.
+    example_prompt: bool,
     started_at: chrono::DateTime<Utc>,
     finished_at: Option<chrono::DateTime<Utc>>,
     created_at: chrono::DateTime<Utc>,
@@ -116,6 +119,7 @@ pub async fn run_bundle(args: BundleArgs) -> Result<(), OpenGeoError> {
                     provider_model_version: r.provider_model_version,
                     status: r.status,
                     source: r.source.as_wire_str(),
+                    example_prompt: r.example_prompt,
                     started_at: r.started_at,
                     finished_at: r.finished_at,
                     created_at: r.created_at,

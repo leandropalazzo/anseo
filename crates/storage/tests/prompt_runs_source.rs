@@ -119,6 +119,7 @@ fn run_row(prompt_id: PromptId, source: PromptRunSource, offset_secs: i64) -> Pr
         status: "ok".into(),
         error_kind: None,
         source,
+        example_prompt: false,
         organization_id: None,
         tenant_id: None,
         created_at: at,
