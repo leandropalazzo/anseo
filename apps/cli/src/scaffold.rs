@@ -4,8 +4,9 @@
 //! `README.md`. The exact bytes are part of the FR-10 contract — schema-v0.1
 //! conformance of the scaffolded yaml is asserted by an integration test.
 
-/// The brand name the scaffold puts in `anseo.yaml`. A benchmark of it
-/// measures nothing; `anseo init` recognises it by this constant.
+/// The brand name the scaffold puts in `anseo.yaml`. A benchmark of it would
+/// measure nothing, so `anseo init` refuses one; it recognises the placeholder
+/// by this constant.
 pub const PLACEHOLDER_BRAND: &str = "Your Brand";
 
 /// The name of the scaffold's example prompt.
@@ -13,7 +14,7 @@ pub const EXAMPLE_PROMPT_NAME: &str = "example-prompt";
 
 /// The text of the scaffold's example prompt, as the configuration parser
 /// returns it. It is an instruction to the user, not a question a customer
-/// would ask, so a benchmark of it says nothing about the brand.
+/// would ask, so `anseo init` never sends it to a provider.
 /// `anseo init` recognises the example by this constant
 /// ([`is_example_prompt_text`]); a test keeps it equal to what
 /// [`anseo_yaml`] and [`ANSEO_YAML`] scaffold.
@@ -166,21 +167,25 @@ On Tier 0, `anseo init` does not stop at the scaffold: it runs a first
 benchmark and prints a verdict (brand visibility, win or loss against your
 competitors, blind spot, top rival, and how many calls ran and failed). If
 that has not happened yet (init ran with `--skip-benchmark`, or stopped
-because no provider key was configured), run it again in this directory:
+because `anseo.yaml` still held the placeholder text or no provider key was
+configured), run it again in this directory:
 
 ```sh
 anseo init
 ```
 
 On a terminal it asks for your brand name while `anseo.yaml` still holds the
-placeholder, for a first question while a prompt still holds the example
-text, and for a provider and its API key if none is configured. It writes the
-brand, the question and that provider to `anseo.yaml`.
+placeholder, for a first question while every prompt still holds the
+example text, and for a provider and its API key if none is configured. It
+writes the brand, the question and that provider to `anseo.yaml`.
 
-Without a terminal it asks nothing and writes nothing: set a key first (for
-example `OPENAI_API_KEY`) and pass `--yes`. Edit `anseo.yaml` before that:
-while the brand is still the placeholder or a prompt still holds the example
-text, the benchmark runs but is marked as not being a real result.
+Without a terminal, or with `--yes`, it asks nothing and does not edit
+`anseo.yaml`. Placeholder text is never sent to a provider, so the benchmark
+needs your own brand and at least one prompt of your own: until `anseo.yaml`
+has both, init stops with exit code 64 and says what to change. Edit
+`anseo.yaml` first, then set a key (for example `OPENAI_API_KEY`), then run
+`anseo init --yes`. A prompt that still holds the example text is left out
+when you have others.
 
 A stored key belongs to the project, and the project is identified by
 `brand.name`. So set `brand.name` before you run `anseo login <provider>`.
@@ -194,7 +199,8 @@ the brand name.
    - Set `brand.name` and `brand.variants` to your brand.
    - Replace the text of `example-prompt` with a question your customers ask
      AI assistants, and add more `prompts` as you like. The example text is
-     an instruction to you, not a question.
+     an instruction to you, not a question, and `anseo prompt run` would
+     send it as it is.
    - Declare a provider under `providers:` (`openai` and/or `anthropic`).
      `anseo prompt run` runs only the providers listed there.
 2. Authenticate at least one provider (after setting `brand.name`):

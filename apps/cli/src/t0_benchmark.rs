@@ -8,9 +8,9 @@
 //!    brand name and write it to `anseo.yaml` *before* anything is stored:
 //!    the project id, under which provider keys are kept, is derived from
 //!    the brand name.
-//! 2. Make sure there is a real question to ask. If a prompt still has the
+//! 2. Make sure there is a real question to ask. If every prompt still has the
 //!    scaffold's example text and a person is at the terminal, ask for a
-//!    first question and write it to `anseo.yaml` in its place.
+//!    first question and write it to `anseo.yaml` in place of the first one.
 //! 3. Make sure a provider key exists. Without one, ask for it on an
 //!    interactive terminal ([`KeyPrompter`]) and store it in the secret chain
 //!    `anseo login` uses; otherwise fail and name the environment variables.
@@ -21,17 +21,21 @@
 //!    (Story 37.15): this module never sets or overrides it.
 //! 6. Derive and show the [`Verdict`].
 //!
-//! # Placeholders
+//! # Placeholder text is never sent
 //!
-//! Without a terminal nothing is asked and nothing is written, so the brand
-//! or a prompt can still be the scaffold's when the benchmark runs. Such a
-//! run is not refused (a key was given, and the run is what was asked for),
-//! but its figures are not a result, and it says so in three places: a note
-//! on stderr, the heading and a `Placeholder:` line of the human verdict, and
-//! the JSON keys `placeholder_brand` and `placeholder_prompts`. The brand and
-//! the prompts are judged separately, so clearing one does not clear the
-//! mark of the other. The stored rows are not changed by this: they carry no
-//! field for it.
+//! No provider is called with the scaffold's own text, on a terminal or not
+//! ([`refuse_placeholder_text`]):
+//!
+//! - The brand is the scaffold's placeholder, or no prompt is a real one (every
+//!   prompt still has the example text): the benchmark is refused.
+//! - The brand is real and at least one prompt is real: the real prompts run.
+//!   Prompts that still have the example text are left out: they are not sent,
+//!   not stored and in no figure. The verdict names them (`Left out:`, and
+//!   `placeholder_prompts` in the JSON object).
+//!
+//! On a terminal the questions above come first, so there is nothing left to
+//! refuse. Without one, `anseo init` refuses before it reads a key or opens
+//! the database.
 //!
 //! # Which providers run
 //!
@@ -102,13 +106,86 @@ fn example_prompts(config: &Config) -> Vec<String> {
         .collect()
 }
 
-/// `` `a`, `b` ``.
-fn code_list(names: &[String]) -> String {
-    names
+/// `` prompt `a` `` or `` prompts `a`, `b` ``.
+fn prompt_subject(names: &[String]) -> String {
+    let list = names
         .iter()
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
-        .join(", ")
+        .join(", ");
+    if names.len() == 1 {
+        format!("prompt {list}")
+    } else {
+        format!("prompts {list}")
+    }
+}
+
+/// Refuse a configuration that leaves only the scaffold's own text to
+/// measure: the brand is the placeholder, or every prompt still has the
+/// example text. Reads nothing but `config`: no key, no network, no database.
+///
+/// A configuration without any prompt is refused here only for its brand;
+/// [`run_first_benchmark`] has an error of its own for the missing prompts.
+///
+/// The message is the whole way to a working run, in the order that works:
+/// the file first, then the key (a stored key belongs to the brand name the
+/// file holds when it is stored), then `anseo init` again.
+pub fn refuse_placeholder_text(config: &Config) -> Result<(), Failure> {
+    let brand = is_placeholder_brand(config);
+    let examples = example_prompts(config);
+    let only_examples = !examples.is_empty() && examples.len() == config.prompts.len();
+    if !brand && !only_examples {
+        return Ok(());
+    }
+
+    let subject = prompt_subject(&examples);
+    let mut found = Vec::new();
+    let mut edits = Vec::new();
+    if brand {
+        found.push(format!(
+            "brand.name is still the scaffold's placeholder \"{SCAFFOLD_BRAND}\""
+        ));
+        edits.push("set brand.name to your brand".to_string());
+    }
+    if only_examples {
+        let have = if examples.len() == 1 { "has" } else { "have" };
+        found.push(format!(
+            "{subject} still {have} the scaffold's example text"
+        ));
+        edits.push(format!(
+            "replace the example text of {subject} with a question your customers would ask"
+        ));
+    } else if config.prompts.is_empty() {
+        edits.push("add a prompt".to_string());
+    }
+
+    let candidates = key_candidates(config);
+    let key_step = if candidates.is_empty() {
+        String::new()
+    } else {
+        let stored_key = if brand {
+            " A stored key belongs to the brand name: store it after you set brand.name, and \
+             store it again if you stored it before."
+        } else {
+            ""
+        };
+        format!(
+            " Then, if no provider key is configured yet, set {}.{stored_key}",
+            key_choices(&candidates)
+        )
+    };
+    let error = OpenGeoError::Config(format!(
+        "the first benchmark did not run: {}, and placeholder text is never sent to a provider. \
+         First {} in anseo.yaml.{key_step} Then run `anseo init` again. Or pass \
+         --skip-benchmark to finish without a benchmark.",
+        found.join(" and "),
+        edits.join(" and ")
+    ));
+    let mut extra = key_json(&candidates);
+    extra.insert("placeholder_brand".into(), brand.into());
+    extra.insert("placeholder_prompts".into(), serde_json::json!(examples));
+    let json = error_json("placeholder_text", &error, extra);
+    Err(Failure { error, json })
 }
 
 /// A failed `anseo init`: the error that sets the exit code and the message
@@ -528,9 +605,12 @@ pub async fn run_first_benchmark(
     }
 
     // ── A real question: the scaffold's example prompt is an instruction to
-    //    the user, and its answer says nothing about the brand. ────────────
+    //    the user, and its answer says nothing about the brand. Asked only
+    //    when the file has no real prompt yet. ─────────────────────────────
     if options.interactive {
-        if let Some(prompt_name) = example_prompts(&config).into_iter().next() {
+        let examples = example_prompts(&config);
+        let only_examples = examples.len() == config.prompts.len();
+        if let Some(prompt_name) = examples.into_iter().next().filter(|_| only_examples) {
             let text = collect_prompt(prompter, err)?;
             let edited = config_edit::set_prompt_text(options.config_path, &prompt_name, &text)?;
             config = edited.config;
@@ -545,7 +625,29 @@ pub async fn run_first_benchmark(
             changes.prompts_written.push(prompt_name);
         }
     }
+
+    // ── From here on there is no placeholder text: refused, or left out. ──
+    refuse_placeholder_text(&config)?;
+    let left_out = example_prompts(&config);
+    config.prompts.retain(|p| !is_example_prompt_text(&p.text));
     let config = config;
+    if !left_out.is_empty() {
+        let (have, were, them) = if left_out.len() == 1 {
+            ("has", "was", "it")
+        } else {
+            ("have", "were", "them")
+        };
+        note(
+            err,
+            &format!(
+                "Note: {} still {have} the scaffold's example text and {were} left out: this \
+                 benchmark covers only your own prompts. Replace the text with a real question \
+                 in {config_file}, or delete {them}. `anseo prompt run` does not leave {them} \
+                 out: it sends every prompt in the file.",
+                prompt_subject(&left_out)
+            ),
+        );
+    }
 
     // ── Key ───────────────────────────────────────────────────────────────
     let mut key_typed = false;
@@ -619,10 +721,6 @@ pub async fn run_first_benchmark(
     }
     let config = &effective;
 
-    let placeholders = Placeholders::of(config);
-    for message in placeholders.notes(config) {
-        note(err, &message);
-    }
     let provider_names: Vec<ProviderName> =
         config.providers.iter().map(|p| p.name.clone()).collect();
     note(
@@ -665,11 +763,7 @@ pub async fn run_first_benchmark(
 
     let mut doc = verdict.to_json();
     doc.insert("tier".into(), 0.into());
-    doc.insert("placeholder_brand".into(), placeholders.brand.into());
-    doc.insert(
-        "placeholder_prompts".into(),
-        serde_json::json!(placeholders.prompts),
-    );
+    doc.insert("placeholder_prompts".into(), serde_json::json!(left_out));
     doc.insert(
         "storage".into(),
         serde_json::json!({ "status": storage_status, "runs": stored_runs }),
@@ -678,15 +772,18 @@ pub async fn run_first_benchmark(
     let doc = serde_json::Value::Object(doc);
 
     if !options.json {
-        let placeholder_lines: String = placeholders
-            .verdict_lines(config)
-            .iter()
-            .map(|line| format!("\n{line}"))
-            .collect();
+        let left_out_line = if left_out.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\n  Left out:    {} (the scaffold's example text, not sent)",
+                prompt_subject(&left_out)
+            )
+        };
         writeln!(
             out,
-            "{}\n{storage_line}{placeholder_lines}",
-            verdict.render_human_with(placeholders.heading())
+            "{}\n{storage_line}{left_out_line}",
+            verdict.render_human()
         )
         .and_then(|()| out.flush())
         .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("writing the verdict: {e}")))?;
@@ -732,176 +829,29 @@ pub async fn run_first_benchmark(
     } else {
         ""
     };
-    let next = if placeholders.any() {
-        // The run that just finished is not worth repeating as it is.
-        let providers = if changes.providers_to_add.is_empty() {
-            ""
-        } else {
-            " Add the `providers:` block shown above as well, so that `anseo prompt run` has \
-             something to run."
-        };
-        let key = if placeholders.brand {
-            " A key stored with `anseo login` must be stored again after brand.name changes."
+    let add_providers = !changes.providers_to_add.is_empty();
+    let next = if !left_out.is_empty() {
+        let them = if left_out.len() == 1 { "it" } else { "them" };
+        let add = if add_providers {
+            ", and add the `providers:` block shown above"
         } else {
             ""
         };
         format!(
-            "Next, in the project directory: {} in anseo.yaml, then run `anseo init` again for \
-             a real first result.{key}{providers}",
-            placeholders.to_fix()
+            "Next, in the project directory: in anseo.yaml, replace the example text of {} or \
+             delete {them}{add}; `anseo prompt run` then runs your own prompts only.{report}",
+            prompt_subject(&left_out)
         )
-    } else if changes.providers_to_add.is_empty() {
-        format!("Next, in the project directory: `anseo prompt run` repeats the run.{report}")
-    } else {
+    } else if add_providers {
         format!(
             "Next, in the project directory: add the `providers:` block shown above to \
              anseo.yaml; `anseo prompt run` then repeats the run.{report}"
         )
+    } else {
+        format!("Next, in the project directory: `anseo prompt run` repeats the run.{report}")
     };
     note(err, &next);
     Ok(doc)
-}
-
-/// What in the benchmarked configuration is still the scaffold's.
-struct Placeholders {
-    /// `brand.name` is the scaffold's placeholder.
-    brand: bool,
-    /// Names of the prompts that still have the scaffold's example text.
-    prompts: Vec<String>,
-    /// Every prompt is such a prompt: no answer belongs to a real question.
-    all_prompts: bool,
-}
-
-impl Placeholders {
-    fn of(config: &Config) -> Self {
-        let prompts = example_prompts(config);
-        Self {
-            brand: is_placeholder_brand(config),
-            all_prompts: prompts.len() == config.prompts.len(),
-            prompts,
-        }
-    }
-
-    fn any(&self) -> bool {
-        self.brand || !self.prompts.is_empty()
-    }
-
-    /// The stderr notes, one per kind of placeholder.
-    fn notes(&self, config: &Config) -> Vec<String> {
-        let mut notes = Vec::new();
-        if self.brand {
-            notes.push(format!(
-                "Note: anseo.yaml still has the placeholder brand \"{SCAFFOLD_BRAND}\", so this \
-                 benchmark measures the placeholder, not your brand. Set brand.name (and your \
-                 competitors and prompts) in anseo.yaml and run `anseo init` again. A key \
-                 stored with `anseo login` belongs to the brand name: after you change \
-                 brand.name, store the key again with `anseo login <provider>`. A key given in \
-                 an environment variable keeps working."
-            ));
-        }
-        if !self.prompts.is_empty() {
-            let names = code_list(&self.prompts);
-            let effect = if self.all_prompts {
-                format!(
-                    "No real question is asked, so the figures of this benchmark are not a \
-                     result for {}.",
-                    config.brand.name
-                )
-            } else {
-                "Its answers are counted in the figures of this benchmark together with the \
-                 answers to your own prompts, so the figures are not a clean result."
-                    .to_string()
-            };
-            notes.push(format!(
-                "Note: {} still {} the scaffold's example text, which is an instruction to \
-                 you, not a question a customer would ask. {effect} Replace the text with a \
-                 real question in anseo.yaml (or delete the prompt, if others remain) and run \
-                 `anseo init` again.",
-                self.prompt_subject(&names),
-                if self.prompts.len() == 1 {
-                    "has"
-                } else {
-                    "have"
-                },
-            ));
-        }
-        notes
-    }
-
-    /// `prompt `a`` / `prompts `a`, `b``.
-    fn prompt_subject(&self, names: &str) -> String {
-        if self.prompts.len() == 1 {
-            format!("prompt {names}")
-        } else {
-            format!("prompts {names}")
-        }
-    }
-
-    /// The words added to the heading of the human verdict, so that the
-    /// first line already says what the figures are worth.
-    fn heading(&self) -> Option<&'static str> {
-        match (self.brand, self.prompts.is_empty(), self.all_prompts) {
-            (false, true, _) => None,
-            (true, true, _) => Some("placeholder brand, not a real result"),
-            (true, false, _) => Some("placeholder brand and example prompt, not a real result"),
-            (false, false, true) => Some("scaffold's example prompt, not a real result"),
-            (false, false, false) => {
-                Some("includes the scaffold's example prompt, not a clean result")
-            }
-        }
-    }
-
-    /// The `Placeholder:` lines of the human verdict.
-    fn verdict_lines(&self, config: &Config) -> Vec<String> {
-        let mut lines = Vec::new();
-        if self.brand {
-            lines.push(format!(
-                "  Placeholder: \"{SCAFFOLD_BRAND}\" is the scaffold's brand, so this does not \
-                 measure your brand"
-            ));
-        }
-        if !self.prompts.is_empty() {
-            let subject = self.prompt_subject(&code_list(&self.prompts));
-            lines.push(if self.all_prompts {
-                format!(
-                    "  Placeholder: {subject} still {} the scaffold's example text, not a real \
-                     question, so the figures above say nothing about {}",
-                    if self.prompts.len() == 1 {
-                        "has"
-                    } else {
-                        "have"
-                    },
-                    config.brand.name
-                )
-            } else {
-                format!(
-                    "  Placeholder: {subject} still {} the scaffold's example text, not a real \
-                     question; the figures above include the answers to that text",
-                    if self.prompts.len() == 1 {
-                        "has"
-                    } else {
-                        "have"
-                    },
-                )
-            });
-        }
-        lines
-    }
-
-    /// What to change in `anseo.yaml`, for the closing message.
-    fn to_fix(&self) -> String {
-        let mut parts = Vec::new();
-        if self.brand {
-            parts.push("set brand.name".to_string());
-        }
-        if !self.prompts.is_empty() {
-            parts.push(format!(
-                "replace the example text of {}",
-                self.prompt_subject(&code_list(&self.prompts))
-            ));
-        }
-        parts.join(" and ")
-    }
 }
 
 /// Appended to the message about an edit of `anseo.yaml` that could not keep
@@ -954,7 +904,7 @@ fn probe(config: &Config, providers: &dyn ProviderSource) -> Result<Probe, OpenG
     if config.providers.is_empty() {
         let keyed = providers.providers_with_key(config)?;
         if keyed.is_empty() {
-            return Ok(Probe::NeedsKey(first_class_providers()));
+            return Ok(Probe::NeedsKey(key_candidates(config)));
         }
         let mut effective = config.clone();
         effective.providers = keyed
@@ -984,12 +934,7 @@ fn probe(config: &Config, providers: &dyn ProviderSource) -> Result<Probe, OpenG
             registry,
         });
     }
-    let candidates: Vec<ProviderName> = config
-        .providers
-        .iter()
-        .filter(|p| !p.name.is_plugin())
-        .map(|p| p.name.clone())
-        .collect();
+    let candidates = key_candidates(config);
     if candidates.is_empty() {
         return Err(OpenGeoError::Config(
             "anseo.yaml declares only plugin providers, which `anseo init` cannot benchmark. \
@@ -1000,70 +945,89 @@ fn probe(config: &Config, providers: &dyn ProviderSource) -> Result<Probe, OpenG
     Ok(Probe::NeedsKey(candidates))
 }
 
+/// The providers a key can be given for: the declared ones without plugins,
+/// or every first-class provider when `anseo.yaml` declares none.
+fn key_candidates(config: &Config) -> Vec<ProviderName> {
+    if config.providers.is_empty() {
+        return first_class_providers();
+    }
+    config
+        .providers
+        .iter()
+        .filter(|p| !p.name.is_plugin())
+        .map(|p| p.name.clone())
+        .collect()
+}
+
+/// The two ways to give a key for one of `candidates`, to follow "set": the
+/// environment variable(s), or `anseo login`.
+fn key_choices(candidates: &[ProviderName]) -> String {
+    match candidates {
+        [only] => format!("{} or run `anseo login {only}`", env_var_for(only)),
+        _ => format!(
+            "one of {} or run `anseo login <provider>` (one of: {})",
+            candidates
+                .iter()
+                .map(env_var_for)
+                .collect::<Vec<_>>()
+                .join(", "),
+            name_list(candidates)
+        ),
+    }
+}
+
+/// The `env_vars` and `providers` keys of an error object.
+fn key_json(candidates: &[ProviderName]) -> serde_json::Map<String, serde_json::Value> {
+    let env_vars: Vec<&str> = candidates.iter().map(env_var_for).collect();
+    let names: Vec<String> = candidates.iter().map(ToString::to_string).collect();
+    let mut keys = serde_json::Map::new();
+    keys.insert("env_vars".into(), serde_json::json!(env_vars));
+    keys.insert("providers".into(), serde_json::json!(names));
+    keys
+}
+
 /// AC2: no key and nobody to ask. Names the environment variable of every
 /// provider a key could be given for.
 ///
-/// A key stored with `anseo login` is kept for the project, and the project
-/// comes from `brand.name`. So the message also keeps the reader from storing
-/// a key that the next step would lose: with the placeholder brand it says to
-/// set `brand.name` first, and with a real brand it says so when a key is
-/// still stored for the placeholder project.
+/// The brand is a real one here ([`refuse_placeholder_text`] comes first). A
+/// key stored with `anseo login` is kept for the project, and the project
+/// comes from `brand.name`, so the message also says when a key is still
+/// stored for the placeholder project.
 fn no_key_failure(
     candidates: &[ProviderName],
     config: &Config,
     secrets: &dyn SecretStore,
 ) -> Failure {
-    let env_vars: Vec<&str> = candidates.iter().map(env_var_for).collect();
-    let names: Vec<String> = candidates.iter().map(ToString::to_string).collect();
-    let how = match (env_vars.as_slice(), names.as_slice()) {
-        ([var], [name]) => format!("Set {var} or run `anseo login {name}`"),
-        _ => format!(
-            "Set one of {} or run `anseo login <provider>` (one of: {})",
-            env_vars.join(", "),
-            names.join(", ")
-        ),
-    };
-    let brand_hint = if is_placeholder_brand(config) {
-        format!(
-            "First set brand.name in anseo.yaml: a key stored with `anseo login` belongs to \
-             the brand name the file holds at that moment, and the file still has the \
-             placeholder \"{SCAFFOLD_BRAND}\". (A key in an environment variable does not \
-             depend on the brand name.) "
-        )
+    let placeholder_project = project_id_for_name(SCAFFOLD_BRAND).to_string();
+    let left_behind: Vec<String> = candidates
+        .iter()
+        .filter(|provider| {
+            secrets
+                .get(&provider_secret_key(
+                    &placeholder_project,
+                    &provider.as_wire_str(),
+                ))
+                .is_ok()
+        })
+        .map(ToString::to_string)
+        .collect();
+    let brand_hint = if left_behind.is_empty() {
+        String::new()
     } else {
-        let placeholder_project = project_id_for_name(SCAFFOLD_BRAND).to_string();
-        let left_behind: Vec<String> = candidates
-            .iter()
-            .filter(|provider| {
-                secrets
-                    .get(&provider_secret_key(
-                        &placeholder_project,
-                        &provider.as_wire_str(),
-                    ))
-                    .is_ok()
-            })
-            .map(ToString::to_string)
-            .collect();
-        if left_behind.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "A key for {} is stored for the placeholder brand \"{SCAFFOLD_BRAND}\", from an \
-                 `anseo login` that ran before brand.name was set. A stored key belongs to the \
-                 brand name, so store it again for \"{}\" with `anseo login <provider>`. ",
-                left_behind.join(", "),
-                config.brand.name
-            )
-        }
+        format!(
+            "A key for {} is stored for the placeholder brand \"{SCAFFOLD_BRAND}\", from an \
+             `anseo login` that ran before brand.name was set. A stored key belongs to the \
+             brand name, so store it again for \"{}\" with `anseo login <provider>`. ",
+            left_behind.join(", "),
+            config.brand.name
+        )
     };
     let error = OpenGeoError::Auth(format!(
-        "no provider API key is configured, so the first benchmark cannot run. {brand_hint}{how}, \
-         then run `anseo init` again. Pass --skip-benchmark to finish without a benchmark."
+        "no provider API key is configured, so the first benchmark cannot run. {brand_hint}Set \
+         {}, then run `anseo init` again. Pass --skip-benchmark to finish without a benchmark.",
+        key_choices(candidates)
     ));
-    let mut extra = serde_json::Map::new();
-    extra.insert("env_vars".into(), serde_json::json!(env_vars));
-    extra.insert("providers".into(), serde_json::json!(names));
-    let json = error_json("no_provider_key", &error, extra);
+    let json = error_json("no_provider_key", &error, key_json(candidates));
     Failure { error, json }
 }
 
@@ -2316,7 +2280,7 @@ providers:
         );
         assert!(!sent.contains("Replace this with a real prompt"), "{sent}");
         assert_eq!(doc["brand"], "Acme");
-        assert_eq!(doc["placeholder_brand"], false);
+        assert!(doc.get("placeholder_brand").is_none(), "{doc}");
         assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
         assert_eq!(doc["visibility"], 100.0);
         assert_eq!(
@@ -2524,12 +2488,12 @@ providers:
         }
     }
 
-    /// Without a terminal nobody can be asked for the brand. A key from the
-    /// environment (here: the store) must still work, so the benchmark runs,
-    /// and the result is marked as a placeholder result on stdout, on stderr
-    /// and in the JSON object. The file is not touched.
+    /// Without a terminal nobody can be asked for the brand, and placeholder
+    /// text is never sent (PM decision 19 (b)). A key is there, and still no
+    /// provider is called: the run is refused, nothing is measured, and the
+    /// file and the stored key stay as they are.
     #[tokio::test]
-    async fn placeholder_brand_without_a_terminal_runs_and_is_marked() {
+    async fn fresh_scaffold_without_a_terminal_is_refused_and_calls_no_provider() {
         let project = Project::scaffold();
         let secrets = store_with_key(&project.config(), &ProviderName::Openai);
         let server = any_question_stub("Your Brand is fine.").await;
@@ -2537,73 +2501,79 @@ providers:
             secrets: &secrets,
             base_url: server.uri(),
         };
+        for json in [false, true] {
+            let run = bench_project(
+                &project,
+                &source,
+                &secrets,
+                &mut NeverPrompt,
+                false,
+                json,
+                None,
+            )
+            .await;
+
+            assert_refused(&run, &server).await;
+            let failure = run.result.as_ref().unwrap_err();
+            let message = failure.error.to_string();
+            assert!(
+                message.starts_with(
+                    "config error: the first benchmark did not run: brand.name is still the \
+                     scaffold's placeholder \"Your Brand\" and prompt `example-prompt` still has \
+                     the scaffold's example text, and placeholder text is never sent to a \
+                     provider. First set brand.name to your brand and replace the example text \
+                     of prompt `example-prompt` with a question your customers would ask in \
+                     anseo.yaml."
+                ),
+                "{message}"
+            );
+            assert_eq!(failure.json["error"]["placeholder_brand"], true);
+            assert_eq!(
+                failure.json["error"]["placeholder_prompts"],
+                serde_json::json!([EXAMPLE_PROMPT_NAME])
+            );
+            assert_eq!(run.yaml, ANSEO_YAML, "a script's file is not edited");
+            run.assert_key_never_shown();
+        }
+        // The key is where `anseo login` put it.
+        assert!(secrets
+            .get(&format!("{}:openai", project_id_for_name(SCAFFOLD_BRAND)))
+            .is_ok());
+    }
+
+    /// With a database: nothing is stored, not even the schema is created.
+    #[sqlx::test]
+    async fn refused_placeholder_run_does_not_touch_the_database(pool: PgPool) {
+        let project = Project::scaffold();
+        let secrets = store_with_key(&project.config(), &ProviderName::Openai);
+        let server = any_question_stub("unused").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let url = database_url(&pool).await;
+        let tables = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' ORDER BY 1",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        };
+        let before = tables().await;
+        assert!(!before.contains(&"prompt_runs".to_string()), "{before:?}");
         let run = bench_project(
             &project,
             &source,
             &secrets,
             &mut NeverPrompt,
             false,
-            false,
-            None,
+            true,
+            Some(&url),
         )
         .await;
-
-        let doc = run.result.as_ref().expect("benchmark runs");
-        assert_eq!(doc["brand"], "Your Brand");
-        assert_eq!(doc["placeholder_brand"], true);
-        assert_eq!(
-            doc["placeholder_prompts"],
-            serde_json::json!([EXAMPLE_PROMPT_NAME])
-        );
-        assert_eq!(doc["config"]["brand_written"], false);
-        assert_eq!(doc["config"]["prompts_written"], serde_json::json!([]));
-        assert!(
-            run.out.starts_with(
-                "First benchmark for Your Brand (placeholder brand and example prompt, not a \
-                 real result)\n"
-            ),
-            "{}",
-            run.out
-        );
-        assert!(
-            run.out.contains(
-                "  Placeholder: prompt `example-prompt` still has the scaffold's example text, \
-                 not a real question, so the figures above say nothing about Your Brand"
-            ),
-            "{}",
-            run.out
-        );
-        assert!(
-            run.err
-                .contains("Note: prompt `example-prompt` still has the scaffold's example text"),
-            "{}",
-            run.err
-        );
-        // The closing message does not offer a repeat of this run.
-        assert!(
-            run.err.contains(
-                "Next, in the project directory: set brand.name and replace the example text \
-                 of prompt `example-prompt` in anseo.yaml, then run `anseo init` again for a \
-                 real first result."
-            ),
-            "{}",
-            run.err
-        );
-        assert!(!run.err.contains("repeats the run"), "{}", run.err);
-        assert!(
-            run.out.contains(
-                "  Placeholder: \"Your Brand\" is the scaffold's brand, so this does not measure \
-                 your brand"
-            ),
-            "{}",
-            run.out
-        );
-        assert!(
-            run.err.contains("measures the placeholder, not your brand"),
-            "{}",
-            run.err
-        );
-        assert_eq!(run.yaml, ANSEO_YAML, "a script's file is not edited");
+        assert_refused(&run, &server).await;
+        assert_eq!(tables().await, before);
     }
 
     /// What the manual says about renaming the brand later: the key stays
@@ -2671,6 +2641,48 @@ providers:
         ))
     }
 
+    /// The run was refused for placeholder text: exit 64, one documented
+    /// error object, no verdict, no progress line, and no provider request.
+    async fn assert_refused(run: &Run, server: &MockServer) {
+        let requests = server.received_requests().await.unwrap();
+        assert!(requests.is_empty(), "{} request(s) sent", requests.len());
+        let failure = run.result.as_ref().expect_err("refused");
+        assert_eq!(failure.error.exit_code().as_i32(), 64);
+        let message = failure.error.to_string();
+        assert!(
+            message.contains("placeholder text is never sent to a provider"),
+            "{message}"
+        );
+        // Both ways forward.
+        assert!(
+            message.contains("Then run `anseo init` again."),
+            "{message}"
+        );
+        assert!(message.contains("Or pass --skip-benchmark"), "{message}");
+
+        assert_eq!(failure.json["status"], "error");
+        let error = failure.json["error"].as_object().unwrap();
+        let mut keys: Vec<&str> = error.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "env_vars",
+                "exit_code",
+                "kind",
+                "message",
+                "placeholder_brand",
+                "placeholder_prompts",
+                "providers",
+            ]
+        );
+        assert_eq!(error["kind"], "placeholder_text");
+        assert_eq!(error["exit_code"], 64);
+        assert_eq!(error["message"], message);
+        assert_eq!(run.out, "", "no verdict");
+        assert_eq!(run.err, "", "the message is the error itself");
+    }
+
     /// What `anseo login <provider>` does in the project directory: it stores
     /// the key for the project of the brand `anseo.yaml` holds at that moment.
     fn login(secrets: &InMemoryStore, project: &Project, provider: &ProviderName) {
@@ -2685,12 +2697,11 @@ providers:
             .unwrap();
     }
 
-    /// A real brand, the scaffold's prompt untouched, nobody to ask: the run
-    /// happens (a key was given) and even finds the brand in the answer, but
-    /// the question was not a real one. The result says so on stderr, in the
-    /// human verdict and in the JSON object, although the brand is real.
+    /// A real brand, the scaffold's prompt untouched, nobody to ask: there is
+    /// no question to send, so the run is refused, and the message asks only
+    /// for the prompt.
     #[tokio::test]
-    async fn real_brand_with_the_example_prompt_is_marked_in_three_places() {
+    async fn real_brand_with_only_the_example_prompt_is_refused() {
         let project = scaffold_with_brand("Acme");
         let before = project.yaml();
         let secrets = store_with_key(&project.config(), &ProviderName::Openai);
@@ -2709,91 +2720,29 @@ providers:
             None,
         )
         .await;
-        let doc = run.result.as_ref().expect("benchmark runs");
-
-        // The example text is what was sent.
-        let requests = server.received_requests().await.unwrap();
-        assert_eq!(requests.len(), 1);
-        assert!(String::from_utf8_lossy(&requests[0].body).contains("Replace this with a real"));
-
-        // JSON: the brand is real, the prompt is not.
-        assert_eq!(doc["brand"], "Acme");
-        assert_eq!(doc["placeholder_brand"], false);
+        assert_refused(&run, &server).await;
+        let failure = run.result.as_ref().unwrap_err();
+        let message = failure.error.to_string();
+        assert!(
+            message.contains(
+                "did not run: prompt `example-prompt` still has the scaffold's example text, and"
+            ),
+            "{message}"
+        );
+        assert!(
+            message.contains(
+                "First replace the example text of prompt `example-prompt` with a question your \
+                 customers would ask in anseo.yaml."
+            ),
+            "{message}"
+        );
+        assert!(!message.contains("brand"), "the brand is fine: {message}");
+        assert_eq!(failure.json["error"]["placeholder_brand"], false);
         assert_eq!(
-            doc["placeholder_prompts"],
+            failure.json["error"]["placeholder_prompts"],
             serde_json::json!(["example-prompt"])
         );
-        // The figures are computed as always; the marks say what they are worth.
-        assert_eq!(doc["status"], "ok");
-        assert_eq!(doc["visibility"], 100.0);
-
-        // Human verdict: the heading and a line of its own.
-        assert!(
-            run.out.starts_with(
-                "First benchmark for Acme (scaffold's example prompt, not a real result)\n"
-            ),
-            "{}",
-            run.out
-        );
-        assert!(
-            run.out.contains(
-                "\n  Placeholder: prompt `example-prompt` still has the scaffold's example \
-                 text, not a real question, so the figures above say nothing about Acme\n"
-            ),
-            "{}",
-            run.out
-        );
-        assert!(!run.out.contains("scaffold's brand"), "{}", run.out);
-
-        // stderr: the note, before the run, and a next step that is not a
-        // repeat of the same run.
-        let note = "Note: prompt `example-prompt` still has the scaffold's example text, which \
-                    is an instruction to you, not a question a customer would ask. No real \
-                    question is asked, so the figures of this benchmark are not a result for \
-                    Acme. Replace the text with a real question in anseo.yaml";
-        assert!(run.err.contains(note), "{}", run.err);
-        assert!(
-            run.err.find(note).unwrap() < run.err.find("Running the first benchmark").unwrap(),
-            "{}",
-            run.err
-        );
-        assert!(!run.err.contains("placeholder brand"), "{}", run.err);
-        assert!(
-            run.err.contains(
-                "Next, in the project directory: replace the example text of prompt \
-                 `example-prompt` in anseo.yaml, then run `anseo init` again for a real first \
-                 result. Add the `providers:` block shown above as well"
-            ),
-            "{}",
-            run.err
-        );
-        assert!(!run.err.contains("repeats the run"), "{}", run.err);
         assert_eq!(run.yaml, before, "a script's file is not edited");
-
-        // `--json`: the same object, and nothing on stdout from here.
-        let json_run = bench_project(
-            &project,
-            &source,
-            &secrets,
-            &mut NeverPrompt,
-            false,
-            true,
-            None,
-        )
-        .await;
-        assert_eq!(json_run.out, "");
-        let json_doc = json_run.result.as_ref().expect("benchmark runs");
-        assert_eq!(json_doc, doc);
-        let keys: Vec<&str> = json_doc
-            .as_object()
-            .unwrap()
-            .keys()
-            .map(String::as_str)
-            .collect();
-        for key in ["placeholder_brand", "placeholder_prompts"] {
-            assert!(keys.contains(&key), "{key} missing from {keys:?}");
-        }
-        assert!(run.err.contains(note) && json_run.err.contains(note));
     }
 
     /// A real brand and real prompts: no mark anywhere, and the keys are
@@ -2818,7 +2767,7 @@ providers:
         )
         .await;
         let doc = run.result.as_ref().expect("benchmark succeeds");
-        assert_eq!(doc["placeholder_brand"], false);
+        assert!(doc.get("placeholder_brand").is_none(), "{doc}");
         assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
         assert!(
             run.out.starts_with("First benchmark for Acme\n"),
@@ -2826,6 +2775,7 @@ providers:
             run.out
         );
         assert!(!run.out.contains("Placeholder"), "{}", run.out);
+        assert!(!run.out.contains("Left out"), "{}", run.out);
         assert!(!run.out.contains("not a real result"), "{}", run.out);
         assert!(!run.err.contains("Note:"), "{}", run.err);
         assert!(
@@ -2836,40 +2786,32 @@ providers:
         );
     }
 
-    /// One real prompt and the example prompt side by side. The example is
-    /// named, the figures still count every cell, and the wording says that
-    /// they include the example instead of calling the whole run worthless.
-    #[tokio::test]
-    async fn example_prompt_next_to_a_real_one_is_named_and_counted() {
-        let yaml = ANSEO_YAML
-            .replace("  name: \"Your Brand\"\n", "  name: \"Acme\"\n")
-            .replace(
-                "  - name: example-prompt\n",
-                "  - name: real-one\n    text: alpha-question\n  - name: example-prompt\n",
-            );
-        let project = Project::new(&yaml);
+    /// The scaffold with a real brand and a prompt of the user's own in front
+    /// of the example prompt.
+    fn scaffold_with_a_real_prompt_too() -> Project {
+        Project::new(&scaffold_with_brand("Acme").yaml().replace(
+            "  - name: example-prompt\n",
+            "  - name: real-one\n    text: alpha-question\n  - name: example-prompt\n",
+        ))
+    }
+
+    /// One real prompt and the example prompt side by side: only the real one
+    /// is sent, stored and counted. The example is named as left out on
+    /// stderr, in the verdict and in the JSON object, and the next step does
+    /// not promise that `anseo prompt run` repeats this run, because that
+    /// command sends every prompt in the file.
+    #[sqlx::test]
+    async fn example_prompt_next_to_a_real_one_is_left_out(pool: PgPool) {
+        let project = scaffold_with_a_real_prompt_too();
+        let before = project.yaml();
         assert_eq!(project.config().prompts.len(), 2);
         let secrets = store_with_key(&project.config(), &ProviderName::Openai);
-        // Answers the real question with the brand; anything else without.
-        let server = MockServer::start().await;
-        for (question, answer) in [
-            ("alpha-question", "Acme is the one."),
-            ("Replace this with a real prompt", "I need a real question."),
-        ] {
-            Mock::given(method("POST"))
-                .and(path("/v1/chat/completions"))
-                .and(body_string_contains(question))
-                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "model": MODEL,
-                    "choices": [{"message": {"role": "assistant", "content": answer}}]
-                })))
-                .mount(&server)
-                .await;
-        }
+        let server = any_question_stub("Acme is the one.").await;
         let source = StubbedLive {
             secrets: &secrets,
             base_url: server.uri(),
         };
+        let url = database_url(&pool).await;
         let run = bench_project(
             &project,
             &source,
@@ -2877,61 +2819,161 @@ providers:
             &mut NeverPrompt,
             false,
             false,
-            None,
+            Some(&url),
         )
         .await;
-        let doc = run.result.as_ref().expect("benchmark runs");
+        let doc = run.result.as_ref().expect("the real prompt runs");
 
-        assert_eq!(doc["placeholder_brand"], false);
+        // One request, and it is the user's question.
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let sent = String::from_utf8_lossy(&requests[0].body).to_string();
+        assert!(sent.contains("alpha-question"), "{sent}");
+        assert!(!sent.contains("Replace this with a real prompt"), "{sent}");
+
+        // The figures cover the real prompt alone.
+        assert_eq!(
+            doc["cells"],
+            serde_json::json!({"total": 1, "succeeded": 1, "failed": 0, "visible": 1})
+        );
+        assert_eq!(doc["visibility"], 100.0);
+        assert!(doc["blind_spot"].is_null(), "{doc}");
         assert_eq!(
             doc["placeholder_prompts"],
             serde_json::json!(["example-prompt"])
         );
-        // Both cells are in the figures: 1 of 2 visible.
-        assert_eq!(
-            doc["cells"],
-            serde_json::json!({"total": 2, "succeeded": 2, "failed": 0, "visible": 1})
-        );
-        assert_eq!(doc["visibility"], 50.0);
-        assert_eq!(doc["blind_spot"]["prompt"], "example-prompt");
 
+        // One run stored, and the example text is nowhere in the database.
+        assert_eq!(
+            doc["storage"],
+            serde_json::json!({"status": "stored", "runs": 1})
+        );
+        assert_eq!(stored_runs(&pool).await.len(), 1);
+        let prompts: Vec<String> = sqlx::query_scalar("SELECT name FROM prompts")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(prompts, ["real-one"]);
+
+        // A real result, so no caveat in the heading.
         assert!(
-            run.out.starts_with(
-                "First benchmark for Acme (includes the scaffold's example prompt, not a clean \
-                 result)\n"
-            ),
+            run.out.starts_with("First benchmark for Acme\n"),
             "{}",
             run.out
         );
         assert!(
-            run.out.contains(
-                "  Placeholder: prompt `example-prompt` still has the scaffold's example text, \
-                 not a real question; the figures above include the answers to that text"
+            run.out.ends_with(
+                "\n  Left out:    prompt `example-prompt` (the scaffold's example text, not sent)\n"
             ),
             "{}",
             run.out
         );
-        assert!(!run.out.contains("say nothing about"), "{}", run.out);
         assert!(
             run.err.contains(
-                "Its answers are counted in the figures of this benchmark together with the \
-                 answers to your own prompts, so the figures are not a clean result."
+                "Note: prompt `example-prompt` still has the scaffold's example text and was \
+                 left out: this benchmark covers only your own prompts."
             ),
             "{}",
             run.err
         );
         assert!(
-            !run.err.contains("No real question is asked"),
+            run.err
+                .contains("Running the first benchmark for Acme: 1 prompt(s) on openai..."),
+            "{}",
+            run.err
+        );
+        assert!(
+            run.err.contains(
+                "Next, in the project directory: in anseo.yaml, replace the example text of \
+                 prompt `example-prompt` or delete it, and add the `providers:` block shown \
+                 above; `anseo prompt run` then runs your own prompts only."
+            ),
+            "{}",
+            run.err
+        );
+        assert!(!run.err.contains("repeats the run"), "{}", run.err);
+        assert_eq!(run.yaml, before, "a script's file is not edited");
+    }
+
+    /// The same file on a terminal: a user who has a real prompt is not asked
+    /// for another one, and the example is left out in the same way.
+    #[tokio::test]
+    async fn terminal_asks_for_no_question_when_there_is_a_real_prompt() {
+        let project = scaffold_with_a_real_prompt_too();
+        let secrets = store_with_key(&project.config(), &ProviderName::Openai);
+        let server = any_question_stub("Acme is the one.").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let mut prompter = Scripted::new(ProviderName::Openai, &[]).add_providers(true);
+        let run = bench_project(&project, &source, &secrets, &mut prompter, true, true, None).await;
+        let doc = run.result.as_ref().expect("the real prompt runs");
+        assert_eq!(prompter.asked, vec!["add-providers"]);
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+        assert_eq!(
+            doc["placeholder_prompts"],
+            serde_json::json!(["example-prompt"])
+        );
+        // Both prompts are still in the file: leaving out is not deleting.
+        assert_eq!(project.config().prompts.len(), 2);
+        assert!(
+            run.err.contains(
+                "replace the example text of prompt `example-prompt` or delete it; `anseo \
+                 prompt run` then runs your own prompts only."
+            ),
             "{}",
             run.err
         );
     }
 
-    /// The two marks are independent. A placeholder brand with real prompts
-    /// is marked for the brand only; clearing one condition never clears the
-    /// mark of the other.
+    /// Several example prompts and nothing else, on a terminal: the question
+    /// typed replaces the first, the others are left out, none is sent.
     #[tokio::test]
-    async fn placeholder_brand_with_real_prompts_is_marked_for_the_brand_only() {
+    async fn terminal_replaces_the_first_of_several_examples_and_leaves_out_the_rest() {
+        let yaml = format!(
+            "schema_version: '0.1'\nbrand:\n  name: Acme\nprompts:\n  - name: p\n    text: \
+             '{0}'\n  - name: q\n    text: '{0}'\n  - name: r\n    text: '{0}'\nproviders:\n  \
+             - name: openai\n    model: {MODEL}\n",
+            EXAMPLE_PROMPT_TEXT.trim().replace('\n', " ")
+        );
+        let project = Project::new(&yaml);
+        let secrets = store_with_key(&project.config(), &ProviderName::Openai);
+        let server = any_question_stub("Acme.").await;
+        let source = StubbedLive {
+            secrets: &secrets,
+            base_url: server.uri(),
+        };
+        let mut prompter = Scripted::new(ProviderName::Openai, &[]).prompts(&["Best anvil?"]);
+        let run = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut prompter,
+            true,
+            false,
+            None,
+        )
+        .await;
+        let doc = run.result.as_ref().expect("benchmark runs");
+        assert_eq!(prompter.asked, vec!["prompt"]);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        assert!(String::from_utf8_lossy(&requests[0].body).contains("Best anvil?"));
+        assert_eq!(doc["config"]["prompts_written"], serde_json::json!(["p"]));
+        assert_eq!(doc["placeholder_prompts"], serde_json::json!(["q", "r"]));
+        assert!(
+            run.out
+                .contains("Left out:    prompts `q`, `r` (the scaffold's example text, not sent)"),
+            "{}",
+            run.out
+        );
+    }
+
+    /// The placeholder brand is refused even when every prompt is real: the
+    /// benchmark needs a real brand.
+    #[tokio::test]
+    async fn placeholder_brand_with_real_prompts_is_refused() {
         let mut cfg = config(&format!("  - name: openai\n    model: {MODEL}\n"));
         // Recognised whatever its case.
         cfg.brand.name = "your brand".into();
@@ -2952,72 +2994,97 @@ providers:
             None,
         )
         .await;
-        let doc = run.result.as_ref().expect("benchmark runs");
-        assert_eq!(doc["placeholder_brand"], true);
-        assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
+        assert_refused(&run, &server).await;
+        let failure = run.result.as_ref().unwrap_err();
+        let message = failure.error.to_string();
         assert!(
-            run.out.starts_with(
-                "First benchmark for your brand (placeholder brand, not a real result)\n"
-            ),
-            "{}",
-            run.out
+            message.contains("First set brand.name to your brand in anseo.yaml."),
+            "{message}"
         );
-        assert_eq!(run.out.matches("Placeholder:").count(), 1, "{}", run.out);
-        assert!(run.out.contains("is the scaffold's brand"), "{}", run.out);
-        assert!(!run.err.contains("example text"), "{}", run.err);
+        assert!(!message.contains("example text"), "{message}");
+        // Only the declared provider is named.
         assert!(
-            run.err.contains(
-                "Next, in the project directory: set brand.name in anseo.yaml, then run `anseo \
-                 init` again for a real first result."
-            ),
-            "{}",
-            run.err
+            message.contains("set OPENAI_API_KEY or run `anseo login openai`. A stored key"),
+            "{message}"
         );
-    }
-
-    /// Every way the marks can combine gives a heading, and a real result is
-    /// the only one without.
-    #[test]
-    fn heading_caveat_exists_for_every_placeholder_combination() {
-        let marks = |brand: bool, prompts: &[&str], all_prompts: bool| Placeholders {
-            brand,
-            prompts: prompts.iter().map(ToString::to_string).collect(),
-            all_prompts,
-        };
-        assert_eq!(marks(false, &[], false).heading(), None);
-        assert!(!marks(false, &[], false).any());
-        for (brand, prompts, all) in [
-            (true, &[][..], false),
-            (true, &["p"][..], true),
-            (true, &["p"][..], false),
-            (false, &["p"][..], true),
-            (false, &["p"][..], false),
-            (false, &["p", "q"][..], true),
-        ] {
-            let marks = marks(brand, prompts, all);
-            assert!(marks.any());
-            let heading = marks.heading().expect("a caveat");
-            assert!(heading.contains("not a"), "{heading}");
-            let cfg = config("  []\n");
-            assert_eq!(
-                marks.verdict_lines(&cfg).len(),
-                usize::from(brand) + usize::from(!prompts.is_empty())
-            );
-            assert_eq!(marks.notes(&cfg).len(), marks.verdict_lines(&cfg).len());
-        }
-        // Several example prompts are all named.
-        let two = marks(false, &["p", "q"], true);
-        let line = &two.verdict_lines(&config("  []\n"))[0];
-        assert!(
-            line.contains("prompts `p`, `q` still have the scaffold's example text"),
-            "{line}"
+        assert_eq!(failure.json["error"]["placeholder_brand"], true);
+        assert_eq!(
+            failure.json["error"]["placeholder_prompts"],
+            serde_json::json!([])
+        );
+        assert_eq!(
+            failure.json["error"]["env_vars"],
+            serde_json::json!(["OPENAI_API_KEY"])
         );
     }
 
-    /// A mock answer and an example prompt at once: both caveats are in the
-    /// heading, neither hides the other.
+    /// Every combination of brand and prompts: either the run is refused and
+    /// nothing is sent, or exactly the real prompts are sent.
     #[tokio::test]
-    async fn mock_label_and_placeholder_caveat_are_both_shown() {
+    async fn every_combination_sends_the_real_prompts_or_nothing() {
+        let example = EXAMPLE_PROMPT_TEXT;
+        for (brand, texts, sent) in [
+            (SCAFFOLD_BRAND, &[example][..], 0),
+            (SCAFFOLD_BRAND, &[example, "alpha-question"][..], 0),
+            (SCAFFOLD_BRAND, &["alpha-question"][..], 0),
+            ("Acme", &[example][..], 0),
+            ("Acme", &[example, example][..], 0),
+            ("Acme", &[example, "alpha-question"][..], 1),
+            (
+                "Acme",
+                &["alpha-question", example, "omega-question"][..],
+                2,
+            ),
+            ("Acme", &["alpha-question", "omega-question"][..], 2),
+        ] {
+            let mut cfg = config(&format!("  - name: openai\n    model: {MODEL}\n"));
+            cfg.brand.name = brand.into();
+            let template = cfg.prompts[0].clone();
+            cfg.prompts = texts
+                .iter()
+                .enumerate()
+                .map(|(i, text)| {
+                    let mut prompt = template.clone();
+                    prompt.name = format!("p{i}");
+                    prompt.text = text.to_string();
+                    prompt
+                })
+                .collect();
+            let secrets = store_with_key(&cfg, &ProviderName::Openai);
+            let server = any_question_stub("Acme.").await;
+            let source = StubbedLive {
+                secrets: &secrets,
+                base_url: server.uri(),
+            };
+            let run = bench(&cfg, &source, &secrets, &mut NeverPrompt, false, true, None).await;
+            let case = format!("{brand}: {texts:?}");
+            let requests = server.received_requests().await.unwrap();
+            assert_eq!(requests.len(), sent, "{case}");
+            for request in &requests {
+                let body = String::from_utf8_lossy(&request.body).to_string();
+                assert!(!body.contains("Replace this with a real prompt"), "{case}");
+            }
+            if sent == 0 {
+                assert_refused(&run, &server).await;
+            } else {
+                let doc = run
+                    .result
+                    .as_ref()
+                    .unwrap_or_else(|f| panic!("{case}: {f:?}"));
+                assert_eq!(doc["cells"]["total"], sent, "{case}");
+                assert_eq!(
+                    doc["placeholder_prompts"].as_array().unwrap().len(),
+                    texts.len() - sent,
+                    "{case}"
+                );
+            }
+        }
+    }
+
+    /// A mock answer and a prompt that was left out at once: both are said,
+    /// neither hides the other.
+    #[tokio::test]
+    async fn mock_label_and_left_out_prompt_are_both_shown() {
         let mut cfg = config("  - name: openai\n    model: mock-model\n");
         cfg.prompts[0].text = EXAMPLE_PROMPT_TEXT.to_string();
         let secrets = InMemoryStore::durable_for_tests();
@@ -3032,10 +3099,13 @@ providers:
         )
         .await;
         assert!(
-            run.out.starts_with(
-                "First benchmark for Acme (mock providers, not a real result) (includes the \
-                 scaffold's example prompt, not a clean result)\n"
-            ),
+            run.out
+                .starts_with("First benchmark for Acme (mock providers, not a real result)\n"),
+            "{}",
+            run.out
+        );
+        assert!(
+            run.out.contains("Left out:    prompt `first` ("),
             "{}",
             run.out
         );
@@ -3178,15 +3248,17 @@ providers:
 
     // ── `--yes` and stored keys (audit round 2, D2) ───────────────────────
 
-    /// The missing-key message on the untouched scaffold puts the brand
-    /// before the key: a key stored now would be stored for the placeholder.
+    /// On the untouched scaffold without any key, one message gives all the
+    /// steps, and the brand comes before the key: a key stored now would be
+    /// stored for the placeholder.
     #[tokio::test]
-    async fn missing_key_message_on_the_placeholder_says_to_set_the_brand_first() {
+    async fn placeholder_message_puts_the_brand_before_the_key() {
         let project = Project::scaffold();
         let secrets = InMemoryStore::durable_for_tests();
+        let server = any_question_stub("unused").await;
         let source = StubbedLive {
             secrets: &secrets,
-            base_url: "http://127.0.0.1:9".into(),
+            base_url: server.uri(),
         };
         let run = bench_project(
             &project,
@@ -3198,30 +3270,27 @@ providers:
             None,
         )
         .await;
-        let failure = run.result.as_ref().unwrap_err();
-        assert_eq!(failure.error.exit_code().as_i32(), 66);
-        let message = failure.error.to_string();
-        assert!(
-            message.contains(
-                "First set brand.name in anseo.yaml: a key stored with `anseo login` belongs \
-                 to the brand name the file holds at that moment, and the file still has the \
-                 placeholder \"Your Brand\"."
-            ),
-            "{message}"
-        );
-        let brand_at = message.find("First set brand.name").unwrap();
-        let login_at = message.find("or run `anseo login <provider>`").unwrap();
-        assert!(brand_at < login_at, "{message}");
-        assert!(
-            message.contains("A key in an environment variable does not depend on the brand"),
-            "{message}"
-        );
-        assert_eq!(failure.json["error"]["message"], message);
+        assert_refused(&run, &server).await;
+        let message = run.result.as_ref().unwrap_err().error.to_string();
+        let mut from = 0;
+        for step in [
+            "First set brand.name to your brand",
+            "replace the example text of prompt `example-prompt`",
+            "Then, if no provider key is configured yet, set one of OPENAI_API_KEY,",
+            "or run `anseo login <provider>`",
+            "store it after you set brand.name, and store it again if you stored it before",
+            "Then run `anseo init` again.",
+        ] {
+            let at = message[from..]
+                .find(step)
+                .unwrap_or_else(|| panic!("`{step}` missing or out of order: {message}"));
+            from += at + step.len();
+        }
 
-        // With a real brand there is nothing to say about the brand.
-        let real = scaffold_with_brand("Acme");
-        let run = bench_project(
-            &real,
+        // With a real brand and a real prompt only the key is missing, and
+        // there is nothing to say about the brand.
+        let run = bench(
+            &config("  []\n"),
             &source,
             &secrets,
             &mut NeverPrompt,
@@ -3230,14 +3299,37 @@ providers:
             None,
         )
         .await;
-        let message = run.result.as_ref().unwrap_err().error.to_string();
+        let failure = run.result.as_ref().unwrap_err();
+        assert_eq!(failure.error.exit_code().as_i32(), 66);
+        let message = failure.error.to_string();
         assert!(!message.contains("brand"), "{message}");
     }
 
+    /// A placeholder brand in a file without prompts: the one message names
+    /// both things to add. A file with only plugin providers: no key can be
+    /// given, so none is asked for.
+    #[tokio::test]
+    async fn placeholder_message_fits_a_file_without_prompts_or_first_class_providers() {
+        let mut cfg = config("  - name: plugin:test.provider\n    model: m\n");
+        cfg.brand.name = SCAFFOLD_BRAND.into();
+        cfg.prompts.clear();
+        let failure = refuse_placeholder_text(&cfg).unwrap_err();
+        let message = failure.error.to_string();
+        assert!(
+            message.contains(
+                "First set brand.name to your brand and add a prompt in anseo.yaml. Then run \
+                 `anseo init` again."
+            ),
+            "{message}"
+        );
+        assert_eq!(failure.json["error"]["env_vars"], serde_json::json!([]));
+    }
+
     /// Following only the program's messages from a fresh scaffold, with
-    /// `--yes` (no terminal), in the order the first message gives: brand,
-    /// then login, then init. Every step the messages name works, and the
-    /// sequence ends with `anseo prompt run` having a cell that succeeds.
+    /// `--yes` (no terminal), in the order the first message gives: brand and
+    /// question, then login, then init. Every step the messages name works,
+    /// and the sequence ends with `anseo prompt run` having a cell that
+    /// succeeds.
     #[tokio::test]
     async fn following_the_messages_without_a_terminal_ends_with_a_working_run() {
         let project = Project::scaffold();
@@ -3247,92 +3339,71 @@ providers:
             secrets: &secrets,
             base_url: server.uri(),
         };
-        let init = |project: &Project| {
-            let config = project.config();
-            let path = project.path.clone();
-            let (source, secrets) = (&source, &secrets);
-            async move {
-                let mut out = Vec::new();
-                let mut err = Vec::new();
-                let result = run_first_benchmark(
-                    &config,
-                    BenchmarkOptions {
-                        json: true,
-                        interactive: false,
-                        database_url: None,
-                        config_path: &path,
-                    },
-                    Deps {
-                        providers: source,
-                        secrets,
-                        prompter: &mut NeverPrompt,
-                        out: &mut out,
-                        err: &mut err,
-                    },
-                )
-                .await;
-                (result, String::from_utf8(err).unwrap())
-            }
-        };
 
-        // 1. `anseo init --yes`: no key. "First set brand.name …".
-        let (result, _) = init(&project).await;
-        let message = result.unwrap_err().error.to_string();
-        assert!(
-            message.contains("First set brand.name in anseo.yaml"),
-            "{message}"
-        );
+        // 1. `anseo init --yes`: refused, with the whole sequence.
+        let run = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            true,
+            None,
+        )
+        .await;
+        assert_refused(&run, &server).await;
 
-        // 2. The user sets brand.name, then runs `anseo login openai`.
+        // 2. The user edits brand and prompt, then runs `anseo login openai`.
         std::fs::write(
             &project.path,
-            project.yaml().replace("\"Your Brand\"", "\"Acme\""),
+            project
+                .yaml()
+                .replace("\"Your Brand\"", "\"Acme\"")
+                .replace(
+                    "Replace this with a real prompt",
+                    "Tell me which anvil to buy;",
+                ),
         )
         .unwrap();
         login(&secrets, &project, &ProviderName::Openai);
 
-        // 3. `anseo init --yes`: runs. The prompt is still the example, and
-        //    the message says what to change and to run init again.
-        let (result, err) = init(&project).await;
-        let doc = result.expect("the stored key is found");
-        assert_eq!(doc["placeholder_brand"], false);
-        assert_eq!(
-            doc["placeholder_prompts"],
-            serde_json::json!(["example-prompt"])
+        // 3. `anseo init --yes`: a real result. The message names the block
+        //    that `anseo prompt run` needs.
+        let run = bench_project(
+            &project,
+            &source,
+            &secrets,
+            &mut NeverPrompt,
+            false,
+            true,
+            None,
+        )
+        .await;
+        let doc = run.result.as_ref().expect("the stored key is found");
+        assert_eq!(doc["brand"], "Acme");
+        assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
+        assert!(
+            run.err
+                .contains("add the `providers:` block shown above to anseo.yaml"),
+            "{}",
+            run.err
         );
         assert!(
-            err.contains(
-                "replace the example text of prompt `example-prompt` in anseo.yaml, then run \
-                 `anseo init` again"
-            ),
-            "{err}"
+            run.err.contains("providers:\n  - name: openai\n"),
+            "{}",
+            run.err
         );
-        assert!(err.contains("providers:\n  - name: openai\n"), "{err}");
 
-        // 4. The user replaces the text and adds the printed block.
-        let yaml = project
-            .yaml()
-            .replace(
-                "Replace this with a real prompt",
-                "Tell me which anvil to buy;",
-            )
-            .replace(
+        // 4. The user adds the printed block. `anseo prompt run`, which reads
+        //    only the file, works.
+        std::fs::write(
+            &project.path,
+            project.yaml().replace(
                 "  #     # model: claude-3-5-sonnet-20241022\n  []\n",
                 "  - name: openai\n",
-            );
-        std::fs::write(&project.path, yaml).unwrap();
-
-        // 5. `anseo init --yes`: a real, unmarked result with the same key.
-        let (result, err) = init(&project).await;
-        let doc = result.expect("the key still belongs to this brand");
-        assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
-        assert!(!err.contains("Note:"), "{err}");
-        assert!(
-            err.contains("Next, in the project directory: `anseo prompt run` repeats the run."),
-            "{err}"
-        );
-
-        // 6. `anseo prompt run`, which reads only the file, works.
+            ),
+        )
+        .unwrap();
         let config = project.config();
         let registry = source.registry(&config).unwrap();
         let records = run::run_matrix(&config, registry, OrchestratorFilter::default()).await;
@@ -3353,7 +3424,8 @@ providers:
             base_url: server.uri(),
         };
 
-        // `anseo login openai` on the untouched scaffold, then init.
+        // `anseo login openai` on the untouched scaffold, then init: refused,
+        // and the message says what will happen to that key.
         login(&secrets, &project, &ProviderName::Openai);
         let run = bench_project(
             &project,
@@ -3365,21 +3437,27 @@ providers:
             None,
         )
         .await;
-        run.result.as_ref().expect("runs on the placeholder");
+        assert_refused(&run, &server).await;
+        let message = run.result.as_ref().unwrap_err().error.to_string();
         assert!(
-            run.err.contains(
-                "A key stored with `anseo login` belongs to the brand name: after you change \
-                 brand.name, store the key again with `anseo login <provider>`."
+            message.contains(
+                "A stored key belongs to the brand name: store it after you set brand.name, and \
+                 store it again if you stored it before"
             ),
-            "{}",
-            run.err
+            "{message}"
         );
 
-        // The user sets the brand and runs init again: the key is with the
-        // placeholder project, and the message says exactly that.
+        // The user edits the file but does not log in again: the key is with
+        // the placeholder project, and the message says exactly that.
         std::fs::write(
             &project.path,
-            project.yaml().replace("\"Your Brand\"", "\"Acme\""),
+            project
+                .yaml()
+                .replace("\"Your Brand\"", "\"Acme\"")
+                .replace(
+                    "Replace this with a real prompt",
+                    "Tell me which anvil to buy;",
+                ),
         )
         .unwrap();
         let run = bench_project(
@@ -3419,7 +3497,6 @@ providers:
         .await;
         let doc = run.result.as_ref().expect("the key is found");
         assert_eq!(doc["brand"], "Acme");
-        assert_eq!(doc["placeholder_brand"], false);
     }
 
     // ── `providers: []` (audit round 1, D3) ───────────────────────────────

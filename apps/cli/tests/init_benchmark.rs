@@ -2,8 +2,10 @@
 //!
 //! These tests spawn the real binary. None reaches a provider: either no key
 //! is configured, or the benchmark is skipped, or the configured model is one
-//! the adapter rejects before any request is built. The key values used here
-//! are not keys. Every process that runs init gets its own home directory.
+//! the adapter rejects before any request is built, or init refuses because
+//! the file still holds placeholder text (and then a loopback proxy that
+//! counts connections would catch any call). The key values used here are not
+//! keys. Every process that runs init gets its own home directory.
 //!
 //! The successful run through a real adapter (AC1, AC3, AC6 with `ok` rows)
 //! is tested in-process in `src/t0_benchmark.rs`, against a loopback stub.
@@ -34,6 +36,57 @@ providers:
     model: not-a-real-model
 "#;
 
+/// [`REJECTED_MODEL_YAML`] without a declared provider: a real brand, a real
+/// prompt, and every first-class provider is a candidate for a key.
+fn no_declared_provider_yaml() -> String {
+    REJECTED_MODEL_YAML.replace(
+        "providers:\n  - name: openai\n    model: not-a-real-model\n",
+        "providers: []\n",
+    )
+}
+
+/// A loopback HTTPS proxy that counts connections and answers none. With it
+/// in the environment of the child, every provider request of the binary goes
+/// here instead of to the network.
+struct CountingProxy {
+    url: String,
+    connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl CountingProxy {
+    fn start() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = connections.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(stream);
+            }
+        });
+        Self { url, connections }
+    }
+
+    fn configure(&self, cmd: &mut std::process::Command) {
+        for var in [
+            "HTTPS_PROXY",
+            "https_proxy",
+            "HTTP_PROXY",
+            "http_proxy",
+            "ALL_PROXY",
+            "all_proxy",
+        ] {
+            cmd.env(var, &self.url);
+        }
+        cmd.env_remove("NO_PROXY").env_remove("no_proxy");
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 fn output_text(bytes: &[u8]) -> String {
     String::from_utf8(bytes.to_vec()).expect("utf-8 output")
 }
@@ -57,6 +110,7 @@ fn single_json_object(stdout: &[u8]) -> serde_json::Value {
 #[test]
 fn yes_without_key_exits_nonzero_and_names_the_env_vars() {
     let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("anseo.yaml"), no_declared_provider_yaml()).unwrap();
     let assert = init_benchmark(dir.path())
         .args(["--yes", "--dir"])
         .arg(dir.path())
@@ -70,29 +124,164 @@ fn yes_without_key_exits_nonzero_and_names_the_env_vars() {
     }
     assert!(stderr.contains("anseo login <provider>"), "{stderr}");
     assert!(stderr.contains("--skip-benchmark"), "{stderr}");
-    // The fresh scaffold still has the placeholder brand, and a key stored
-    // with `anseo login` belongs to the brand name: the message puts the
-    // brand before the key (audit round 2, D2).
-    let brand_first = stderr
-        .find("First set brand.name in anseo.yaml")
-        .unwrap_or_else(|| panic!("no brand-first advice: {stderr}"));
-    assert!(
-        brand_first < stderr.find("anseo login <provider>").unwrap(),
-        "{stderr}"
-    );
     assert_eq!(
         output_text(&output.stdout),
         "",
         "no verdict, nothing on stdout"
     );
+}
 
-    // The scaffold is kept, so setting the key and running again resumes.
-    assert!(dir.path().join("anseo.yaml").exists());
+/// The exact message on an untouched scaffold: what was found, then every
+/// step to a working run in the order that works, then the other way out.
+const PLACEHOLDER_MESSAGE: &str = "config error: the first benchmark did not run: brand.name is \
+    still the scaffold's placeholder \"Your Brand\" and prompt `example-prompt` still has the \
+    scaffold's example text, and placeholder text is never sent to a provider. First set \
+    brand.name to your brand and replace the example text of prompt `example-prompt` with a \
+    question your customers would ask in anseo.yaml. Then, if no provider key is configured yet, \
+    set one of OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY, PERPLEXITY_API_KEY, \
+    GROK_API_KEY, MISTRAL_API_KEY, OPENROUTER_API_KEY or run `anseo login <provider>` (one of: \
+    openai, anthropic, gemini, perplexity, grok, mistral, openrouter). A stored key belongs to \
+    the brand name: store it after you set brand.name, and store it again if you stored it \
+    before. Then run `anseo init` again. Or pass --skip-benchmark to finish without a benchmark.";
+
+/// A fresh scaffold without a terminal (PM decision 19 (b)): with a key or
+/// without, in human and `--json` form, init refuses with the same message,
+/// makes no connection, and keeps the scaffold. Running it again resumes from
+/// that scaffold with the same answer.
+#[test]
+fn fresh_scaffold_is_refused_before_any_provider_call() {
+    for (key, flags) in [
+        (Some(UNSENT_KEY), &["--yes", "--json"][..]),
+        (Some(UNSENT_KEY), &["--yes"][..]),
+        (Some(UNSENT_KEY), &["--json"][..]),
+        (None, &["--yes", "--json"][..]),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let proxy = CountingProxy::start();
+        for attempt in ["fresh", "resumed"] {
+            let mut cmd = common::init_benchmark_std(dir.path());
+            proxy.configure(&mut cmd);
+            if let Some(key) = key {
+                cmd.env("OPENAI_API_KEY", key);
+            }
+            // Not a terminal, also when the tests run on one.
+            cmd.stdin(std::process::Stdio::null());
+            let output = cmd
+                .args(flags)
+                .arg("--dir")
+                .arg(dir.path())
+                .output()
+                .unwrap();
+            let stderr = output_text(&output.stderr);
+            let case = format!("{flags:?}, {attempt}: {stderr}");
+
+            assert_eq!(proxy.connections(), 0, "a provider was called: {case}");
+            assert_eq!(output.status.code(), Some(64), "{case}");
+            assert!(
+                stderr.contains(&format!("error: {PLACEHOLDER_MESSAGE}\n")),
+                "{case}"
+            );
+            assert!(!stderr.contains(UNSENT_KEY), "{case}");
+            assert_eq!(
+                stderr.contains("Found existing anseo.yaml"),
+                attempt == "resumed",
+                "{case}"
+            );
+            if flags.contains(&"--json") {
+                assert_eq!(
+                    single_json_object(&output.stdout),
+                    serde_json::json!({
+                        "status": "error",
+                        "error": {
+                            "kind": "placeholder_text",
+                            "exit_code": 64,
+                            "message": PLACEHOLDER_MESSAGE,
+                            "placeholder_brand": true,
+                            "placeholder_prompts": ["example-prompt"],
+                            "env_vars": PROVIDER_KEY_ENV_VARS,
+                            "providers": ["openai", "anthropic", "gemini", "perplexity",
+                                          "grok", "mistral", "openrouter"],
+                        }
+                    })
+                );
+            } else {
+                assert_eq!(output_text(&output.stdout), "", "{case}");
+            }
+            for name in ["anseo.yaml", ".gitignore", "README.md"] {
+                assert!(dir.path().join(name).exists(), "{name} missing: {case}");
+            }
+        }
+    }
+}
+
+/// The control for the test above: the call of a project with a real brand, a
+/// real prompt and a model the adapter accepts does arrive at the proxy, so
+/// zero connections there means that no provider was called.
+#[test]
+fn counting_proxy_sees_the_call_of_a_real_project() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("anseo.yaml"),
+        REJECTED_MODEL_YAML.replace("not-a-real-model", "gpt-4o-2024-08-06"),
+    )
+    .unwrap();
+    let proxy = CountingProxy::start();
+    let mut cmd = common::init_benchmark_std(dir.path());
+    proxy.configure(&mut cmd);
+    let output = cmd
+        .env("OPENAI_API_KEY", UNSENT_KEY)
+        .args(["--yes", "--json", "--dir"])
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "the proxy answers nothing");
+    assert!(proxy.connections() > 0, "the call went past the proxy");
+}
+
+/// With `DATABASE_URL` set, the refusal comes before the preflight of Story
+/// 37.9: no table, no sentinel row, no sentinel file.
+#[sqlx::test]
+async fn fresh_scaffold_is_refused_before_the_database_is_touched(pool: PgPool) {
+    let name: String = sqlx::query_scalar("SELECT current_database()::text")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut url =
+        reqwest::Url::parse(&std::env::var("DATABASE_URL").expect("DATABASE_URL")).unwrap();
+    url.set_path(&name);
+    let dir = TempDir::new().unwrap();
+    let proxy = CountingProxy::start();
+    let mut cmd = common::init_benchmark_std(dir.path());
+    proxy.configure(&mut cmd);
+    cmd.env("OPENAI_API_KEY", UNSENT_KEY)
+        .env("DATABASE_URL", url.as_str())
+        .args(["--yes", "--json", "--dir"])
+        .arg(dir.path());
+    let output = tokio::task::spawn_blocking(move || cmd.output().unwrap())
+        .await
+        .unwrap();
+
+    assert_eq!(proxy.connections(), 0);
+    assert_eq!(output.status.code(), Some(64));
+    let doc = single_json_object(&output.stdout);
+    assert_eq!(doc["error"]["kind"], "placeholder_text");
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT tablename::text FROM pg_tables WHERE schemaname = 'public' \
+         AND (tablename LIKE 'anseo%' OR tablename LIKE 'prompt%')",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(tables.is_empty(), "{tables:?}");
+    assert!(!common::test_home(dir.path())
+        .join("data/anseo/sentinel.uuid")
+        .exists());
 }
 
 #[test]
 fn no_terminal_without_key_exits_nonzero_even_without_yes() {
     let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("anseo.yaml"), no_declared_provider_yaml()).unwrap();
     init_benchmark(dir.path())
         .arg("--dir")
         .arg(dir.path())
@@ -135,6 +324,7 @@ fn missing_key_message_names_only_the_declared_provider() {
 #[test]
 fn json_without_key_prints_one_error_object_and_keeps_stderr_for_people() {
     let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("anseo.yaml"), no_declared_provider_yaml()).unwrap();
     let assert = init_benchmark(dir.path())
         .args(["--yes", "--json", "--dir"])
         .arg(dir.path())
@@ -189,8 +379,8 @@ fn json_scaffold_refusal_is_one_error_object() {
 #[test]
 fn skip_benchmark_exits_zero_and_points_to_login_and_prompt_run() {
     let dir = TempDir::new().unwrap();
-    // The same invocation without the flag fails for want of a key
-    // (`yes_without_key_exits_nonzero_and_names_the_env_vars`).
+    // The same invocation without the flag is refused: nothing but
+    // placeholder text (`fresh_scaffold_is_refused_before_any_provider_call`).
     let assert = init_benchmark(dir.path())
         .args(["--yes", "--skip-benchmark", "--dir"])
         .arg(dir.path())
@@ -301,7 +491,6 @@ fn json_verdict_with_no_successful_cell_is_one_object_and_exit_2() {
         "partial",
         "failures",
         "storage",
-        "placeholder_brand",
         "placeholder_prompts",
         "config",
     ] {
@@ -311,7 +500,7 @@ fn json_verdict_with_no_successful_cell_is_one_object_and_exit_2() {
     assert_eq!(doc["tier"], 0);
     assert_eq!(doc["source"], "live");
     assert_eq!(doc["brand"], "Acme");
-    assert_eq!(doc["placeholder_brand"], false);
+    assert!(doc.get("placeholder_brand").is_none(), "{doc}");
     assert_eq!(doc["placeholder_prompts"], serde_json::json!([]));
     assert_eq!(
         doc["config"],
@@ -571,13 +760,15 @@ fn scaffolded_readme_explains_the_first_benchmark() {
     // Audit round 2: the example prompt is not a question (D1), and the
     // brand comes before the stored key (D2).
     assert!(
-        readme.contains("for a first question while a prompt still holds the example"),
+        readme.contains("for a first question while every prompt still holds the\nexample text"),
         "{readme}"
     );
+    // PM decision 19 (b).
     assert!(
-        readme.contains("is marked as not being a real result"),
+        readme.contains("Placeholder text is never sent to a provider"),
         "{readme}"
     );
+    assert!(readme.contains("init stops with exit code 64"), "{readme}");
     assert!(
         readme.contains("set `brand.name` before you run `anseo login <provider>`"),
         "{readme}"

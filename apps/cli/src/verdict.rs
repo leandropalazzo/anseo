@@ -376,14 +376,6 @@ impl Verdict {
 
     /// The human verdict, one line per value, without a trailing newline.
     pub fn render_human(&self) -> String {
-        self.render_human_with(None)
-    }
-
-    /// [`Self::render_human`] with `caveat` added to the heading, in
-    /// parentheses. The caller uses it for what this module cannot know:
-    /// that the brand or a prompt is still the scaffold's placeholder, so the
-    /// figures below the heading are not a result.
-    pub fn render_human_with(&self, caveat: Option<&str>) -> String {
         let brand = &self.brand;
         let mut lines = Vec::new();
 
@@ -392,8 +384,7 @@ impl Verdict {
             Some(Provenance::Mixed) => " (some cells answered by mock providers)",
             _ => "",
         };
-        let caveat = caveat.map_or_else(String::new, |text| format!(" ({text})"));
-        lines.push(format!("First benchmark for {brand}{label}{caveat}"));
+        lines.push(format!("First benchmark for {brand}{label}"));
 
         let cells = &self.cells;
         let mut cell_line = format!(

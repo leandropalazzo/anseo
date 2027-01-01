@@ -8,6 +8,10 @@
 //! 2. Interactive TTY: prompt user to confirm or change tier.
 //!    Non-interactive (`--yes` or non-TTY): tier 0 (solo CLI, CI-safe).
 //! 3. Scaffold `anseo.yaml`, `.gitignore`, `README.md`.
+//!    Tier 0 without a terminal (or with `--yes`), unless `--skip-benchmark`
+//!    is given: stop here with exit 64 when `anseo.yaml` has no brand or no
+//!    prompt of the user's own (37.13). The scaffolded files stay; no key is
+//!    read and the database is not opened.
 //! 4. Bring up the tier backend (no-op for T0, spawn serve for T1, compose-up for T2).
 //! 5. Call `run_preflight()` (stub in 37.8, real identity probe in 37.9).
 //! 6. Tier 1/2: wait for health and hand off to the web onboarding (37.10).
@@ -73,8 +77,10 @@ pub struct InitArgs {
 
     /// Non-interactive mode: ask nothing. Skips the tier prompt and defaults
     /// to Tier 0 (solo CLI); on Tier 0 no brand, prompt, key or provider
-    /// question is asked and anseo.yaml is not edited, so a provider key must
-    /// already be configured unless --skip-benchmark is given. Implies --force for existing files unless
+    /// question is asked and anseo.yaml is not edited. Unless --skip-benchmark
+    /// is given, anseo.yaml must therefore already hold your own brand and a
+    /// prompt of your own (a new project does not: exit 64), and a provider
+    /// key must be configured. Implies --force for existing files unless
     /// --no-overwrite is also set.
     #[arg(long)]
     pub yes: bool,
@@ -512,6 +518,22 @@ fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> 
         t
     };
 
+    // ── Tier 0: is there anything real to measure? ───────────────────────────
+    // `None` when this init runs no benchmark. Without a terminal nobody can
+    // replace the scaffold's text, so refuse here: before the preflight writes
+    // to the database and before any key is read.
+    let config_path = dir.join("anseo.yaml");
+    let interactive = questions_allowed(args.yes, host.stdin_is_terminal);
+    let benchmark_config = if tier == 0 && !args.skip_benchmark {
+        let config = anseo_core::Config::from_path(&config_path).map_err(OpenGeoError::from)?;
+        if !interactive {
+            t0_benchmark::refuse_placeholder_text(&config)?;
+        }
+        Some(config)
+    } else {
+        None
+    };
+
     // ── Bring-up phase ───────────────────────────────────────────────────────
     bring_up_tier_with(tier, &dir, host)?;
 
@@ -543,7 +565,7 @@ fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> 
     // The DATABASE_URL hint for Tier 0 was printed by the bring-up above.
     eprintln!("✓ Tier 0 (solo CLI): no server to start.");
 
-    if args.skip_benchmark {
+    let Some(config) = benchmark_config else {
         eprintln!(
             "Benchmark skipped (--skip-benchmark). Next: set your brand, prompts and a provider \
              in anseo.yaml; after that (a stored key belongs to the brand name) store the \
@@ -551,15 +573,13 @@ fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> 
              first benchmark here."
         );
         return Ok(t0_benchmark::skipped_json(0, SkipReason::SkipBenchmark));
-    }
+    };
 
-    let config_path = dir.join("anseo.yaml");
-    let config = anseo_core::Config::from_path(&config_path).map_err(OpenGeoError::from)?;
     t0_benchmark::run_blocking(
         &config,
         BenchmarkOptions {
             json: args.json,
-            interactive: questions_allowed(args.yes, host.stdin_is_terminal),
+            interactive,
             database_url: host.database_url.as_deref(),
             config_path: &config_path,
         },
@@ -568,7 +588,8 @@ fn run_inner(args: InitArgs, host: &Host) -> Result<serde_json::Value, Failure> 
 
 /// Whether Tier 0 may ask for the brand name, a first question, a provider
 /// key or a change to `anseo.yaml`: only when a person is at the terminal and did not pass
-/// `--yes`. Otherwise nothing is asked and a missing key is an error.
+/// `--yes`. Otherwise nothing is asked, and placeholder text or a missing key
+/// is an error.
 fn questions_allowed(yes: bool, stdin_is_terminal: bool) -> bool {
     stdin_is_terminal && !yes
 }
