@@ -294,57 +294,86 @@ set `ANSEO_WEB_CLIENT_IP_SOURCE_HEADER` to the header the hosting platform sets
 to the real client address (for example `Fly-Client-IP`) and `ANSEO_CLIENT_IP_HEADER`
 to the same header name the API reads; the BFF then forwards that one address.
 
-Log events to watch. They carry the WorkOS user id and the WorkOS
-organization id (for one reason of the first event the external id of the
-organization instead), and no token and no email address:
+Log events to watch. None of them carries a token or an email address. Only
+those with `workos_user_id` in the column "Fields" say which user it was about.
 
-| Event | Level | What to do |
-|---|---|---|
-| `provisioning.workos_organization_left` | warning | A request left in WorkOS an organization for a self-created workspace, or possibly one, that no workspace is known to be bound to. Follow the steps below |
-| `provisioning.workos_organization_cleanup_failed` | warning | The API tried to delete the organization it had created for a user who is gone, and WorkOS did not delete it. No workspace was bound to it. Delete it in the WorkOS dashboard |
-| `provisioning.workos_organization_discarded` | info | The API deleted the organization it had created for a user who is gone. Nothing to do |
-| `provisioning.workos_failed` | error | A call to WorkOS failed or its answer was not usable. The `operation` field names the call. Most such requests answer 503. Many of these lines at once, or one for every user of one kind, point to a wrong assumption about WorkOS: see "Before sign-ups open" below |
+| Event | Level | Fields | What to do |
+|---|---|---|---|
+| `provisioning.workos_organization_left` | warning | `workos_user_id`, `workos_org_id`, `created_by_request`, `reason`. With the reason `creation_unanswered`: `external_id` instead of `workos_org_id` | A request left in WorkOS an organization for a self-created workspace, or possibly one, that no workspace is known to be bound to. Follow the steps below |
+| `provisioning.workos_organization_cleanup_failed` | warning | `workos_user_id`, `workos_org_id` | The API tried to delete the organization it had created for a user who is gone, and WorkOS did not confirm it. Follow the steps below; do not delete it without them |
+| `provisioning.workos_organization_discarded` | info | `workos_user_id`, `workos_org_id` | The API deleted the organization it had created for a user who is gone, or WorkOS answered that it does not exist (404). Nothing to do, except at the first such line: look in WorkOS whether the organization is really gone |
+| `provisioning.workos_failed` | error | `operation`, `status`, `error`. No `status` when WorkOS gave no answer or the answer was about something else | A call to WorkOS failed or its answer was not usable. `operation` names the call. The line does not say which user it was about. Most such requests answer 503. Many lines with the same `operation` point to an outage or to a wrong assumption about WorkOS: see "Before sign-ups open" below |
+| `provisioning.workos_listing_too_long` | error | `operation` | A WorkOS list did not end after 20 pages. The request answered 503 |
+| `provisioning.superseded` | info | `workos_user_id` | The request answered 503 because the stored membership events do not give the role that the request read (a newer event, or a deleted membership). See the text on the two clocks above |
+| `workspace_provisioning.unknown_role` | warning | `workos_user_id` | A WorkOS membership has no role or one that is not an Anseo role. It was skipped. Correct the role in WorkOS |
 
-Steps for `provisioning.workos_organization_left`:
+A 404 from WorkOS is logged as `provisioning.workos_failed` for
+`list_memberships`, `list_invitations`, `create_organization`,
+`create_membership` and `update_membership`. For `get_user`,
+`get_organization` and `delete_organization` it is a normal answer and is not
+logged.
 
-1. Find the organization in WorkOS by the `workos_org_id` of the warning. With
-   the reason `creation_unanswered` the warning has no organization id: look
-   in WorkOS for the organization with the `external_id` of the warning
-   (`anseo-selfserve:<WorkOS user id>`). If WorkOS has no such organization,
-   nothing is to do. That can also happen with the reason
-   `not_created_by_request`, when a concurrent request of the same user
-   deleted the organization a moment earlier.
-2. `SELECT id FROM organizations WHERE workos_org_id = '<organization id>'`.
-   A row: nothing to do. Never delete an organization that has a workspace.
-3. No row: `SELECT id, deactivated_at FROM operators WHERE workos_user_id =
-   '<workos_user_id>'`.
-   - An operator row exists (the user has a workspace elsewhere, was removed
-     from every organization, or is deactivated): no request will bind the
-     organization. Delete it in the WorkOS dashboard.
-   - No operator row and the user is deleted in WorkOS: delete it.
-   - No operator row and the user exists in WorkOS: leave it. The user's next
-     request that creates a workspace binds it. If the user joins an inviting
-     organization instead, nothing logs the organization again; delete it
-     then.
+**Steps for `provisioning.workos_organization_left` and
+`provisioning.workos_organization_cleanup_failed`.** They are the same for
+every reason. Keep their order: a user can try again between any two of them.
+Run the queries on the primary database, not on a replica: a replica can lack
+a workspace that was just committed.
+
+1. **Find the organization in WorkOS**, by the `workos_org_id` of the warning. With the reason `creation_unanswered` the warning has no organization id: look for the organization with the `external_id` of the warning and take its organization id. If WorkOS has no such organization, there is nothing to delete; stop. With `creation_unanswered` look once more a quarter of an hour later, in case WorkOS finished the creation late.
+2. **Find out whether a request can still bind it.** Do this before step 3, never after it.
+   1. `SELECT id, deactivated_at FROM operators WHERE workos_user_id = '<workos_user_id>'`. If there is a row, no request can bind the organization from now on: a new workspace and its operator are committed together, and a user who has an operator, active or not, never gets another workspace from a request. Go to step 3.
+   2. No row: `SELECT deleted_at FROM workos_deleted_users WHERE workos_user_id = '<workos_user_id>'`. If there is a row, every write for this user is refused from now on. Go to step 3.
+   3. No row in either: look the user up in WorkOS by the user id.
+      - **WorkOS no longer has the user.** The `user.deleted` event has not been recorded yet, and a request that is still running can commit a workspace. Do not delete the organization yet. Start step 2 again when the event has been recorded. If it never is, wait one hour from the moment you saw that the user is gone, then go to step 3. New requests of this user are refused with 401, and a request runs for minutes at most.
+      - **WorkOS still has the user.** Do not delete the organization; stop. A request of this user can bind it at any moment. This is also so while their requests are refused (for example 403 `membership_removed` or 409 `invitation_pending`), because that ends when the membership or the invitation changes in WorkOS. Note the organization and run these steps again later: they come to an end when the user has an operator or is deleted. If the user joined another organization, the operator row is there and the steps lead to the deletion.
+3. **Right before every deletion**, also when you ran it earlier: `SELECT id FROM organizations WHERE workos_org_id = '<organization id>'`.
+   - There is a row: stop. The organization has a workspace. Never delete it.
+   - There is no row: delete the organization in the WorkOS dashboard now. If anything comes between this query and the deletion, run the query again first.
 
 When the API process stops during a request, or the request panics because
 of a bug, nothing is logged, and an organization that WorkOS had already
-created stays there. Its external id
-starts with `anseo-selfserve:` and no row of `organizations` has its id.
+created stays there. A restart that waits for open connections does not wait
+for a request whose caller has closed the connection. Such an organization has
+an external id that starts with `anseo-selfserve:`, and no row of
+`organizations` has its id in `workos_org_id`. The same steps apply to it; the
+WorkOS user id is the external id without `anseo-selfserve:`.
 `docs/hosted-web-auth.md` lists the reasons the first event carries.
 
 **Before sign-ups open.** Do all of this before the switch is on for real
 users:
 
-1. Try the full flow against a real WorkOS environment: a new user creates a
-   workspace, an invited user joins, a request is retried after a failed
-   attempt, a member's role is changed in WorkOS, a user is deleted in WorkOS.
-   This has never been done from this repository; the tests use a local fake.
-   The API fails closed: if a real WorkOS answer differs from what the code
-   assumes, `POST /v1/workspaces` answers 503 for everyone, or for every user
-   of one kind. Look at the log event `provisioning.workos_failed` and its
-   `operation` field. The assumptions are listed in `docs/hosted-web-auth.md`
-   under "Not verified against the real WorkOS API".
+1. Try the full flow against a real WorkOS environment. This has never been
+   done from this repository; the tests use a local fake. Compare the result of
+   EVERY step with the expected one; looking for 503 is not enough.
+   `docs/hosted-web-auth.md` ("Expected results") has the steps in full:
+
+   | Step | Expected result |
+   |---|---|
+   | New user | 201, role `owner`, one workspace |
+   | The same request again, a few minutes later | 200, same `org_id`, role still `owner` |
+   | A retry with the WorkOS organization of an earlier attempt | 201, role `owner`, and that same organization; no second one in WorkOS |
+   | Invited user who has not accepted | 409 `invitation_pending` |
+   | Invited user who accepted | 200, the inviting workspace, the invited role |
+   | Invited user who accepted and was removed or deactivated in WorkOS | 403 `membership_removed` |
+   | Role changed in WorkOS | the repeated request shows the new role; webhook outcome `membership_synced` |
+   | User deleted in WorkOS, with a token that has not expired | 401 until the event is recorded, then 403 `account_deactivated` |
+
+   A wrong assumption about WorkOS shows in one of these ways:
+   - 503, mostly with `provisioning.workos_failed`. A missing or ignored role
+     gives 503 for new users without that event.
+   - 401 for everyone, with nothing in the log: the path of `get_user` is wrong.
+   - 403 for everyone: `email_not_verified` when `email_verified` has another
+     name. 403 `unknown_role` for invited users when the role is missing.
+   - **A normal answer that is wrong.** These cases do NOT fail closed, and the
+     log shows no failure. If the invitation states `pending` or `accepted`, or
+     the organization id of an invitation, have another name, an invited or a
+     removed user gets 201 and a workspace of their own. If the paging field of
+     lists has another name, only the first 100 entries are read. If WorkOS
+     sends no event for a change or a deletion, or answers with an old state,
+     an old role stays or an operator is not deactivated.
+
+   `docs/hosted-web-auth.md` ("What a wrong assumption looks like") goes
+   through every assumption.
 2. Confirm in the WorkOS dashboard that the access-token duration is 10
    minutes or less (`docs/hosted-web-auth.md`, `session.revoked`).
 3. Create the five role slugs in WorkOS (section 1.2 above).

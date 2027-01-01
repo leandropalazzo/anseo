@@ -112,6 +112,9 @@ struct World {
     role_changes: RoleChange,
     /// One kind of answer that is about something other than what was asked.
     wrong: Option<Wrong>,
+    /// The call, by the name the API logs for it, that the fake answers with
+    /// 404 whatever it holds, as when the path of that call is wrong.
+    not_found: Option<&'static str>,
     /// Every request to the fake, as `METHOD /path`.
     calls: Vec<String>,
 }
@@ -151,6 +154,21 @@ enum Wrong {
 
 const SOMEONE_ELSE: &str = "user_someone_else";
 const OTHER_EXTERNAL_ID: &str = "anseo-selfserve:user_someone_else";
+
+/// The name the API logs for a call to WorkOS (`operation`).
+fn operation(method: &str, segments: &[&str]) -> Option<&'static str> {
+    Some(match (method, segments) {
+        ("GET", ["user_management", "users", _]) => "get_user",
+        ("GET", ["user_management", "organization_memberships"]) => "list_memberships",
+        ("POST", ["user_management", "organization_memberships"]) => "create_membership",
+        ("PUT", ["user_management", "organization_memberships", _]) => "update_membership",
+        ("GET", ["user_management", "invitations"]) => "list_invitations",
+        ("GET", ["organizations", "external_id", _]) => "get_organization",
+        ("POST", ["organizations"]) => "create_organization",
+        ("DELETE", ["organizations", _]) => "delete_organization",
+        _ => return None,
+    })
+}
 
 #[derive(Clone, Default)]
 struct Fake(Arc<Mutex<World>>);
@@ -265,6 +283,9 @@ impl Respond for Fake {
             return ResponseTemplate::new(401);
         }
         let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+        if world.not_found.is_some() && world.not_found == operation(&method, &segments) {
+            return ResponseTemplate::new(404);
+        }
         match (method.as_str(), segments.as_slice()) {
             ("GET", ["user_management", "users", id]) => {
                 if world.fail_user_reads {
@@ -3268,6 +3289,7 @@ async fn a_created_membership_counts_only_as_an_active_owner(admin: PgPool) {
 
 const CREATE_MEMBERSHIP: &str = "POST /user_management/organization_memberships";
 const LEFT: &str = "provisioning.workos_organization_left";
+const WORKOS_FAILED: &str = "provisioning.workos_failed";
 const CLEANUP_FAILED: &str = "provisioning.workos_organization_cleanup_failed";
 
 /// The captured log lines that contain every one of `needles`.
@@ -4245,6 +4267,13 @@ async fn a_workos_answer_about_something_else_is_a_failure(admin: PgPool) {
     let reply = provision(&h, "user_wrong_created").await;
     h.fake.world().wrong = None;
     reply.expect(StatusCode::CREATED, "");
+    // No other test gets such an answer to a creation.
+    let failures = logged(&[
+        WORKOS_FAILED,
+        "operation=\"create_organization\"",
+        "the answer is not about what was asked for",
+    ]);
+    assert_eq!(failures.len(), 1, "{failures:?}");
     let world = h.fake.world();
     assert_eq!(world.orgs.len(), orgs_before + 1);
     let lookups = world.calls[calls_before..]
@@ -4599,4 +4628,110 @@ async fn a_caller_who_disconnects_does_not_cut_off_the_report(admin: PgPool) {
     provision(&h, &sub).await.expect(StatusCode::OK, "");
     assert_eq!(written(&admin).await, [1; 6]);
     assert_eq!(logged(&[LEFT, &sub]), Vec::<String>::new());
+}
+
+// ── Audit round 7: what a 404 from WorkOS looks like in the log ──────────────
+
+/// The `provisioning.workos_failed` lines about a 404. They name the call and
+/// not the user, and the log is shared by all tests in this process, so the
+/// tests below are told apart from the others by the status: no other test
+/// gets a 404 for a call that fails on it.
+fn not_found_failures(operation: &str) -> Vec<String> {
+    logged(&[
+        WORKOS_FAILED,
+        "status=404",
+        &format!("operation=\"{operation}\""),
+    ])
+}
+
+/// For these five calls "not found" is no normal answer. It is what a wrong
+/// path gives, so the log must name the call, as for any other failed call.
+/// The answer to the caller is the 503 of any other failure.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_404_that_is_a_failure_is_logged_with_its_operation(admin: PgPool) {
+    let h = harness(&admin).await;
+    let mut wrong = Vec::new();
+    for operation in [
+        "list_memberships",
+        "list_invitations",
+        "create_organization",
+        "create_membership",
+        "update_membership",
+    ] {
+        let sub = format!("user_404_{operation}");
+        h.fake.user(&sub, &format!("{operation}@acme.test"));
+        if operation == "update_membership" {
+            own_workos_organization(&h, &sub, "viewer");
+        }
+        h.fake.world().not_found = Some(operation);
+        let reply = provision(&h, &sub).await;
+        h.fake.world().not_found = None;
+        let lines = not_found_failures(operation);
+        if (reply.status, reply.error()) != (StatusCode::SERVICE_UNAVAILABLE, "service_unavailable")
+        {
+            wrong.push(format!("{operation}: {} {}", reply.status, reply.body));
+        }
+        if lines.len() != 1 {
+            wrong.push(format!("{operation}: {} log lines {lines:?}", lines.len()));
+        }
+        for line in lines {
+            // The call and the status, and nothing about the user.
+            assert!(line.contains("ERROR"), "{line}");
+            assert!(!line.contains('@') && !line.contains(&sub), "{line}");
+        }
+        assert_eq!(written(&admin).await, [0; 6], "{operation}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// For these three calls a 404 is an answer, so it is not logged as a failure.
+/// A wrong path for one of them therefore shows only in the answers, as
+/// `docs/hosted-web-auth.md` tells the person who tries the flow.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_404_that_is_an_answer_is_not_logged_as_a_failure(admin: PgPool) {
+    let h = harness(&admin).await;
+
+    // No user is known: 401.
+    h.fake.user("user_404_get_user", "get-user@acme.test");
+    h.fake.world().not_found = Some("get_user");
+    provision(&h, "user_404_get_user")
+        .await
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    assert_eq!(written(&admin).await, [0; 6]);
+
+    // No organization is found. The first request of a user is as usual.
+    h.fake.user("user_404_get_org", "get-org@acme.test");
+    h.fake.world().not_found = Some("get_organization");
+    provision(&h, "user_404_get_org")
+        .await
+        .expect(StatusCode::CREATED, "");
+    assert_eq!(written(&admin).await, [1; 6]);
+    // A retry after a failed request tries to create the organization again.
+    let sub = "user_404_get_org_retry";
+    h.fake.user(sub, "get-org-retry@acme.test");
+    own_workos_organization(&h, sub, "owner");
+    provision(&h, sub)
+        .await
+        .expect(StatusCode::SERVICE_UNAVAILABLE, "service_unavailable");
+    left_warning(sub, "creation_unanswered", false);
+
+    // The organization counts as deleted, and stays.
+    let sub = "user_404_delete_org";
+    h.fake.user(sub, "delete-org@acme.test");
+    h.fake.world().not_found = Some("delete_organization");
+    let (org, _) = next_workos_ids(&h);
+    let (held, request) = hold_provisioning_at(&h, sub, CREATE_MEMBERSHIP).await;
+    h.fake.world().users.retain(|user| user.id != sub);
+    held.release();
+    request
+        .await
+        .unwrap()
+        .expect(StatusCode::UNAUTHORIZED, "auth_invalid");
+    assert_eq!(logged(&[DISCARDED, sub, &org]).len(), 1);
+    assert_eq!(logged(&[CLEANUP_FAILED, sub]), Vec::<String>::new());
+    assert!(h.fake.world().orgs.iter().any(|o| o.id == org));
+
+    for operation in ["get_user", "get_organization", "delete_organization"] {
+        assert_eq!(not_found_failures(operation), Vec::<String>::new());
+    }
 }

@@ -558,8 +558,9 @@ impl OwnWorkspace {
     ///    ([`Origin::Created`]). Any other one (left by an earlier attempt,
     ///    created by a concurrent request, or created by this request with a
     ///    lost answer) is kept, with a warning (`not_created_by_request`). The
-    ///    deletion is best effort: a failed one leaves the organization and
-    ///    is logged as `provisioning.workos_organization_cleanup_failed`.
+    ///    deletion is best effort: one that WorkOS does not confirm can leave
+    ///    the organization, and is logged as
+    ///    `provisioning.workos_organization_cleanup_failed`.
     /// 6. No workspace is bound and the attempt ended with an answer: the
     ///    caller has a workspace elsewhere (a concurrent request joined them
     ///    to another organization) and no later request will bind this one.
@@ -627,7 +628,7 @@ impl OwnWorkspace {
                         event = "provisioning.workos_organization_cleanup_failed",
                         workos_user_id = %self.claims.sub,
                         workos_org_id = %own.id,
-                        "the WorkOS organization created for a user who is gone was not deleted; delete it in WorkOS"
+                        "WorkOS did not confirm the deletion of the organization created for a user who is gone; follow the steps in docs/hosted-web-auth.md before deleting it"
                     ),
                 };
             }

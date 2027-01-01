@@ -3,6 +3,19 @@
 //! Every failure is one [`Unavailable`]: the caller writes nothing and answers
 //! 503. Errors are logged without URLs, which can carry an email address.
 //!
+//! A 404 is an answer for three calls and a failure for the other five:
+//!
+//! | `operation` | What a 404 means |
+//! |---|---|
+//! | `get_user` | WorkOS does not know the user. Not logged |
+//! | `get_organization` | no organization has this external id. Not logged |
+//! | `delete_organization` | the organization is already gone. Not logged |
+//! | `list_memberships`, `list_invitations`, `create_organization`, `create_membership`, `update_membership` | the call failed. Logged as `provisioning.workos_failed` with `status` 404, like any other failed call |
+//!
+//! A wrong path gives a 404 too. For the first three calls nothing in the log
+//! shows that; `docs/hosted-web-auth.md` ("Before sign-ups open") says what it
+//! looks like from outside.
+//!
 //! An answer is used only for what it says itself. Each call checks that the
 //! answer is about what was asked for: the user id of a user and of every
 //! listed membership, the email of every listed invitation, the external id of
@@ -113,7 +126,18 @@ impl WorkosApi {
         Unavailable
     }
 
-    /// The successful response, or `None` for a 404.
+    /// A 404 from a call for which "not found" is no normal answer.
+    fn not_found(operation: &'static str) -> Unavailable {
+        Self::failed(
+            operation,
+            Some(StatusCode::NOT_FOUND),
+            "unexpected status".into(),
+        )
+    }
+
+    /// The successful response, or `None` for a 404. The 404 is not logged
+    /// here: each caller decides whether it is an answer or a failure, and
+    /// reports a failure with [`Self::not_found`].
     async fn execute(
         &self,
         operation: &'static str,
@@ -143,7 +167,7 @@ impl WorkosApi {
         Ok(Some(response))
     }
 
-    /// The decoded body, or `None` for a 404.
+    /// The decoded body, or `None` for a 404, as in [`Self::execute`].
     async fn send<T: DeserializeOwned>(
         &self,
         operation: &'static str,
@@ -162,6 +186,8 @@ impl WorkosApi {
             .map_err(|e| Self::failed(operation, Some(status), e.without_url().to_string()))
     }
 
+    /// Every entry of a listing. An empty listing is a page without entries,
+    /// so a 404 is a failure.
     async fn list<T: DeserializeOwned>(
         &self,
         operation: &'static str,
@@ -178,7 +204,7 @@ impl WorkosApi {
             let page: Page<T> = self
                 .send(operation, Method::GET, page_url, None)
                 .await?
-                .ok_or(Unavailable)?;
+                .ok_or_else(|| Self::not_found(operation))?;
             items.extend(page.data);
             match page.list_metadata.after {
                 Some(next) => after = Some(next),
@@ -265,7 +291,8 @@ impl WorkosApi {
     /// organization with this external id. After any other answer the
     /// organization is looked up by its external id and the flag is false:
     /// an earlier attempt or a concurrent request may have created it, and so
-    /// may this call when its answer was lost.
+    /// may this call when its answer was lost. Every such answer is logged,
+    /// also when the lookup then finds the organization.
     ///
     /// This relies on WorkOS keeping `external_id` unique, so that a second
     /// creation fails. That is NOT verified against the real WorkOS API.
@@ -276,19 +303,27 @@ impl WorkosApi {
     ) -> Result<(Organization, bool), Unavailable> {
         let url = self.url(&["organizations"])?;
         let body = json!({ "name": name, "external_id": external_id });
+        let operation = "create_organization";
+        // Whatever else came back is logged, and the lookup below decides.
         match self
-            .send::<Organization>("create_organization", Method::POST, url, Some(body))
+            .send::<Organization>(operation, Method::POST, url, Some(body))
             .await
         {
             Ok(Some(organization)) if organization.external_id.as_deref() == Some(external_id) => {
-                Ok((organization, true))
+                return Ok((organization, true));
             }
-            _ => self
-                .organization_by_external_id(external_id)
-                .await?
-                .map(|organization| (organization, false))
-                .ok_or(Unavailable),
+            Ok(Some(_)) => {
+                Self::mismatch(operation);
+            }
+            Ok(None) => {
+                Self::not_found(operation);
+            }
+            Err(Unavailable) => {}
         }
+        self.organization_by_external_id(external_id)
+            .await?
+            .map(|organization| (organization, false))
+            .ok_or(Unavailable)
     }
 
     /// Delete an organization. A success status counts as deleted, and so
@@ -324,7 +359,7 @@ impl WorkosApi {
         });
         self.send("create_membership", Method::POST, url, Some(body))
             .await?
-            .ok_or(Unavailable)
+            .ok_or_else(|| Self::not_found("create_membership"))
     }
 
     /// The membership as WorkOS answered the role change.
@@ -344,6 +379,6 @@ impl WorkosApi {
         let body = json!({ "role_slug": role_slug });
         self.send("update_membership", Method::PUT, url, Some(body))
             .await?
-            .ok_or(Unavailable)
+            .ok_or_else(|| Self::not_found("update_membership"))
     }
 }
