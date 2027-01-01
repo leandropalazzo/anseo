@@ -1,6 +1,6 @@
 // Story 17.9 — /dev plugin-author overview.
 //
-// /dev is gated by NEXT_PUBLIC_OGEO_DEV_MODE and renders server-side; marked
+// /dev is gated by NEXT_PUBLIC_ANSEO_DEV_MODE and renders server-side; marked
 // test.fixme() per the red-phase ATDD convention (needs the dev-mode env +
 // harness). Vitest (dev-surfaces) covers the banner, capability diff, and
 // hot-reload logic.
@@ -25,7 +25,7 @@ test.describe("dev overview", () => {
   test.fixme("refuses to render on Hosted Cloud (UX-DR124)", async ({
     page,
   }) => {
-    // Harness sets NEXT_PUBLIC_OGEO_HOSTED_CLOUD=1 for this project.
+    // Harness sets NEXT_PUBLIC_ANSEO_HOSTED_CLOUD=1 for this project.
     await page.goto("/dev");
     await expect(page.getByTestId("dev-hosted-refusal")).toBeVisible();
   });

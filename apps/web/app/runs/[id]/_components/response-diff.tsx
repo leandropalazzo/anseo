@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Eye } from "lucide-react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { DemoBadge } from "@/components/demo-badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,7 @@ export interface ResponseDiffProps {
   responses: ReadonlyArray<RunResponseEntry>;
   /** Live mentions for this run, used to show the extracted rank list. */
   mentions: ReadonlyArray<RunMentionEntry>;
-  /** True when the data is demo data shown under `OGEO_DEMO=1`. */
+  /** True when the data is demo data shown under `ANSEO_DEMO=1`. */
   isDemo?: boolean;
 }
 
@@ -55,6 +56,8 @@ export function ResponseDiff({
   isDemo = false,
 }: ResponseDiffProps) {
   const [highlight, setHighlight] = useState(true);
+  // The sample brand is self-host fixture text, not a hosted customer's brand.
+  const hosted = useHosted();
 
   if (responses.length === 0) {
     return (
@@ -77,15 +80,17 @@ export function ResponseDiff({
       action={
         <>
           {isDemo && <DemoBadge />}
-          <Pill mono>brand: pinecone</Pill>
-          <Button
-            variant="ghost"
-            size="sm"
-            leadingIcon={<Eye size={11} strokeWidth={1.5} />}
-            onClick={() => setHighlight((v) => !v)}
-          >
-            {highlight ? "Plain text" : "Highlight"}
-          </Button>
+          {!hosted && <Pill mono>brand: pinecone</Pill>}
+          {!hosted && (
+            <Button
+              variant="ghost"
+              size="sm"
+              leadingIcon={<Eye size={11} strokeWidth={1.5} />}
+              onClick={() => setHighlight((v) => !v)}
+            >
+              {highlight ? "Plain text" : "Highlight"}
+            </Button>
+          )}
         </>
       }
     >
@@ -112,7 +117,7 @@ export function ResponseDiff({
               <div className="max-h-[420px] overflow-auto p-[12px] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]">
                 <HighlightedResponse
                   text={responseText(r.raw_response)}
-                  highlight={highlight}
+                  highlight={highlight && !hosted}
                 />
               </div>
               <div className="border-t border-[color:var(--hairline)] bg-[color:var(--bg-sunken)] p-[10px]">
@@ -126,7 +131,7 @@ export function ResponseDiff({
                 ) : (
                   <div className="flex flex-col gap-[2px]">
                     {ranked.slice(0, 8).map((m) => {
-                      const ours = m.entity.toLowerCase() === "pinecone";
+                      const ours = !hosted && m.entity.toLowerCase() === "pinecone";
                       return (
                         <div
                           key={m.id}

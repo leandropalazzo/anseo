@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import {
   fetchAlertRules,
   fetchAnomalies,
@@ -19,14 +20,16 @@ export default async function AlertsPage() {
   let incidents: ReadonlyArray<AnomalyItem> = [];
   try {
     incidents = await fetchAnomalies("7d");
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     incidents = [];
   }
 
   let rules: ReadonlyArray<AlertRule> = [];
   try {
     rules = await fetchAlertRules();
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     rules = [];
   }
 

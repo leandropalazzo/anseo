@@ -100,6 +100,14 @@ pub struct InvoiceData {
     /// `.period.end` (Fix 2). Unlike top-level `period_end` (invoice aggregation
     /// cutoff), this is the real service window boundary used for `current_period_end`.
     pub subscription_period_end: Option<i64>,
+    /// Outstanding amount in the currency's minor unit.
+    pub amount_due: Option<i64>,
+    /// Collection attempts made so far.
+    pub attempt_count: Option<i64>,
+    /// Unix time of Stripe's next automatic retry, if one is scheduled.
+    pub next_payment_attempt: Option<i64>,
+    /// Stripe-hosted invoice page.
+    pub hosted_invoice_url: Option<String>,
 }
 
 /// Data extracted from a `payment_intent.succeeded` or
@@ -493,6 +501,10 @@ fn parse_invoice(obj: &Value, event_type: &str) -> Result<InvoiceData, WebhookPa
         org_id_from_metadata,
         price_id,
         subscription_period_end,
+        amount_due: obj.get("amount_due").and_then(Value::as_i64),
+        attempt_count: obj.get("attempt_count").and_then(Value::as_i64),
+        next_payment_attempt: obj.get("next_payment_attempt").and_then(Value::as_i64),
+        hosted_invoice_url: extract_str(obj, "hosted_invoice_url").map(str::to_string),
     })
 }
 

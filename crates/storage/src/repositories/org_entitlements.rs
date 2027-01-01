@@ -35,25 +35,14 @@ impl<'a> OrgEntitlementsRepo<'a> {
         stripe_subscription_id: Option<&str>,
     ) -> Result<(), Error> {
         let mut tx = self.pool.begin().await?;
-        set_org_guc(&mut tx, org_id).await?;
-
-        sqlx::query(
-            "INSERT INTO org_entitlements \
-                (org_id, plan, seat_count, stripe_customer_id, stripe_subscription_id, synced_at) \
-             VALUES ($1, $2, $3, $4, $5, now()) \
-             ON CONFLICT (org_id) DO UPDATE \
-             SET plan = EXCLUDED.plan, \
-                 seat_count = EXCLUDED.seat_count, \
-                 stripe_customer_id = EXCLUDED.stripe_customer_id, \
-                 stripe_subscription_id = EXCLUDED.stripe_subscription_id, \
-                 synced_at = now()",
+        upsert_in_tx(
+            &mut tx,
+            org_id,
+            plan,
+            seat_count,
+            stripe_customer_id,
+            stripe_subscription_id,
         )
-        .bind(org_id)
-        .bind(plan)
-        .bind(i32::try_from(seat_count).unwrap_or(i32::MAX))
-        .bind(stripe_customer_id)
-        .bind(stripe_subscription_id)
-        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
         Ok(())
@@ -117,6 +106,38 @@ impl<'a> OrgEntitlementsRepo<'a> {
         tx.commit().await?;
         Ok(u32::try_from(row.0).unwrap_or(u32::MAX))
     }
+}
+
+/// [`OrgEntitlementsRepo::upsert`] inside a caller's transaction, which it
+/// scopes to `org_id` (Story 66.6).
+pub(crate) async fn upsert_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: Uuid,
+    plan: &str,
+    seat_count: u32,
+    stripe_customer_id: Option<&str>,
+    stripe_subscription_id: Option<&str>,
+) -> Result<(), Error> {
+    set_org_guc(tx, org_id).await?;
+    sqlx::query(
+        "INSERT INTO org_entitlements \
+            (org_id, plan, seat_count, stripe_customer_id, stripe_subscription_id, synced_at) \
+         VALUES ($1, $2, $3, $4, $5, now()) \
+         ON CONFLICT (org_id) DO UPDATE \
+         SET plan = EXCLUDED.plan, \
+             seat_count = EXCLUDED.seat_count, \
+             stripe_customer_id = EXCLUDED.stripe_customer_id, \
+             stripe_subscription_id = EXCLUDED.stripe_subscription_id, \
+             synced_at = now()",
+    )
+    .bind(org_id)
+    .bind(plan)
+    .bind(i32::try_from(seat_count).unwrap_or(i32::MAX))
+    .bind(stripe_customer_id)
+    .bind(stripe_subscription_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn set_org_guc(

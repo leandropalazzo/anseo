@@ -1,3 +1,5 @@
+import { isHostedMode } from "@/lib/auth/mode";
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 
@@ -65,6 +67,9 @@ function arrayOrEmpty<T>(value: ReadonlyArray<T> | null | undefined): T[] {
 }
 
 export default async function OverviewPage() {
+  // The CLI drives a self-host install; hosted users have none, so no copy
+  // on this page names a command to them.
+  const hosted = isHostedMode();
   const since = sevenDaysAgo();
 
   const [runSummary, brands, anomalies, recentRuns, citationRows, recommendations, tagSummary, visibilityMatrix] =
@@ -202,6 +207,7 @@ export default async function OverviewPage() {
         totalRuns={totalRuns}
         failedCount={failedRuns}
         providerCount={heroProviderCount}
+        hosted={hosted}
       />
 
       {anomalies.isDemo && (
@@ -280,7 +286,11 @@ export default async function OverviewPage() {
       ) : (
         <EmptyState
           title="No runs yet"
-          message="run a prompt (ogeo prompt run) to populate KPIs for the last 7 days"
+          message={
+            hosted
+              ? "KPIs for the last 7 days appear once a prompt run has finished"
+              : "run a prompt (anseo prompt run) to populate KPIs for the last 7 days"
+          }
         />
       )}
 
@@ -329,7 +339,11 @@ export default async function OverviewPage() {
           ) : (
             <EmptyState
               title="No runs yet"
-              message="ogeo prompt run · then refresh"
+              message={
+                hosted
+                  ? "runs appear here once a prompt run has finished"
+                  : "anseo prompt run · then refresh"
+              }
               className="m-[14px]"
             />
           )}
@@ -453,7 +467,7 @@ export default async function OverviewPage() {
         )}
       </Card>
 
-      <CliParity />
+      {!hosted && <CliParity />}
     </section>
   );
 }
@@ -462,7 +476,8 @@ async function tryFetchVisibilityMatrix(): Promise<VisibilityMatrixCell[]> {
   try {
     const r = await fetchVisibilityOverall(7);
     return arrayOrEmpty(r.matrix);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -506,7 +521,8 @@ async function tryFetchRunSummary(since: string): Promise<RunSummaryItem[]> {
   try {
     const r = await fetchRunSummary(since);
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -515,7 +531,8 @@ async function tryFetchTagSummary(since: string): Promise<TagSummaryItem[]> {
   try {
     const r = await fetchTagSummary(since);
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -524,7 +541,8 @@ async function tryFetchBrands(): Promise<BrandItem[]> {
   try {
     const r = await fetchBrands();
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -533,7 +551,8 @@ async function tryFetchAnomalies() {
   let items: AnomalyItem[] = [];
   try {
     items = await fetchAnomalies("7d");
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     items = [];
   }
   // Demo mode shows mock data behind a badge; otherwise empty → EmptyState.
@@ -546,7 +565,8 @@ async function tryFetchRecentRuns(): Promise<RecentRunRow[]> {
   try {
     const r = await fetchRuns({ limit: 8 });
     return arrayOrEmpty(r.runs).map(toRecentRunRow);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -569,7 +589,8 @@ async function tryFetchCitations(): Promise<CitationStripRow[]> {
       domain: d.domain,
       frequency: d.frequency,
     }));
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }
@@ -578,7 +599,8 @@ async function tryFetchRecommendations(): Promise<Recommendation[]> {
   try {
     const r = await fetchRecommendations({ limit: 20 });
     return arrayOrEmpty(r.items);
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     return [];
   }
 }

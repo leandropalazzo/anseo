@@ -3,6 +3,7 @@
 import { ArrowRight, Sparkles } from "lucide-react";
 import { useEffect, useState, useTransition } from "react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
@@ -38,11 +39,13 @@ function splitAliases(s: string): string[] {
 }
 
 export function StepBrand({ onNext }: StepBrandProps) {
-  const [name, setName] = useState(DEFAULT_BRAND);
-  const [aliases, setAliases] = useState(DEFAULT_BRAND_ALIASES);
-  const [competitors, setCompetitors] = useState<string[]>([
-    ...DEFAULT_COMPETITORS,
-  ]);
+  const hosted = useHosted();
+  // Sample values are self-host only; a hosted user could save them as theirs.
+  const [name, setName] = useState(hosted ? "" : DEFAULT_BRAND);
+  const [aliases, setAliases] = useState(hosted ? "" : DEFAULT_BRAND_ALIASES);
+  const [competitors, setCompetitors] = useState<string[]>(
+    hosted ? [] : [...DEFAULT_COMPETITORS],
+  );
   const [draftCompetitor, setDraftCompetitor] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, startSaving] = useTransition();
@@ -151,7 +154,7 @@ export function StepBrand({ onNext }: StepBrandProps) {
   }
 
   return (
-    <Card eyebrow="step 3 · brand & competitors" title="What are we tracking?">
+    <Card eyebrow={hosted ? "step 2 · brand & competitors" : "step 3 · brand & competitors"} title="What are we tracking?">
       <div className="grid grid-cols-2 gap-[12px]">
         <div>
           <div className="label-eyebrow text-[color:var(--text-faint)]">
@@ -239,7 +242,9 @@ export function StepBrand({ onNext }: StepBrandProps) {
               </>
             ) : (
               <span className="text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
-                Add a provider key to enable AI suggestions.
+                {hosted
+                  ? "No provider is configured for this workspace yet."
+                  : "Add a provider key to enable AI suggestions."}
               </span>
             )}
           </div>

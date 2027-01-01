@@ -1,3 +1,4 @@
+import { rethrowRedirect } from "@/lib/auth/rethrow";
 import {
   fetchDeclaredPrompts,
   fetchVisibilityOverall,
@@ -24,7 +25,7 @@ function pickDays(raw: string | undefined): 1 | 7 | 30 {
 }
 
 /** Demo-only prompt list + trend generator. Imported lazily so the mock
- *  module never reaches the bundle/render path unless `OGEO_DEMO=1`. */
+ *  module never reaches the bundle/render path unless `ANSEO_DEMO=1`. */
 async function demoVisibility(
   promptName: string,
   days: 1 | 7 | 30,
@@ -61,7 +62,8 @@ export default async function VisibilityPage({
   let declared: string[] = [];
   try {
     declared = await fetchDeclaredPrompts();
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     declared = [];
   }
   let prompts: PromptOption[] = declared.map((name) => ({ id: name, name }));
@@ -86,7 +88,8 @@ export default async function VisibilityPage({
         byProvider[p.provider] = arr;
       }
       hasLive = r.points.length > 0;
-    } catch {
+    } catch (error) {
+      rethrowRedirect(error);
       byProvider = {};
       hasLive = false;
     }
@@ -117,7 +120,8 @@ export default async function VisibilityPage({
     overallMatrix = o.matrix;
     overallTrend = o.trend;
     overallWindow = o.window_days;
-  } catch {
+  } catch (error) {
+    rethrowRedirect(error);
     overallMatrix = [];
     overallTrend = [];
   }

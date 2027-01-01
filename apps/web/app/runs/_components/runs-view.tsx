@@ -6,7 +6,6 @@ import { Download } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tabs } from "@/components/ui/tabs";
-import type { MockRun } from "@/lib/mock";
 import {
   providerRunIdentity,
   resolveProviderIdentity,
@@ -14,12 +13,12 @@ import {
 } from "@/lib/provider-colors";
 
 import { ProviderFilterChips } from "./provider-filter-chips";
-import { RunsTable } from "./runs-table";
+import { RunsTable, type RunRow } from "./runs-table";
 
 type Filter = "all" | "failed" | "anomalies";
 
 export interface RunsViewProps {
-  runs: ReadonlyArray<MockRun>;
+  runs: ReadonlyArray<RunRow>;
 }
 
 /**

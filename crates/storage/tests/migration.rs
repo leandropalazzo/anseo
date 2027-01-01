@@ -405,3 +405,28 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         restrict_result,
     );
 }
+
+/// Story 66.6 AC5a — one definition of a "known role". Provisioning, the
+/// WorkOS webhook receiver and the worker's membership sweep all decide with
+/// `workos_memberships::is_known_role`; its list must be exactly the `org_role`
+/// type of the migrated database, so adding a role in only one place fails here.
+#[sqlx::test(migrations = "./migrations")]
+async fn known_workos_roles_are_exactly_the_org_role_type(pool: PgPool) {
+    use anseo_storage::repositories::workos_memberships::{is_known_role, KNOWN_ROLES};
+
+    let mut in_database: Vec<String> =
+        sqlx::query_scalar("SELECT unnest(enum_range(NULL::org_role))::text")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    in_database.sort();
+    let mut in_code: Vec<String> = KNOWN_ROLES.iter().map(|role| role.to_string()).collect();
+    in_code.sort();
+    assert_eq!(in_code, in_database);
+    for role in &in_database {
+        assert!(is_known_role(role), "{role}");
+    }
+    for unknown in ["member", "superadmin", "Owner", " owner", ""] {
+        assert!(!is_known_role(unknown), "{unknown:?}");
+    }
+}

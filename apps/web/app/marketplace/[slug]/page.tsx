@@ -1,3 +1,5 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, ExternalLink } from "lucide-react";
@@ -16,6 +18,7 @@ export default async function PluginDetailPage({
 }: {
   params: Promise<{ slug: string }>;
 }) {
+  if (isHostedMode()) return <NotAvailable title="Marketplace" />;
   const { slug } = await params;
   const plugin = await fetchMarketplacePlugin(decodeURIComponent(slug));
   if (!plugin) notFound();
@@ -71,7 +74,7 @@ export default async function PluginDetailPage({
               <div className="text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]">
                 Or from the CLI:{" "}
                 <code className="font-[family-name:var(--font-mono)]">
-                  ogeo plugin install {plugin.slug}@{plugin.version}
+                  anseo plugin install {plugin.slug}@{plugin.version}
                 </code>
               </div>
             </div>

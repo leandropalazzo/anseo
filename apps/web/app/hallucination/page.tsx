@@ -1,3 +1,5 @@
+import { NotAvailable } from "@/components/auth/not-available";
+import { isHostedMode } from "@/lib/auth/mode";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { PageHeader } from "@/components/ui/page-header";
@@ -15,6 +17,7 @@ const STATUS_COLOR: Record<string, string> = {
 };
 
 export default async function HallucinationPage() {
+  if (isHostedMode()) return <NotAvailable title="Brand Accuracy" />;
   let summary: HallucinationSummary | null = null;
   try {
     summary = await fetchHallucinationSummary(30);

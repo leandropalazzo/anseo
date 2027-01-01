@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
 
+import { useHosted } from "@/components/auth/hosted-context";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { SegControl } from "@/components/ui/seg-control";
@@ -57,9 +58,10 @@ export interface StepScheduleAlertsProps {
 }
 
 export function StepScheduleAlerts({ onComplete }: StepScheduleAlertsProps) {
+  const hosted = useHosted();
   const [cadence, setCadence] = useState<Cadence>("6h");
   return (
-    <Card eyebrow="step 5 · schedule & alerts" title="Stay in the loop">
+    <Card eyebrow={hosted ? "step 4 · schedule & alerts" : "step 5 · schedule & alerts"} title="Stay in the loop">
       <div className="grid grid-cols-2 gap-[14px]">
         <div>
           <div className="label-eyebrow text-[color:var(--text-faint)]">

@@ -1,4 +1,4 @@
-//! OpenGEO storage layer: SQLx pool, forward-only migrations, and Phase 1
+//! Anseo storage layer: SQLx pool, forward-only migrations, and Phase 1
 //! repositories.
 //!
 //! # Migrations
@@ -278,6 +278,13 @@ impl Storage {
     /// Story 27.1 — idempotent org provisioning saga (signup → email verify → trial).
     pub fn provisioning_sagas(&self) -> repositories::provisioning_saga::ProvisioningSagaRepo<'_> {
         repositories::provisioning_saga::ProvisioningSagaRepo::new(&self.pool)
+    }
+
+    /// Story 66.6 — self-serve workspace provisioning.
+    pub fn workspace_provisioning(
+        &self,
+    ) -> repositories::workspace_provisioning::WorkspaceProvisioningRepo<'_> {
+        repositories::workspace_provisioning::WorkspaceProvisioningRepo::new(&self.pool)
     }
 
     pub fn notifications(&self) -> repositories::notifications::NotificationsRepo<'_> {

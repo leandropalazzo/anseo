@@ -1,0 +1,15 @@
+Join {{org_name}} on Anseo
+
+{{inviter_name}} invited you to join the {{org_name}} workspace on Anseo, the AI visibility platform.
+
+Organization:        {{org_name}}
+Your role:           {{role_name}}
+Invitation expires:  {{expires_at}}
+
+Accept invitation: {{invite_url}}
+
+---
+You are receiving this email because {{inviter_name}} invited this address to an Anseo organization. If you were not expecting it, you can ignore this email.
+Questions? Write to support@anseo.ai.
+{{legal_entity_name}} · {{registered_address}}
+Privacy: https://anseo.ai/privacy · Terms: https://anseo.ai/terms

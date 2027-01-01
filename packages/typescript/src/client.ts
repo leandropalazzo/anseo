@@ -125,7 +125,8 @@ import type {
   VisibilitySentimentResponse,
   VisibilityTrendParams,
   VisibilityTrendResponse,
-  WidgetSpec
+  WidgetSpec,
+  WorkosWebhookBody
 } from './schemas';
 
 import { fetchClient } from './runtime';
@@ -2516,6 +2517,74 @@ export const stripeWebhookGlobal = async (stripeWebhookGlobalBody: StripeWebhook
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     body: JSON.stringify(stripeWebhookGlobalBody)
+  }
+);}
+
+
+
+export type workosWebhookResponse200 = {
+  data: void
+  status: 200
+}
+
+export type workosWebhookResponse400 = {
+  data: void
+  status: 400
+}
+
+export type workosWebhookResponse401 = {
+  data: void
+  status: 401
+}
+
+export type workosWebhookResponse409 = {
+  data: void
+  status: 409
+}
+
+export type workosWebhookResponse500 = {
+  data: void
+  status: 500
+}
+
+export type workosWebhookResponse502 = {
+  data: void
+  status: 502
+}
+
+export type workosWebhookResponse503 = {
+  data: void
+  status: 503
+}
+
+export type workosWebhookResponseSuccess = (workosWebhookResponse200) & {
+  headers: Headers;
+};
+export type workosWebhookResponseError = (workosWebhookResponse400 | workosWebhookResponse401 | workosWebhookResponse409 | workosWebhookResponse500 | workosWebhookResponse502 | workosWebhookResponse503) & {
+  headers: Headers;
+};
+
+export type workosWebhookResponse = (workosWebhookResponseSuccess | workosWebhookResponseError)
+
+export const getWorkosWebhookUrl = () => {
+
+
+
+
+  return `/v1/webhooks/workos`
+}
+
+/**
+ * @summary Story 66.3 — WorkOS webhook receiver. Authenticated by the WorkOS-Signature HMAC-SHA256 header; no API key required. Idempotent: a duplicate delivery is acknowledged and does nothing.
+ */
+export const workosWebhook = async (workosWebhookBody: WorkosWebhookBody, options?: RequestInit): Promise<workosWebhookResponse> => {
+
+  return fetchClient<workosWebhookResponse>(getWorkosWebhookUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(workosWebhookBody)
   }
 );}
 

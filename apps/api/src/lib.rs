@@ -1,4 +1,4 @@
-//! OpenGEO API surface — read-only endpoints powering the local Dashboard
+//! Anseo API surface — read-only endpoints powering the local Dashboard
 //! (FR-17..FR-20). Phase 1 keeps the API tightly scoped to what `apps/web`
 //! consumes; the public REST surface (Phase 2) builds on these handlers.
 
@@ -13,6 +13,7 @@ pub mod extractors;
 pub mod key_limit;
 pub mod middleware;
 pub mod project_config;
+pub mod provisioning;
 pub mod recipe_access;
 pub mod routes;
 pub mod setup_probe;
@@ -135,7 +136,7 @@ pub struct AppState {
     /// requests. The map is intentionally process-local — the install flow
     /// is operator-driven, not multi-instance.
     pub setup_install_state: Arc<RwLock<HashMap<Ulid, InstallState>>>,
-    /// Story 37.1 — supervisor metadata injected by `ogeo serve` when running
+    /// Story 37.1 — supervisor metadata injected by `anseo serve` when running
     /// the API and worker in the same process. `None` when the API binary is
     /// used standalone (the `/v1/serve/status` endpoint returns `mode:
     /// "standalone"` in that case).
@@ -196,6 +197,14 @@ pub struct AppState {
     pub workos: Option<Arc<dyn AccessTokenVerifier>>,
     /// Story 66.1 — why `/healthz` must report not-ready, if it must.
     pub readiness_failure: Option<&'static str>,
+    /// Story 66.6 — self-serve workspace provisioning. Disabled by default.
+    #[cfg(feature = "workos")]
+    pub provisioning: provisioning::Provisioning,
+    /// Story 66.3 — WorkOS webhook receiver. `None` (no
+    /// `WORKOS_WEBHOOK_SECRET`) answers 503.
+    pub workos_webhooks: Option<Arc<routes::workos_webhooks::WorkOsWebhookConfig>>,
+    /// Story 66.3 — hosted transactional email. `None` sends nothing.
+    pub mailer: Option<Arc<anseo_comms::transactional::Mailer>>,
 }
 
 impl AppState {
@@ -239,6 +248,10 @@ impl AppState {
             auth_provider: AuthProvider::Legacy,
             workos: None,
             readiness_failure: None,
+            #[cfg(feature = "workos")]
+            provisioning: Default::default(),
+            workos_webhooks: None,
+            mailer: None,
         }
     }
 
@@ -282,6 +295,29 @@ impl AppState {
     pub fn with_workos(mut self, verifier: Arc<dyn AccessTokenVerifier>) -> Self {
         self.workos = Some(verifier);
         self.with_auth_provider(AuthProvider::Workos)
+    }
+
+    /// Enable self-serve workspace provisioning (Story 66.6). It only takes
+    /// effect under the WorkOS provider.
+    #[cfg(feature = "workos")]
+    pub fn with_provisioning(mut self, provisioning: provisioning::Provisioning) -> Self {
+        self.provisioning = provisioning;
+        self
+    }
+
+    /// Accept signed WorkOS webhooks (Story 66.3).
+    pub fn with_workos_webhooks(
+        mut self,
+        config: Option<Arc<routes::workos_webhooks::WorkOsWebhookConfig>>,
+    ) -> Self {
+        self.workos_webhooks = config;
+        self
+    }
+
+    /// Set the transactional mailer (Story 66.3).
+    pub fn with_mailer(mut self, mailer: Option<Arc<anseo_comms::transactional::Mailer>>) -> Self {
+        self.mailer = mailer;
+        self
     }
 
     /// Set the project `Config` loaded from `anseo.yaml`.
@@ -419,7 +455,7 @@ pub fn router_with(
     // - **Root paths** `/api/runs`, `/api/citations`, `/api/visibility`,
     //   `/healthz`. The Phase 1 dashboard at `apps/web` consumes these.
     //   Now auth-gated (Decision 3 of the Story 12.1 review): the
-    //   dashboard will need to forward an `X-OpenGEO-API-Key` header.
+    //   dashboard will need to forward an `X-Anseo-API-Key` header.
     // - **`/v1/*`** — Phase 2 public REST surface. Same handlers,
     //   path-stripped of the legacy `/api/` segment, plus the SSE events
     //   route at `/v1/projects/:project_id/events`. Same auth gate.
@@ -666,6 +702,8 @@ pub fn router_with(
         .merge(routes::disputes::public_router())
         .merge(routes::verification::public_router())
         .merge(routes::site_events::v1_router())
+        // Story 66.3 — WorkOS webhooks, authorized by their signature.
+        .merge(routes::workos_webhooks::public_router())
         // Story 69.2 — public share view, authorized by its token alone.
         .merge(routes::dashboards::public_router());
     let v1_public_surface = merge_family(
@@ -744,6 +782,14 @@ pub fn router_with(
             "ANSEO_TEST_MODE=1 detected — mounting POST /test/seed. This MUST NOT be set in production."
         );
         base = base.merge(routes::test_seed::router());
+    }
+
+    // Story 66.6 — workspace creation for a WorkOS identity with no Anseo
+    // account yet. No tenant layers apply: the handler authenticates itself.
+    // Self-host and builds without WorkOS support have no such route.
+    #[cfg(feature = "workos")]
+    if state.auth_provider.is_workos() {
+        base = base.merge(routes::workspaces::router());
     }
 
     base.with_state(state).layer(
@@ -894,7 +940,7 @@ pub fn check_bind_acceptable(
     if active_keys_for_project == 0 {
         return Err(format!(
             "ANSEO_API_BIND=`{bind_addr}` is non-loopback but no active API keys exist \
-             for this project. Generate one with `ogeo api key create --name <slug>` \
+             for this project. Generate one with `anseo api key create --name <slug>` \
              before binding to a public interface, set ANSEO_BOOTSTRAP_API_KEY for \
              trusted private-network stacks, or bind to 127.0.0.1 / ::1 for local-only \
              access."
@@ -909,26 +955,27 @@ pub fn check_bind_acceptable(
 /// The boot path (`apps/api/src/main.rs`) seeds this key when a project has
 /// zero active keys, so a trusted private-network deployment — the Docker
 /// Compose stack, where the api binds `0.0.0.0` so the sibling `web`
-/// container can reach it but no operator has run `ogeo api key create` —
+/// container can reach it but no operator has run `anseo api key create` —
 /// satisfies [`check_bind_acceptable`] without hand-seeding the database.
 ///
 /// Returns `Err` when the plaintext doesn't match the canonical
-/// `ogeo_<32 base62>` wire shape that the auth middleware's `looks_like_key`
-/// gate requires; seeding a malformed value would persist a key that can
+/// `anseo_<32 base62>` wire shape (or its pre-rename form) that the
+/// auth middleware's `looks_like_key` gate requires; seeding a malformed value would persist a key that can
 /// never authenticate a request, so we fail loudly at boot instead. Keeping
 /// the derivation pure (no DB) mirrors `check_bind_acceptable` so the policy
 /// is unit-testable without a live Postgres.
 pub fn bootstrap_key_material(plaintext: &str) -> Result<(String, String), String> {
-    use anseo_core::api_key::{looks_like_key, sha256_hex, DISPLAY_PREFIX_LEN, KEY_PREFIX};
-    if !looks_like_key(plaintext) {
+    use anseo_core::api_key::{looks_like_key, sha256_hex, DISPLAY_PREFIX_LEN};
+    let random = anseo_core::legacy_compat::strip_key_prefix(plaintext)
+        .filter(|_| looks_like_key(plaintext));
+    let Some(random) = random else {
         return Err(
-            "ANSEO_BOOTSTRAP_API_KEY does not match the required `ogeo_<32 base62>` \
-             shape; generate a valid value with `ogeo api key create` (or omit the env \
+            "ANSEO_BOOTSTRAP_API_KEY does not match the required `anseo_<32 base62>` \
+             shape; generate a valid value with `anseo api key create` (or omit the env \
              var to keep the keyless-bind refusal)."
                 .to_string(),
         );
-    }
-    let random = &plaintext[KEY_PREFIX.len()..];
+    };
     let display_prefix: String = random.chars().take(DISPLAY_PREFIX_LEN).collect();
     Ok((sha256_hex(plaintext), display_prefix))
 }

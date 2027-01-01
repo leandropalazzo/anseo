@@ -1,6 +1,8 @@
 // Setup/status surface: Story 15.2 status, 15.3 ClickHouse install SSE,
 // 15.4 remote-connect, 15.5 ETL status, 15.6 webhook test + api-key revoke.
 
+import { sharedApiKey } from "@/lib/auth/mode";
+
 import { API_BASE_URL, getJson, setupHeaders } from "./_client";
 
 // ─── DB-authoritative brand config (live) ───────────────────────────────────
@@ -364,7 +366,7 @@ export async function postWebhookTest(url: string): Promise<WebhookTestResult> {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(process.env.ANSEO_API_KEY ? { "X-Anseo-API-Key": process.env.ANSEO_API_KEY } : {}),
+        ...(sharedApiKey() ? { "X-Anseo-API-Key": sharedApiKey()! } : {}),
       },
       body: JSON.stringify({ url }),
       cache: "no-store",

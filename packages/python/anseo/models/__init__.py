@@ -293,6 +293,7 @@ from .widget_spec_freshness import WidgetSpecFreshness
 from .widget_spec_parameters import WidgetSpecParameters
 from .widget_spec_status import WidgetSpecStatus
 from .widget_spec_widget_spec_version import WidgetSpecWidgetSpecVersion
+from .workos_webhook_body import WorkosWebhookBody
 
 __all__ = (
     "AccuracyVerdict",
@@ -544,4 +545,5 @@ __all__ = (
     "WidgetSpecParameters",
     "WidgetSpecStatus",
     "WidgetSpecWidgetSpecVersion",
+    "WorkosWebhookBody",
 )

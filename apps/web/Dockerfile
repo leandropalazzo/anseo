@@ -24,6 +24,9 @@ ENV HOSTNAME=0.0.0.0
 COPY --from=builder --chown=1000:1000 /app/.next ./.next
 COPY --from=builder --chown=1000:1000 /app/public ./public
 COPY --from=builder --chown=1000:1000 /app/package.json ./package.json
+# `next start` reads these; without them the proxy body limit reverts to 10 MB.
+COPY --from=builder --chown=1000:1000 /app/next.config.ts ./next.config.ts
+COPY --from=builder --chown=1000:1000 /app/lib/auth/body-limit.ts ./lib/auth/body-limit.ts
 COPY --from=builder --chown=1000:1000 /app/node_modules ./node_modules
 EXPOSE 5173
 USER 1000:1000

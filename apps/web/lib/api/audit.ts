@@ -2,6 +2,8 @@
 // Wires to POST /v1/audit, which runs the in-tree citation-readiness engine
 // (crates/audit) against a URL/sitemap and returns a scored report.
 
+import { sharedApiKey } from "@/lib/auth/mode";
+
 import { API_BASE_URL, getJson } from "./_client";
 
 export type AuditCategory = "identity" | "extractability" | "corroboration";
@@ -70,7 +72,7 @@ export async function fetchAuditRuns(limit = 20): Promise<{ items: AuditRunItem[
 /** Run an audit. POST (not getJson) because it triggers a live crawl. */
 export async function runAudit(req: AuditRequest): Promise<AuditReport> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
-  const apiKey = process.env.ANSEO_API_KEY;
+  const apiKey = sharedApiKey();
   if (apiKey) headers["X-Anseo-API-Key"] = apiKey;
   const r = await fetch(`${API_BASE_URL}/v1/audit`, {
     method: "POST",

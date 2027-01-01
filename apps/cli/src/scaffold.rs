@@ -117,10 +117,6 @@ pub const ANSEO_YAML: &str = concat!(
     "# concurrency: 4\n",
 );
 
-/// Deprecated alias for [`ANSEO_YAML`]. Use [`ANSEO_YAML`] in new code.
-#[deprecated(since = "0.7.0", note = "use ANSEO_YAML instead")]
-pub const OPENGEO_YAML: &str = ANSEO_YAML;
-
 pub const GITIGNORE: &str = r#"# Anseo — entries scaffolded by `anseo init` (FR-10).
 /data
 .env

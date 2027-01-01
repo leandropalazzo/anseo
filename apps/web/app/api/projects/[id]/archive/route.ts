@@ -2,21 +2,17 @@
 // Settings calls this same-origin route so the server-only API key is attached.
 
 import { NextResponse } from "next/server";
-import { API_BASE_URL, setupHeaders } from "@/lib/api";
+import { refuseCrossOrigin } from "@/lib/auth/same-origin";
+import { apiFetch } from "@/lib/auth/upstream";
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  const refused = refuseCrossOrigin(req);
+  if (refused) return refused;
   const { id } = await params;
-  const r = await fetch(
-    `${API_BASE_URL}/v1/projects/${encodeURIComponent(id)}/archive`,
-    {
-      method: "POST",
-      headers: await setupHeaders(false),
-      cache: "no-store",
-    },
-  );
+  const r = await apiFetch(`/v1/projects/${encodeURIComponent(id)}/archive`, { method: "POST" });
   const out = await r.text();
   // Next.js 16 does not allow Response status 204 — map it to 200.
   const status = r.status === 204 ? 200 : r.status;

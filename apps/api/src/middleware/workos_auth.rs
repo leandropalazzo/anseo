@@ -76,10 +76,11 @@ impl AccessTokenVerifier for anseo_authn::WorkOsTokenVerifier {
     }
 }
 
-/// Whether `slug` is one of the five canonical Anseo roles.
-pub fn is_known_role(slug: &str) -> bool {
-    matches!(slug, "owner" | "admin" | "billing" | "operator" | "viewer")
-}
+/// Whether a slug is one of the five canonical Anseo roles. Not a second
+/// definition: this is `workos_memberships::is_known_role` of the storage
+/// crate, over its list `KNOWN_ROLES`, which provisioning, the webhook
+/// receiver and the worker's membership sweep use too.
+pub use anseo_storage::repositories::workos_memberships::is_known_role;
 
 /// Every capability slug. Owner and admin grants are bounded by this list, so
 /// an unknown slug is refused for every role.
@@ -186,6 +187,8 @@ struct Identity {
 #[derive(Debug, Clone, Copy)]
 enum Rejection {
     Unauthenticated,
+    /// The token verified, but Anseo knows no such user or organization.
+    Unmapped,
     Forbidden(&'static str),
     OrganizationSelectionRequired,
     Unavailable,
@@ -197,6 +200,11 @@ impl IntoResponse for Rejection {
             Self::Unauthenticated => (
                 StatusCode::UNAUTHORIZED,
                 "auth_invalid",
+                "authentication failed",
+            ),
+            Self::Unmapped => (
+                StatusCode::UNAUTHORIZED,
+                "identity_unmapped",
                 "authentication failed",
             ),
             Self::Forbidden(detail) => (StatusCode::FORBIDDEN, "auth_forbidden", detail),
@@ -215,11 +223,11 @@ impl IntoResponse for Rejection {
     }
 }
 
-fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
+pub(crate) fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
     (status, Json(json!({ "error": error, "detail": detail }))).into_response()
 }
 
-fn mixed_credentials() -> Response {
+pub(crate) fn mixed_credentials() -> Response {
     refused(
         StatusCode::BAD_REQUEST,
         "mixed_credentials",
@@ -263,7 +271,7 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
         .operator_by_workos_user_id(&claims.sub)
         .await
         .map_err(unavailable)?
-        .ok_or(Rejection::Unauthenticated)?;
+        .ok_or(Rejection::Unmapped)?;
     if operator.deactivated {
         return Err(Rejection::Forbidden("this account is deactivated"));
     }
@@ -274,7 +282,7 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
             .org_by_workos_org_id(workos_org)
             .await
             .map_err(unavailable)?
-            .ok_or(Rejection::Unauthenticated)?,
+            .ok_or(Rejection::Unmapped)?,
         None => match identity
             .member_orgs(operator.id, 2)
             .await
@@ -326,7 +334,7 @@ async fn resolve_identity(state: &AppState, claims: &AccessClaims) -> Result<Ide
     })
 }
 
-fn bearer_token(request: &Request<Body>) -> Option<&str> {
+pub(crate) fn bearer_token(request: &Request<Body>) -> Option<&str> {
     let value = request.headers().get(AUTHORIZATION)?.to_str().ok()?;
     let (scheme, token) = value
         .trim_start()
@@ -336,7 +344,7 @@ fn bearer_token(request: &Request<Body>) -> Option<&str> {
 
 /// Whether any `Authorization` value uses the Bearer scheme, however it is
 /// separated from the token and whether or not a token follows.
-fn has_bearer(request: &Request<Body>) -> bool {
+pub(crate) fn has_bearer(request: &Request<Body>) -> bool {
     request
         .headers()
         .get_all(AUTHORIZATION)
@@ -351,10 +359,9 @@ fn has_bearer(request: &Request<Body>) -> bool {
         })
 }
 
-fn has_api_key(request: &Request<Body>) -> bool {
-    ["x-anseo-api-key", "x-opengeo-api-key"]
-        .iter()
-        .any(|h| request.headers().contains_key(*h))
+pub(crate) fn has_api_key(request: &Request<Body>) -> bool {
+    anseo_core::legacy_compat::header_with_fallback(request.headers(), anseo_core::API_KEY_HEADER)
+        .is_some()
 }
 
 /// Roles that see only the brands granted to them. `owner` and `admin` see

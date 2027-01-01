@@ -3966,7 +3966,7 @@
     }
   },
   "info": {
-    "description": "Phase 2 v1 surface \u2014 read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `ogeo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header \u2014 Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate).",
+    "description": "Phase 2 v1 surface \u2014 read endpoints, prompt run submission, and the SSE event stream. Auth: X-Anseo-API-Key header carrying an `anseo_<32 chars>` key. Story 0.11 (Phase 3 substrate) adds the optional X-Anseo-Project header \u2014 Phase 2 accepts it for forward compatibility; Phase 4 will require it. Story 15.1 adds three `/v1/setup/*` endpoints (deployment UX substrate).",
     "title": "Anseo Public REST API",
     "version": "0.3.1"
   },
@@ -6904,6 +6904,56 @@
           },
           "503": {
             "description": "Service Unavailable \u2014 STRIPE_WEBHOOK_SECRET not configured."
+          }
+        }
+      }
+    },
+    "/v1/webhooks/workos": {
+      "post": {
+        "operationId": "workosWebhook",
+        "summary": "Story 66.3 \u2014 WorkOS webhook receiver. Authenticated by the WorkOS-Signature HMAC-SHA256 header; no API key required. Idempotent: a duplicate delivery is acknowledged and does nothing.",
+        "parameters": [
+          {
+            "name": "WorkOS-Signature",
+            "in": "header",
+            "required": true,
+            "description": "t=<timestamp>, v1=<hex HMAC-SHA256 of \"<timestamp>.<body>\"> signed with WORKOS_WEBHOOK_SECRET.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK \u2014 event processed, ignored, or already seen."
+          },
+          "400": {
+            "description": "Bad Request \u2014 the body is not a WorkOS event."
+          },
+          "401": {
+            "description": "Unauthorized \u2014 missing, invalid, or stale WorkOS-Signature."
+          },
+          "409": {
+            "description": "Conflict \u2014 the same event is being processed by another delivery; retry later."
+          },
+          "500": {
+            "description": "Internal Server Error \u2014 a database error (label `internal`); the event is not marked as processed, so WorkOS can retry."
+          },
+          "502": {
+            "description": "Bad Gateway \u2014 the WorkOS API or the email provider failed; the event stays unprocessed so WorkOS can retry."
+          },
+          "503": {
+            "description": "Service Unavailable \u2014 WORKOS_WEBHOOK_SECRET or the email configuration is missing."
           }
         }
       }

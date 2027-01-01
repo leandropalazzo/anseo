@@ -385,6 +385,11 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
             | "/v1/orgs/:org_id/sso/:connector_id",
         ) => rule(Operator, NONE),
 
+        // ---- workspace provisioning (Story 66.6) -------------------------------------
+        // No tenant credential: the caller has no Anseo identity yet, so the
+        // handler verifies the access token itself. Never behind tenant auth.
+        ("POST", "/v1/workspaces" | "/api/v1/workspaces") => rule(Public, NONE),
+
         // ---- public -----------------------------------------------------------------
         (
             "GET",
@@ -411,6 +416,7 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
             | "/v1/site-events"
             | "/v1/verify/:token"
             | "/v1/webhooks/stripe"
+            | "/v1/webhooks/workos"
             | "/v1/orgs/:org_id/billing/stripe-webhook",
         ) => rule(Public, NONE),
         _ => Option::None,

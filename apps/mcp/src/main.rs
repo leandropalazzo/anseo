@@ -1,7 +1,7 @@
 //! `anseo-mcp` — MCP server binary (Story 16.1).
 //!
 //! Hand-rolled JSON-RPC 2.0 over stdio per OQ-P3-1 (Phase 3 kickoff
-//! decisions). Calls the local OpenGEO `/v1` REST surface over loopback
+//! decisions). Calls the local Anseo `/v1` REST surface over loopback
 //! HTTP per AD-Phase3-MCP-Process-Model (architecture-phase3-mcp-server.md
 //! §5). Tool bodies land in Stories 16.2-16.5. HTTP+SSE transport added in
 //! Story 16.6 per AD-Phase3-MCP-TransportDefault.

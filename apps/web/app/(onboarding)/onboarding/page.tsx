@@ -4,7 +4,8 @@ import { useRouter } from "next/navigation";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Bell, Box, Database, Play, Sparkles } from "lucide-react";
 
-import { ONBOARDED_FLAG } from "@/lib/mock-ops";
+import { useHosted } from "@/components/auth/hosted-context";
+import { ONBOARDED_FLAG, readOnboardedFlag } from "@/lib/legacy-compat";
 
 import { StepBrand } from "../_components/step-brand";
 import { StepConnectProviders } from "../_components/step-connect-providers";
@@ -32,7 +33,7 @@ function subscribe(callback: () => void): () => void {
 
 function getClientSnapshot(): boolean {
   try {
-    return window.localStorage.getItem(ONBOARDED_FLAG) === "true";
+    return readOnboardedFlag(window.localStorage) === "true";
   } catch {
     return false;
   }
@@ -48,7 +49,12 @@ function useOnboardedFlag(): boolean | undefined {
 
 export default function OnboardingPage() {
   const router = useRouter();
+  const hosted = useHosted();
+  // Choosing a local or cloud deployment means nothing once signed in to one.
+  const steps = hosted ? STEPS.filter((s) => s.id !== "init") : STEPS;
   const [step, setStep] = useState(0);
+  const current = steps[step].id;
+  const next = () => setStep((index) => index + 1);
   const onboarded = useOnboardedFlag();
 
   // Gate: if the operator has already finished onboarding, bounce to /.
@@ -83,21 +89,27 @@ export default function OnboardingPage() {
             Initialize Anseo
           </h1>
           <p className="mt-[6px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-            Five steps. Mirrors the CLI:{" "}
-            <code className="font-[family-name:var(--font-mono)]">
-              ogeo init
-            </code>
-            .
+            {hosted ? (
+              "Four steps to your first results."
+            ) : (
+              <>
+                Five steps. Mirrors the CLI:{" "}
+                <code className="font-[family-name:var(--font-mono)]">
+                  anseo init
+                </code>
+                .
+              </>
+            )}
           </p>
         </div>
-        <Stepper steps={STEPS} active={step} onSelect={setStep} />
+        <Stepper steps={steps} active={step} onSelect={setStep} />
       </aside>
       <main>
-        {step === 0 && <StepInit onNext={() => setStep(1)} />}
-        {step === 1 && <StepConnectProviders onNext={() => setStep(2)} />}
-        {step === 2 && <StepBrand onNext={() => setStep(3)} />}
-        {step === 3 && <StepFirstRun onNext={() => setStep(4)} />}
-        {step === 4 && <StepScheduleAlerts onComplete={complete} />}
+        {current === "init" && <StepInit onNext={next} />}
+        {current === "provider" && <StepConnectProviders onNext={next} />}
+        {current === "brand" && <StepBrand onNext={next} />}
+        {current === "first" && <StepFirstRun onNext={next} />}
+        {current === "schedule" && <StepScheduleAlerts onComplete={complete} />}
       </main>
     </div>
   );

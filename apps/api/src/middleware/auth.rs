@@ -1,7 +1,7 @@
 //! API-key auth middleware for Story 12.1.
 //!
 //! The hot path:
-//!   1. Read the `X-OpenGEO-API-Key` header (spec A-13).
+//!   1. Read the `X-Anseo-API-Key` header (spec A-13).
 //!   2. `extract_api_key` returns the raw token (no scheme prefix).
 //!   3. `looks_like_key` rejects malformed shapes without a DB round-trip
 //!      (the cheapest filter; protects the lookup index from junk).
@@ -16,6 +16,7 @@
 //! wires it to axum.
 
 use anseo_core::api_key::{extract_api_key, looks_like_key, sha256_hex, API_KEY_HEADER};
+use anseo_core::legacy_compat::header_with_fallback;
 use anseo_core::ProjectId;
 use anseo_storage::repositories::api_keys::ApiKeyScope;
 use axum::body::Body;
@@ -91,15 +92,8 @@ pub(crate) async fn authenticate_api_key(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<PresentedKey, StatusCode> {
-    // Read the canonical `X-Anseo-API-Key` header, falling back to the
-    // deprecated `X-OpenGEO-API-Key` for back-compat with pre-rename clients.
-    // HeaderName::from_static caches statically and requires lowercase.
-    let anseo_header: HeaderName = HeaderName::from_static("x-anseo-api-key");
-    let legacy_header: HeaderName = HeaderName::from_static("x-opengeo-api-key");
-    let header_value = headers
-        .get(&anseo_header)
-        .or_else(|| headers.get(&legacy_header))
-        .and_then(|v| v.to_str().ok());
+    // Canonical `X-Anseo-API-Key`, falling back to the pre-rename header.
+    let header_value = header_with_fallback(headers, API_KEY_HEADER).and_then(|v| v.to_str().ok());
 
     let Some(token) = extract_api_key(header_value) else {
         return Err(StatusCode::UNAUTHORIZED);
@@ -107,7 +101,6 @@ pub(crate) async fn authenticate_api_key(
     if !looks_like_key(token) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let _ = API_KEY_HEADER; // wire-shape constant; reference keeps the import live.
     let hash = sha256_hex(token);
 
     // DB errors here are deliberately masked as 401 rather than 503: an
@@ -197,13 +190,8 @@ pub async fn require_operator_key(
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     };
 
-    let anseo_header: HeaderName = HeaderName::from_static("x-anseo-api-key");
-    let legacy_header: HeaderName = HeaderName::from_static("x-opengeo-api-key");
-    let presented = request
-        .headers()
-        .get(&anseo_header)
-        .or_else(|| request.headers().get(&legacy_header))
-        .and_then(|v| v.to_str().ok());
+    let presented =
+        header_with_fallback(request.headers(), API_KEY_HEADER).and_then(|v| v.to_str().ok());
 
     let Some(presented) = extract_api_key(presented) else {
         return Err(StatusCode::UNAUTHORIZED);
@@ -242,9 +230,12 @@ mod tests {
 
     #[test]
     fn operator_key_constant_time_compare() {
-        assert!(ct_eq(b"ogeo_secret_operator", b"ogeo_secret_operator"));
+        assert!(ct_eq(b"anseo_secret_operator", b"anseo_secret_operator"));
         // A valid-shaped tenant project key is NOT the operator key.
-        assert!(!ct_eq(b"ogeo_tenant_project_key", b"ogeo_secret_operator"));
+        assert!(!ct_eq(
+            b"anseo_tenant_project_key",
+            b"anseo_secret_operator"
+        ));
         // Length mismatch rejected.
         assert!(!ct_eq(b"short", b"longer-value"));
     }
@@ -257,7 +248,7 @@ mod tests {
 
     #[test]
     fn header_extraction_chain_handles_missing_header() {
-        // No X-OpenGEO-API-Key header → extract_api_key returns None → 401.
+        // No X-Anseo-API-Key header → extract_api_key returns None → 401.
         assert!(extract_api_key(None).is_none());
     }
 

@@ -42,7 +42,10 @@ use tower::ServiceExt;
 /// `routes/test_seed.rs` is mounted only when `ANSEO_TEST_MODE=1` (never in
 /// production); `route_table_excludes_env_gated_test_seed` asserts it is not
 /// routed by default.
-pub const SCAN_EXCLUDED_FILES: &[&str] = &["routes/test_seed.rs"];
+/// `routes/workspaces.rs` is mounted only in a WorkOS deployment built with
+/// `--features workos`, so it is not part of the self-host table;
+/// `tests/workos_provisioning.rs` pins where it is and is not routed.
+pub const SCAN_EXCLUDED_FILES: &[&str] = &["routes/test_seed.rs", "routes/workspaces.rs"];
 
 /// Status the probe fallback answers for an unmatched request.
 pub const UNMATCHED: StatusCode = StatusCode::IM_A_TEAPOT;

@@ -133,7 +133,7 @@ impl Provider for OpenRouterProvider {
             .bearer_auth(self.http.api_key().expose())
             .header("X-Anseo-Request-Id", request.request_id.to_string())
             .header("HTTP-Referer", "https://github.com/anthropics")
-            .header("X-Title", "OpenGEO")
+            .header("X-Title", "Anseo")
             .timeout(request.timeout)
             .json(&body)
             .send()

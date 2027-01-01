@@ -52,7 +52,7 @@ import (
 const ingestPath = "/v1/ingest/run"
 
 // Canonical auth + project headers (post-rename). The API also accepts the
-// legacy X-OpenGEO-* spellings, but new clients send the canonical names.
+// pre-rename spellings, but new clients send the canonical names.
 const (
 	apiKeyHeader  = "X-Anseo-API-Key"
 	projectHeader = "X-Anseo-Project"

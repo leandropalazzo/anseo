@@ -18,6 +18,7 @@ path = "src/main.rs"
 
 [dependencies]
 anseo-billing = { path = "../../crates/billing" }
+anseo-comms = { path = "../../crates/comms" }
 anseo-core = { path = "../../crates/core" }
 anseo-storage = { path = "../../crates/storage" }
 anseo-scheduler = { path = "../../crates/scheduler" }
@@ -43,6 +44,10 @@ chrono = { workspace = true }
 # (revoke dns_txt-verified entities whose challenge TXT record was removed).
 hickory-resolver = "0.24"
 async-trait = "0.1"
+thiserror = { workspace = true }
+
+[dev-dependencies]
+wiremock = { workspace = true }
 
 [features]
 # Default-on so `cargo build -p anseo-worker` exercises the live ETL path

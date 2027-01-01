@@ -3828,3 +3828,83 @@ async fn fix3_stale_invoice_paid_grants_credits_but_preserves_newer_plan(pool: s
         "Fix 3: cancel_at_period_end must remain true after stale invoice.paid"
     );
 }
+
+/// Story 66.3 — a failed payment queues one dunning email per Stripe event in
+/// hosted mode, and none on a self-host (legacy) deployment.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn payment_failed_queues_dunning_email_once_in_hosted_mode_only(pool: sqlx::PgPool) {
+    use anseo_api::{router, AppState, AuthProvider};
+
+    let secret = "whsec_66_3_dunning";
+    let org_id: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE slug = 'default'")
+            .fetch_one(&pool)
+            .await
+            .expect("default org");
+
+    for (provider, event_id, expected) in [
+        (AuthProvider::Legacy, "evt_663_legacy", 0i64),
+        (AuthProvider::Workos, "evt_663_hosted", 1i64),
+    ] {
+        let client = anseo_billing::BillingClient::new(anseo_billing::BillingConfig {
+            stripe_secret_key: "sk_test_dummy".to_string(),
+            stripe_webhook_secret: secret.to_string(),
+            price_starter_monthly: None,
+            price_starter_yearly: None,
+            price_pro_monthly: None,
+            price_pro_yearly: None,
+            price_agency_monthly: None,
+            price_agency_yearly: None,
+            price_pack_boost_750: None,
+            price_pack_growth_2400: None,
+            price_pack_agency_6800: None,
+            redirect_allowed_origins: vec![],
+            default_success_url: None,
+            default_cancel_url: None,
+            portal_return_url: None,
+            annual_checkout_enabled: false,
+            stripe_base_url: "http://127.0.0.1:1".to_string(),
+        });
+        let (events, _rx) = anseo_scheduler::worker::event_channel();
+        anseo_core::forbid_keyring();
+        let app = router(
+            AppState::new(
+                std::sync::Arc::new(anseo_storage::Storage::from_pool(pool.clone())),
+                anseo_core::ProjectId::new(),
+                events,
+                std::sync::Arc::new("default".to_string()),
+            )
+            .with_billing_client(Some(std::sync::Arc::new(client)))
+            .with_auth_provider(provider),
+        );
+        let payload = invoice_payment_failed_payload(
+            event_id,
+            "in_663",
+            org_id,
+            "sub_663",
+            "cus_663",
+            "price_663",
+        );
+        for _ in 0..2 {
+            let sig = stripe_sig(&payload, secret);
+            let path = format!("/v1/orgs/{org_id}/billing/stripe-webhook");
+            let (status, body) = post_webhook(&app, &path, Some(&sig), &payload).await;
+            assert!(status.is_success(), "{status}: {body}");
+        }
+        let queued: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM email_outbox \
+             WHERE event_name = 'invoice.payment_failed' AND source_key = $1",
+        )
+        .bind(event_id)
+        .fetch_one(&pool)
+        .await
+        .expect("outbox");
+        assert_eq!(queued, expected, "{event_id}");
+    }
+    let payload: serde_json::Value = sqlx::query_scalar("SELECT payload FROM email_outbox")
+        .fetch_one(&pool)
+        .await
+        .expect("payload");
+    assert_eq!(payload["amount_due"], 14_900);
+    assert_eq!(payload["currency"], "usd");
+}
