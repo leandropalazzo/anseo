@@ -1,4 +1,4 @@
-//! OpenGEO storage layer: SQLx pool, forward-only migrations, and Phase 1
+//! Anseo storage layer: SQLx pool, forward-only migrations, and Phase 1
 //! repositories.
 //!
 //! # Migrations
@@ -152,6 +152,16 @@ impl Storage {
     /// trial grants, top-up allocation lifecycle, subscription upsert, dunning).
     pub fn billing(&self) -> repositories::billing::BillingRepo<'_> {
         repositories::billing::BillingRepo::new(&self.pool)
+    }
+
+    /// Story 65.3 — audited operator reads of credit balances and ledgers.
+    pub fn operator_credits(&self) -> repositories::operator_credits::OperatorCreditsRepo<'_> {
+        repositories::operator_credits::OperatorCreditsRepo::new(&self.pool)
+    }
+
+    /// Story 65.3 — verified Stripe events, their outcomes and their replays.
+    pub fn stripe_event_log(&self) -> repositories::stripe_event_log::StripeEventLogRepo<'_> {
+        repositories::stripe_event_log::StripeEventLogRepo::new(&self.pool)
     }
 
     /// Story 26.1 — actor-attributed append-only org management audit trail.

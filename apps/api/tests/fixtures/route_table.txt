@@ -85,8 +85,12 @@ GET /v1/operator/consent/events
 GET /v1/operator/consent/kek-status
 GET /v1/operator/consent/records
 GET /v1/operator/contributions/density
+GET /v1/operator/credits/orgs
+GET /v1/operator/credits/orgs/:org_id/ledger
 GET /v1/operator/entities
 GET /v1/operator/entities/:domain
+GET /v1/operator/stripe/events
+GET /v1/operator/stripe/events/:event_id
 GET /v1/operator/verification/throughput
 GET /v1/orgs
 GET /v1/orgs/:org_id
@@ -179,10 +183,12 @@ POST /v1/disputes/:id/transfer
 POST /v1/entities
 POST /v1/grafana/crawlers/query
 POST /v1/ingest/run
+POST /v1/operator/credits/orgs/:org_id/adjustments
 POST /v1/operator/entities/:domain/erase
 POST /v1/operator/entities/:domain/override-verify
 POST /v1/operator/entities/:domain/retrigger
 POST /v1/operator/entities/:domain/revoke
+POST /v1/operator/stripe/events/:event_id/replay
 POST /v1/orgs
 POST /v1/orgs/:org_id/billing/stripe-webhook
 POST /v1/orgs/:org_id/branding/domain/verify

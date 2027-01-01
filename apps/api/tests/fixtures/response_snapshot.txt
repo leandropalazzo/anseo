@@ -66,8 +66,12 @@ project  GET /v1/operator/consent/events => 403 -
 project  GET /v1/operator/consent/kek-status => 403 - 
 project  GET /v1/operator/consent/records => 403 - 
 project  GET /v1/operator/contributions/density => 403 - 
+project  GET /v1/operator/credits/orgs => 403 - 
+project  GET /v1/operator/credits/orgs/:org_id/ledger => 403 - 
 project  GET /v1/operator/entities => 403 - 
 project  GET /v1/operator/entities/:domain => 403 - 
+project  GET /v1/operator/stripe/events => 403 - 
+project  GET /v1/operator/stripe/events/:event_id => 403 - 
 project  GET /v1/operator/verification/throughput => 403 - 
 project  GET /v1/orgs => 403 - 
 project  GET /v1/orgs/:org_id => 403 - 
@@ -143,10 +147,12 @@ project  POST /v1/disputes/:id/transfer => 403 -
 project  POST /v1/entities => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 project  POST /v1/grafana/crawlers/query => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 project  POST /v1/ingest/run => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
+project  POST /v1/operator/credits/orgs/:org_id/adjustments => 403 - 
 project  POST /v1/operator/entities/:domain/erase => 403 - 
 project  POST /v1/operator/entities/:domain/override-verify => 403 - 
 project  POST /v1/operator/entities/:domain/retrigger => 403 - 
 project  POST /v1/operator/entities/:domain/revoke => 403 - 
+project  POST /v1/operator/stripe/events/:event_id/replay => 403 - 
 project  POST /v1/orgs => 403 - 
 project  POST /v1/orgs/:org_id/billing/stripe-webhook => 503 application/json {"error":"stripe_webhook_not_configured","message":"STRIPE_WEBHOOK_SECRET is not configured"}
 project  POST /v1/orgs/:org_id/branding/domain/verify => 403 - 
@@ -248,8 +254,12 @@ operator GET /v1/operator/consent/events => 200 application/json {"count":0,"eve
 operator GET /v1/operator/consent/kek-status => 200 application/json {"count":0,"projects":[]}
 operator GET /v1/operator/consent/records => 200 application/json {"count":0,"limit":50,"offset":0,"records":[]}
 operator GET /v1/operator/contributions/density => 200 application/json {"count":0,"density_floor":5,"segments":[],"window_days":30}
+operator GET /v1/operator/credits/orgs => 401 application/json {"error":"operator_actor_required","message":"the X-Anseo-Operator-Actor header is required"}
+operator GET /v1/operator/credits/orgs/:org_id/ledger => 401 application/json {"error":"operator_actor_required","message":"the X-Anseo-Operator-Actor header is required"}
 operator GET /v1/operator/entities => 200 application/json {"count":0,"entities":[],"limit":50,"offset":0}
 operator GET /v1/operator/entities/:domain => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
+operator GET /v1/operator/stripe/events => 401 application/json {"error":"operator_actor_required","message":"the X-Anseo-Operator-Actor header is required"}
+operator GET /v1/operator/stripe/events/:event_id => 401 application/json {"error":"operator_actor_required","message":"the X-Anseo-Operator-Actor header is required"}
 operator GET /v1/operator/verification/throughput => 200 application/json {"expired":0,"failed":0,"pending":0,"revoked":0,"total":0,"verified":0,"window_hours":24}
 operator GET /v1/orgs => 200 application/json {"items":[{"created_at":"<ts>","id":"<uuid>","name":"Default Organization","region":null,"slug":"default"}]}
 operator GET /v1/orgs/:org_id => 404 application/json {"error":"org_not_found","message":"organization not found"}
@@ -325,10 +335,12 @@ operator POST /v1/disputes/:id/transfer => 415 text/plain; charset=utf-8 Expecte
 operator POST /v1/entities => 401 - 
 operator POST /v1/grafana/crawlers/query => 401 - 
 operator POST /v1/ingest/run => 401 - 
+operator POST /v1/operator/credits/orgs/:org_id/adjustments => 401 application/json {"error":"operator_actor_required","message":"the X-Anseo-Operator-Actor header is required"}
 operator POST /v1/operator/entities/:domain/erase => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
 operator POST /v1/operator/entities/:domain/override-verify => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 operator POST /v1/operator/entities/:domain/retrigger => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 operator POST /v1/operator/entities/:domain/revoke => 404 application/json {"domain":"<uuid>","error":"entity_not_found"}
+operator POST /v1/operator/stripe/events/:event_id/replay => 401 application/json {"error":"operator_actor_required","message":"the X-Anseo-Operator-Actor header is required"}
 operator POST /v1/orgs => 415 text/plain; charset=utf-8 Expected request with `Content-Type: application/json`
 operator POST /v1/orgs/:org_id/billing/stripe-webhook => 503 application/json {"error":"stripe_webhook_not_configured","message":"STRIPE_WEBHOOK_SECRET is not configured"}
 operator POST /v1/orgs/:org_id/branding/domain/verify => 500 application/json {"error":"internal_error","message":"no rows returned by a query that expected to return at least one row"}

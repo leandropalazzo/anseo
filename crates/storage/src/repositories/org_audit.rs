@@ -109,6 +109,31 @@ impl<'a> OrgAuditRepo<'a> {
     }
 }
 
+/// Append one event inside the caller's transaction, whose `app.org` must be
+/// `org_id`. The event and the caller's other writes commit together or not at
+/// all (Story 65.3).
+pub(crate) async fn append_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    org_id: Uuid,
+    actor_login: &str,
+    action: &str,
+    target: Option<&str>,
+    metadata: &JsonValue,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO org_audit_events (org_id, actor_login, action, target, metadata) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(org_id)
+    .bind(actor_login)
+    .bind(action)
+    .bind(target)
+    .bind(metadata)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 #[derive(Debug, sqlx::FromRow)]
 pub struct OrgAuditEventRow {
     pub id: i64,

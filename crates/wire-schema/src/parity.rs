@@ -195,6 +195,12 @@ pub const KNOWN_V1_PATHS: &[&str] = &[
     "/v1/operator/contributions/density",
     "/v1/operator/verification/throughput",
     "/v1/operator/config/benchmark-gate",
+    "/v1/operator/credits/orgs",
+    "/v1/operator/credits/orgs/{org_id}/ledger",
+    "/v1/operator/credits/orgs/{org_id}/adjustments",
+    "/v1/operator/stripe/events",
+    "/v1/operator/stripe/events/{event_id}",
+    "/v1/operator/stripe/events/{event_id}/replay",
 ];
 
 /// The v-next capability registry: the single source of truth for which
@@ -432,7 +438,7 @@ pub const REGISTRY: &[Capability] = &[
         id: "list_plugins",
         summary: "List currently-installed plugins with version + signature status.",
         coverage: &[
-            SurfaceCoverage::Cli("ogeo plugin list"),
+            SurfaceCoverage::Cli("anseo plugin list"),
             SurfaceCoverage::WebApi("/v1/plugins"),
             SurfaceCoverage::Mcp("list_plugins"),
         ],
@@ -443,7 +449,7 @@ pub const REGISTRY: &[Capability] = &[
         summary: "Install a plugin from the live registry (checksum + signature \
              verified) by id.",
         coverage: &[
-            SurfaceCoverage::Cli("ogeo plugin install"),
+            SurfaceCoverage::Cli("anseo plugin install"),
             SurfaceCoverage::WebApi("/v1/plugins/install"),
             SurfaceCoverage::Mcp("install_plugin"),
         ],

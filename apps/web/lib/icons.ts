@@ -1,5 +1,5 @@
 /**
- * Single source for icons used across OpenGEO web.
+ * Single source for icons used across Anseo web.
  *
  * Re-exports the subset of `lucide-react` icons required by the design
  * (see `_bmad-output/planning-artifacts/ux-redesign-2026-05-29/project/src/icons.jsx`),
@@ -54,7 +54,7 @@ import {
 
 export type { LucideIcon };
 
-/** Default props shared by every OpenGEO icon. */
+/** Default props shared by every Anseo icon. */
 export const ICON_DEFAULTS = {
   size: 14,
   strokeWidth: 1.5,

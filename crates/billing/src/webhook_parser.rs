@@ -28,6 +28,16 @@ pub enum WebhookParseError {
     MissingField { field: String, event_type: String },
 }
 
+impl WebhookParseError {
+    /// Whether the signature was valid and only reading the event failed.
+    pub fn signature_verified(&self) -> bool {
+        match self {
+            Self::Verification(e) => matches!(e, stripe_webhook::WebhookError::BadParse(_)),
+            Self::InvalidJson(_) | Self::MissingField { .. } => true,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Domain types
 // ---------------------------------------------------------------------------
@@ -203,12 +213,19 @@ pub fn parse_webhook_event(
     // Step 2 — parse JSON.
     let value: Value = serde_json::from_str(payload)?;
 
+    parse_verified_event(&value)
+}
+
+/// Extract a [`ParsedEvent`] from an event whose signature was already
+/// verified: a webhook body after [`parse_webhook_event`] checked it, or the
+/// payload stored at that time (Story 65.3).
+pub fn parse_verified_event(value: &Value) -> Result<ParsedEvent, WebhookParseError> {
     // Step 3 — extract top-level fields.
-    let event_id = extract_str(&value, "id")
+    let event_id = extract_str(value, "id")
         .map(str::to_string)
         .unwrap_or_default();
 
-    let event_type = extract_str(&value, "type")
+    let event_type = extract_str(value, "type")
         .map(str::to_string)
         .unwrap_or_default();
 
@@ -217,39 +234,39 @@ pub fn parse_webhook_event(
     // Step 4 — dispatch.
     let data = match event_type.as_str() {
         "checkout.session.completed" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::CheckoutSessionCompleted(parse_checkout_session(obj, &event_type)?)
         }
         "checkout.session.async_payment_succeeded" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::AsyncPaymentSucceeded(parse_checkout_session(obj, &event_type)?)
         }
         "checkout.session.async_payment_failed" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::AsyncPaymentFailed(parse_checkout_session(obj, &event_type)?)
         }
         "invoice.paid" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::InvoicePaid(parse_invoice(obj, &event_type)?)
         }
         "invoice.payment_failed" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::InvoicePaymentFailed(parse_invoice(obj, &event_type)?)
         }
         "customer.subscription.updated" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::SubscriptionUpdated(parse_subscription(obj, &event_type)?)
         }
         "customer.subscription.deleted" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::SubscriptionDeleted(parse_subscription(obj, &event_type)?)
         }
         "payment_intent.succeeded" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::PaymentIntentSucceeded(parse_payment_intent(obj, &event_type)?)
         }
         "payment_intent.payment_failed" => {
-            let obj = data_object(&value, &event_type)?;
+            let obj = data_object(value, &event_type)?;
             EventData::PaymentIntentFailed(parse_payment_intent(obj, &event_type)?)
         }
         // All other verified event types are silently accepted.

@@ -21,6 +21,10 @@ use uuid::Uuid;
 
 use crate::repositories::org_scope::begin_in_org;
 
+/// The step by which the lazy renewal of an annual subscription advances
+/// `org_credit_balances.monthly_reset_at`.
+pub(crate) const MONTHLY_RENEWAL_STEP: chrono::Duration = chrono::Duration::days(30);
+
 // ---------------------------------------------------------------------------
 // Public domain types
 // ---------------------------------------------------------------------------
@@ -663,7 +667,7 @@ impl<'a> BillingRepo<'a> {
         // This handles multi-month gaps (e.g. worker was down for 2 months).
         let mut next_reset = last_reset;
         while next_reset <= now_utc {
-            next_reset += chrono::Duration::days(30);
+            next_reset += MONTHLY_RENEWAL_STEP;
         }
 
         // Dedup key uses the last_reset anchor timestamp (not calendar month),

@@ -67,12 +67,26 @@ ALLOWED_IDENTIFIERS = {
     },
 }
 
-# Prefixes are split so this file does not trip secret scanners.
+# Anseo API key prefixes (crates/core/src/api_key.rs issues the first;
+# crates/core/src/legacy_compat.rs still accepts the second, so keys issued
+# before the rename remain valid secrets and must stay detected). The second
+# literal is why this file is on scripts/legacy-name-allowlist.txt.
+ANSEO_KEY_PREFIX = "anseo_"
+PRE_RENAME_KEY_PREFIX = "ogeo_"
+
+
+def anseo_key_pattern(prefix):
+    # The issuer appends exactly 32 base62 characters. The lower bound stays at
+    # 20 so a truncated key is still reported.
+    return re.compile(r"(?<![A-Za-z0-9])" + re.escape(prefix) + r"[A-Za-z0-9]{20,}")
+
+
+# Third-party prefixes are split so this file does not trip secret scanners.
 SECRET_PATTERNS = {
     "email address": re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"),
     "API key": re.compile(r"\b(s" r"k|r" r"k|p" r"k)[-_](live_|test_|proj-|ant-)?[A-Za-z0-9_-]{16,}"),
-    # crates/core/src/api_key.rs: prefix plus 32 base62 characters.
-    "Anseo API key": re.compile(r"(?<![A-Za-z0-9])og" r"eo_[A-Za-z0-9]{20,}"),
+    "Anseo API key": anseo_key_pattern(ANSEO_KEY_PREFIX),
+    "Anseo API key (pre-rename prefix)": anseo_key_pattern(PRE_RENAME_KEY_PREFIX),
     "Google API key": re.compile(r"(?<![A-Za-z0-9])AI" r"za[0-9A-Za-z_-]{35}"),
     "xAI API key": re.compile(r"(?<![A-Za-z0-9])xa" r"i-[A-Za-z0-9_-]{20,}"),
     "Groq API key": re.compile(r"(?<![A-Za-z0-9])gs" r"k_[A-Za-z0-9]{20,}"),
@@ -219,7 +233,8 @@ def self_test():
         cases[f"column {column} in output"] = scan_rows("r", [column], [])
     body = "a1B2" * 10
     keys = {
-        "Anseo": "og" + "eo_" + body[:32],
+        "Anseo": ANSEO_KEY_PREFIX + body[:32],
+        "Anseo pre-rename": PRE_RENAME_KEY_PREFIX + body[:32],
         "Google": "AI" + "za" + body[:35],
         "xAI": "xa" + "i-" + body,
         "Groq": "gs" + "k_" + body,

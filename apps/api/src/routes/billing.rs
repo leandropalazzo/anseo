@@ -8,7 +8,9 @@
 //! access `/v1/billing/*`; it has zero brand-data capability.
 
 use anseo_billing::checkout::SessionLineItem;
-use anseo_billing::webhook_parser::{parse_webhook_event, EventData, PaymentIntentData};
+use anseo_billing::webhook_parser::{
+    parse_webhook_event, EventData, ParsedEvent, PaymentIntentData,
+};
 use anseo_billing::{
     compute_overage, plan_inclusions, plan_limits, BillingError, CheckoutInterval, CreditPackSku,
     Plan,
@@ -16,6 +18,7 @@ use anseo_billing::{
 use anseo_core::access::caps;
 use anseo_storage::repositories::credits::TopupPack;
 use anseo_storage::repositories::org_entitlements::EntitlementRow;
+use anseo_storage::repositories::stripe_event_log::EventSource;
 use axum::body::Bytes;
 use axum::extract::{Extension, Path, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -28,6 +31,7 @@ use uuid::Uuid;
 use crate::middleware::auth::AuthenticatedProject;
 use crate::middleware::authz::{enforce_capability, RequiredCapability};
 use crate::middleware::org_guc::OrgContext;
+use crate::routes::stripe_processing::{self, Handled};
 use crate::AppState;
 
 /// Get the webhook signing secret: prefer billing_client config to avoid
@@ -270,21 +274,40 @@ async fn stripe_webhook(
     })?;
 
     // Parse and verify signature BEFORE any DB access.
-    let parsed = parse_webhook_event(payload, signature, &secret).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "invalid_stripe_webhook",
-                "message": e.to_string(),
-            })),
-        )
-    })?;
+    let parsed = match parse_webhook_event(payload, signature, &secret) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            stripe_processing::record_unreadable(&state, EventSource::OrgPath(org_id), payload, &e)
+                .await;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid_stripe_webhook",
+                    "message": e.to_string(),
+                })),
+            ));
+        }
+    };
+
+    let source = EventSource::OrgPath(org_id);
 
     // D7: Silently discard unhandled event types before touching stripe_events.
     if matches!(&parsed.data, EventData::Ignored) {
+        stripe_processing::record_unhandled(&state, source, payload).await;
         return Ok(StatusCode::NO_CONTENT);
     }
 
+    stripe_processing::deliver(&state, source, payload, &parsed).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Apply one verified event under the rules of the per-org webhook route. Only
+/// [`stripe_processing`] calls this, for deliveries and for replays.
+pub(crate) async fn process_org_path_event(
+    state: AppState,
+    org_id: Uuid,
+    parsed: &ParsedEvent,
+) -> Result<Handled, (StatusCode, Json<serde_json::Value>)> {
     // D8: Reject checkout events where client_reference_id and metadata.org_id
     // are both present but disagree — prevents cross-tenant credit grants.
     if let EventData::CheckoutSessionCompleted(ref s)
@@ -341,13 +364,14 @@ async fn stripe_webhook(
 
     if !is_new {
         tx.rollback().await.ok();
-        return Ok(StatusCode::NO_CONTENT);
+        return Ok(Handled::Duplicate);
     }
 
     // D7: Dispatch through the same unified pipeline as stripe_webhook_global.
+    let mut handled = Handled::Applied;
     match &parsed.data {
         EventData::CheckoutSessionCompleted(session) => {
-            handle_checkout_completed(
+            handled = handle_checkout_completed(
                 &state,
                 &mut tx,
                 org_id,
@@ -358,7 +382,7 @@ async fn stripe_webhook(
             .await?;
         }
         EventData::InvoicePaid(invoice) => {
-            handle_invoice_paid(
+            handled = handle_invoice_paid(
                 &state,
                 &mut tx,
                 org_id,
@@ -369,7 +393,7 @@ async fn stripe_webhook(
             .await?;
         }
         EventData::SubscriptionUpdated(sub) => {
-            handle_subscription_updated(
+            handled = handle_subscription_updated(
                 &state,
                 &mut tx,
                 org_id,
@@ -380,7 +404,7 @@ async fn stripe_webhook(
             .await?;
         }
         EventData::SubscriptionDeleted(sub) => {
-            handle_subscription_deleted(
+            handled = handle_subscription_deleted(
                 &state,
                 &mut tx,
                 org_id,
@@ -401,7 +425,7 @@ async fn stripe_webhook(
             handle_invoice_payment_failed(&state, &mut tx, org_id).await?;
         }
         EventData::AsyncPaymentSucceeded(session) => {
-            handle_checkout_completed(
+            handled = handle_checkout_completed(
                 &state,
                 &mut tx,
                 org_id,
@@ -432,7 +456,7 @@ async fn stripe_webhook(
     }
 
     tx.commit().await.map_err(|e| internal(e.to_string()))?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(handled)
 }
 
 // ---------------------------------------------------------------------------
@@ -479,21 +503,39 @@ async fn stripe_webhook_global(
     })?;
 
     // Parse and verify signature BEFORE opening any DB transaction.
-    let parsed = parse_webhook_event(payload, signature, &secret).map_err(|e| {
-        (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({
-                "error": "invalid_stripe_webhook",
-                "message": e.to_string(),
-            })),
-        )
-    })?;
+    let parsed = match parse_webhook_event(payload, signature, &secret) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            stripe_processing::record_unreadable(&state, EventSource::Global, payload, &e).await;
+            return Err((
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "invalid_stripe_webhook",
+                    "message": e.to_string(),
+                })),
+            ));
+        }
+    };
 
     // D7: Silently discard unhandled event types before touching stripe_events.
     if matches!(&parsed.data, EventData::Ignored) {
+        stripe_processing::record_unhandled(&state, EventSource::Global, payload).await;
         return Ok(StatusCode::OK);
     }
 
+    stripe_processing::deliver(&state, EventSource::Global, payload, &parsed).await?;
+    Ok(StatusCode::OK)
+}
+
+/// Apply one verified event under the rules of `POST /v1/webhooks/stripe`. Only
+/// [`stripe_processing`] calls this, for deliveries and for replays.
+/// `resolved_org` is set as soon as the event's organization is known, so it is
+/// also known when processing fails later.
+pub(crate) async fn process_global_event(
+    state: AppState,
+    parsed: &ParsedEvent,
+    resolved_org: &mut Option<Uuid>,
+) -> Result<Handled, (StatusCode, Json<serde_json::Value>)> {
     // D8: Reject checkout events where client_reference_id and metadata.org_id
     // are both present but disagree — prevents cross-tenant credit grants.
     if let EventData::CheckoutSessionCompleted(ref s)
@@ -523,10 +565,11 @@ async fn stripe_webhook_global(
                 event_id = %parsed.event_id,
                 event_type = %parsed.event_type,
             );
-            return Ok(StatusCode::OK);
+            return Ok(Handled::OrgUnresolved);
         }
         Err(e) => return Err(e),
     };
+    *resolved_org = Some(org_id);
 
     // N-05b: For paid subscription checkouts, retrieve and verify the Stripe invoice
     // BEFORE opening any Postgres transaction (never hold a DB connection open during
@@ -597,13 +640,14 @@ async fn stripe_webhook_global(
             event_id = %parsed.event_id,
             event_type = %parsed.event_type,
         );
-        return Ok(StatusCode::OK);
+        return Ok(Handled::Duplicate);
     }
 
     // STEP 2: apply mutations based on event type.
+    let mut handled = Handled::Applied;
     match &parsed.data {
         EventData::CheckoutSessionCompleted(session) => {
-            handle_checkout_completed(
+            handled = handle_checkout_completed(
                 &state,
                 &mut tx,
                 org_id,
@@ -614,7 +658,7 @@ async fn stripe_webhook_global(
             .await?;
         }
         EventData::InvoicePaid(invoice) => {
-            handle_invoice_paid(
+            handled = handle_invoice_paid(
                 &state,
                 &mut tx,
                 org_id,
@@ -625,7 +669,7 @@ async fn stripe_webhook_global(
             .await?;
         }
         EventData::SubscriptionUpdated(sub) => {
-            handle_subscription_updated(
+            handled = handle_subscription_updated(
                 &state,
                 &mut tx,
                 org_id,
@@ -636,7 +680,7 @@ async fn stripe_webhook_global(
             .await?;
         }
         EventData::SubscriptionDeleted(sub) => {
-            handle_subscription_deleted(
+            handled = handle_subscription_deleted(
                 &state,
                 &mut tx,
                 org_id,
@@ -650,7 +694,7 @@ async fn stripe_webhook_global(
             handle_invoice_payment_failed(&state, &mut tx, org_id).await?;
         }
         EventData::AsyncPaymentSucceeded(session) => {
-            handle_checkout_completed(
+            handled = handle_checkout_completed(
                 &state,
                 &mut tx,
                 org_id,
@@ -696,7 +740,7 @@ async fn stripe_webhook_global(
         org_id = %org_id,
     );
 
-    Ok(StatusCode::OK)
+    Ok(handled)
 }
 
 /// Resolve the org_id from a parsed Stripe event (D-08: validates customer binding).
@@ -808,7 +852,7 @@ async fn handle_checkout_completed(
     session: &anseo_billing::webhook_parser::CheckoutSessionData,
     event_created_at: i64,
     event_id: &str,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Handled, (StatusCode, Json<serde_json::Value>)> {
     // D8: Defense-in-depth — reject sessions where both metadata.org_id and
     // client_reference_id are present but disagree.
     if session.org_id_conflict {
@@ -841,7 +885,7 @@ async fn handle_checkout_completed(
                     org_id = %org_id,
                     payment_status = %session.payment_status,
                 );
-                return Ok(());
+                return Ok(Handled::Applied);
             }
 
             // 3. Resolve line items — fetch from Stripe if not embedded in webhook.
@@ -956,7 +1000,7 @@ async fn handle_checkout_completed(
                 .map_err(|e| internal(e.to_string()))?;
 
             if !is_new {
-                return Ok(());
+                return Ok(Handled::Applied);
             }
 
             state
@@ -1007,7 +1051,7 @@ async fn handle_checkout_completed(
                     org_id = %org_id,
                     payment_status = %session.payment_status,
                 );
-                return Ok(());
+                return Ok(Handled::Applied);
             }
 
             // Fix 1: Stale event guard — covers three cases:
@@ -1057,7 +1101,7 @@ async fn handle_checkout_completed(
                                     org_id = %org_id,
                                     stripe_event_id = %event_id,
                                 );
-                                return Ok(());
+                                return Ok(Handled::OtherSubscription);
                             }
                             None if is_stale => {
                                 tracing::info!(
@@ -1065,7 +1109,7 @@ async fn handle_checkout_completed(
                                     org_id = %org_id,
                                     stripe_event_id = %event_id,
                                 );
-                                return Ok(());
+                                return Ok(Handled::Stale);
                             }
                             _ => is_stale,
                         }
@@ -1195,7 +1239,7 @@ async fn handle_checkout_completed(
                     plan = %new_plan.as_str(),
                     session_id = %session.session_id,
                 );
-                return Ok(());
+                return Ok(Handled::Applied);
             }
 
             if !matches!(new_plan, Plan::Free | Plan::Enterprise) && allowance_qcr > 0 {
@@ -1231,7 +1275,7 @@ async fn handle_checkout_completed(
         }
     }
 
-    Ok(())
+    Ok(Handled::Applied)
 }
 
 async fn handle_invoice_paid(
@@ -1241,15 +1285,15 @@ async fn handle_invoice_paid(
     invoice: &anseo_billing::webhook_parser::InvoiceData,
     event_created_at: i64,
     event_id: &str,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Handled, (StatusCode, Json<serde_json::Value>)> {
     // Ignore non-subscription invoices.
     if invoice.subscription_id.is_none() {
-        return Ok(());
+        return Ok(Handled::Applied);
     }
 
     let billing_reason = invoice.billing_reason.as_deref().unwrap_or("");
     if billing_reason != "subscription_cycle" && billing_reason != "subscription_create" {
-        return Ok(());
+        return Ok(Handled::Applied);
     }
 
     // Fix 3: Refined stale event guard — three cases:
@@ -1300,7 +1344,7 @@ async fn handle_invoice_paid(
                         org_id = %org_id,
                         stripe_event_id = %event_id,
                     );
-                    return Ok(());
+                    return Ok(Handled::OtherSubscription);
                 }
                 None if is_stale => {
                     // Case (b): subscription deleted, stale invoice → skip entirely.
@@ -1309,7 +1353,7 @@ async fn handle_invoice_paid(
                         org_id = %org_id,
                         stripe_event_id = %event_id,
                     );
-                    return Ok(());
+                    return Ok(Handled::Stale);
                 }
                 _ if is_stale => {
                     // Case (c): same active subscription + stale → skip upsert only.
@@ -1387,7 +1431,7 @@ async fn handle_invoice_paid(
 
     if matches!(plan, Plan::Free | Plan::Enterprise) {
         restore_dunning(state, tx, org_id).await?;
-        return Ok(());
+        return Ok(Handled::Applied);
     }
 
     let allowance_qcr = plan_limits(plan).monthly_credits_qcr.unwrap_or(0) as i32;
@@ -1451,7 +1495,7 @@ async fn handle_invoice_paid(
     if !is_new {
         // Plan already activated above; credits already granted by the other event.
         restore_dunning(state, tx, org_id).await?;
-        return Ok(());
+        return Ok(Handled::Applied);
     }
 
     state
@@ -1484,7 +1528,7 @@ async fn handle_invoice_paid(
         allowance_qcr,
         stripe_event_id = %event_id,
     );
-    Ok(())
+    Ok(Handled::Applied)
 }
 
 async fn restore_dunning(
@@ -1507,7 +1551,7 @@ async fn handle_subscription_updated(
     sub: &anseo_billing::webhook_parser::SubscriptionEventData,
     event_created_at: i64,
     event_id: &str,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Handled, (StatusCode, Json<serde_json::Value>)> {
     let event_ts = chrono::DateTime::from_timestamp(event_created_at, 0).unwrap_or_else(Utc::now);
 
     // D5: Fetch stale-event data AND stored sub_id in one round-trip.
@@ -1534,7 +1578,7 @@ async fn handle_subscription_updated(
                     org_id = %org_id,
                     stripe_event_id = %event_id,
                 );
-                return Ok(());
+                return Ok(Handled::OtherSubscription);
             }
         }
 
@@ -1558,7 +1602,7 @@ async fn handle_subscription_updated(
                     org_id = %org_id,
                     event_created_at,
                 );
-                return Ok(());
+                return Ok(Handled::Stale);
             }
         }
     }
@@ -1587,7 +1631,7 @@ async fn handle_subscription_updated(
             status = %sub.status,
             stripe_event_id = %event_id,
         );
-        return Ok(());
+        return Ok(Handled::Applied);
     }
 
     // Get current plan BEFORE update (for delta computation).
@@ -1743,7 +1787,7 @@ async fn handle_subscription_updated(
         cancel_at_period_end = sub.cancel_at_period_end,
     );
 
-    Ok(())
+    Ok(Handled::Applied)
 }
 
 async fn handle_subscription_deleted(
@@ -1753,7 +1797,7 @@ async fn handle_subscription_deleted(
     sub: &anseo_billing::webhook_parser::SubscriptionEventData,
     event_created_at: i64,
     event_id: &str,
-) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+) -> Result<Handled, (StatusCode, Json<serde_json::Value>)> {
     // D5: Reject stale events (timestamp + event_id tie-breaking).
     let last_event_row = sqlx::query(
         "SELECT stripe_subscription_last_event_at, stripe_subscription_last_event_id, \
@@ -1778,7 +1822,7 @@ async fn handle_subscription_deleted(
                     stored_sub_id = %stored_id,
                     event_sub_id = %sub.subscription_id,
                 );
-                return Ok(());
+                return Ok(Handled::OtherSubscription);
             }
         }
 
@@ -1801,7 +1845,7 @@ async fn handle_subscription_deleted(
                     event = "webhook.stale_delete_event_skipped",
                     org_id = %org_id,
                 );
-                return Ok(());
+                return Ok(Handled::Stale);
             }
         }
     }
@@ -1869,7 +1913,7 @@ async fn handle_subscription_deleted(
         org_id = %org_id,
         subscription_id = %sub.subscription_id,
     );
-    Ok(())
+    Ok(Handled::Applied)
 }
 
 async fn handle_invoice_payment_failed(
