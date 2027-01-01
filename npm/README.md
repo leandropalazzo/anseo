@@ -31,7 +31,7 @@ The audit checks 10 open rules in three groups:
 
 `identity.llms_txt` passes when `/llms.txt` returns a 2xx response, or when the page has a `<meta name="robots">` tag and a crawler token such as `noai` or `gptbot` appears anywhere in its HTML. The audit does not read `robots.txt`.
 
-The same binary also tracks how a brand ranks in LLM answers over time (`anseo init`, `anseo prompt run`, `anseo report generate`, `anseo check visibility`). Those commands need PostgreSQL and provider keys. See the [CLI manual](https://anseo.ai/docs/cli).
+The same binary also has early commands for tracking a brand in LLM answers: `anseo init` creates the project files, `anseo prompt run` sends your prompts to the configured providers (needs provider keys; runs are saved only when `DATABASE_URL` points to PostgreSQL), and `anseo report generate` shows mention sentiment from saved runs (needs `DATABASE_URL`; its run totals always show 0 in this version). `anseo check visibility` is not available yet: it evaluates nothing and always exits with code 2, so do not use it in CI. See the [CLI manual](https://anseo.ai/docs/cli).
 
 ## How this package works
 
