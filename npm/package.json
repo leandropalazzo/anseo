@@ -1,0 +1,52 @@
+{
+  "name": "anseo",
+  "version": "0.6.0",
+  "description": "Anseo CLI — audit any website for AI readiness, llms.txt and AI-crawler meta directives, and track brand visibility in AI answers. The audit needs no signup: npx anseo audit <url>.",
+  "keywords": [
+    "anseo",
+    "ai-readiness",
+    "llms-txt",
+    "geo",
+    "generative-engine-optimization",
+    "aeo",
+    "answer-engine-optimization",
+    "ai-search",
+    "ai-visibility",
+    "ai-crawlers",
+    "gptbot",
+    "claudebot",
+    "perplexitybot",
+    "mcp",
+    "seo-cli",
+    "cli",
+    "audit"
+  ],
+  "homepage": "https://anseo.ai",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/leandropalazzo/anseo.git",
+    "directory": "npm"
+  },
+  "bugs": {
+    "url": "https://github.com/leandropalazzo/anseo/issues"
+  },
+  "license": "MIT",
+  "author": "Leandro Palazzo Brando",
+  "bin": {
+    "anseo": "bin/anseo.js"
+  },
+  "files": [
+    "bin/anseo.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/wrapper.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}
