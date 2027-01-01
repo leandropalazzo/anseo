@@ -19,7 +19,7 @@ npx anseo audit https://example.com --fail-on identity.llms_txt
 npx anseo audit --help
 ```
 
-`anseo audit` accepts a URL, a sitemap URL, a `file://` URL or a local HTML file.
+`anseo audit` accepts an `http://` or `https://` page URL, a `file://` URL, or the path of a local HTML file. To audit from a sitemap, use a local copy (a `.xml` file, or a file that contains `<urlset`): a sitemap URL that is served as XML fails with exit code 65, because the audit accepts only HTML responses.
 
 The audit checks 10 open rules in three groups:
 
