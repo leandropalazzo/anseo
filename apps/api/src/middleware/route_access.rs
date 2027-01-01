@@ -323,8 +323,12 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
             | "/v1/operator/consent/kek-status"
             | "/v1/operator/consent/records"
             | "/v1/operator/contributions/density"
+            | "/v1/operator/credits/orgs"
+            | "/v1/operator/credits/orgs/:org_id/ledger"
             | "/v1/operator/entities"
             | "/v1/operator/entities/:domain"
+            | "/v1/operator/stripe/events"
+            | "/v1/operator/stripe/events/:event_id"
             | "/v1/operator/verification/throughput"
             | "/v1/disputes"
             | "/v1/orgs"
@@ -349,10 +353,12 @@ pub fn route_rule(method: &Method, path: &str) -> Option<RouteRule> {
         )
         | (
             "POST",
-            "/v1/operator/entities/:domain/erase"
+            "/v1/operator/credits/orgs/:org_id/adjustments"
+            | "/v1/operator/entities/:domain/erase"
             | "/v1/operator/entities/:domain/override-verify"
             | "/v1/operator/entities/:domain/retrigger"
             | "/v1/operator/entities/:domain/revoke"
+            | "/v1/operator/stripe/events/:event_id/replay"
             | "/v1/disputes/:id/adjudicate"
             | "/v1/disputes/:id/approve"
             | "/v1/disputes/:id/gdpr-assess"

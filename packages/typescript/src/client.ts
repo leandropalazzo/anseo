@@ -86,17 +86,28 @@ import type {
   OperatorConsentRecordsParams,
   OperatorContributionsDensity200,
   OperatorContributionsDensityParams,
+  OperatorCreditAdjustmentRequest,
+  OperatorCreditAdjustmentResult,
+  OperatorCreditLedgerPage,
   OperatorEntity,
   OperatorEntityDetail,
   OperatorEraseEntity200,
   OperatorEraseEntityBody,
+  OperatorListCreditLedgerParams,
   OperatorListEntities200,
   OperatorListEntitiesParams,
+  OperatorListOrgCreditsParams,
+  OperatorListStripeEventsParams,
+  OperatorOrgCreditsPage,
   OperatorOverrideVerifyBody,
   OperatorPutBenchmarkGateBody,
   OperatorRetriggerVerification200,
   OperatorRetriggerVerificationBody,
   OperatorRevokeEntityBody,
+  OperatorStripeEventDetail,
+  OperatorStripeEventPage,
+  OperatorStripeReplayRequest,
+  OperatorStripeReplayResult,
   OperatorVerificationThroughput200,
   OperatorVerificationThroughputParams,
   PluginStatus,
@@ -3935,6 +3946,440 @@ export const operatorPutBenchmarkGate = async (operatorPutBenchmarkGateBody: Ope
     method: 'PUT',
     headers: { 'Content-Type': 'application/json', ...options?.headers },
     body: JSON.stringify(operatorPutBenchmarkGateBody)
+  }
+);}
+
+
+
+export type operatorListOrgCreditsResponse200 = {
+  data: OperatorOrgCreditsPage
+  status: 200
+}
+
+export type operatorListOrgCreditsResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type operatorListOrgCreditsResponse401 = {
+  data: void
+  status: 401
+}
+
+export type operatorListOrgCreditsResponse403 = {
+  data: void
+  status: 403
+}
+
+export type operatorListOrgCreditsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorListOrgCreditsResponseSuccess = (operatorListOrgCreditsResponse200) & {
+  headers: Headers;
+};
+export type operatorListOrgCreditsResponseError = (operatorListOrgCreditsResponse400 | operatorListOrgCreditsResponse401 | operatorListOrgCreditsResponse403 | operatorListOrgCreditsResponse500) & {
+  headers: Headers;
+};
+
+export type operatorListOrgCreditsResponse = (operatorListOrgCreditsResponseSuccess | operatorListOrgCreditsResponseError)
+
+export const getOperatorListOrgCreditsUrl = (params?: OperatorListOrgCreditsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/operator/credits/orgs?${stringifiedParams}` : `/v1/operator/credits/orgs`
+}
+
+/**
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * @summary Run Credit balances of all organizations, newest organization first. Each organization returned gets an audit event.
+ */
+export const operatorListOrgCredits = async (params?: OperatorListOrgCreditsParams, options?: RequestInit): Promise<operatorListOrgCreditsResponse> => {
+
+  return fetchClient<operatorListOrgCreditsResponse>(getOperatorListOrgCreditsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type operatorAdjustCreditsResponse200 = {
+  data: OperatorCreditAdjustmentResult
+  status: 200
+}
+
+export type operatorAdjustCreditsResponse201 = {
+  data: OperatorCreditAdjustmentResult
+  status: 201
+}
+
+export type operatorAdjustCreditsResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type operatorAdjustCreditsResponse401 = {
+  data: void
+  status: 401
+}
+
+export type operatorAdjustCreditsResponse403 = {
+  data: void
+  status: 403
+}
+
+export type operatorAdjustCreditsResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type operatorAdjustCreditsResponse409 = {
+  data: Error
+  status: 409
+}
+
+export type operatorAdjustCreditsResponse415 = {
+  data: Error
+  status: 415
+}
+
+export type operatorAdjustCreditsResponse422 = {
+  data: Error
+  status: 422
+}
+
+export type operatorAdjustCreditsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorAdjustCreditsResponseSuccess = (operatorAdjustCreditsResponse200 | operatorAdjustCreditsResponse201) & {
+  headers: Headers;
+};
+export type operatorAdjustCreditsResponseError = (operatorAdjustCreditsResponse400 | operatorAdjustCreditsResponse401 | operatorAdjustCreditsResponse403 | operatorAdjustCreditsResponse404 | operatorAdjustCreditsResponse409 | operatorAdjustCreditsResponse415 | operatorAdjustCreditsResponse422 | operatorAdjustCreditsResponse500) & {
+  headers: Headers;
+};
+
+export type operatorAdjustCreditsResponse = (operatorAdjustCreditsResponseSuccess | operatorAdjustCreditsResponseError)
+
+export const getOperatorAdjustCreditsUrl = (orgId: string,) => {
+
+
+
+
+  return `/v1/operator/credits/orgs/${encodeURIComponent(String(orgId))}/adjustments`
+}
+
+/**
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * @summary Add or remove Run Credits of one organization. Writes one `manual_adjustment` ledger entry and one audit event, once per idempotency key.
+ */
+export const operatorAdjustCredits = async (orgId: string,
+    operatorCreditAdjustmentRequest: OperatorCreditAdjustmentRequest, options?: RequestInit): Promise<operatorAdjustCreditsResponse> => {
+
+  return fetchClient<operatorAdjustCreditsResponse>(getOperatorAdjustCreditsUrl(orgId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(operatorCreditAdjustmentRequest)
+  }
+);}
+
+
+
+export type operatorListCreditLedgerResponse200 = {
+  data: OperatorCreditLedgerPage
+  status: 200
+}
+
+export type operatorListCreditLedgerResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type operatorListCreditLedgerResponse401 = {
+  data: void
+  status: 401
+}
+
+export type operatorListCreditLedgerResponse403 = {
+  data: void
+  status: 403
+}
+
+export type operatorListCreditLedgerResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type operatorListCreditLedgerResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorListCreditLedgerResponseSuccess = (operatorListCreditLedgerResponse200) & {
+  headers: Headers;
+};
+export type operatorListCreditLedgerResponseError = (operatorListCreditLedgerResponse400 | operatorListCreditLedgerResponse401 | operatorListCreditLedgerResponse403 | operatorListCreditLedgerResponse404 | operatorListCreditLedgerResponse500) & {
+  headers: Headers;
+};
+
+export type operatorListCreditLedgerResponse = (operatorListCreditLedgerResponseSuccess | operatorListCreditLedgerResponseError)
+
+export const getOperatorListCreditLedgerUrl = (orgId: string,
+    params?: OperatorListCreditLedgerParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/operator/credits/orgs/${encodeURIComponent(String(orgId))}/ledger?${stringifiedParams}` : `/v1/operator/credits/orgs/${encodeURIComponent(String(orgId))}/ledger`
+}
+
+/**
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * @summary Run Credit ledger of one organization, newest first. Each page read gets an audit event.
+ */
+export const operatorListCreditLedger = async (orgId: string,
+    params?: OperatorListCreditLedgerParams, options?: RequestInit): Promise<operatorListCreditLedgerResponse> => {
+
+  return fetchClient<operatorListCreditLedgerResponse>(getOperatorListCreditLedgerUrl(orgId,params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type operatorListStripeEventsResponse200 = {
+  data: OperatorStripeEventPage
+  status: 200
+}
+
+export type operatorListStripeEventsResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type operatorListStripeEventsResponse401 = {
+  data: void
+  status: 401
+}
+
+export type operatorListStripeEventsResponse403 = {
+  data: void
+  status: 403
+}
+
+export type operatorListStripeEventsResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorListStripeEventsResponseSuccess = (operatorListStripeEventsResponse200) & {
+  headers: Headers;
+};
+export type operatorListStripeEventsResponseError = (operatorListStripeEventsResponse400 | operatorListStripeEventsResponse401 | operatorListStripeEventsResponse403 | operatorListStripeEventsResponse500) & {
+  headers: Headers;
+};
+
+export type operatorListStripeEventsResponse = (operatorListStripeEventsResponseSuccess | operatorListStripeEventsResponseError)
+
+export const getOperatorListStripeEventsUrl = (params?: OperatorListStripeEventsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/v1/operator/stripe/events?${stringifiedParams}` : `/v1/operator/stripe/events`
+}
+
+/**
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * @summary Logged Stripe events, last received first. One entry per event id.
+ */
+export const operatorListStripeEvents = async (params?: OperatorListStripeEventsParams, options?: RequestInit): Promise<operatorListStripeEventsResponse> => {
+
+  return fetchClient<operatorListStripeEventsResponse>(getOperatorListStripeEventsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type operatorGetStripeEventResponse200 = {
+  data: OperatorStripeEventDetail
+  status: 200
+}
+
+export type operatorGetStripeEventResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type operatorGetStripeEventResponse401 = {
+  data: void
+  status: 401
+}
+
+export type operatorGetStripeEventResponse403 = {
+  data: void
+  status: 403
+}
+
+export type operatorGetStripeEventResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type operatorGetStripeEventResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorGetStripeEventResponseSuccess = (operatorGetStripeEventResponse200) & {
+  headers: Headers;
+};
+export type operatorGetStripeEventResponseError = (operatorGetStripeEventResponse400 | operatorGetStripeEventResponse401 | operatorGetStripeEventResponse403 | operatorGetStripeEventResponse404 | operatorGetStripeEventResponse500) & {
+  headers: Headers;
+};
+
+export type operatorGetStripeEventResponse = (operatorGetStripeEventResponseSuccess | operatorGetStripeEventResponseError)
+
+export const getOperatorGetStripeEventUrl = (eventId: string,) => {
+
+
+
+
+  return `/v1/operator/stripe/events/${encodeURIComponent(String(eventId))}`
+}
+
+/**
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * @summary One logged Stripe event with its stored payload, deliveries and replays.
+ */
+export const operatorGetStripeEvent = async (eventId: string, options?: RequestInit): Promise<operatorGetStripeEventResponse> => {
+
+  return fetchClient<operatorGetStripeEventResponse>(getOperatorGetStripeEventUrl(eventId),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type operatorReplayStripeEventResponse200 = {
+  data: OperatorStripeReplayResult
+  status: 200
+}
+
+export type operatorReplayStripeEventResponse400 = {
+  data: Error
+  status: 400
+}
+
+export type operatorReplayStripeEventResponse401 = {
+  data: void
+  status: 401
+}
+
+export type operatorReplayStripeEventResponse403 = {
+  data: void
+  status: 403
+}
+
+export type operatorReplayStripeEventResponse404 = {
+  data: Error
+  status: 404
+}
+
+export type operatorReplayStripeEventResponse409 = {
+  data: Error
+  status: 409
+}
+
+export type operatorReplayStripeEventResponse415 = {
+  data: Error
+  status: 415
+}
+
+export type operatorReplayStripeEventResponse422 = {
+  data: Error
+  status: 422
+}
+
+export type operatorReplayStripeEventResponse500 = {
+  data: Error
+  status: 500
+}
+
+export type operatorReplayStripeEventResponseSuccess = (operatorReplayStripeEventResponse200) & {
+  headers: Headers;
+};
+export type operatorReplayStripeEventResponseError = (operatorReplayStripeEventResponse400 | operatorReplayStripeEventResponse401 | operatorReplayStripeEventResponse403 | operatorReplayStripeEventResponse404 | operatorReplayStripeEventResponse409 | operatorReplayStripeEventResponse415 | operatorReplayStripeEventResponse422 | operatorReplayStripeEventResponse500) & {
+  headers: Headers;
+};
+
+export type operatorReplayStripeEventResponse = (operatorReplayStripeEventResponseSuccess | operatorReplayStripeEventResponseError)
+
+export const getOperatorReplayStripeEventUrl = (eventId: string,) => {
+
+
+
+
+  return `/v1/operator/stripe/events/${encodeURIComponent(String(eventId))}/replay`
+}
+
+/**
+ * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.
+ * @summary Process a logged Stripe event again, with the code of the webhook routes. An event that was applied before is a `duplicate` and grants nothing.
+ */
+export const operatorReplayStripeEvent = async (eventId: string,
+    operatorStripeReplayRequest: OperatorStripeReplayRequest, options?: RequestInit): Promise<operatorReplayStripeEventResponse> => {
+
+  return fetchClient<operatorReplayStripeEventResponse>(getOperatorReplayStripeEventUrl(eventId),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(operatorStripeReplayRequest)
   }
 );}
 

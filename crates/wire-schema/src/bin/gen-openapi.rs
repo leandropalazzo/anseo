@@ -1148,6 +1148,7 @@ fn build_spec() -> serde_json::Value {
     });
     add_governed_analytics(&mut spec);
     add_dashboards(&mut spec);
+    add_operator_billing(&mut spec);
     spec
 }
 
@@ -2441,6 +2442,309 @@ fn is_governed_analytics_path(path: &str) -> bool {
     })
 }
 
+/// Story 65.3 — operator Run Credit and Stripe event routes.
+fn add_operator_billing(spec: &mut serde_json::Value) {
+    use serde_json::Value;
+
+    fn reference(schema: &str) -> Value {
+        json!({ "$ref": format!("#/components/schemas/{schema}") })
+    }
+    fn array(schema: &str) -> Value {
+        json!({ "type": "array", "items": reference(schema) })
+    }
+    /// An object whose properties are all present in every response.
+    fn shape(properties: Value) -> Value {
+        let required: Vec<&String> = properties
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.keys())
+            .collect();
+        json!({ "type": "object", "required": required, "properties": properties })
+    }
+    fn response(description: &str, schema: &str) -> Value {
+        json!({
+            "description": description,
+            "content": { "application/json": { "schema": reference(schema) } }
+        })
+    }
+    fn path_parameter(name: &str, schema: &Value) -> Value {
+        json!({ "name": name, "in": "path", "required": true, "schema": schema })
+    }
+    fn query(name: &str, schema: Value, description: &str) -> Value {
+        json!({ "name": name, "in": "query", "required": false, "schema": schema, "description": description })
+    }
+
+    let string = json!({ "type": "string" });
+    let uuid = json!({ "type": "string", "format": "uuid" });
+    let time = json!({ "type": "string", "format": "date-time" });
+    let boolean = json!({ "type": "boolean" });
+    let nullable = |mut schema: Value, description: &str| {
+        schema["nullable"] = json!(true);
+        schema["description"] = json!(description);
+        schema
+    };
+    let qcr = json!({ "type": "integer", "format": "int32", "description": "Quarter-credits: 4 are one credit." });
+    let credits = json!({ "type": "string", "pattern": r"^-?\d+\.(00|25|50|75)$", "description": "The same amount in credits, as an exact decimal string." });
+    let count = json!({ "type": "integer", "minimum": 0 });
+    let next_cursor = nullable(
+        string.clone(),
+        "Pass as `cursor` to read the next page. Null on the last page.",
+    );
+    let bucket = json!({ "type": "string", "enum": ["monthly", "topup"] });
+    let attempt_outcomes = json!([
+        "received",
+        "processed",
+        "duplicate",
+        "ignored_stale",
+        "ignored_unhandled",
+        "failed"
+    ]);
+    let outcome = json!({ "type": "string", "enum": attempt_outcomes, "description": "`received` means the attempt has not recorded a result: it is running, or it was interrupted." });
+    let failure_reason = nullable(
+        string.clone(),
+        "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+    );
+
+    let schemas = json!({
+        "OperatorTopupBucket": shape(json!({
+            "allocation_id": uuid, "sku": string,
+            "purchased_qcr": qcr, "purchased_credits": credits,
+            "remaining_qcr": qcr, "remaining_credits": credits,
+            "created_at": time, "expires_at": time
+        })),
+        "OperatorOrgCredits": shape(json!({
+            "org_id": uuid, "slug": string, "name": string,
+            "plan": { "type": "string", "enum": ["free", "starter", "pro", "agency", "enterprise"] },
+            "monthly_allowance_qcr": nullable(qcr.clone(), "The plan's monthly allowance in quarter-credits. Null means unlimited."),
+            "monthly_allowance_credits": nullable(credits.clone(), "The plan's monthly allowance in credits. Null means unlimited."),
+            "monthly_remaining_qcr": qcr, "monthly_remaining_credits": credits,
+            "monthly_reset_at": nullable(time.clone(), "Null when the organization has no balance yet."),
+            "topup_remaining_qcr": qcr, "topup_remaining_credits": credits,
+            "topup_buckets": { "type": "array", "items": reference("OperatorTopupBucket"), "description": "Unexpired purchases, soonest expiry first." }
+        })),
+        "OperatorOrgCreditsPage": shape(json!({
+            "organizations": array("OperatorOrgCredits"),
+            "next_cursor": nullable(string.clone(), "Pass as `cursor` to read the next page. Set whenever this page is full, so the next page can be empty.")
+        })),
+        "OperatorCreditLedgerEntry": shape(json!({
+            "id": uuid, "delta_qcr": qcr, "delta_credits": credits, "bucket": bucket,
+            "reason": string,
+            "ref_id": nullable(string.clone(), "What caused the entry; for `manual_adjustment` the idempotency key."),
+            "engine_tier": nullable(string.clone(), "Engine tier of a run debit."),
+            "topup_allocation_id": nullable(uuid.clone(), "The top-up purchase the entry belongs to."),
+            "expires_at": nullable(time.clone(), "Expiry of the credits a grant added."),
+            "created_at": time
+        })),
+        "OperatorCreditLedgerPage": shape(json!({
+            "org_id": uuid, "entries": array("OperatorCreditLedgerEntry"), "next_cursor": next_cursor
+        })),
+        "OperatorCreditAdjustmentRequest": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["delta_qcr", "bucket", "reason", "idempotency_key"],
+            "properties": {
+                "delta_qcr": { "type": "integer", "format": "int32", "description": "Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`." },
+                "bucket": bucket,
+                "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes." },
+                "idempotency_key": { "type": "string", "minLength": 1, "description": "Not blank, at most 200 bytes. Unique within the organization." }
+            }
+        },
+        "OperatorCreditAdjustment": shape(json!({
+            "id": uuid, "org_id": uuid, "delta_qcr": qcr, "delta_credits": credits,
+            "bucket": bucket, "reason": string, "idempotency_key": string, "actor": string,
+            "monthly_remaining_qcr": qcr, "monthly_remaining_credits": credits,
+            "topup_remaining_qcr": qcr, "topup_remaining_credits": credits,
+            "created_at": time
+        })),
+        "OperatorCreditAdjustmentResult": shape(json!({
+            "replayed": { "type": "boolean", "description": "True when the idempotency key was used before; `adjustment` is then the first result." },
+            "adjustment": reference("OperatorCreditAdjustment")
+        })),
+        "OperatorStripeEvent": shape(json!({
+            "event_id": string, "event_type": string,
+            "org_id": nullable(uuid.clone(), "Null when the event was not resolved to an organization."),
+            "outcome": outcome, "failure_reason": failure_reason,
+            "source": { "type": "string", "enum": ["global", "org_path"], "description": "The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path." },
+            "replayable": { "type": "boolean", "description": "The stored payload holds everything processing needs." },
+            "replay_count": count, "duplicate_count": count,
+            "received_at": time, "updated_at": time
+        })),
+        "OperatorStripeEventAttempt": shape(json!({
+            "id": uuid,
+            "kind": { "type": "string", "enum": ["delivery", "replay"] },
+            "actor": nullable(string.clone(), "The operator who replayed the event. Null for a delivery."),
+            "reason": nullable(string.clone(), "Why the event was replayed. Null for a delivery."),
+            "outcome": outcome, "failure_reason": failure_reason,
+            "started_at": time,
+            "finished_at": nullable(time.clone(), "Null while no result is recorded.")
+        })),
+        "OperatorStripeEventPage": shape(json!({
+            "events": array("OperatorStripeEvent"), "next_cursor": next_cursor
+        })),
+        "OperatorStripeEventDetail": shape(json!({
+            "event": reference("OperatorStripeEvent"),
+            "payload": { "type": "object", "description": "The stored part of the event: ids, amounts, periods and statuses from an allow-list." },
+            "attempts": { "type": "array", "items": reference("OperatorStripeEventAttempt"), "description": "Newest first, at most 200." },
+            "attempts_truncated": boolean
+        })),
+        "OperatorStripeReplayRequest": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reason"],
+            "properties": { "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes." } }
+        },
+        "OperatorStripeReplayResult": shape(json!({
+            "replay": shape(json!({
+                "id": uuid, "actor": string, "reason": string,
+                "outcome": { "type": "string", "enum": ["processed", "duplicate", "ignored_stale", "ignored_unhandled", "failed"] },
+                "failure_reason": failure_reason
+            })),
+            "event": reference("OperatorStripeEvent")
+        }))
+    });
+    if let (Some(target), Value::Object(schemas)) =
+        (spec["components"]["schemas"].as_object_mut(), schemas)
+    {
+        target.extend(schemas);
+    }
+
+    let actor = json!({
+        "name": "X-Anseo-Operator-Actor", "in": "header", "required": true,
+        "schema": { "type": "string", "minLength": 1 },
+        "description": "The person making the request, recorded in the audit trail. At most 200 bytes."
+    });
+    let limit = query(
+        "limit",
+        json!({ "type": "integer", "default": 50, "minimum": 1, "maximum": 200 }),
+        "Page size.",
+    );
+    let cursor = query(
+        "cursor",
+        string.clone(),
+        "`next_cursor` of the previous page.",
+    );
+    let from = query("from", time.clone(), "Inclusive.");
+    let to = query("to", time.clone(), "Exclusive.");
+    let org_id = path_parameter("org_id", &uuid);
+    let event_id = path_parameter("event_id", &string);
+
+    // Every route: the operator credential, the actor and a plain 500.
+    let operation = |operation_id: &str,
+                     summary: &str,
+                     parameters: Vec<&Value>,
+                     responses: Value| {
+        let mut all = vec![&actor];
+        all.extend(parameters);
+        let mut operation = json!({
+            "operationId": operation_id,
+            "summary": summary,
+            "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+            "parameters": all,
+            "responses": {
+                "401": { "description": "No key, or `operator_actor_required`." },
+                "403": { "description": "The key is not the operator key." },
+                "500": response("`storage_error`.", "Error")
+            }
+        });
+        if let (Some(target), Value::Object(responses)) =
+            (operation["responses"].as_object_mut(), responses)
+        {
+            target.extend(responses);
+        }
+        operation
+    };
+    let body = |mut operation: Value, schema: &str| {
+        operation["requestBody"] = json!({
+            "required": true,
+            "content": { "application/json": { "schema": reference(schema) } }
+        });
+        operation["responses"]["415"] = response(
+            "`invalid_body`: the content type is not application/json.",
+            "Error",
+        );
+        operation
+    };
+
+    let paths = json!({
+        "/v1/operator/credits/orgs": { "get": operation(
+            "operatorListOrgCredits",
+            "Run Credit balances of all organizations, newest organization first. Each organization returned gets an audit event.",
+            vec![&limit, &cursor],
+            json!({
+                "200": response("OK", "OperatorOrgCreditsPage"),
+                "400": response("`invalid_limit`, `invalid_cursor`, `invalid_parameter` or `invalid_operator_actor`.", "Error")
+            }),
+        ) },
+        "/v1/operator/credits/orgs/{org_id}/ledger": { "get": operation(
+            "operatorListCreditLedger",
+            "Run Credit ledger of one organization, newest first. Each page read gets an audit event.",
+            vec![
+                &org_id,
+                &query("bucket", bucket.clone(), "Only this bucket."),
+                &query("reason", string.clone(), "Only this exact ledger reason."),
+                &from, &to, &limit, &cursor,
+            ],
+            json!({
+                "200": response("OK", "OperatorCreditLedgerPage"),
+                "400": response("`invalid_org_id`, `invalid_bucket`, `invalid_range`, `invalid_limit`, `invalid_cursor`, `invalid_parameter` or `invalid_operator_actor`.", "Error"),
+                "404": response("`org_not_found`.", "Error")
+            }),
+        ) },
+        "/v1/operator/credits/orgs/{org_id}/adjustments": { "post": body(operation(
+            "operatorAdjustCredits",
+            "Add or remove Run Credits of one organization. Writes one `manual_adjustment` ledger entry and one audit event, once per idempotency key.",
+            vec![&org_id],
+            json!({
+                "200": response("The idempotency key was used before for the same adjustment; nothing changed.", "OperatorCreditAdjustmentResult"),
+                "201": response("Applied.", "OperatorCreditAdjustmentResult"),
+                "400": response("`invalid_org_id`, `invalid_body`, `invalid_delta_qcr`, `invalid_bucket`, `invalid_reason`, `invalid_idempotency_key` or `invalid_operator_actor`.", "Error"),
+                "404": response("`org_not_found`.", "Error"),
+                "409": response("`insufficient_credits`, or `idempotency_key_conflict` when the key was used for a different delta, bucket or reason. Nothing is written.", "Error"),
+                "422": response("`topup_credit_not_supported` or `balance_out_of_range`. Nothing is written.", "Error")
+            }),
+        ), "OperatorCreditAdjustmentRequest") },
+        "/v1/operator/stripe/events": { "get": operation(
+            "operatorListStripeEvents",
+            "Logged Stripe events, last received first. One entry per event id.",
+            vec![
+                &query("type", string.clone(), "Only this exact event type."),
+                &query("outcome", json!({ "type": "string", "enum": attempt_outcomes }), "Only this outcome. `duplicate` also finds events that were applied and delivered again."),
+                &query("org_id", uuid.clone(), "Only events of this organization."),
+                &from, &to, &limit, &cursor,
+            ],
+            json!({
+                "200": response("OK", "OperatorStripeEventPage"),
+                "400": response("`invalid_outcome`, `invalid_org_id`, `invalid_range`, `invalid_limit`, `invalid_cursor`, `invalid_parameter` or `invalid_operator_actor`.", "Error")
+            }),
+        ) },
+        "/v1/operator/stripe/events/{event_id}": { "get": operation(
+            "operatorGetStripeEvent",
+            "One logged Stripe event with its stored payload, deliveries and replays.",
+            vec![&event_id],
+            json!({
+                "200": response("OK", "OperatorStripeEventDetail"),
+                "400": response("`invalid_operator_actor`.", "Error"),
+                "404": response("`stripe_event_not_found`.", "Error")
+            }),
+        ) },
+        "/v1/operator/stripe/events/{event_id}/replay": { "post": body(operation(
+            "operatorReplayStripeEvent",
+            "Process a logged Stripe event again, with the code of the webhook routes. An event that was applied before is a `duplicate` and grants nothing.",
+            vec![&event_id],
+            json!({
+                "200": response("The replay ran and was recorded. `replay.outcome` can be `failed`.", "OperatorStripeReplayResult"),
+                "400": response("`invalid_body`, `invalid_reason` or `invalid_operator_actor`.", "Error"),
+                "404": response("`stripe_event_not_found`.", "Error"),
+                "409": response("`event_not_replayable`: the event was `ignored_unhandled`.", "Error"),
+                "422": response("`stored_payload_incomplete`: the stored payload does not hold everything processing needs.", "Error")
+            }),
+        ), "OperatorStripeReplayRequest") }
+    });
+    if let (Some(target), Value::Object(paths)) = (spec["paths"].as_object_mut(), paths) {
+        target.extend(paths);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2515,6 +2819,29 @@ mod tests {
                 "#/components/responses/Unauthorized"
             );
             assert_eq!(get["parameters"][0]["name"], "period");
+        }
+    }
+
+    #[test]
+    fn spec_includes_operator_billing_paths() {
+        let spec = build_spec();
+        for (path, method) in [
+            ("/v1/operator/credits/orgs", "get"),
+            ("/v1/operator/credits/orgs/{org_id}/ledger", "get"),
+            ("/v1/operator/credits/orgs/{org_id}/adjustments", "post"),
+            ("/v1/operator/stripe/events", "get"),
+            ("/v1/operator/stripe/events/{event_id}", "get"),
+            ("/v1/operator/stripe/events/{event_id}/replay", "post"),
+        ] {
+            let operation = &spec["paths"][path][method];
+            assert!(operation.is_object(), "spec missing {method} {path}");
+            assert_eq!(operation["parameters"][0]["name"], "X-Anseo-Operator-Actor");
+            for status in ["200", "401", "403", "500"] {
+                assert!(
+                    operation["responses"][status].is_object(),
+                    "{path} {status}"
+                );
+            }
         }
     }
 

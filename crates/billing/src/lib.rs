@@ -4,6 +4,7 @@
 //! Stripe event types required by the billing pipeline.
 
 pub mod checkout;
+pub mod stored_event;
 pub mod webhook_parser;
 
 pub use checkout::{

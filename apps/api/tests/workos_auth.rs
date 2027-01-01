@@ -4567,6 +4567,59 @@ async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
     }
 }
 
+/// Story 65.3: no customer credential reaches the operator credit and Stripe
+/// event routes, not even for the caller's own organization.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn customers_cannot_reach_operator_credit_and_stripe_routes(admin: PgPool) {
+    configure_operator_key();
+    let a = tenant_fixture(&admin, "aaa").await;
+    member(&admin, "user_a", "owner", &[&a]).await;
+    let key = api_key(&admin, &a).await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let owner = token("user_a", Some(&a.workos_org), Some("owner"));
+    let (status, text) = call(&api, "GET", "/v1/prompts", &owner, None, None).await;
+    assert_eq!(status, StatusCode::OK, "the token is valid: {text}");
+
+    let orgs = "/v1/operator/credits/orgs";
+    let events = "/v1/operator/stripe/events";
+    let adjustment = json!({
+        "delta_qcr": 400, "bucket": "monthly", "reason": "free credits", "idempotency_key": "k",
+    });
+    for (method, uri, body) in [
+        ("GET", orgs.to_string(), None),
+        ("GET", format!("{orgs}/{}/ledger", a.org), None),
+        (
+            "POST",
+            format!("{orgs}/{}/adjustments", a.org),
+            Some(adjustment),
+        ),
+        ("GET", events.to_string(), None),
+        ("GET", format!("{events}/evt_1"), None),
+        (
+            "POST",
+            format!("{events}/evt_1/replay"),
+            Some(json!({ "reason": "again" })),
+        ),
+    ] {
+        let (status, text) = call(&api, method, &uri, &owner, None, body.clone()).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{method} {uri}, token: {text}"
+        );
+        let (status, text) = call_with_key(&api, method, &uri, &key, None, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {uri}, key: {text}");
+    }
+    let written: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM credit_ledger) + (SELECT count(*) FROM org_audit_events)",
+    )
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(written, 0);
+}
+
 /// Self-host: a project key keeps the reach it had on the surfaces that now
 /// authenticate tenants.
 #[sqlx::test(migrations = "../../crates/storage/migrations")]

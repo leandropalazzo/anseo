@@ -557,6 +557,10 @@ pub fn router_with(
         // Story 49.0 — Plane-1 OSS substrate (consent/density reads +
         // terms-finalize gate). Same require_operator_key gate as 48.4.
         .merge(routes::operator_plane1::v1_router())
+        // Story 65.3 — Run Credit balances, ledger and manual adjustments, and
+        // the Stripe event log with replay.
+        .merge(routes::operator_credits::v1_router())
+        .merge(routes::operator_stripe_events::v1_router())
         // Story 34.3 — brand-accuracy verdict list for the admin console
         // (same body as `GET /v1/brands/:id/accuracy`, operator-key gated).
         .merge(routes::claims::operator_router())

@@ -87,7 +87,8 @@ Under the runtime role, API requests set `app.org` as follows:
 - Operator-key routes with an organization id in the path (`/v1/orgs/:org_id/…`,
   `/v1/admin/orgs/:org_id/…`) use that organization.
 - Operator reads and entity erasure that span tenants (consent records and
-  events, KEK status, brand accuracy) visit one organization at a time.
+  events, KEK status, brand accuracy, Run Credit balances) visit one
+  organization at a time.
 
 Not covered by Story 66.1; resolve these before relying on them under the
 runtime role:
@@ -262,7 +263,8 @@ key, whether a project key or the operator key, answers
 
 **Operator key.** `ANSEO_OPERATOR_API_KEY` still guards `/v1/orgs/**`,
 `/v1/admin/**`, `/v1/operator/**` and dispute review. A tenant key or token never
-satisfies it.
+satisfies it. The credit and Stripe event routes are described in
+[operator-credits-and-stripe-events.md](operator-credits-and-stripe-events.md).
 
 **MCP.** `anseo-mcp` sends a project API key, so the key rules above apply to
 every tool call. Set its project to the key's project or leave it unset.

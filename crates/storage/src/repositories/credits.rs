@@ -155,8 +155,82 @@ pub enum CreditError {
     MismatchedSplit,
     #[error("duplicate debit ref_id: '{0}' already identifies a debit for this organization")]
     DuplicateDebitRefId(String),
+    #[error("a manual adjustment needs a non-blank reason, actor and idempotency key")]
+    BlankAdjustmentField,
+    #[error("a manual adjustment cannot add top-up credits: they have no pack or expiry")]
+    TopupCreditUnsupported,
+    #[error("idempotency key already used for a different adjustment")]
+    IdempotencyKeyConflict,
+    #[error("organization not found")]
+    UnknownOrganization,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
+}
+
+// ---------------------------------------------------------------------------
+// Manual adjustments (Story 65.3)
+// ---------------------------------------------------------------------------
+
+/// `credit_ledger.reason` of a manual adjustment.
+pub const MANUAL_ADJUSTMENT_REASON: &str = "manual_adjustment";
+/// `org_audit_events.action` of a manual adjustment.
+pub const ADJUSTMENT_AUDIT_ACTION: &str = "operator.credits.adjusted";
+
+/// The balance a ledger row belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreditBucket {
+    Monthly,
+    Topup,
+}
+
+impl CreditBucket {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CreditBucket::Monthly => "monthly",
+            CreditBucket::Topup => "topup",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [CreditBucket::Monthly, CreditBucket::Topup]
+            .into_iter()
+            .find(|b| b.as_str() == value)
+    }
+}
+
+/// Input of [`CreditsRepo::adjust_credits_atomic`].
+#[derive(Debug, Clone, Copy)]
+pub struct AdjustmentRequest<'r> {
+    pub org_id: Uuid,
+    pub delta_qcr: i32,
+    pub bucket: CreditBucket,
+    pub reason: &'r str,
+    /// Unique per organization.
+    pub idempotency_key: &'r str,
+    pub actor: &'r str,
+}
+
+/// A manual adjustment as it was first applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adjustment {
+    pub ledger_id: Uuid,
+    pub org_id: Uuid,
+    pub delta_qcr: i32,
+    pub bucket: CreditBucket,
+    pub reason: String,
+    pub idempotency_key: String,
+    pub actor: String,
+    /// Balances right after the adjustment was first applied.
+    pub monthly_remaining_qcr: i32,
+    pub topup_remaining_qcr: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Whether the call applied the adjustment or found it already applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdjustmentOutcome {
+    Applied(Adjustment),
+    Replayed(Adjustment),
 }
 
 // ---------------------------------------------------------------------------
@@ -906,6 +980,225 @@ impl<'a> CreditsRepo<'a> {
     }
 
     // -----------------------------------------------------------------------
+    // adjust_credits_atomic (Story 65.3)
+    // -----------------------------------------------------------------------
+
+    /// Apply one manual adjustment to one bucket, with exactly one
+    /// `manual_adjustment` ledger row and one audit event, all in one
+    /// transaction. Every error rolls the whole transaction back.
+    ///
+    /// - The unique index `credit_ledger_manual_adjustment_key_idx` admits one
+    ///   row per organization and key. The same key with the same delta, bucket
+    ///   and reason returns the first result; with any other value it returns
+    ///   `IdempotencyKeyConflict`.
+    /// - A result below zero in the chosen bucket is `InsufficientCredits`; the
+    ///   other bucket is never used.
+    /// - As for a debit, due top-up expiries and a due monthly renewal apply
+    ///   before the adjustment.
+    /// - A negative top-up delta consumes allocations in the order of
+    ///   `debit_credits_atomic`. The ledger row names the allocation when it is
+    ///   the only source; the audit event lists every allocation used.
+    /// - A positive top-up delta is `TopupCreditUnsupported`: an allocation
+    ///   needs a pack SKU and an expiry, and an adjustment has neither.
+    /// - A missing balance row is created for a positive delta and counts as
+    ///   zero for a negative one.
+    pub async fn adjust_credits_atomic(
+        &self,
+        request: AdjustmentRequest<'_>,
+    ) -> Result<AdjustmentOutcome, CreditError> {
+        let AdjustmentRequest {
+            org_id,
+            delta_qcr,
+            bucket,
+            ..
+        } = request;
+        let reason = request.reason.trim();
+        let key = request.idempotency_key.trim();
+        let actor = request.actor.trim();
+        if reason.is_empty() || key.is_empty() || actor.is_empty() {
+            return Err(CreditError::BlankAdjustmentField);
+        }
+        if delta_qcr == 0 {
+            return Err(CreditError::InvalidAmount);
+        }
+        if bucket == CreditBucket::Topup && delta_qcr > 0 {
+            return Err(CreditError::TopupCreditUnsupported);
+        }
+
+        // Dropping the transaction on any early return rolls it back.
+        let mut tx = begin_in_org(self.pool.into(), org_id).await?;
+
+        let org_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM organizations WHERE id = $1)")
+                .bind(org_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !org_exists {
+            return Err(CreditError::UnknownOrganization);
+        }
+        if delta_qcr > 0 {
+            sqlx::query(
+                "INSERT INTO org_credit_balances \
+                 (org_id, monthly_remaining_qcr, topup_remaining_qcr, monthly_reset_at, updated_at) \
+                 VALUES ($1, 0, 0, now(), now()) \
+                 ON CONFLICT (org_id) DO NOTHING",
+            )
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        // Lock order: balance row, then allocation rows.
+        sqlx::query("SELECT 1 FROM org_credit_balances WHERE org_id = $1 FOR UPDATE")
+            .bind(org_id)
+            .execute(&mut *tx)
+            .await?;
+        expire_due_topups_locked(org_id, &mut tx).await?;
+        crate::repositories::billing::BillingRepo::new(self.pool)
+            .lazy_apply_monthly_renewal_in_tx(&mut tx, org_id)
+            .await?;
+        let (monthly, topup): (i32, i32) = sqlx::query_as(
+            "SELECT monthly_remaining_qcr, topup_remaining_qcr \
+             FROM org_credit_balances WHERE org_id = $1",
+        )
+        .bind(org_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .unwrap_or((0, 0));
+
+        // Plan which allocations a negative top-up delta takes from.
+        let mut takes: Vec<(Uuid, i32)> = Vec::new();
+        let mut unallocated_qcr = 0;
+        if bucket == CreditBucket::Topup {
+            unallocated_qcr = delta_qcr.checked_neg().ok_or(CreditError::Overflow)?;
+            let allocations: Vec<(Uuid, i32)> = sqlx::query_as(
+                "SELECT id, remaining_qcr FROM topup_allocations \
+                 WHERE org_id = $1 AND expires_at > now() AND remaining_qcr > 0 \
+                 ORDER BY expires_at ASC, created_at ASC, id ASC \
+                 FOR UPDATE",
+            )
+            .bind(org_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            for (allocation_id, remaining) in allocations {
+                if unallocated_qcr == 0 {
+                    break;
+                }
+                let take = remaining.min(unallocated_qcr);
+                takes.push((allocation_id, take));
+                unallocated_qcr -= take;
+            }
+        }
+        let sole_allocation = match takes.as_slice() {
+            [(allocation_id, _)] if unallocated_qcr == 0 => Some(*allocation_id),
+            _ => None,
+        };
+
+        // The unique index decides whether this key is new. It comes before the
+        // balance check, so repeating an applied debit returns its first result.
+        let inserted: Option<(Uuid, DateTime<Utc>)> = sqlx::query_as(
+            "INSERT INTO credit_ledger \
+             (org_id, delta_qcr, bucket, reason, ref_id, topup_allocation_id) \
+             VALUES ($1, $2, $3, 'manual_adjustment', $4, $5) \
+             ON CONFLICT (org_id, ref_id) WHERE reason = 'manual_adjustment' DO NOTHING \
+             RETURNING id, created_at",
+        )
+        .bind(org_id)
+        .bind(delta_qcr)
+        .bind(bucket.as_str())
+        .bind(key)
+        .bind(sole_allocation)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((ledger_id, created_at)) = inserted else {
+            let first = find_adjustment(&mut tx, org_id, key).await?;
+            return if first.delta_qcr == delta_qcr
+                && first.bucket == bucket
+                && first.reason == reason
+            {
+                Ok(AdjustmentOutcome::Replayed(first))
+            } else {
+                Err(CreditError::IdempotencyKeyConflict)
+            };
+        };
+
+        let current = match bucket {
+            CreditBucket::Monthly => monthly,
+            CreditBucket::Topup => topup,
+        };
+        let adjusted = current
+            .checked_add(delta_qcr)
+            .ok_or(CreditError::Overflow)?;
+        if adjusted < 0 {
+            return Err(CreditError::InsufficientCredits {
+                required_qcr: delta_qcr.saturating_neg(),
+                available_qcr: current,
+            });
+        }
+        let (monthly_after, topup_after) = match bucket {
+            CreditBucket::Monthly => (adjusted, topup),
+            CreditBucket::Topup => (monthly, adjusted),
+        };
+        sqlx::query(
+            "UPDATE org_credit_balances \
+             SET monthly_remaining_qcr = $1, topup_remaining_qcr = $2, updated_at = now() \
+             WHERE org_id = $3",
+        )
+        .bind(monthly_after)
+        .bind(topup_after)
+        .bind(org_id)
+        .execute(&mut *tx)
+        .await?;
+        for (allocation_id, take) in &takes {
+            sqlx::query(
+                "UPDATE topup_allocations SET remaining_qcr = remaining_qcr - $1 WHERE id = $2",
+            )
+            .bind(take)
+            .bind(allocation_id)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        crate::repositories::org_audit::append_in_tx(
+            &mut tx,
+            org_id,
+            actor,
+            ADJUSTMENT_AUDIT_ACTION,
+            Some(&ledger_id.to_string()),
+            &serde_json::json!({
+                "delta_qcr": delta_qcr,
+                "bucket": bucket.as_str(),
+                "reason": reason,
+                "idempotency_key": key,
+                "monthly_remaining_qcr": monthly_after,
+                "topup_remaining_qcr": topup_after,
+                "topup_allocations": takes
+                    .iter()
+                    .map(|(id, take)| serde_json::json!({
+                        "allocation_id": id,
+                        "delta_qcr": -take,
+                    }))
+                    .collect::<Vec<_>>(),
+            }),
+        )
+        .await?;
+        tx.commit().await?;
+
+        Ok(AdjustmentOutcome::Applied(Adjustment {
+            ledger_id,
+            org_id,
+            delta_qcr,
+            bucket,
+            reason: reason.to_string(),
+            idempotency_key: key.to_string(),
+            actor: actor.to_string(),
+            monthly_remaining_qcr: monthly_after,
+            topup_remaining_qcr: topup_after,
+            created_at,
+        }))
+    }
+
+    // -----------------------------------------------------------------------
     // get_balance
     // -----------------------------------------------------------------------
 
@@ -1123,6 +1416,46 @@ impl<'a> CreditsRepo<'a> {
 // ---------------------------------------------------------------------------
 // Private implementation helpers
 // ---------------------------------------------------------------------------
+
+/// The manual adjustment first applied under `key`. Its reason, actor and
+/// resulting balances come from the audit event committed with the ledger row;
+/// both rows carry the same transaction timestamp.
+async fn find_adjustment(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    key: &str,
+) -> Result<Adjustment, sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT l.id, l.delta_qcr, l.bucket, l.created_at, a.actor_login, \
+                a.metadata->>'reason', \
+                (a.metadata->>'monthly_remaining_qcr')::int, \
+                (a.metadata->>'topup_remaining_qcr')::int \
+         FROM credit_ledger l \
+         JOIN org_audit_events a \
+           ON a.org_id = l.org_id AND a.ts = l.created_at \
+          AND a.action = $3 AND a.target = l.id::text \
+         WHERE l.org_id = $1 AND l.ref_id = $2 AND l.reason = 'manual_adjustment'",
+    )
+    .bind(org_id)
+    .bind(key)
+    .bind(ADJUSTMENT_AUDIT_ACTION)
+    .fetch_one(&mut **tx)
+    .await?;
+    let bucket: String = row.try_get(2)?;
+    Ok(Adjustment {
+        ledger_id: row.try_get(0)?,
+        org_id,
+        delta_qcr: row.try_get(1)?,
+        bucket: CreditBucket::parse(&bucket)
+            .ok_or_else(|| sqlx::Error::Protocol("unknown credit bucket".to_string()))?,
+        reason: row.try_get(5)?,
+        idempotency_key: key.to_string(),
+        actor: row.try_get(4)?,
+        monthly_remaining_qcr: row.try_get(6)?,
+        topup_remaining_qcr: row.try_get(7)?,
+        created_at: row.try_get(3)?,
+    })
+}
 
 pub(crate) async fn grant_monthly_credits_core(
     tx: &mut Transaction<'_, Postgres>,

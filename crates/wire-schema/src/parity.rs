@@ -195,6 +195,12 @@ pub const KNOWN_V1_PATHS: &[&str] = &[
     "/v1/operator/contributions/density",
     "/v1/operator/verification/throughput",
     "/v1/operator/config/benchmark-gate",
+    "/v1/operator/credits/orgs",
+    "/v1/operator/credits/orgs/{org_id}/ledger",
+    "/v1/operator/credits/orgs/{org_id}/adjustments",
+    "/v1/operator/stripe/events",
+    "/v1/operator/stripe/events/{event_id}",
+    "/v1/operator/stripe/events/{event_id}/replay",
 ];
 
 /// The v-next capability registry: the single source of truth for which

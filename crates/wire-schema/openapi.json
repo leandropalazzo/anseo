@@ -3208,6 +3208,629 @@
         ],
         "type": "object"
       },
+      "OperatorCreditAdjustment": {
+        "properties": {
+          "actor": {
+            "type": "string"
+          },
+          "bucket": {
+            "enum": [
+              "monthly",
+              "topup"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delta_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "delta_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "monthly_remaining_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "monthly_remaining_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "org_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "topup_remaining_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "topup_remaining_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "actor",
+          "bucket",
+          "created_at",
+          "delta_credits",
+          "delta_qcr",
+          "id",
+          "idempotency_key",
+          "monthly_remaining_credits",
+          "monthly_remaining_qcr",
+          "org_id",
+          "reason",
+          "topup_remaining_credits",
+          "topup_remaining_qcr"
+        ],
+        "type": "object"
+      },
+      "OperatorCreditAdjustmentRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "bucket": {
+            "enum": [
+              "monthly",
+              "topup"
+            ],
+            "type": "string"
+          },
+          "delta_qcr": {
+            "description": "Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "description": "Not blank, at most 200 bytes. Unique within the organization.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "reason": {
+            "description": "Not blank, at most 1000 bytes.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "delta_qcr",
+          "bucket",
+          "reason",
+          "idempotency_key"
+        ],
+        "type": "object"
+      },
+      "OperatorCreditAdjustmentResult": {
+        "properties": {
+          "adjustment": {
+            "$ref": "#/components/schemas/OperatorCreditAdjustment"
+          },
+          "replayed": {
+            "description": "True when the idempotency key was used before; `adjustment` is then the first result.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "adjustment",
+          "replayed"
+        ],
+        "type": "object"
+      },
+      "OperatorCreditLedgerEntry": {
+        "properties": {
+          "bucket": {
+            "enum": [
+              "monthly",
+              "topup"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delta_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "delta_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "engine_tier": {
+            "description": "Engine tier of a run debit.",
+            "nullable": true,
+            "type": "string"
+          },
+          "expires_at": {
+            "description": "Expiry of the credits a grant added.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "ref_id": {
+            "description": "What caused the entry; for `manual_adjustment` the idempotency key.",
+            "nullable": true,
+            "type": "string"
+          },
+          "topup_allocation_id": {
+            "description": "The top-up purchase the entry belongs to.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "bucket",
+          "created_at",
+          "delta_credits",
+          "delta_qcr",
+          "engine_tier",
+          "expires_at",
+          "id",
+          "reason",
+          "ref_id",
+          "topup_allocation_id"
+        ],
+        "type": "object"
+      },
+      "OperatorCreditLedgerPage": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorCreditLedgerEntry"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` to read the next page. Null on the last page.",
+            "nullable": true,
+            "type": "string"
+          },
+          "org_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entries",
+          "next_cursor",
+          "org_id"
+        ],
+        "type": "object"
+      },
+      "OperatorOrgCredits": {
+        "properties": {
+          "monthly_allowance_credits": {
+            "description": "The plan's monthly allowance in credits. Null means unlimited.",
+            "nullable": true,
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "monthly_allowance_qcr": {
+            "description": "The plan's monthly allowance in quarter-credits. Null means unlimited.",
+            "format": "int32",
+            "nullable": true,
+            "type": "integer"
+          },
+          "monthly_remaining_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "monthly_remaining_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "monthly_reset_at": {
+            "description": "Null when the organization has no balance yet.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "org_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "plan": {
+            "enum": [
+              "free",
+              "starter",
+              "pro",
+              "agency",
+              "enterprise"
+            ],
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "topup_buckets": {
+            "description": "Unexpired purchases, soonest expiry first.",
+            "items": {
+              "$ref": "#/components/schemas/OperatorTopupBucket"
+            },
+            "type": "array"
+          },
+          "topup_remaining_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "topup_remaining_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "monthly_allowance_credits",
+          "monthly_allowance_qcr",
+          "monthly_remaining_credits",
+          "monthly_remaining_qcr",
+          "monthly_reset_at",
+          "name",
+          "org_id",
+          "plan",
+          "slug",
+          "topup_buckets",
+          "topup_remaining_credits",
+          "topup_remaining_qcr"
+        ],
+        "type": "object"
+      },
+      "OperatorOrgCreditsPage": {
+        "properties": {
+          "next_cursor": {
+            "description": "Pass as `cursor` to read the next page. Set whenever this page is full, so the next page can be empty.",
+            "nullable": true,
+            "type": "string"
+          },
+          "organizations": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorOrgCredits"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "next_cursor",
+          "organizations"
+        ],
+        "type": "object"
+      },
+      "OperatorStripeEvent": {
+        "properties": {
+          "duplicate_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "event_id": {
+            "type": "string"
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "failure_reason": {
+            "description": "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+            "nullable": true,
+            "type": "string"
+          },
+          "org_id": {
+            "description": "Null when the event was not resolved to an organization.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string"
+          },
+          "outcome": {
+            "description": "`received` means the attempt has not recorded a result: it is running, or it was interrupted.",
+            "enum": [
+              "received",
+              "processed",
+              "duplicate",
+              "ignored_stale",
+              "ignored_unhandled",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "received_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "replay_count": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "replayable": {
+            "description": "The stored payload holds everything processing needs.",
+            "type": "boolean"
+          },
+          "source": {
+            "description": "The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path.",
+            "enum": [
+              "global",
+              "org_path"
+            ],
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "duplicate_count",
+          "event_id",
+          "event_type",
+          "failure_reason",
+          "org_id",
+          "outcome",
+          "received_at",
+          "replay_count",
+          "replayable",
+          "source",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "OperatorStripeEventAttempt": {
+        "properties": {
+          "actor": {
+            "description": "The operator who replayed the event. Null for a delivery.",
+            "nullable": true,
+            "type": "string"
+          },
+          "failure_reason": {
+            "description": "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+            "nullable": true,
+            "type": "string"
+          },
+          "finished_at": {
+            "description": "Null while no result is recorded.",
+            "format": "date-time",
+            "nullable": true,
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "delivery",
+              "replay"
+            ],
+            "type": "string"
+          },
+          "outcome": {
+            "description": "`received` means the attempt has not recorded a result: it is running, or it was interrupted.",
+            "enum": [
+              "received",
+              "processed",
+              "duplicate",
+              "ignored_stale",
+              "ignored_unhandled",
+              "failed"
+            ],
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why the event was replayed. Null for a delivery.",
+            "nullable": true,
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "actor",
+          "failure_reason",
+          "finished_at",
+          "id",
+          "kind",
+          "outcome",
+          "reason",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "OperatorStripeEventDetail": {
+        "properties": {
+          "attempts": {
+            "description": "Newest first, at most 200.",
+            "items": {
+              "$ref": "#/components/schemas/OperatorStripeEventAttempt"
+            },
+            "type": "array"
+          },
+          "attempts_truncated": {
+            "type": "boolean"
+          },
+          "event": {
+            "$ref": "#/components/schemas/OperatorStripeEvent"
+          },
+          "payload": {
+            "description": "The stored part of the event: ids, amounts, periods and statuses from an allow-list.",
+            "type": "object"
+          }
+        },
+        "required": [
+          "attempts",
+          "attempts_truncated",
+          "event",
+          "payload"
+        ],
+        "type": "object"
+      },
+      "OperatorStripeEventPage": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/OperatorStripeEvent"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` to read the next page. Null on the last page.",
+            "nullable": true,
+            "type": "string"
+          }
+        },
+        "required": [
+          "events",
+          "next_cursor"
+        ],
+        "type": "object"
+      },
+      "OperatorStripeReplayRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "description": "Not blank, at most 1000 bytes.",
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "type": "object"
+      },
+      "OperatorStripeReplayResult": {
+        "properties": {
+          "event": {
+            "$ref": "#/components/schemas/OperatorStripeEvent"
+          },
+          "replay": {
+            "properties": {
+              "actor": {
+                "type": "string"
+              },
+              "failure_reason": {
+                "description": "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+                "nullable": true,
+                "type": "string"
+              },
+              "id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "outcome": {
+                "enum": [
+                  "processed",
+                  "duplicate",
+                  "ignored_stale",
+                  "ignored_unhandled",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "actor",
+              "failure_reason",
+              "id",
+              "outcome",
+              "reason"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "event",
+          "replay"
+        ],
+        "type": "object"
+      },
+      "OperatorTopupBucket": {
+        "properties": {
+          "allocation_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "purchased_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "purchased_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "remaining_credits": {
+            "description": "The same amount in credits, as an exact decimal string.",
+            "pattern": "^-?\\d+\\.(00|25|50|75)$",
+            "type": "string"
+          },
+          "remaining_qcr": {
+            "description": "Quarter-credits: 4 are one credit.",
+            "format": "int32",
+            "type": "integer"
+          },
+          "sku": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "allocation_id",
+          "created_at",
+          "expires_at",
+          "purchased_credits",
+          "purchased_qcr",
+          "remaining_credits",
+          "remaining_qcr",
+          "sku"
+        ],
+        "type": "object"
+      },
       "PluginStatus": {
         "description": "Story 41.2 \u2014 runtime activation status of one installed plugin, as resolved at `anseo serve` boot. `anseo plugin list` renders the same fields.",
         "properties": {
@@ -8440,6 +9063,673 @@
           }
         },
         "summary": "Story 49.0 (D2) \u2014 operator-admin write of the terms-finalize gate. The source of truth lives in OSS (crates/storage), not anseo_admin; a subsequent GET reflects the write. Operator-scoped; tenant keys 403."
+      }
+    },
+    "/v1/operator/credits/orgs": {
+      "get": {
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "operationId": "operatorListOrgCredits",
+        "parameters": [
+          {
+            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "in": "header",
+            "name": "X-Anseo-Operator-Actor",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorOrgCreditsPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_limit`, `invalid_cursor`, `invalid_parameter` or `invalid_operator_actor`."
+          },
+          "401": {
+            "description": "No key, or `operator_actor_required`."
+          },
+          "403": {
+            "description": "The key is not the operator key."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`storage_error`."
+          }
+        },
+        "summary": "Run Credit balances of all organizations, newest organization first. Each organization returned gets an audit event."
+      }
+    },
+    "/v1/operator/credits/orgs/{org_id}/adjustments": {
+      "post": {
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "operationId": "operatorAdjustCredits",
+        "parameters": [
+          {
+            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "in": "header",
+            "name": "X-Anseo-Operator-Actor",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorCreditAdjustmentRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorCreditAdjustmentResult"
+                }
+              }
+            },
+            "description": "The idempotency key was used before for the same adjustment; nothing changed."
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorCreditAdjustmentResult"
+                }
+              }
+            },
+            "description": "Applied."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_org_id`, `invalid_body`, `invalid_delta_qcr`, `invalid_bucket`, `invalid_reason`, `invalid_idempotency_key` or `invalid_operator_actor`."
+          },
+          "401": {
+            "description": "No key, or `operator_actor_required`."
+          },
+          "403": {
+            "description": "The key is not the operator key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`org_not_found`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`insufficient_credits`, or `idempotency_key_conflict` when the key was used for a different delta, bucket or reason. Nothing is written."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_body`: the content type is not application/json."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`topup_credit_not_supported` or `balance_out_of_range`. Nothing is written."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`storage_error`."
+          }
+        },
+        "summary": "Add or remove Run Credits of one organization. Writes one `manual_adjustment` ledger entry and one audit event, once per idempotency key."
+      }
+    },
+    "/v1/operator/credits/orgs/{org_id}/ledger": {
+      "get": {
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "operationId": "operatorListCreditLedger",
+        "parameters": [
+          {
+            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "in": "header",
+            "name": "X-Anseo-Operator-Actor",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "org_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this bucket.",
+            "in": "query",
+            "name": "bucket",
+            "required": false,
+            "schema": {
+              "enum": [
+                "monthly",
+                "topup"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this exact ledger reason.",
+            "in": "query",
+            "name": "reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorCreditLedgerPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_org_id`, `invalid_bucket`, `invalid_range`, `invalid_limit`, `invalid_cursor`, `invalid_parameter` or `invalid_operator_actor`."
+          },
+          "401": {
+            "description": "No key, or `operator_actor_required`."
+          },
+          "403": {
+            "description": "The key is not the operator key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`org_not_found`."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`storage_error`."
+          }
+        },
+        "summary": "Run Credit ledger of one organization, newest first. Each page read gets an audit event."
+      }
+    },
+    "/v1/operator/stripe/events": {
+      "get": {
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "operationId": "operatorListStripeEvents",
+        "parameters": [
+          {
+            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "in": "header",
+            "name": "X-Anseo-Operator-Actor",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this exact event type.",
+            "in": "query",
+            "name": "type",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only this outcome. `duplicate` also finds events that were applied and delivered again.",
+            "in": "query",
+            "name": "outcome",
+            "required": false,
+            "schema": {
+              "enum": [
+                "received",
+                "processed",
+                "duplicate",
+                "ignored_stale",
+                "ignored_unhandled",
+                "failed"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only events of this organization.",
+            "in": "query",
+            "name": "org_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive.",
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive.",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Page size.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "`next_cursor` of the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorStripeEventPage"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_outcome`, `invalid_org_id`, `invalid_range`, `invalid_limit`, `invalid_cursor`, `invalid_parameter` or `invalid_operator_actor`."
+          },
+          "401": {
+            "description": "No key, or `operator_actor_required`."
+          },
+          "403": {
+            "description": "The key is not the operator key."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`storage_error`."
+          }
+        },
+        "summary": "Logged Stripe events, last received first. One entry per event id."
+      }
+    },
+    "/v1/operator/stripe/events/{event_id}": {
+      "get": {
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "operationId": "operatorGetStripeEvent",
+        "parameters": [
+          {
+            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "in": "header",
+            "name": "X-Anseo-Operator-Actor",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorStripeEventDetail"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_operator_actor`."
+          },
+          "401": {
+            "description": "No key, or `operator_actor_required`."
+          },
+          "403": {
+            "description": "The key is not the operator key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`stripe_event_not_found`."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`storage_error`."
+          }
+        },
+        "summary": "One logged Stripe event with its stored payload, deliveries and replays."
+      }
+    },
+    "/v1/operator/stripe/events/{event_id}/replay": {
+      "post": {
+        "description": "Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body.",
+        "operationId": "operatorReplayStripeEvent",
+        "parameters": [
+          {
+            "description": "The person making the request, recorded in the audit trail. At most 200 bytes.",
+            "in": "header",
+            "name": "X-Anseo-Operator-Actor",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OperatorStripeReplayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OperatorStripeReplayResult"
+                }
+              }
+            },
+            "description": "The replay ran and was recorded. `replay.outcome` can be `failed`."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_body`, `invalid_reason` or `invalid_operator_actor`."
+          },
+          "401": {
+            "description": "No key, or `operator_actor_required`."
+          },
+          "403": {
+            "description": "The key is not the operator key."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`stripe_event_not_found`."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`event_not_replayable`: the event was `ignored_unhandled`."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`invalid_body`: the content type is not application/json."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`stored_payload_incomplete`: the stored payload does not hold everything processing needs."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "`storage_error`."
+          }
+        },
+        "summary": "Process a logged Stripe event again, with the code of the webhook routes. An event that was applied before is a `duplicate` and grants nothing."
       }
     },
     "/v1/plugins/install": {
