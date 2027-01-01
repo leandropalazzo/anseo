@@ -1609,10 +1609,24 @@ anseo crawlers --config anseo.yaml   # read metrics
           Crawl-to-refer ratio
         </div>
       </div>
+      <div
+        class="flex flex-wrap items-center justify-end gap-[6px]"
+      >
+        <span
+          class="border border-[color:var(--border)] px-[6px] py-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--warn)]"
+        >
+          crawls-only
+        </span>
+      </div>
     </header>
     <div
       class="p-[14px]"
     >
+      <p
+        class="mb-[10px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]"
+      >
+        Referral attribution is not wired yet, so the ratio reports crawl volume only. Bots appear once referral data lands.
+      </p>
       <div
         class="border border-dashed border-[color:var(--border)] bg-[color:var(--bg-sunken)] px-[24px] py-[32px] text-center"
       >
@@ -1921,7 +1935,7 @@ exports[`self-host output > mcp 1`] = `
               <div
                 class="mt-[2px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-xs)] text-[color:var(--text-faint)]"
               >
-                (prompt: string)
+                (prompt: string, days: number = 7)
               </div>
             </button>
           </div>
@@ -1979,7 +1993,7 @@ exports[`self-host output > mcp 1`] = `
                 <pre
                   class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
                 >
-                  function get_visibility(prompt: string): Result
+                  function get_visibility(prompt: string, days: number = 7): Result
                 </pre>
               </div>
             </div>
@@ -2807,7 +2821,7 @@ exports[`self-host output > run detail 2`] = `
         <div
           class="label-eyebrow text-[color:var(--text-faint)]"
         >
-          GET /api/runs/01JRUN0000000000000000OK01
+          GET /api/runs/01JWJ5V7M00000000000000RN1
         </div>
         <div
           class="text-[length:var(--font-size-base)] font-medium leading-tight text-[color:var(--text)]"
@@ -2867,9 +2881,8 @@ exports[`self-host output > run detail 2`] = `
           class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
         >
           {
-  "id": "01JRUN0000000000000000OK01",
-  "prompt_id": "01JPROMPT00000000000000001",
-  "prompt_name": "best-crm",
+  "id": "01JWJ5V7M00000000000000RN1",
+  "prompt_id": "01JW00000000000000000000P1",
   "provider": "openai",
   "provider_model_version": "gpt-4o",
   "started_at": "2026-05-31T09:00:00Z",
@@ -2879,7 +2892,9 @@ exports[`self-host output > run detail 2`] = `
   "raw_response": {
     "text": "an answer"
   },
-  "request_parameters": {}
+  "request_parameters": {
+    "triggered_by": "schedule"
+  }
 }
         </pre>
       </div>
@@ -2959,7 +2974,7 @@ exports[`self-host output > run detail 2`] = `
           <pre
             class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
           >
-            anseo prompt run --prompt best-crm --provider openai --replay 01JRUN0000000000000000OK01
+            anseo prompt run --prompt undefined --provider openai --replay 01JWJ5V7M00000000000000RN1
           </pre>
         </div>
         <div
@@ -3009,7 +3024,7 @@ exports[`self-host output > run detail 2`] = `
           <pre
             class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
           >
-            curl http://localhost:8080/api/runs/01JRUN0000000000000000OK01 | jq
+            curl http://localhost:8080/api/runs/01JWJ5V7M00000000000000RN1 | jq
           </pre>
         </div>
         <div
@@ -3060,7 +3075,7 @@ exports[`self-host output > run detail 2`] = `
             class="m-0 whitespace-pre-wrap px-[12px] py-[10px] font-[family-name:var(--font-mono)] text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text)]"
           >
             { "tool": "get_run",
-  "id": "01JRUN0000000000000000OK01" }
+  "id": "01JWJ5V7M00000000000000RN1" }
           </pre>
         </div>
       </div>

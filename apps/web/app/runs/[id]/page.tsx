@@ -20,6 +20,7 @@ import {
   type RunResponseEntry,
 } from "@/lib/api/run-detail";
 import { demoOrEmpty } from "@/lib/data-source";
+import { withoutCliAdvice } from "@/lib/hosted-run";
 import type { ProviderId } from "@/lib/provider-colors";
 
 import { LocalTime } from "../../_components/local-time";
@@ -126,6 +127,13 @@ export default async function RunDetailPage({
       fetchRunResponses(run.id).catch(noRows<RunResponseEntry>),
       fetchRunProvenance(run.id).catch(noRows<RunProvenanceStep>),
     ]);
+
+  if (hosted) {
+    run.raw_response = withoutCliAdvice(run.raw_response);
+    for (const response of liveResponses) {
+      response.raw_response = withoutCliAdvice(response.raw_response);
+    }
+  }
 
   // Demo-data contract: live present → render it; empty + demo → mock (with a
   // visible <DemoBadge/>); empty + not demo → the panel renders an EmptyState.

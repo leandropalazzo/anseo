@@ -5,7 +5,7 @@ The dashboard (Next.js 16 App Router, `apps/web/app`) is the human surface — *
 **Cross-cutting behaviors**
 - **Demo-data contract:** live data renders if present; if empty and `ANSEO_DEMO=1`, mock data renders behind a visible **demo badge**; otherwise an **empty state** that usually points at the `anseo …` command to produce the data.
 - **CLI parity:** empty states and "copy as command" affordances surface the equivalent `anseo` command throughout. Some actions are intentionally **CLI-only** (e.g. plugin install, bulk recommendation actions) and shown as disabled affordances, not hidden.
-- **Hosted:** this manual describes self-host. Hosted pages show no `anseo` command, terminal instruction or local config file; see [Not available when hosted](../hosted-web-auth.md#not-available-when-hosted).
+- **Hosted:** this manual describes self-host. On hosted pages the product's own text names no `anseo` command, terminal instruction or local config file; see [Not available when hosted](../hosted-web-auth.md#not-available-when-hosted).
 - **Graceful degradation:** a failed fetch yields an empty state, not a 500.
 
 Legend: **R** read · **C** control · **S** setup/infra.

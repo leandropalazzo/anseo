@@ -555,11 +555,12 @@ export default function PromptsPage() {
             {hosted && !isDraft && text.trim() && (
               <Card eyebrow="run" title="Run this prompt">
                 <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-                  Add this prompt to a schedule on the{" "}
+                  Create a new schedule with this prompt on the{" "}
                   <Link href="/schedules" className="text-[color:var(--text)] underline">
                     Schedules
                   </Link>{" "}
-                  page, then choose Run now on that schedule.
+                  page, then choose Run now on that schedule. The schedule also runs at its
+                  set times until you pause or delete it. Runs can use credits.
                 </p>
               </Card>
             )}

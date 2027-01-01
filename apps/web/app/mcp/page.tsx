@@ -38,7 +38,7 @@ export default async function McpPage() {
           hosted ? (
             <Card eyebrow="setup" title="Connect over MCP">
               <p className="m-0 text-[length:var(--font-size-sm)] leading-[1.55] text-[color:var(--text-muted)]">
-                Connecting an MCP client is not available in the hosted product yet.
+                You cannot connect an MCP client from this dashboard.
               </p>
             </Card>
           ) : (

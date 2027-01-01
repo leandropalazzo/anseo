@@ -19,7 +19,7 @@ import SentimentPage from "@/app/sentiment/page";
 import { CommandPalette } from "@/components/shell/command-palette";
 
 import { browserFetch, show } from "../support/cli-pages";
-import { EMPTY_PROJECT_RUN_ID as RUN_ID } from "../support/project-answers.mjs";
+import { RUN_ID } from "../support/project-answers.mjs";
 
 vi.mock("next/navigation", () => ({
   notFound: vi.fn(),

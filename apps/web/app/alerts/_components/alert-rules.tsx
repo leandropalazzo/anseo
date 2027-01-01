@@ -49,7 +49,8 @@ export function AlertRules({ rules }: AlertRulesProps) {
     <div>
       {hosted ? (
         <p className="m-0 border-b border-[color:var(--hairline)] px-[14px] py-[10px] text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-          Adding and editing alert rules is not available in the hosted product yet.
+          You cannot add an alert rule, or change its condition, target or channels, from this
+          dashboard.
         </p>
       ) : (
         <div className="flex items-center justify-between border-b border-[color:var(--hairline)] px-[14px] py-[10px]">

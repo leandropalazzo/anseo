@@ -24,7 +24,7 @@ export function RawPanel({ run, hosted }: RawPanelProps) {
       {hosted ? (
         <Card eyebrow="reproduce" title="Reproduce this run">
           <p className="m-0 text-[length:var(--font-size-sm)] text-[color:var(--text-muted)]">
-            Replaying a single run is not available in the hosted product yet.
+            You cannot replay a run from this dashboard.
           </p>
         </Card>
       ) : (

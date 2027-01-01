@@ -21,7 +21,7 @@ import { CommandPalette } from "@/components/shell/command-palette";
 
 import { CLI_COMMAND, TERMINAL_HINT } from "../support/cli-copy";
 import { browserFetch, show, withData } from "../support/cli-pages";
-import { EMPTY_PROJECT_RUN_ID } from "../support/project-answers.mjs";
+import { NO_KEY_MESSAGE, RUN_ID } from "../support/project-answers.mjs";
 
 vi.mock("next/navigation", () => ({
   notFound: vi.fn(),
@@ -63,22 +63,42 @@ describe("hosted pages name no command", () => {
     await show(true, () => <PromptsPage />);
     const card = (await screen.findByText("Run this prompt")).closest("section")!;
     expect(card).toHaveTextContent(
-      "Add this prompt to a schedule on the Schedules page, then choose Run now on that schedule.",
+      "Create a new schedule with this prompt on the Schedules page, then choose Run now on that schedule. The schedule also runs at its set times until you pause or delete it. Runs can use credits.",
     );
     expect(within(card).getByRole("link", { name: "Schedules" })).toHaveAttribute("href", "/schedules");
     expectNoCommand();
   });
 
   it("run detail says a run cannot be replayed", async () => {
-    await show(true, () => RunDetailPage({ params: Promise.resolve({ id: EMPTY_PROJECT_RUN_ID }) }));
+    await show(true, () => RunDetailPage({ params: Promise.resolve({ id: RUN_ID }) }));
     expect(screen.queryByRole("button", { name: "CLI" })).toBeNull();
     expect(screen.getByRole("button", { name: "Copy" })).toBeInTheDocument();
     fireEvent.click(screen.getByText("Raw JSON"));
     expect(screen.getByText("Raw response")).toBeInTheDocument();
-    expect(
-      screen.getByText("Replaying a single run is not available in the hosted product yet."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("You cannot replay a run from this dashboard.")).toBeInTheDocument();
     expectNoCommand();
+  });
+
+  it("a run without a provider key shows the reason, not the command", async () => {
+    withData.add(`/api/runs/${RUN_ID}`).add(`/api/runs/${RUN_ID}/responses`);
+    await show(true, () => RunDetailPage({ params: Promise.resolve({ id: RUN_ID }) }));
+    expect(screen.getByTestId("run-detail-page")).toHaveTextContent(
+      '"error_message": "no client registered for `openai`"',
+    );
+    expectNoCommand();
+    fireEvent.click(screen.getByText("Raw JSON"));
+    expect(screen.getByText("Raw response").closest("section")).toHaveTextContent(
+      '"error_message": "no client registered for `openai`"',
+    );
+    expectNoCommand();
+  });
+
+  it("a run without a provider key is unchanged in self-host", async () => {
+    withData.add(`/api/runs/${RUN_ID}`).add(`/api/runs/${RUN_ID}/responses`);
+    await show(false, () => RunDetailPage({ params: Promise.resolve({ id: RUN_ID }) }));
+    expect(screen.getByTestId("run-detail-page")).toHaveTextContent(NO_KEY_MESSAGE);
+    fireEvent.click(screen.getByText("Raw JSON"));
+    expect(screen.getByText("Raw response").closest("section")).toHaveTextContent(NO_KEY_MESSAGE);
   });
 
   it("schedules", async () => {
@@ -98,7 +118,9 @@ describe("hosted pages name no command", () => {
     fireEvent.click(screen.getByText("Rules"));
     expect(screen.getByText("No alert rules yet.")).toBeInTheDocument();
     expect(
-      screen.getByText("Adding and editing alert rules is not available in the hosted product yet."),
+      screen.getByText(
+        "You cannot add an alert rule, or change its condition, target or channels, from this dashboard.",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "New rule" })).toBeNull();
     expectNoCommand();
@@ -107,16 +129,17 @@ describe("hosted pages name no command", () => {
   it("crawlers", async () => {
     await show(true, () => CrawlersPage(noQuery));
     expect(
-      screen.getByText("Connecting a log source is not available in the hosted product yet."),
+      screen.getByText("You cannot connect a log source from this dashboard."),
     ).toBeInTheDocument();
     expect(screen.getByText("No crawl-to-refer data").nextElementSibling).toBeNull();
+    expect(screen.getByText("crawls-only")).toBeInTheDocument();
     expectNoCommand();
   });
 
   it("crawlers with activity show the data and no log source", async () => {
     withData.add("/v1/crawlers/metrics");
     await show(true, () => CrawlersPage(noQuery));
-    expect(screen.getByText("GPTBot")).toBeInTheDocument();
+    expect(screen.getByText("openai-gptbot")).toBeInTheDocument();
     expect(screen.getByTestId("crawlers-page").lastElementChild).toHaveTextContent("Crawl-to-refer ratio");
     expectNoCommand();
   });
@@ -124,7 +147,7 @@ describe("hosted pages name no command", () => {
   it("crawlers with activity still offer the log source in self-host", async () => {
     withData.add("/v1/crawlers/metrics");
     await show(false, () => CrawlersPage(noQuery));
-    expect(screen.getByText("GPTBot")).toBeInTheDocument();
+    expect(screen.getByText("openai-gptbot")).toBeInTheDocument();
     expect(screen.getByTestId("crawlers-page").lastElementChild).toHaveTextContent(/anseo crawl/);
   });
 
@@ -147,7 +170,7 @@ describe("hosted pages name no command", () => {
     await show(true, McpPage);
     expect(screen.getByTestId("mcp-tool-get_visibility")).toBeInTheDocument();
     expect(
-      screen.getByText("Connecting an MCP client is not available in the hosted product yet."),
+      screen.getByText("You cannot connect an MCP client from this dashboard."),
     ).toBeInTheDocument();
     expectNoCommand();
   });

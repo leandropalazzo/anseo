@@ -7,7 +7,7 @@ import type { Locator, Page } from "@playwright/test";
 
 import { expect, test } from "../e2e/fixtures";
 import { CLI_COMMAND, TERMINAL_HINT } from "../support/cli-copy";
-import { EMPTY_PROJECT_RUN_ID } from "../support/project-answers.mjs";
+import { RUN_ID } from "../support/project-answers.mjs";
 
 /** Self-host copy that the two patterns alone might let through. */
 const SELF_HOST_COPY = [
@@ -43,7 +43,7 @@ const SCREENS: Screen[] = [
   { path: "/prompts", page: byTestId("prompts-page") },
   { path: "/runs", page: byTestId("runs-page") },
   {
-    path: `/runs/${EMPTY_PROJECT_RUN_ID}`,
+    path: `/runs/${RUN_ID}`,
     page: byTestId("run-detail-page"),
     open: (page) => TABS.map((name) => () => page.getByRole("tab", { name }).click()),
   },
@@ -150,6 +150,27 @@ for (const [project, state] of [
   });
 }
 
+test("the walk sees both states of the crawl-to-refer ratio", async ({ page }) => {
+  await signIn(page, "alpha-brand");
+  await page.goto("/crawlers");
+  await expect(page.getByText("6.0:1")).toBeVisible();
+  await expect(page.getByText("crawls-only")).toHaveCount(0);
+
+  await selectProject(page, "alpha-second");
+  await page.goto("/crawlers");
+  await expect(page.getByText("crawls-only")).toBeVisible();
+});
+
+test("a hosted run without a provider key shows the reason, not the command", async ({ page }) => {
+  await signIn(page, "alpha-brand");
+  await page.goto(`/runs/${RUN_ID}`);
+  const reason = page.getByText('"error_message": "no client registered for `openai`"');
+  await expect(reason.filter({ visible: true })).toHaveCount(1);
+  await page.getByRole("tab", { name: "Raw JSON" }).click();
+  await expect(reason.filter({ visible: true })).toHaveCount(1);
+  await expectNoCommand(page, "run without a provider key");
+});
+
 test("no hosted recommendation or dashboard shows a CLI command", async ({ page, browser }) => {
   await signIn(page, "alpha-brand");
   await page.goto("/recommendations");
@@ -200,9 +221,27 @@ test("the hosted command palette offers no CLI command", async ({ page }) => {
 test("the in-app ways that replace the commands work", async ({ page }) => {
   await signIn(page, "alpha-brand");
   await page.goto("/prompts");
+  await expect(page.getByTestId("prompt-row-best-vector-db")).toBeVisible();
   await page.getByTestId("prompts-page").getByRole("link", { name: "Schedules" }).click();
   await expect(page.getByTestId("schedules-page")).toBeVisible();
-  await expect(page.getByRole("button", { name: /run now/i }).first()).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Run now" }).first()).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Pause" }).first()).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Delete" }).first()).toBeEnabled();
+
+  // A new schedule can be created with a prompt from the Prompts page.
+  await page.getByTestId("open-add-schedule").click();
+  await page.getByTestId("field-name").fill("vector-db-daily");
+  await page.getByTestId("prompt-best-vector-db").check();
+  const created = page.waitForRequest(
+    (request) => request.method() === "POST" && request.url().endsWith("/api/schedules"),
+  );
+  await page.getByTestId("submit-add-schedule").click();
+  const request = await created;
+  expect(request.postDataJSON()).toMatchObject({ prompts: ["best-vector-db"] });
+  expect((await request.response())?.ok()).toBe(true);
+  // The page reloads when the schedule has been created.
+  await expect(page.getByTestId("add-schedule-sheet")).toHaveCount(0);
+  await settled(page);
 
   await selectProject(page, "alpha-second");
   await page.goto("/recommendations");
@@ -254,7 +293,7 @@ for (const theme of ["light", "dark"] as const) {
       await open("/alerts", "alerts-page");
       await page.getByRole("tab", { name: "Rules" }).click();
       await capture("alert-rules-empty");
-      await open(`/runs/${EMPTY_PROJECT_RUN_ID}`, "run-detail-page");
+      await open(`/runs/${RUN_ID}`, "run-detail-page");
       await page.getByRole("tab", { name: "Raw JSON" }).click();
       await capture("run-detail-raw");
       for (const name of ["crawlers", "sentiment", "audit", "mcp", "recommendations"]) {

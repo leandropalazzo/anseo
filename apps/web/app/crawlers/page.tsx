@@ -60,7 +60,8 @@ export default async function CrawlersPage({
   }
 
   const hasBots = (metrics?.bots.length ?? 0) > 0;
-  // Log ingest needs a machine token, which hosted users do not have.
+  // Hosted, the API takes logs only with a project API key, and the dashboard
+  // calls it as the signed-in user.
   const hosted = isHostedMode();
 
   return (
@@ -93,7 +94,7 @@ export default async function CrawlersPage({
         hosted ? (
           <EmptyState
             title="No crawler activity yet"
-            hint="Connecting a log source is not available in the hosted product yet."
+            hint="You cannot connect a log source from this dashboard."
           />
         ) : (
           <ConnectSource projectName={primaryBrand} />
