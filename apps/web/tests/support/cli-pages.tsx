@@ -1,5 +1,6 @@
-// Renders the dashboard pages that name a CLI command in self-host, for a
-// project with no data (their empty states hold most of the commands).
+// Renders dashboard pages and components the way a self-host or a hosted server
+// would. `emptyProject` answers API reads as for a project with no data, except
+// the paths in `withData`. `browserFetch` gives the browser one prompt.
 
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";

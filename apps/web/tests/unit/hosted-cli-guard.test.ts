@@ -3,8 +3,10 @@
 //
 // It parses the source, so comments do not count, and looks at every string
 // literal, template and piece of JSX text. One that matches must be
-//   - in the self-host branch of a check on `hosted` / `isHostedMode()`, or
-//   - in a file listed below, each of which is checked for its reason.
+//   - in the self-host branch of a check on `hosted` / `isHostedMode()`,
+//   - under a route that answers "not available" when hosted, or
+//   - in a file listed below. A test checks the reason for each listed file,
+//     except for the two sample data files in `lib`.
 //
 // It cannot see a command assembled at run time from harmless pieces, text that
 // comes from the API, or a wrong value behind the name `hosted`. The hosted
