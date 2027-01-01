@@ -183,7 +183,12 @@ Runs from `--use-mock-provider` and test seeding were stored under a real provid
 
 ### Time to first run
 
-`GET /v1/setup/funnel-stats` says how long the instance took from `anseo init` to its first real run. It needs the same API key as `/v1/setup/status` and covers the whole instance, not one project:
+`GET /v1/setup/funnel-stats` says how long the instance took from `anseo init` to its first real run. It covers the whole instance, not one project, but the request passes the same two checks as `/v1/setup/status`:
+
+| Header | Value |
+|---|---|
+| `X-Anseo-API-Key` | an active API key of any project on the instance |
+| `X-Anseo-Project` | the project/brand name. You can leave it out while the instance has exactly one active project. With more than one, for example when runs are stored under an old and a new `brand.name`, a request without it is answered 404. Send the name of any of them: the figures are the same whichever you name. |
 
 ```json
 {
@@ -203,6 +208,13 @@ Runs from `--use-mock-provider` and test seeding were stored under a real provid
 | `activation_state` | The same value as in `/v1/setup/status`. | Never. |
 | `telemetry_mode` | Always `local`. | Never. |
 
-The answer is always HTTP 200. If the database could not be read, the object also has an `error` string, the three figures are `null` and `activation_state` is `needs_setup`; `null` then means "unknown", not "not yet". The `error` string is a fixed text (`activation probe failed`, or `activation probe timed out after 1000ms`); the database error detail is written to the API log only.
+Once the request has passed both checks, the answer is HTTP 200, also when the figures could not be read from the database. In that case the object also has an `error` string, the three figures are `null` and `activation_state` is `needs_setup`; `null` then means "unknown", not "not yet". The `error` string is a fixed text (`activation probe failed`, or `activation probe timed out after 1000ms`); the database error detail is written to the API log only.
+
+A request that does not pass the checks gets no figures:
+
+| Status | Cause |
+|---|---|
+| 401 | The API key is missing, malformed, unknown or revoked, or it could not be looked up. If the database is down, the key check is what fails: you get 401 even with a valid key, not 200 with `error`, and the API log has `auth.lookup_failed`. |
+| 404 `project_not_found` | `X-Anseo-Project` names no project on this instance; or it is missing (or `default`) and the instance does not have exactly one active project; or the project could not be looked up in the database, and the API log has `api.project_resolve.storage_error`. |
 
 **These figures stay on your instance.** They are computed from your own database when you ask for them and returned to you. Anseo does not collect them: nothing stores them or sends them anywhere.

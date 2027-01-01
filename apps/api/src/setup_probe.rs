@@ -306,9 +306,11 @@ pub struct FunnelStats {
 /// authenticated caller. It makes no other call: it does not store the
 /// figures, log them, or send them to Anseo or to anyone else.
 ///
-/// Best effort, like [`probe_all`]: a database failure is reported in `error`
-/// with HTTP 200, never as a silent null. `error` is a fixed text; the database
-/// error detail goes to this server's log only, never to the caller.
+/// Best effort, like [`probe_all`]: a database failure while reading the
+/// figures is reported in `error` with HTTP 200, never as a silent null. A
+/// failure before that, in the API-key or project check, is answered by those
+/// checks (401 or 404) and never gets here. `error` is a fixed text; the
+/// database error detail goes to this server's log only, never to the caller.
 pub async fn probe_funnel_stats(state: &AppState) -> FunnelStats {
     let (facts, api_keys) = tokio::join!(read_activation_facts(state), probe_api_keys());
     funnel_stats_for(facts, &api_keys)

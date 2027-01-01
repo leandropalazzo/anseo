@@ -9,9 +9,16 @@
 //!                             target, API keys, Docker). Always 200;
 //!                             per-section `state: "unknown"` on failure.
 //! - `GET  /v1/setup/funnel-stats` — time from `anseo init` to the first
-//!                             real run (Story 37.14). Always 200; an
-//!                             `error` string when the database cannot be
-//!                             read. Computed locally, sent nowhere.
+//!                             real run (Story 37.14). Computed locally,
+//!                             sent nowhere. 200 once the API key is accepted
+//!                             and the project is resolved, with an `error`
+//!                             string when the figures could then not be
+//!                             read. 401 when the key is not valid or could
+//!                             not be looked up (database down). 404 when no
+//!                             project resolves, for example with several
+//!                             active projects and no `X-Anseo-Project`.
+//!                             403 or 503 only from a caller resolver and
+//!                             access policy that a composing binary installs.
 //! - `POST /v1/setup/clickhouse/install` — kicks off a mock background
 //!                             state machine and returns 202 + `install_id`.
 //! - `GET  /v1/setup/clickhouse/install-stream?id=<ulid>` — SSE stream
@@ -26,10 +33,10 @@
 //! the wire shape locked so the frontend (Story 15.3) can be built
 //! against a stable contract.
 //!
-//! Auth: routes mount inside the standard `/v1` auth gate (OQ-P3-24
-//! default — same API key as the rest of `/v1`). The `X-Anseo-Project`
-//! header is accepted-but-ignored (same as every other v1 route, per
-//! decision L2 / Story 0.11).
+//! Auth: the routes of [`v1_router`] mount inside the standard `/v1` auth gate
+//! (OQ-P3-24 default — same API key as the rest of `/v1`) and behind
+//! `extractors::project_header_guard`, which resolves the `X-Anseo-Project`
+//! header before the handler runs. [`public_router`] has neither check.
 
 use std::convert::Infallible;
 use std::time::Duration;

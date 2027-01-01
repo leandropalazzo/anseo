@@ -147,11 +147,26 @@ impl Fixture {
         key: Option<&str>,
         body: Option<Value>,
     ) -> (StatusCode, Value) {
+        self.send_for(Some(&self.project), method, uri, key, body)
+            .await
+    }
+
+    /// [`Fixture::send`] with a chosen `X-Anseo-Project`, or none.
+    async fn send_for(
+        &self,
+        project: Option<&str>,
+        method: &str,
+        uri: &str,
+        key: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
         let mut request = Request::builder()
             .method(method)
             .uri(uri)
-            .header(PROJECT_HEADER, &self.project)
             .header("content-type", "application/json");
+        if let Some(project) = project {
+            request = request.header(PROJECT_HEADER, project);
+        }
         if let Some(key) = key {
             request = request.header(API_KEY_HEADER, key);
         }
@@ -312,6 +327,53 @@ async fn refused_without_a_valid_api_key(pool: PgPool) {
     }
     let (status, _) = f.send("GET", FUNNEL, Some(&f.api_key), None).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+/// The figures are instance-wide, but the request still has to resolve to a
+/// project: without the header that works only while exactly one is active.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn several_active_projects_need_the_project_header(pool: PgPool) {
+    let f = Fixture::new(&pool, &config(REAL_BRAND, REAL_PROMPT)).await;
+    f.ingest("2026-06-01T10:02:00Z").await;
+    let key = Some(f.api_key.as_str());
+    let (status, expected) = f.send_for(None, "GET", FUNNEL, key, None).await;
+    assert_eq!(status, StatusCode::OK, "one project, no header");
+    assert_eq!(expected["first_live_run_at"], "2026-06-01T10:02:00Z");
+
+    declare(&pool, &config("Other Co", REAL_PROMPT)).await;
+    for project in [None, Some("default"), Some("Nobody")] {
+        let (status, body) = f.send_for(project, "GET", FUNNEL, key, None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{project:?}");
+        assert_eq!(body["error"], "project_not_found", "{project:?}");
+    }
+    // Any project will do, not only the one the key belongs to.
+    for project in [REAL_BRAND, "Other Co"] {
+        let (status, body) = f.send_for(Some(project), "GET", FUNNEL, key, None).await;
+        assert_eq!(status, StatusCode::OK, "{project}");
+        assert_eq!(body, expected, "{project}");
+    }
+}
+
+/// A database failure is a 200 with `error` only after the two checks. In the
+/// project check it is a 404, and in the key check, which comes first and is
+/// where a database that is down shows up, a 401.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn database_failure_before_the_handler_is_404_or_401(pool: PgPool) {
+    let f = Fixture::new(&pool, &config(REAL_BRAND, REAL_PROMPT)).await;
+    let key = Some(f.api_key.as_str());
+    sqlx::query("ALTER TABLE projects RENAME TO projects_gone")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, body) = f.send("GET", FUNNEL, key, None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "project_not_found");
+
+    // Every query on a closed pool fails, as with a database that is down.
+    pool.close().await;
+    let (status, body) = f.send("GET", FUNNEL, key, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(body, Value::Null);
 }
 
 // ─── AC2–AC4: the figures ────────────────────────────────────────────────────

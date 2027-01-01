@@ -328,7 +328,7 @@ fn build_spec() -> serde_json::Value {
                 },
                 "FunnelStats": {
                     "type": "object",
-                    "description": "Story 37.14 — activation funnel of the whole instance, computed on every request. The figures stay on the instance: they are returned to the caller and sent nowhere. Always returned 200; when the database could not be read, `error` is present, every figure is null and activation_state is needs_setup.",
+                    "description": "Story 37.14 — activation funnel of the whole instance, computed on every request. The figures stay on the instance: they are returned to the caller and sent nowhere. Returned with 200 once the request has passed the API-key check and the project check. When the figures could then not be read from the database, `error` is present, every figure is null and activation_state is needs_setup.",
                     "required": [
                         "init_at",
                         "first_live_run_at",
@@ -1003,7 +1003,7 @@ fn build_spec() -> serde_json::Value {
             "/v1/setup/funnel-stats": {
                 "get": {
                     "operationId": "setupFunnelStats",
-                    "summary": "Story 37.14 — time from `anseo init` to the first real prompt run, for the whole instance. Computed locally on request and sent nowhere. Always returns 200; `error` is set when the database could not be read.",
+                    "summary": "Story 37.14 — time from `anseo init` to the first real prompt run, for the whole instance. Computed locally on request and sent nowhere. Answers 200 once the API key is accepted and the project is resolved, also when the figures could then not be read from the database (`error` is set). Answers 401 when the key is missing, malformed, unknown or revoked, or could not be looked up, for example because the database is down. Answers 404 `project_not_found` when X-Anseo-Project names no project of the instance, when it is absent or `default` and the instance does not have exactly one active project, or when the project could not be looked up. A server composed with its own caller resolver and access policy can also answer 403 or 503.",
                     "parameters": [
                         {
                             "$ref": "#/components/parameters/ProjectHeader"

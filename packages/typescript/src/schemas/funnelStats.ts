@@ -6,7 +6,7 @@ import type { FunnelStatsActivationState } from './funnelStatsActivationState';
 import type { FunnelStatsTelemetryMode } from './funnelStatsTelemetryMode';
 
 /**
- * Story 37.14 — activation funnel of the whole instance, computed on every request. The figures stay on the instance: they are returned to the caller and sent nowhere. Always returned 200; when the database could not be read, `error` is present, every figure is null and activation_state is needs_setup.
+ * Story 37.14 — activation funnel of the whole instance, computed on every request. The figures stay on the instance: they are returned to the caller and sent nowhere. Returned with 200 once the request has passed the API-key check and the project check. When the figures could then not be read from the database, `error` is present, every figure is null and activation_state is needs_setup.
  */
 export interface FunnelStats {
   /** The same value, by the same rules, as `activation_state` of GET /v1/setup/status. */
