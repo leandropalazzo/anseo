@@ -258,7 +258,7 @@ fn build_spec() -> serde_json::Value {
                     "properties": {
                         "activation_state": {
                             "type": "string",
-                            "description": "Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: a provider API key is configured, but no live prompt run has succeeded yet. activated: at least one successful live prompt run, meaning a run answered by a real provider call. Mock runs (synthetic responses, stored with source `mock`) are excluded: they never move the state to activated, however many succeed.",
+                            "description": "Story 37.12 — derived lifecycle state of the instance, computed on every request; first match wins. needs_setup: no anseo_sentinel row, or the database could not be queried. needs_onboarding: no provider API key configured. onboarding_complete: a provider API key is configured, but no live prompt run has succeeded yet. activated: at least one successful live prompt run, meaning a run answered by a real provider call. Mock runs (synthetic responses, stored with source `mock`) are excluded: they never move the state to activated, however many succeed. Runs of the text `anseo init` scaffolds (its example prompt, or a project that still has the placeholder brand) are excluded in the same way.",
                             "enum": ["needs_setup", "needs_onboarding", "onboarding_complete", "activated"]
                         },
                         "postgres": {
@@ -323,6 +323,59 @@ fn build_spec() -> serde_json::Value {
                                 "version": { "type": "string", "nullable": true },
                                 "error": { "type": "string" }
                             }
+                        }
+                    }
+                },
+                "FunnelStats": {
+                    "type": "object",
+                    "description": "Story 37.14 — activation funnel of the whole instance, computed on every request. The figures stay on the instance: they are returned to the caller and sent nowhere. Always returned 200; when the database could not be read, `error` is present, every figure is null and activation_state is needs_setup.",
+                    "required": [
+                        "init_at",
+                        "first_live_run_at",
+                        "seconds_to_first_run",
+                        "activation_state",
+                        "telemetry_mode"
+                    ],
+                    "properties": {
+                        "init_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true,
+                            "description": "When the instance was initialised: the earliest anseo_sentinel row. Null when there is no such row or table, because `anseo init` has not run against this database. `anseo init --reinit` replaces the row."
+                        },
+                        "first_live_run_at": {
+                            "type": "string",
+                            "format": "date-time",
+                            "nullable": true,
+                            "description": "Start of the earliest run that succeeded, was answered by a real provider call (source `live`), did not use the example prompt `anseo init` scaffolds, and belongs to a project whose brand is not the scaffold's placeholder. Null when there is none."
+                        },
+                        "seconds_to_first_run": {
+                            "type": "integer",
+                            "format": "int64",
+                            "minimum": 0,
+                            "nullable": true,
+                            "description": "Whole seconds from init_at to first_live_run_at. Zero when the run is older than init_at; null when either is null."
+                        },
+                        "activation_state": {
+                            "type": "string",
+                            "enum": [
+                                "needs_setup",
+                                "needs_onboarding",
+                                "onboarding_complete",
+                                "activated"
+                            ],
+                            "description": "The same value, by the same rules, as `activation_state` of GET /v1/setup/status."
+                        },
+                        "telemetry_mode": {
+                            "type": "string",
+                            "enum": [
+                                "local"
+                            ],
+                            "description": "Always `local`."
+                        },
+                        "error": {
+                            "type": "string",
+                            "description": "Present only when the database could not be read. The null figures then mean unknown, not \"nothing yet\"."
                         }
                     }
                 },
@@ -944,6 +997,32 @@ fn build_spec() -> serde_json::Value {
                             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SetupStatus" } } }
                         },
                         "401": { "$ref": "#/components/responses/Unauthorized" }
+                    }
+                }
+            },
+            "/v1/setup/funnel-stats": {
+                "get": {
+                    "operationId": "setupFunnelStats",
+                    "summary": "Story 37.14 — time from `anseo init` to the first real prompt run, for the whole instance. Computed locally on request and sent nowhere. Always returns 200; `error` is set when the database could not be read.",
+                    "parameters": [
+                        {
+                            "$ref": "#/components/parameters/ProjectHeader"
+                        }
+                    ],
+                    "responses": {
+                        "200": {
+                            "description": "OK",
+                            "content": {
+                                "application/json": {
+                                    "schema": {
+                                        "$ref": "#/components/schemas/FunnelStats"
+                                    }
+                                }
+                            }
+                        },
+                        "401": {
+                            "$ref": "#/components/responses/Unauthorized"
+                        }
                     }
                 }
             },

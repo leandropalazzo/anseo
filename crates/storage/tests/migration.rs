@@ -82,6 +82,7 @@ fn prompt_run_columns() -> Vec<ColumnExpectation> {
         ("provider_identity", "text", "YES", ""),
         ("org_id", "uuid", "NO", "default_org_id()"),
         ("source", "text", "NO", "'live'::text"),
+        ("example_prompt", "boolean", "NO", "false"),
     ]
 }
 
@@ -222,6 +223,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         status: "ok".into(),
         error_kind: None,
         source: anseo_storage::models::PromptRunSource::Live,
+        example_prompt: false,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 5, 25, 12, 0, 2).unwrap(),
@@ -266,6 +268,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         status: "failed".into(),
         error_kind: Some("provider_rate_limited".into()),
         source: anseo_storage::models::PromptRunSource::Live,
+        example_prompt: false,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 5, 25, 12, 1, 0).unwrap(),
@@ -340,6 +343,7 @@ async fn migration_creates_phase1_tables_and_round_trips_prompt_runs(pool: PgPoo
         status: "ok".into(),
         error_kind: None,
         source: anseo_storage::models::PromptRunSource::Live,
+        example_prompt: false,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 5, 25, 12, 2, 0).unwrap(),

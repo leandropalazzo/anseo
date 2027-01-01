@@ -1,12 +1,17 @@
 #![allow(clippy::doc_overindented_list_items)]
 //! Story 15.1 — `/v1/setup/*` backend endpoints.
 //!
-//! Three endpoints (this story; the remaining 5 land in later 15.x):
+//! Endpoints (the three of Story 15.1, and Story 37.14's; the router below has
+//! the full list):
 //!
 //! - `GET  /v1/setup/status` — synchronous probe of all sections
 //!                             (Postgres, ClickHouse, worker, webhook
 //!                             target, API keys, Docker). Always 200;
 //!                             per-section `state: "unknown"` on failure.
+//! - `GET  /v1/setup/funnel-stats` — time from `anseo init` to the first
+//!                             real run (Story 37.14). Always 200; an
+//!                             `error` string when the database cannot be
+//!                             read. Computed locally, sent nowhere.
 //! - `POST /v1/setup/clickhouse/install` — kicks off a mock background
 //!                             state machine and returns 202 + `install_id`.
 //! - `GET  /v1/setup/clickhouse/install-stream?id=<ulid>` — SSE stream
@@ -43,12 +48,13 @@ use ulid::Ulid;
 
 use axum::extract::Path;
 
-use crate::setup_probe::{probe_all, SetupStatus};
+use crate::setup_probe::{probe_all, probe_funnel_stats, FunnelStats, SetupStatus};
 use crate::AppState;
 
 pub fn v1_router() -> Router<AppState> {
     Router::new()
         .route("/setup/status", get(get_setup_status))
+        .route("/setup/funnel-stats", get(get_funnel_stats))
         .route("/setup/clickhouse/install", post(post_clickhouse_install))
         .route(
             "/setup/clickhouse/install-stream",
@@ -273,6 +279,14 @@ fn persist_clickhouse_endpoint(endpoint: &str, req: &ConnectRequest) -> Result<(
 
 async fn get_setup_status(State(state): State<AppState>) -> Json<SetupStatus> {
     Json(probe_all(&state).await)
+}
+
+// ---------------------------------------------------------------------
+// GET /v1/setup/funnel-stats  (Story 37.14)
+// ---------------------------------------------------------------------
+
+async fn get_funnel_stats(State(state): State<AppState>) -> Json<FunnelStats> {
+    Json(probe_funnel_stats(&state).await)
 }
 
 // ---------------------------------------------------------------------

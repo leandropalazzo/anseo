@@ -43,6 +43,7 @@ async fn seed_run(pool: PgPool) -> (Storage, ProjectId, PromptRunId) {
         status: "ok".into(),
         error_kind: None,
         source: anseo_storage::models::PromptRunSource::Live,
+        example_prompt: false,
         organization_id: None,
         tenant_id: None,
         created_at: Utc.with_ymd_and_hms(2026, 6, 2, 11, 0, 2).unwrap(),

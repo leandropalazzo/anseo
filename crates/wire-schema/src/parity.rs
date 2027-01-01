@@ -162,6 +162,7 @@ pub const KNOWN_V1_PATHS: &[&str] = &[
     "/v1/ingest/run",
     "/v1/suite/prompts",
     "/v1/setup/status",
+    "/v1/setup/funnel-stats",
     "/v1/setup/clickhouse/install",
     "/v1/setup/clickhouse/install-stream",
     "/v1/recommendations/generate",

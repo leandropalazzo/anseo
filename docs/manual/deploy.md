@@ -160,10 +160,17 @@ Versioned snapshots are served too (e.g. `https://anseo.ai/compose/0.5.0.yml`) s
 |---|---|
 | `needs_setup` | No instance sentinel row yet, or the database could not be queried. |
 | `needs_onboarding` | No provider API key is configured. |
-| `onboarding_complete` | A key is configured, but no live prompt run has succeeded. |
-| `activated` | At least one prompt run from a real provider call has succeeded. |
+| `onboarding_complete` | A key is configured, but no live prompt run that counts has succeeded. |
+| `activated` | At least one prompt run from a real provider call has succeeded, and it was not a run of placeholder text. |
 
 Each prompt run records its provenance in `prompt_runs.source`: `live` for a real provider call, `mock` for a synthetic one (`anseo prompt run --use-mock-provider`, `POST /v1/prompt-runs` with `"provider": "mock"`, test seeding). **Mock runs never activate an instance**, however many succeed.
+
+**Runs of placeholder text never activate an instance either.** `anseo init` scaffolds a placeholder brand (`Your Brand`) and an example prompt whose text is an instruction to you. `anseo prompt run`, `POST /v1/prompt-runs` and schedules send them like any other text, so such a run is real provider traffic, but it says nothing about your brand. It is stored and shown like every run; only `activation_state` and the funnel figures below leave it out. A run is left out when:
+
+- its prompt text had the same words as the example prompt when the run was made (spacing and line breaks do not matter), whatever the brand. The prompt's name does not matter. The answer is recorded with the run in `prompt_runs.example_prompt`, so replacing the text later does not change it. For a run pushed through `POST /v1/ingest/run`, the text declared for that prompt at that moment is what counts;
+- or its project's brand is `Your Brand` (case and surrounding spaces do not matter), whatever the prompt. Setting your own `brand.name` in `anseo.yaml` starts a new project: runs of the old one stay left out, and runs of the new one count.
+
+**Upgrading an instance that already has runs of the example prompt.** Migration `20261230180000_prompt_runs_example_prompt` marks an older run when its prompt still has the example text at the time of the migration. If you had already replaced the text, the older run cannot be recognised and counts as real. To correct one, set `example_prompt = TRUE` on it by id. An instance whose only live runs used placeholder text goes from `activated` back to `onboarding_complete`.
 
 **Upgrading an instance that already has mock runs.** The `source` column was added by migration `20261230120000_prompt_runs_source`. Earlier versions did not record provenance, so every run stored before that migration is marked `live`, including any mock runs. An instance that only ever ran mock prompts before upgrading can therefore still report `activated`. To correct it, reclassify the old rows once after migrating:
 
@@ -173,3 +180,29 @@ UPDATE prompt_runs SET source = 'mock' WHERE provider = 'mock';
 ```
 
 Runs from `--use-mock-provider` and test seeding were stored under a real provider name (`openai`, `anthropic`, …) and cannot be identified by a column. If they matter, reclassify them by id or by the time window in which they were created (`WHERE started_at < '…'`), or delete them. Runs created after the migration need no action.
+
+### Time to first run
+
+`GET /v1/setup/funnel-stats` says how long the instance took from `anseo init` to its first real run. It needs the same API key as `/v1/setup/status` and covers the whole instance, not one project:
+
+```json
+{
+  "init_at": "2026-06-01T10:00:00Z",
+  "first_live_run_at": "2026-06-01T10:05:00Z",
+  "seconds_to_first_run": 300,
+  "activation_state": "activated",
+  "telemetry_mode": "local"
+}
+```
+
+| Field | Meaning | `null` when |
+|---|---|---|
+| `init_at` | When the instance sentinel row was created: normally the first `anseo init` that was given this database. `anseo init --reinit` replaces the row, so the time is then that of the re-init. | The sentinel row or its table does not exist. |
+| `first_live_run_at` | Start of the earliest run that succeeded, came from a real provider call and was not a run of placeholder text (the rule above). | There is no such run. |
+| `seconds_to_first_run` | Whole seconds between the two. `0` when the run is older than `init_at`, for example after `--reinit`. | Either of the two is `null`. |
+| `activation_state` | The same value as in `/v1/setup/status`. | Never. |
+| `telemetry_mode` | Always `local`. | Never. |
+
+The answer is always HTTP 200. If the database could not be read, the object also has an `error` string, the three figures are `null` and `activation_state` is `needs_setup`; `null` then means "unknown", not "not yet".
+
+**These figures stay on your instance.** They are computed from your own database when you ask for them and returned to you. Anseo does not collect them: nothing stores them or sends them anywhere.

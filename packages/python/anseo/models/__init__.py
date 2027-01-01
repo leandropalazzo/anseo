@@ -50,6 +50,9 @@ from .create_prompt_run_request import CreatePromptRunRequest
 from .create_prompt_run_request_provider import CreatePromptRunRequestProvider
 from .create_prompt_run_response import CreatePromptRunResponse
 from .error import Error
+from .funnel_stats import FunnelStats
+from .funnel_stats_activation_state import FunnelStatsActivationState
+from .funnel_stats_telemetry_mode import FunnelStatsTelemetryMode
 from .gate_finding import GateFinding
 from .gate_finding_severity import GateFindingSeverity
 from .gate_summary import GateSummary
@@ -197,6 +200,9 @@ __all__ = (
     "CreatePromptRunRequestProvider",
     "CreatePromptRunResponse",
     "Error",
+    "FunnelStats",
+    "FunnelStatsActivationState",
+    "FunnelStatsTelemetryMode",
     "GateFinding",
     "GateFindingSeverity",
     "GateSummary",

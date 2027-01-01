@@ -23,7 +23,8 @@ impl<'a> PromptRunRepo<'a> {
     /// Runtime query (not the compile-time macro), like the other
     /// `prompt_runs` writers, so the offline `.sqlx/` cache does not track this
     /// table's column list. `source` is always written explicitly: the column
-    /// default (`'live'`) is never relied on from Rust.
+    /// default (`'live'`) is never relied on from Rust. The same holds for
+    /// `example_prompt`.
     pub async fn insert_in_tx(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -44,11 +45,12 @@ impl<'a> PromptRunRepo<'a> {
                 status,
                 error_kind,
                 source,
+                example_prompt,
                 organization_id,
                 tenant_id,
                 created_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
             "#,
         )
         .bind(row.id)
@@ -63,6 +65,7 @@ impl<'a> PromptRunRepo<'a> {
         .bind(&row.status)
         .bind(&row.error_kind)
         .bind(row.source.as_wire_str())
+        .bind(row.example_prompt)
         .bind(row.organization_id)
         .bind(row.tenant_id)
         .bind(row.created_at)
@@ -84,7 +87,8 @@ impl<'a> PromptRunRepo<'a> {
             r#"
             SELECT id, prompt_id, provider, provider_model_version, provider_region,
                    started_at, finished_at, raw_response, request_parameters,
-                   status, error_kind, source, organization_id, tenant_id, created_at
+                   status, error_kind, source, example_prompt,
+                   organization_id, tenant_id, created_at
             FROM prompt_runs
             WHERE prompt_id = $1 AND started_at >= $2
             ORDER BY started_at, id
@@ -102,7 +106,8 @@ impl<'a> PromptRunRepo<'a> {
             r#"
             SELECT id, prompt_id, provider, provider_model_version, provider_region,
                    started_at, finished_at, raw_response, request_parameters,
-                   status, error_kind, source, organization_id, tenant_id, created_at
+                   status, error_kind, source, example_prompt,
+                   organization_id, tenant_id, created_at
             FROM prompt_runs
             WHERE id = $1
             "#,

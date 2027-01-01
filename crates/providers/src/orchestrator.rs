@@ -26,6 +26,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use tokio::sync::Semaphore;
 
+use anseo_core::placeholder::is_example_prompt_text;
 use anseo_core::{
     Config, ProjectId, PromptId, PromptRunId, ProviderErrorKind, ProviderName, RequestId,
 };
@@ -59,6 +60,10 @@ pub struct PromptRunRecord {
     /// [`Provider::is_mock`]; `Live` otherwise, including the synthesised
     /// "no client registered" failure where no provider was involved.
     pub source: PromptRunSource,
+    /// Whether this cell's prompt text is the scaffold's example prompt,
+    /// persisted as `prompt_runs.example_prompt` (Story 37.14). Only recorded:
+    /// the cell runs like any other.
+    pub example_prompt: bool,
 }
 
 /// Provenance of everything `provider` produces.
@@ -161,6 +166,7 @@ impl Orchestrator {
                 .config
                 .prompt_id(&prompt.name)
                 .expect("declared prompts always resolve to an id");
+            let example_prompt = is_example_prompt_text(&prompt.text);
 
             for provider_cfg in self.config.providers.iter() {
                 if !filter.matches_provider(&provider_cfg.name) {
@@ -197,10 +203,11 @@ impl Orchestrator {
                                     prompt_name,
                                     provider_name,
                                     model,
+                                    example_prompt,
                                 )
                             }
                         });
-                        handles.push((handle, PromptRunSource::Live));
+                        handles.push((handle, PromptRunSource::Live, example_prompt));
                         continue;
                     };
 
@@ -228,23 +235,24 @@ impl Orchestrator {
                             prompt_text,
                             timeout,
                             source,
+                            example_prompt,
                         )
                         .await
                     });
-                    handles.push((handle, source));
+                    handles.push((handle, source, example_prompt));
                 }
             }
         }
 
         let mut out = Vec::with_capacity(handles.len());
-        for (h, source) in handles {
+        for (h, source, example_prompt) in handles {
             match h.await {
                 Ok(record) => out.push(record),
                 Err(join_err) => {
                     // A panic inside a worker future. We surface it as an
                     // internal failure record so the matrix output is still
                     // complete (NFR-4 failure isolation).
-                    out.push(panic_record(join_err, source));
+                    out.push(panic_record(join_err, source, example_prompt));
                 }
             }
         }
@@ -266,6 +274,7 @@ async fn execute_single(
     prompt_text: String,
     timeout: Duration,
     source: PromptRunSource,
+    example_prompt: bool,
 ) -> PromptRunRecord {
     let request_id = RequestId::new();
     let started_at = Utc::now();
@@ -285,6 +294,7 @@ async fn execute_single(
                 err,
                 request_id,
                 source,
+                example_prompt,
             );
         }
     };
@@ -308,6 +318,7 @@ async fn execute_single(
             request_parameters,
             request_id,
             source,
+            example_prompt,
         ),
         Err(err) => PromptRunRecord {
             id: run_id,
@@ -327,6 +338,7 @@ async fn execute_single(
             error_message: Some(err.message),
             request_id,
             source,
+            example_prompt,
         },
     }
 }
@@ -344,6 +356,7 @@ fn success_record(
     request_parameters: serde_json::Value,
     request_id: RequestId,
     source: PromptRunSource,
+    example_prompt: bool,
 ) -> PromptRunRecord {
     PromptRunRecord {
         id,
@@ -363,6 +376,7 @@ fn success_record(
         error_message: None,
         request_id,
         source,
+        example_prompt,
     }
 }
 
@@ -378,6 +392,7 @@ fn failure_record(
     err: ProviderError,
     request_id: RequestId,
     source: PromptRunSource,
+    example_prompt: bool,
 ) -> PromptRunRecord {
     PromptRunRecord {
         id,
@@ -397,6 +412,7 @@ fn failure_record(
         error_message: Some(err.message),
         request_id,
         source,
+        example_prompt,
     }
 }
 
@@ -406,6 +422,7 @@ fn unregistered_record(
     prompt_name: String,
     provider_name: ProviderName,
     model: String,
+    example_prompt: bool,
 ) -> PromptRunRecord {
     let now = Utc::now();
     PromptRunRecord {
@@ -429,10 +446,15 @@ fn unregistered_record(
         request_id: RequestId::new(),
         // No provider handled this cell, so nothing synthetic was produced.
         source: PromptRunSource::Live,
+        example_prompt,
     }
 }
 
-fn panic_record(err: tokio::task::JoinError, source: PromptRunSource) -> PromptRunRecord {
+fn panic_record(
+    err: tokio::task::JoinError,
+    source: PromptRunSource,
+    example_prompt: bool,
+) -> PromptRunRecord {
     let now = Utc::now();
     PromptRunRecord {
         id: PromptRunId::new(),
@@ -452,6 +474,7 @@ fn panic_record(err: tokio::task::JoinError, source: PromptRunSource) -> PromptR
         error_message: Some(format!("worker task panicked: {err}")),
         request_id: RequestId::new(),
         source,
+        example_prompt,
     }
 }
 

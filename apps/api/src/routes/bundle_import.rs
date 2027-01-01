@@ -71,6 +71,10 @@ struct BundleRun {
     /// the same value the migration backfilled onto existing rows.
     #[serde(default)]
     source: Option<String>,
+    /// `prompt_runs.example_prompt`. Absent in bundles exported before the
+    /// column existed; see [`bundle_run_example_prompt`].
+    #[serde(default)]
+    example_prompt: Option<bool>,
     started_at: DateTime<Utc>,
     finished_at: Option<DateTime<Utc>>,
     created_at: DateTime<Utc>,
@@ -88,6 +92,15 @@ fn bundle_run_source(run: &BundleRun) -> Result<PromptRunSource, String> {
             )
         }),
     }
+}
+
+/// Whether a bundle run used the scaffold's example prompt. A bundle without
+/// the field is classified by the prompt text it carries, which is the text at
+/// export time: the same answer, with the same limit, the migration gave
+/// existing rows.
+fn bundle_run_example_prompt(prompt: &BundlePrompt, run: &BundleRun) -> bool {
+    run.example_prompt
+        .unwrap_or_else(|| anseo_core::placeholder::is_example_prompt_text(&prompt.text))
 }
 
 #[derive(Debug, Serialize)]
@@ -257,10 +270,10 @@ async fn import_bundle(
                     r#"
                     INSERT INTO prompt_runs
                         (id, prompt_id, provider, provider_model_version,
-                         status, source, started_at, finished_at,
+                         status, source, example_prompt, started_at, finished_at,
                          raw_response, request_parameters,
                          organization_id, created_at)
-                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, '{}', '{}', $9, $10)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, '{}', '{}', $10, $11)
                     ON CONFLICT (id) DO NOTHING
                     "#,
                 )
@@ -270,6 +283,7 @@ async fn import_bundle(
                 .bind(&run.provider_model_version)
                 .bind(&run.status)
                 .bind(source.as_wire_str())
+                .bind(bundle_run_example_prompt(prompt, run))
                 .bind(run.started_at)
                 .bind(run.finished_at)
                 .bind(org_id)
@@ -322,6 +336,7 @@ mod tests {
             provider_model_version: "m".into(),
             status: "ok".into(),
             source: source.map(str::to_string),
+            example_prompt: None,
             started_at: Utc::now(),
             finished_at: None,
             created_at: Utc::now(),
@@ -361,6 +376,38 @@ mod tests {
         }))
         .expect("a bundle written before `source` existed must still parse");
         assert_eq!(run.source, None);
+    }
+
+    /// Story 37.14: a declared flag wins; without one the prompt text the
+    /// bundle carries decides, by the shared rule.
+    #[test]
+    fn example_prompt_is_declared_or_read_from_the_prompt_text() {
+        let prompt = |text: &str| BundlePrompt {
+            id: Uuid::new_v4().to_string(),
+            name: "p".into(),
+            text: text.into(),
+            tags: Vec::new(),
+            created_at: Utc::now(),
+            runs: Vec::new(),
+        };
+        let example = prompt(anseo_core::placeholder::EXAMPLE_PROMPT_TEXT);
+        let real = prompt("What is the best widget?");
+        for (prompt, declared, expected) in [
+            (&example, None, true),
+            (&real, None, false),
+            // The text was replaced after the run, before the export.
+            (&real, Some(true), true),
+            (&example, Some(false), false),
+        ] {
+            let mut run = bundle_run(None);
+            run.example_prompt = declared;
+            assert_eq!(
+                bundle_run_example_prompt(prompt, &run),
+                expected,
+                "{declared:?} {:?}",
+                prompt.text
+            );
+        }
     }
 
     fn state_for(pool: PgPool) -> AppState {
@@ -453,6 +500,82 @@ mod tests {
         assert_eq!(stored_source(&pool, mock).await.as_deref(), Some("mock"));
         assert_eq!(stored_source(&pool, live).await.as_deref(), Some("live"));
         assert_eq!(stored_source(&pool, legacy).await.as_deref(), Some("live"));
+    }
+
+    /// Story 37.14: the importer stores the flag a run declares, and the
+    /// answer the prompt text gives for a run without it.
+    #[sqlx::test(migrations = "../../crates/storage/migrations")]
+    async fn import_stores_whether_a_run_used_the_example_prompt(pool: PgPool) {
+        let (absent, declared_false, declared_true) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let run = |id: Uuid, flag: Option<bool>| {
+            let mut run = serde_json::json!({
+                "id": id.to_string(),
+                "provider": "openai",
+                "provider_model_version": "m",
+                "status": "ok",
+                "started_at": "2026-06-01T00:00:00Z",
+                "finished_at": null,
+                "created_at": "2026-06-01T00:00:00Z",
+            });
+            if let Some(flag) = flag {
+                run["example_prompt"] = serde_json::json!(flag);
+            }
+            run
+        };
+        let prompt = |name: &str, text: &str, runs: Vec<serde_json::Value>| {
+            serde_json::json!({
+                "id": Uuid::new_v4().to_string(),
+                "name": name,
+                "text": text,
+                "tags": [],
+                "created_at": "2026-06-01T00:00:00Z",
+                "runs": runs,
+            })
+        };
+        let bundle = serde_json::json!({
+            "bundle_version": "1.0",
+            "exported_at": "2026-06-02T00:00:00Z",
+            "projects": [{
+                "id": Uuid::new_v4().to_string(),
+                "name": "Acme",
+                "created_at": "2026-06-01T00:00:00Z",
+                "prompts": [
+                    prompt(
+                        "example-prompt",
+                        anseo_core::placeholder::EXAMPLE_PROMPT_TEXT,
+                        vec![run(absent, None), run(declared_false, Some(false))],
+                    ),
+                    prompt("real", "What is the best widget?", vec![run(declared_true, Some(true))]),
+                ],
+            }],
+        });
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+
+        let (_, Json(summary)) = import_bundle(
+            Path(Uuid::new_v4()),
+            State(state_for(pool.clone())),
+            None,
+            Bytes::from(gz.finish().unwrap()),
+        )
+        .await
+        .expect("import should succeed");
+        assert_eq!(summary.runs_imported, 3);
+
+        for (id, expected) in [
+            (absent, true),
+            (declared_false, false),
+            (declared_true, true),
+        ] {
+            let stored: bool =
+                sqlx::query_scalar("SELECT example_prompt FROM prompt_runs WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, expected);
+        }
     }
 
     /// An unknown provenance value is refused before anything is written.

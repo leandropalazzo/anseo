@@ -19,6 +19,7 @@ pub mod egress;
 pub mod entitlements;
 pub mod error;
 pub mod ids;
+pub mod placeholder;
 pub mod quota;
 pub mod secret;
 pub mod secret_store;

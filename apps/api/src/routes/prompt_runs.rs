@@ -174,6 +174,7 @@ async fn create_prompt_run(
             error_kind: None,
             // Synthetic body, no provider call: never counts as a live run.
             source: anseo_storage::models::PromptRunSource::Mock,
+            example_prompt: anseo_core::placeholder::is_example_prompt_text(&prompt.text),
             organization_id: None,
             tenant_id: None,
             created_at: now,
@@ -314,6 +315,9 @@ async fn create_prompt_run(
         error_kind: record.error_kind.map(|k| k.as_wire_str().to_string()),
         // Whatever the registered provider reported via `Provider::is_mock`.
         source: record.source,
+        // Of the text the orchestrator sent, which comes from the loaded
+        // config, not from the `prompts` row.
+        example_prompt: record.example_prompt,
         organization_id: None,
         tenant_id: None,
         created_at: now,

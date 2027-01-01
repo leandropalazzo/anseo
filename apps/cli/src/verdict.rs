@@ -517,6 +517,7 @@ mod tests {
                 .then(|| "HTTP 429: sk-should-not-leak".into()),
             request_id: RequestId::new(),
             source: PromptRunSource::Live,
+            example_prompt: false,
         }
     }
 

@@ -32,6 +32,7 @@ import type {
   CreatePromptRunRequest,
   CreatePromptRunResponse,
   Error,
+  FunnelStats,
   GenerateRecommendationsAccepted,
   GrafanaCrawlerQuery,
   GrafanaCrawlerSeries,
@@ -2665,6 +2666,49 @@ export const getClickhouseInstallStreamUrl = (params: ClickhouseInstallStreamPar
 export const clickhouseInstallStream = async (params: ClickhouseInstallStreamParams, options?: RequestInit): Promise<clickhouseInstallStreamResponse> => {
 
   return fetchClient<clickhouseInstallStreamResponse>(getClickhouseInstallStreamUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+export type setupFunnelStatsResponse200 = {
+  data: FunnelStats
+  status: 200
+}
+
+export type setupFunnelStatsResponse401 = {
+  data: UnauthorizedResponse
+  status: 401
+}
+
+export type setupFunnelStatsResponseSuccess = (setupFunnelStatsResponse200) & {
+  headers: Headers;
+};
+export type setupFunnelStatsResponseError = (setupFunnelStatsResponse401) & {
+  headers: Headers;
+};
+
+export type setupFunnelStatsResponse = (setupFunnelStatsResponseSuccess | setupFunnelStatsResponseError)
+
+export const getSetupFunnelStatsUrl = () => {
+
+
+
+
+  return `/v1/setup/funnel-stats`
+}
+
+/**
+ * @summary Story 37.14 — time from `anseo init` to the first real prompt run, for the whole instance. Computed locally on request and sent nowhere. Always returns 200; `error` is set when the database could not be read.
+ */
+export const setupFunnelStats = async ( options?: RequestInit): Promise<setupFunnelStatsResponse> => {
+
+  return fetchClient<setupFunnelStatsResponse>(getSetupFunnelStatsUrl(),
   {
     ...options,
     method: 'GET'

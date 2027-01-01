@@ -113,6 +113,7 @@ GET /v1/serve/status
 GET /v1/setup/brand
 GET /v1/setup/clickhouse/install-stream
 GET /v1/setup/clickhouse/status
+GET /v1/setup/funnel-stats
 GET /v1/setup/status
 GET /v1/suite/prompts
 GET /v1/verify/:token
