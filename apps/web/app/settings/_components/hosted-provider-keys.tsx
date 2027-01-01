@@ -296,7 +296,7 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
           {unusable && (
             <div className="flex flex-col gap-[6px]" data-testid="provider-keys-managed">
               <p className="m-0 text-[length:var(--font-size-base)] text-[color:var(--text)]">
-                This workspace runs on managed credits.
+                This plan uses managed credits.
               </p>
               <p className={bodyText}>
                 Runs use provider access that is included and paid for with Run Credits, so there is no key to add
@@ -389,9 +389,9 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
           )}
           {(usable || stored.length > 0) && !access.keyCreate && !access.keyRevoke && (
             <Note testId="provider-keys-read-only">
-              {usable
-                ? "You can see which keys are stored but not change them. An Owner, Admin or Operator can."
-                : "You can see which keys are stored but not remove them. An Owner or an Admin can."}
+              You can see which keys are stored but not {usable ? "change" : "remove"} them. An Owner, Admin or Operator
+              can {usable ? "change" : "remove"} a key of this project. Only an Owner or an Admin can{" "}
+              {usable ? "change" : "remove"} a key for all projects in this organization.
             </Note>
           )}
           {saved && <Note testId="provider-keys-saved">{saved}</Note>}

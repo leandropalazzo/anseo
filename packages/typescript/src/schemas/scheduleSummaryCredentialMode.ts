@@ -4,7 +4,7 @@
  */
 
 /**
- * Story 60.3 — `auto` (default) uses a BYO key if one is stored, otherwise managed; `managed` forces managed pricing; `byo_key` requires a stored BYO key (Agency/Enterprise only).
+ * Story 60.3 — Hosted: `auto` (default) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise managed; on any other plan a run whose provider has a stored BYO key is recorded as failed. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` requires a stored BYO key (Agency/Enterprise only); on any other plan, or with no key stored, the run is recorded as failed.
  */
 export type ScheduleSummaryCredentialMode = typeof ScheduleSummaryCredentialMode[keyof typeof ScheduleSummaryCredentialMode];
 

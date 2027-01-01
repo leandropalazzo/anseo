@@ -994,7 +994,9 @@ describe("project provider keys screen", () => {
     seedProviderKey(state);
     show("viewer");
     expect(await screen.findByTestId("provider-key-anthropic")).toHaveTextContent("••••wxyz");
-    expect(screen.getByTestId("provider-keys-read-only")).toBeInTheDocument();
+    expect(screen.getByTestId("provider-keys-read-only").textContent).toBe(
+      "You can see which keys are stored but not change them. An Owner, Admin or Operator can change a key of this project. Only an Owner or an Admin can change a key for all projects in this organization.",
+    );
     expect(screen.queryByTestId("provider-keys-form")).toBeNull();
     expect(document.querySelector('input[type="password"]')).toBeNull();
     expect(buttons(/Rotate|Remove|Save|Replace/)).toEqual([]);
@@ -1028,7 +1030,7 @@ describe("project provider keys screen", () => {
     const { calls, received } = api({ role, plan });
     show(role);
     const managed = await screen.findByTestId("provider-keys-managed");
-    expect(managed).toHaveTextContent("managed credits");
+    expect(managed).toHaveTextContent("This plan uses managed credits.");
     expect(managed).toHaveTextContent("Agency and Enterprise");
     expect(screen.queryByTestId("provider-keys-form")).toBeNull();
     expect(document.querySelector('input[type="password"]')).toBeNull();
@@ -1069,7 +1071,7 @@ describe("project provider keys screen", () => {
       show(role);
       expect(await screen.findByTestId("provider-key-anthropic")).toHaveTextContent("••••wxyz");
       expect(screen.getByTestId("provider-key-mistral")).toHaveTextContent("all projects in this organization");
-      expect(screen.getByTestId("provider-keys-managed")).toHaveTextContent("managed credits");
+      expect(screen.getByTestId("provider-keys-managed")).toHaveTextContent("This plan uses managed credits.");
       const note = screen.getByTestId("provider-keys-unused");
       expect(note).toHaveTextContent("These keys are stored but not used on the current plan.");
       expect(screen.getByTestId("hosted-provider-keys").textContent).not.toMatch(PRICE);
@@ -1078,7 +1080,12 @@ describe("project provider keys screen", () => {
       expect(screen.queryByTestId("provider-keys-form")).toBeNull();
       expect(document.querySelector("input")).toBeNull();
       expect(buttons(/Rotate|Save|Replace|Add/)).toEqual([]);
-      expect(screen.queryByTestId("provider-keys-read-only") !== null).toBe(role === "viewer");
+      // Who can remove what, in words: the same rule as `removable` above.
+      expect(screen.queryByTestId("provider-keys-read-only")?.textContent ?? null).toBe(
+        role === "viewer"
+          ? "You can see which keys are stored but not remove them. An Owner, Admin or Operator can remove a key of this project. Only an Owner or an Admin can remove a key for all projects in this organization."
+          : null,
+      );
       expect(calls.every((c) => c.method === "GET")).toBe(true);
       expectSecretGone(received);
     });
@@ -1302,11 +1309,71 @@ describe("analytics model keys screen", () => {
     expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
+  // The API refuses the read on these plans, so the screen cannot know whether
+  // an endpoint is still stored: it must say the same, true thing in both cases.
+  const ONLY_DEFAULT = "On this plan, analytics questions can use only the managed default model.";
+  const EARLIER_ENDPOINT =
+    "If an endpoint this organization set on an earlier plan is still stored, analytics questions are refused until an Owner or an Admin switches to the managed default.";
+  const DEFAULT_HINT = "If questions are refused for this reason, switch to the managed default here.";
+
+  describe("on a plan without own endpoints", () => {
+    const open = async (role: Role, plan: Plan, stored: boolean) => {
+      const mock = api({ role });
+      if (stored) seedAnalytics(mock.state);
+      mock.state.plans.org_test_a = plan;
+      show(role);
+      return { ...mock, managed: await screen.findByTestId("analytics-keys-managed") };
+    };
+
+    it.each<[Role, Plan, boolean]>([
+      ["owner", "pro", true],
+      ["admin", "starter", true],
+      ["operator", "starter", true],
+      ["viewer", "free", true],
+      ["viewer", "pro", true],
+      ["owner", "pro", false],
+      ["operator", "free", false],
+      ["viewer", "pro", false],
+    ])("tells a %s on %s what happens to questions (endpoint stored: %s)", async (role, plan, stored) => {
+      const { managed, calls, received } = await open(role, plan, stored);
+      const changes = role === "owner" || role === "admin";
+      expect(Array.from(managed.querySelectorAll("p"), (p) => p.textContent)).toEqual([
+        ONLY_DEFAULT,
+        "It is included in this plan, so there is no key to add here. Using your own model endpoint is available on the Agency and Enterprise plans.",
+        EARLIER_ENDPOINT,
+        ...(changes ? [DEFAULT_HINT] : []),
+      ]);
+      expect(screen.queryAllByRole("button").map((button) => button.textContent)).toEqual(
+        changes ? ["Use the managed default"] : [],
+      );
+      expect(document.querySelector("input")).toBeNull();
+      // The API did not say whether an endpoint is stored.
+      expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/analytics/byok"]);
+      expect(received.join("")).toContain("byok_requires_agency_or_enterprise");
+      expectSecretGone(received);
+    });
+
+    it.each<[Role]>([["owner"], ["admin"]])("lets a %s switch a stored endpoint to the managed default", async (role) => {
+      const { state, calls } = await open(role, "pro", true);
+      expect(state.analytics).toMatchObject({ org_test_a: { use_managed_default: false } });
+      fireEvent.click(screen.getByTestId("analytics-keys-use-default"));
+      expect(await screen.findByTestId("analytics-keys-saved")).toHaveTextContent(
+        "Analytics questions now use the managed default model.",
+      );
+      expect(state.analytics).toMatchObject({ org_test_a: { use_managed_default: true } });
+      expect(screen.queryByTestId("analytics-keys-action-error")).toBeNull();
+      expect(calls.filter((c) => c.method !== "GET").map((c) => `${c.method} ${c.path}`)).toEqual([
+        "POST /api/analytics/byok/use-managed-default",
+      ]);
+    });
+  });
+
   it.each<[Plan]>([["free"], ["starter"], ["pro"]])("explains the managed default on the %s plan, with no key form", async (plan) => {
     api({ role: "owner", plan });
     show("owner");
     const managed = await screen.findByTestId("analytics-keys-managed");
-    expect(managed).toHaveTextContent("managed default model");
+    expect(managed).toHaveTextContent(ONLY_DEFAULT);
+    expect(screen.getByTestId("analytics-keys-earlier-endpoint").textContent).toBe(EARLIER_ENDPOINT);
     expect(managed).toHaveTextContent("Agency and Enterprise");
     expect(screen.queryByTestId("analytics-keys-form")).toBeNull();
     expect(document.querySelector('input[type="password"]')).toBeNull();

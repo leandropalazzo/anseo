@@ -162,8 +162,10 @@ impl Orchestrator {
     }
 
     /// Story 60.3 — set the credential mode for all runs in this orchestrator.
-    /// `"auto"` (default) uses managed keys; `"byo_key"` resolves the org's
-    /// stored BYO key via [`PreFlightHook::try_resolve_byo`].
+    /// With a billing hook, `"byo_key"` resolves the org's stored BYO key via
+    /// [`PreFlightHook::try_resolve_byo`], and `"auto"` (default) does so when a
+    /// key is stored and uses managed access otherwise. Neither falls back to
+    /// managed access when the plan does not include BYO keys: the run fails.
     pub fn with_credential_mode(mut self, mode: impl Into<String>) -> Self {
         self.credential_mode = Some(mode.into());
         self

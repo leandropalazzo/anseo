@@ -2,8 +2,12 @@
 
 // Hosted analytics model keys screen (Story 66.7): the model endpoint that
 // answers analytics questions for this organization. Agency and Enterprise can
-// set their own; other plans use the managed default. Owners and Admins change
-// it; Operators and Viewers read it.
+// set their own; other plans can use only the managed default. Owners and Admins
+// change it; Operators and Viewers read it.
+//
+// On the other plans the API refuses the read, so this screen cannot know
+// whether an endpoint from an earlier plan is still stored. While one is in use
+// the API refuses every question, so the text there is written for both cases.
 //
 // The key is write-only. Only the metadata the API returns is shown.
 
@@ -185,16 +189,20 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
       <Card eyebrow="Citation Intelligence" title={title}>
         <div className="flex flex-col gap-[10px]" data-testid="analytics-keys-managed">
           <p className="m-0 text-[length:var(--font-size-base)] text-[color:var(--text)]">
-            Analytics questions use the managed default model.
+            On this plan, analytics questions can use only the managed default model.
           </p>
           <p className={bodyText}>
             It is included in this plan, so there is no key to add here. Using your own model endpoint is available
             on the Agency and Enterprise plans.
           </p>
+          <p className={bodyText} data-testid="analytics-keys-earlier-endpoint">
+            If an endpoint this organization set on an earlier plan is still stored, analytics questions are refused
+            until an Owner or an Admin switches to the managed default.
+          </p>
           {may.useDefault && (
             <>
-              <p className={bodyText}>
-                If this organization set its own endpoint on an earlier plan, you can make sure it is no longer used.
+              <p className={bodyText} data-testid="analytics-keys-default-hint">
+                If questions are refused for this reason, switch to the managed default here.
               </p>
               <div>
                 <Button disabled={busy !== null} onClick={switchToManagedDefault} data-testid="analytics-keys-use-default">

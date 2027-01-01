@@ -142,14 +142,33 @@ has none of their routes.
   stored keys' metadata (with `"usable_on_plan": false`) and removes them, for
   the same roles as on Agency. The screen explains managed credits, shows no key
   form and lists any stored keys with their remove control.
-- **Stored keys after a downgrade.** No provider is called with them. A run with
-  `credential_mode` `byo_key` is refused, and one with `auto` (the default) is
-  recorded as failed (`provider_unauthorized`) while a key for its provider is
-  stored. Neither is charged, and neither falls back to managed credits: remove
-  the key, or use `managed`, to run on them.
+- **Stored keys after a downgrade.** On Free, Starter and Pro no provider is
+  called with them. What a run does depends on its `credential_mode`. A run that
+  is refused or fails for the plan, as below, is not charged and does not fall
+  back to managed credits.
+  - `byo_key`: the plan is checked before the key is looked up, so the run does
+    not go through with or without a stored key. `POST /v1/prompt-runs` answers
+    403 `byok_requires_agency_or_enterprise` and records no run. A run of a
+    schedule, on its cadence or started with `POST /v1/schedules/:id/run`, is
+    recorded as failed (`provider_unauthorized`). Removing the key does not help:
+    change the mode to `managed`, or to `auto` with no key stored for the provider.
+  - `auto` (the default): while a key for the run's provider is stored, for the
+    project or for the whole organization, the run is recorded as failed
+    (`provider_unauthorized`). `POST /v1/prompt-runs` then answers 202 with
+    `"status": "failed"`. Remove every such key, or change the mode to `managed`.
+  - `managed`: a stored key is ignored, and the run uses managed credits.
 - **Plan: analytics model keys.** The API refuses the read, set, rotate and
   remove with `byok_requires_agency_or_enterprise` on Free, Starter and Pro.
-  Choosing the managed default is allowed on every plan.
+  While an endpoint set on an earlier plan is still in use, analytics questions
+  are refused with the same code. They do not fall back to the managed default:
+  an Owner or an Admin has to choose it, which is allowed on every plan. The API
+  refuses the read, so the screen cannot tell whether an endpoint is stored. It
+  says what happens if one is.
+  One case the screen does not know on any plan: an organization that the
+  operator gave a dedicated endpoint with `ANSEO_ANALYTICS_ZERO_EGRESS_TENANTS`
+  uses that endpoint for every question, before the plan or a stored endpoint
+  is looked at. The API does not report this setting, so the screen's sentences
+  about the managed default are not true for such an organization.
 - **Analytics model keys by role.** Reading the metadata needs `api_key.list`,
   the capability that lists provider keys. Every change also needs `org.update`,
   which Operators and Viewers do not have.

@@ -195,7 +195,7 @@ for (const plan of ["free", "starter", "pro"] as const) {
   test(`the ${plan} plan sees managed credits, no key form, and a direct write is refused`, async ({ page, axe }) => {
     await setPlan(plan);
     await openSettings(page, USERS.owner, "provider-keys");
-    await expect(page.getByTestId("provider-keys-managed")).toContainText("managed credits");
+    await expect(page.getByTestId("provider-keys-managed")).toContainText("This plan uses managed credits.");
     await expect(page.getByTestId("provider-keys-managed")).toContainText("Agency and Enterprise");
     await expect(page.getByTestId("provider-keys-form")).toHaveCount(0);
     await expect(page.locator('[data-testid="hosted-provider-keys"] input')).toHaveCount(0);
@@ -228,7 +228,7 @@ for (const [plan, user, removes] of [
     await openSettings(page, user, "provider-keys");
     const row = page.getByTestId("provider-key-anthropic");
     await expect(row).toContainText("••••wxyz");
-    await expect(page.getByTestId("provider-keys-managed")).toContainText("managed credits");
+    await expect(page.getByTestId("provider-keys-managed")).toContainText("This plan uses managed credits.");
     await expect(page.getByTestId("provider-keys-unused")).toContainText(
       "These keys are stored but not used on the current plan.",
     );
@@ -241,6 +241,9 @@ for (const [plan, user, removes] of [
     if (!removes) {
       await expect(remove).toHaveCount(0);
       await expect(page.getByTestId("provider-keys-read-only")).toBeVisible();
+      await expect(page.getByTestId("provider-keys-read-only")).toContainText(
+        "An Owner, Admin or Operator can remove a key of this project.",
+      );
       return;
     }
     await remove.click();
@@ -342,8 +345,39 @@ test("an Operator and a Viewer read the analytics key metadata and cannot change
 test("a plan without its own analytics endpoint sees the managed default and no key form", async ({ page }) => {
   await setPlan("starter");
   await openSettings(page, USERS.admin, "analytics-keys");
-  await expect(page.getByTestId("analytics-keys-managed")).toContainText("managed default model");
+  await expect(page.getByTestId("analytics-keys-managed")).toContainText(
+    "On this plan, analytics questions can use only the managed default model.",
+  );
   await expect(page.getByTestId("analytics-keys-form")).toHaveCount(0);
+});
+
+test("with an endpoint stored before a downgrade, a Viewer and an Owner read that questions are refused, and the Owner can switch", async ({
+  page,
+  browser,
+  baseURL,
+  axe,
+}) => {
+  await seedKeys(browser, baseURL as string);
+  await setPlan("pro");
+  for (const user of [USERS.viewer, USERS.owner]) {
+    await page.context().clearCookies();
+    await openSettings(page, user, "analytics-keys");
+    await expect(page.getByTestId("analytics-keys-earlier-endpoint")).toHaveText(
+      "If an endpoint this organization set on an earlier plan is still stored, analytics questions are refused until an Owner or an Admin switches to the managed default.",
+    );
+    await expect(page.getByTestId("analytics-keys-use-default")).toHaveCount(user === USERS.owner ? 1 : 0);
+    await axe('[data-testid="settings-page"]');
+  }
+  await page.getByTestId("analytics-keys-use-default").click();
+  await expect(page.getByTestId("analytics-keys-saved")).toHaveText(
+    "Analytics questions now use the managed default model.",
+  );
+
+  // Back on a plan that can read it: the endpoint is still stored, and not used.
+  await setPlan("agency");
+  await page.reload();
+  await expect(page.getByText("Managed default in use")).toBeVisible();
+  await expect(page.getByTestId("analytics-keys-hint")).toHaveText("••••wxyz");
 });
 
 // ─────────────────────── origin and credential rules ───────────────────────

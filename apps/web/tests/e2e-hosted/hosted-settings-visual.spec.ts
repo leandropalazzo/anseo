@@ -98,6 +98,10 @@ const SHOTS: ReadonlyArray<Shot> = [
   { screen: "analytics-keys", role: "owner", plan: "free", ready: "analytics-keys-managed" },
   { screen: "analytics-keys", role: "owner", plan: "starter", ready: "analytics-keys-managed" },
   { screen: "analytics-keys", role: "owner", plan: "pro", ready: "analytics-keys-managed" },
+  { screen: "analytics-keys", role: "viewer", plan: "pro", ready: "analytics-keys-managed" },
+  // An endpoint stored before a downgrade: the API does not say so, and the text covers it.
+  { screen: "analytics-keys", role: "owner", plan: "pro", seeded: true, ready: "analytics-keys-managed" },
+  { screen: "analytics-keys", role: "viewer", plan: "pro", seeded: true, ready: "analytics-keys-managed" },
 ];
 
 test.describe("hosted settings screenshots", () => {

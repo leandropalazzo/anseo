@@ -3531,7 +3531,7 @@
               "managed",
               "byo_key"
             ],
-            "description": "Story 60.3 \u2014 `auto` (default) uses a BYO key if one is stored, otherwise managed; `managed` forces managed pricing; `byo_key` requires a stored BYO key (Agency/Enterprise only)."
+            "description": "Story 60.3 \u2014 Hosted: `auto` (default) uses the org's stored BYO key when present (Agency/Enterprise only), otherwise managed; on any other plan a run whose provider has a stored BYO key is recorded as failed. `managed` forces managed pricing regardless of any stored BYO key. `byo_key` requires a stored BYO key (Agency/Enterprise only); on any other plan, or with no key stored, the run is recorded as failed."
           },
           "last_tick_at": {
             "type": "string",
@@ -4023,7 +4023,7 @@
                 }
               }
             },
-            "description": "`byok_requires_agency_or_enterprise`, missing `org:read`, or a recipe this operator is not permitted to read."
+            "description": "`byok_requires_agency_or_enterprise` (the organization's own endpoint is in use but its plan does not include one; there is no fallback to the managed default), missing `org:read`, or a recipe this operator is not permitted to read."
           },
           "404": {
             "content": {
@@ -4325,7 +4325,7 @@
                 }
               }
             },
-            "description": "Requires an Owner or Admin, `byok_requires_agency_or_enterprise`, or `brand_forbidden`."
+            "description": "Hosted: requires an Owner or Admin. Allowed on every plan: `byok_requires_agency_or_enterprise` is returned only when the request has no organization. Or `brand_forbidden`."
           },
           "404": {
             "content": {
