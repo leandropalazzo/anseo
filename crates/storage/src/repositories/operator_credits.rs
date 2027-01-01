@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::repositories::org_audit;
 use crate::repositories::org_scope::begin_in_org;
 
-/// `org_audit_events.action` of one organization shown in a balance list.
+/// `org_audit_events.action` of one organization read for a balance list.
 pub const BALANCES_READ_AUDIT_ACTION: &str = "operator.credits.balances_read";
 /// `org_audit_events.action` of one ledger page.
 pub const LEDGER_READ_AUDIT_ACTION: &str = "operator.credits.ledger_read";

@@ -129,7 +129,7 @@ def sync_detailed(
     cursor: str | Unset = UNSET,
     x_anseo_operator_actor: str,
 ) -> Response[Any | Error | OperatorStripeEventPage]:
-    """Logged Stripe events, last received first. One entry per event id.
+    """Logged Stripe events, newest `received_at` first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
@@ -183,7 +183,7 @@ def sync(
     cursor: str | Unset = UNSET,
     x_anseo_operator_actor: str,
 ) -> Any | Error | OperatorStripeEventPage | None:
-    """Logged Stripe events, last received first. One entry per event id.
+    """Logged Stripe events, newest `received_at` first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
@@ -232,7 +232,7 @@ async def asyncio_detailed(
     cursor: str | Unset = UNSET,
     x_anseo_operator_actor: str,
 ) -> Response[Any | Error | OperatorStripeEventPage]:
-    """Logged Stripe events, last received first. One entry per event id.
+    """Logged Stripe events, newest `received_at` first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
@@ -284,7 +284,7 @@ async def asyncio(
     cursor: str | Unset = UNSET,
     x_anseo_operator_actor: str,
 ) -> Any | Error | OperatorStripeEventPage | None:
-    """Logged Stripe events, last received first. One entry per event id.
+    """Logged Stripe events, newest `received_at` first. One entry per event id.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together

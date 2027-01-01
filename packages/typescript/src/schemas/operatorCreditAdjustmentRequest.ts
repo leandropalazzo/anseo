@@ -6,7 +6,7 @@ import type { OperatorCreditAdjustmentRequestBucket } from './operatorCreditAdju
 
 export interface OperatorCreditAdjustmentRequest {
   bucket: OperatorCreditAdjustmentRequestBucket;
-  /** Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`. */
+  /** Quarter-credits to add, or to remove when negative. Not zero, and not below -2147483647. Only negative values are accepted for bucket `topup`. */
   delta_qcr: number;
   /**
      * Not blank, at most 200 bytes. Surrounding whitespace is removed. Unique within the organization.

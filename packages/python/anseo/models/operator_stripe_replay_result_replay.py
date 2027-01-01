@@ -19,7 +19,8 @@ class OperatorStripeReplayResultReplay:
     """
     Attributes:
         actor (str):
-        failure_reason (None | str): A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.
+        failure_reason (None | str): A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the
+            other outcomes.
         id (UUID):
         outcome (OperatorStripeReplayResultReplayOutcome):
         reason (str):

@@ -3297,7 +3297,7 @@
             "type": "string"
           },
           "delta_qcr": {
-            "description": "Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`.",
+            "description": "Quarter-credits to add, or to remove when negative. Not zero, and not below -2147483647. Only negative values are accepted for bucket `topup`.",
             "format": "int32",
             "type": "integer"
           },
@@ -3360,12 +3360,12 @@
             "type": "integer"
           },
           "engine_tier": {
-            "description": "Engine tier of a run debit or its refund.",
+            "description": "Engine tier of a run debit or its refund. Null for other entries, and when the debit named no tier.",
             "nullable": true,
             "type": "string"
           },
           "expires_at": {
-            "description": "Expiry of the credits a top-up purchase added.",
+            "description": "Expiry of the credits a top-up purchase added. Null for other entries.",
             "format": "date-time",
             "nullable": true,
             "type": "string"
@@ -3378,12 +3378,12 @@
             "type": "string"
           },
           "ref_id": {
-            "description": "What caused the entry; for `manual_adjustment` the idempotency key.",
+            "description": "A reference to what caused the entry; for `manual_adjustment` the idempotency key. Null when the entry names none.",
             "nullable": true,
             "type": "string"
           },
           "topup_allocation_id": {
-            "description": "The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase covers the entry.",
+            "description": "The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase is recorded in this field. Some `topup_expiry` entries name the purchase in `ref_id` instead.",
             "format": "uuid",
             "nullable": true,
             "type": "string"
@@ -3545,12 +3545,12 @@
             "type": "string"
           },
           "failure_reason": {
-            "description": "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+            "description": "A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the other outcomes.",
             "nullable": true,
             "type": "string"
           },
           "org_id": {
-            "description": "Null when the event was not resolved to an organization.",
+            "description": "The organization recorded for the event. Null when no attempt resolved one, or when no result that names one is recorded.",
             "format": "uuid",
             "nullable": true,
             "type": "string"
@@ -3568,6 +3568,7 @@
             "type": "string"
           },
           "received_at": {
+            "description": "When the first logged delivery was recorded. Later deliveries do not change it.",
             "format": "date-time",
             "type": "string"
           },
@@ -3580,7 +3581,7 @@
             "type": "boolean"
           },
           "source": {
-            "description": "The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path.",
+            "description": "The webhook route whose rules a replay follows: `/v1/webhooks/stripe` or the one with the organization in its path. It is the route of the last logged delivery that started before the outcome was `processed` or `ignored_stale`.",
             "enum": [
               "global",
               "org_path"
@@ -3615,7 +3616,7 @@
             "type": "string"
           },
           "failure_reason": {
-            "description": "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+            "description": "A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the other outcomes.",
             "nullable": true,
             "type": "string"
           },
@@ -3686,7 +3687,7 @@
             "$ref": "#/components/schemas/OperatorStripeEvent"
           },
           "payload": {
-            "description": "The stored part of the event: ids, amounts, periods and statuses from an allow-list.",
+            "description": "The stored part of the event: fields from an allow-list. For an event type without a handler only the id, type and time.",
             "type": "object"
           }
         },
@@ -3743,7 +3744,7 @@
                 "type": "string"
               },
               "failure_reason": {
-                "description": "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+                "description": "A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the other outcomes.",
                 "nullable": true,
                 "type": "string"
               },
@@ -9071,7 +9072,7 @@
         "operationId": "operatorListOrgCredits",
         "parameters": [
           {
-            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
+            "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9152,7 +9153,7 @@
         "operationId": "operatorAdjustCredits",
         "parameters": [
           {
-            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
+            "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9291,7 +9292,7 @@
         "operationId": "operatorListCreditLedger",
         "parameters": [
           {
-            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
+            "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9433,7 +9434,7 @@
         "operationId": "operatorListStripeEvents",
         "parameters": [
           {
-            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
+            "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9452,7 +9453,7 @@
             }
           },
           {
-            "description": "Only this outcome. `duplicate` also finds events that were handled before and delivered again.",
+            "description": "Only this outcome. `duplicate` also finds events with a `duplicate_count` above zero, whatever their own outcome is.",
             "in": "query",
             "name": "outcome",
             "required": false,
@@ -9469,7 +9470,7 @@
             }
           },
           {
-            "description": "Only events of this organization.",
+            "description": "Only events recorded for this organization.",
             "in": "query",
             "name": "org_id",
             "required": false,
@@ -9561,7 +9562,7 @@
             "description": "The operator key is not configured. Empty body."
           }
         },
-        "summary": "Logged Stripe events, last received first. One entry per event id."
+        "summary": "Logged Stripe events, newest `received_at` first. One entry per event id."
       }
     },
     "/v1/operator/stripe/events/{event_id}": {
@@ -9570,7 +9571,7 @@
         "operationId": "operatorGetStripeEvent",
         "parameters": [
           {
-            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
+            "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9648,7 +9649,7 @@
         "operationId": "operatorReplayStripeEvent",
         "parameters": [
           {
-            "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes.",
+            "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes.",
             "in": "header",
             "name": "X-Anseo-Operator-Actor",
             "required": true,
@@ -9751,7 +9752,7 @@
                 }
               }
             },
-            "description": "`stored_payload_incomplete`: the stored payload does not hold everything processing reads."
+            "description": "`stored_payload_incomplete`: the event was not `ignored_unhandled`, but its type has no handler, or the stored payload does not hold everything processing reads."
           },
           "500": {
             "content": {
@@ -9767,7 +9768,7 @@
             "description": "The operator key is not configured. Empty body."
           }
         },
-        "summary": "Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when a check that comes before the duplicate test fails."
+        "summary": "Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when something goes wrong before the duplicate test is done."
       }
     },
     "/v1/plugins/install": {

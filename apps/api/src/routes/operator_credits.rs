@@ -179,11 +179,14 @@ async fn create_adjustment(
             .get("delta_qcr")
             .and_then(Value::as_i64)
             .and_then(|qcr| i32::try_from(qcr).ok())
-            .filter(|qcr| *qcr != 0)
+            // `i32::MIN` has no positive counterpart, so the amount to remove
+            // could not be computed, nor named in a refusal.
+            .filter(|qcr| *qcr != 0 && *qcr != i32::MIN)
             .ok_or_else(|| {
                 bad_request(
                     "invalid_delta_qcr",
-                    "delta_qcr must be a whole, non-zero number of quarter-credits",
+                    "delta_qcr must be a whole, non-zero number of quarter-credits from \
+                     -2147483647 to 2147483647",
                 )
             })?,
         bucket: parse_bucket(body.get("bucket").and_then(Value::as_str).unwrap_or(""))?,
@@ -255,7 +258,7 @@ fn adjustment_refused(error: CreditError) -> ApiError {
         CreditError::Overflow => refuse(
             StatusCode::UNPROCESSABLE_ENTITY,
             "balance_out_of_range",
-            "the adjustment or the resulting balance is outside the supported range",
+            "the resulting monthly balance would be above 2147483647 qcr",
         ),
         CreditError::UnknownOrganization => org_not_found(),
         other => storage_error(other),

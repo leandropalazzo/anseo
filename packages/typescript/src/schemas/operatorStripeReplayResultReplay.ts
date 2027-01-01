@@ -7,7 +7,7 @@ import type { OperatorStripeReplayResultReplayOutcome } from './operatorStripeRe
 export type OperatorStripeReplayResultReplay = {
   actor: string;
   /**
-     * A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.
+     * A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the other outcomes.
      * @nullable
      */
   failure_reason: string | null;

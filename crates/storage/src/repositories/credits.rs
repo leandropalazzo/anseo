@@ -1001,6 +1001,11 @@ impl<'a> CreditsRepo<'a> {
     ///   the only source; the audit event lists every allocation used.
     /// - A positive top-up delta is `TopupCreditUnsupported`: an allocation
     ///   needs a pack SKU and an expiry, and an adjustment has neither.
+    /// - `i32::MIN` has no positive counterpart and is never applied. For the
+    ///   top-up bucket it is `Overflow`, before the key is looked up. For the
+    ///   monthly bucket it is treated like any other delta that is too large,
+    ///   except that `required_qcr` is one too few. The operator route refuses
+    ///   this delta before it calls this function.
     /// - A missing balance row is created for a positive delta and counts as
     ///   zero for a negative one. The new row is not due for a renewal: its
     ///   first one is a full [`MONTHLY_RENEWAL_STEP`] away.

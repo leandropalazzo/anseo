@@ -11,23 +11,24 @@ export interface OperatorStripeEvent {
   event_id: string;
   event_type: string;
   /**
-     * A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.
+     * A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the other outcomes.
      * @nullable
      */
   failure_reason: string | null;
   /**
-     * Null when the event was not resolved to an organization.
+     * The organization recorded for the event. Null when no attempt resolved one, or when no result that names one is recorded.
      * @nullable
      */
   org_id: string | null;
   /** `received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written. */
   outcome: OperatorStripeEventOutcome;
+  /** When the first logged delivery was recorded. Later deliveries do not change it. */
   received_at: string;
   /** @minimum 0 */
   replay_count: number;
   /** The event type has a handler and the stored payload holds everything processing reads. An `ignored_unhandled` event is not replayed even so. */
   replayable: boolean;
-  /** The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path. */
+  /** The webhook route whose rules a replay follows: `/v1/webhooks/stripe` or the one with the organization in its path. It is the route of the last logged delivery that started before the outcome was `processed` or `ignored_stale`. */
   source: OperatorStripeEventSource;
   updated_at: string;
 }

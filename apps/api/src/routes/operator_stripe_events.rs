@@ -141,8 +141,9 @@ async fn replay_event(
             refuse(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "stored_payload_incomplete",
-                "the stored payload does not hold everything processing reads; \
-                 resend the event from Stripe instead",
+                "the event cannot be replayed: its type has no handler, or the stored payload \
+                 does not hold everything processing reads; in the second case, resending the \
+                 event from Stripe runs the webhook on the original event",
             )
         })?;
     let (attempt_id, result) =

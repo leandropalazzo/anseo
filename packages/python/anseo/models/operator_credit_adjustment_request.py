@@ -17,8 +17,8 @@ class OperatorCreditAdjustmentRequest:
     """
     Attributes:
         bucket (OperatorCreditAdjustmentRequestBucket):
-        delta_qcr (int): Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted
-            for bucket `topup`.
+        delta_qcr (int): Quarter-credits to add, or to remove when negative. Not zero, and not below -2147483647. Only
+            negative values are accepted for bucket `topup`.
         idempotency_key (str): Not blank, at most 200 bytes. Surrounding whitespace is removed. Unique within the
             organization.
         reason (str): Not blank, at most 1000 bytes. Surrounding whitespace is removed.

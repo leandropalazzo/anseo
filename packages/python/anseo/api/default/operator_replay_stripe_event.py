@@ -117,7 +117,7 @@ def sync_detailed(
 ) -> Response[Any | Error | OperatorStripeReplayResult]:
     """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
     before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
-    a check that comes before the duplicate test fails.
+    something goes wrong before the duplicate test is done.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
@@ -158,7 +158,7 @@ def sync(
 ) -> Any | Error | OperatorStripeReplayResult | None:
     """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
     before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
-    a check that comes before the duplicate test fails.
+    something goes wrong before the duplicate test is done.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
@@ -194,7 +194,7 @@ async def asyncio_detailed(
 ) -> Response[Any | Error | OperatorStripeReplayResult]:
     """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
     before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
-    a check that comes before the duplicate test fails.
+    something goes wrong before the duplicate test is done.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together
@@ -233,7 +233,7 @@ async def asyncio(
 ) -> Any | Error | OperatorStripeReplayResult | None:
     """Process a logged Stripe event again, with the code of the webhook routes. An event that was handled
     before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when
-    a check that comes before the duplicate test fails.
+    something goes wrong before the duplicate test is done.
 
      Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and
     the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together

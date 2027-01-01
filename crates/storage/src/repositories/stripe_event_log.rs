@@ -1,5 +1,5 @@
-//! Story 65.3 — log of verified Stripe events and of every attempt to process
-//! them.
+//! Story 65.3 — log of verified Stripe events and of the recorded attempts to
+//! process them.
 //!
 //! `stripe_event_log` has one row per event; `stripe_event_attempts` has one
 //! row per recorded delivery and per operator replay. Both are under forced row
@@ -147,8 +147,8 @@ pub struct StripeEventAttemptRow {
 pub struct StripeEventFilter {
     pub event_type: Option<String>,
     /// `Duplicate` selects events whose outcome is `duplicate` and events with a
-    /// duplicate delivery, whatever their own outcome is. Every other value
-    /// selects by outcome alone.
+    /// recorded duplicate delivery, whatever their own outcome is. Every other
+    /// value selects by outcome alone.
     pub outcome: Option<EventOutcome>,
     pub org_id: Option<Uuid>,
     pub from: Option<DateTime<Utc>>,

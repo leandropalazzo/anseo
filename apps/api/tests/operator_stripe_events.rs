@@ -825,6 +825,22 @@ async fn refused_replays_run_nothing(admin: PgPool) {
     let mut incomplete = topup_event("evt_incomplete", org_id, "pi_3");
     incomplete["data"]["object"]["metadata"]["pack_sku"] = json!("mega_pack");
     webhook(&app, GLOBAL, &incomplete).await;
+    // The library has a reader for this type, which fails, and the API has no
+    // handler for it. So the event is `failed`, not `ignored_unhandled`.
+    let mut unreadable = topup_event("evt_no_handler", org_id, "pi_4");
+    unreadable["type"] = json!("customer.created");
+    unreadable["data"]["object"] = json!({ "id": "cus_1" });
+    let (status, body) = webhook(&app, GLOBAL, &unreadable).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        summary(&detail(&app, "evt_no_handler").await),
+        (
+            "failed".into(),
+            Some("unreadable_event".into()),
+            Value::Null,
+            false
+        )
+    );
 
     let uri = |id: &str| format!("{EVENTS}/{id}/replay");
     for body in [
@@ -855,6 +871,11 @@ async fn refused_replays_run_nothing(admin: PgPool) {
         ("evt_unhandled", reason(), (409, "event_not_replayable")),
         (
             "evt_incomplete",
+            reason(),
+            (422, "stored_payload_incomplete"),
+        ),
+        (
+            "evt_no_handler",
             reason(),
             (422, "stored_payload_incomplete"),
         ),

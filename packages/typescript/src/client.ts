@@ -4251,7 +4251,7 @@ export const getOperatorListStripeEventsUrl = (params?: OperatorListStripeEvents
 
 /**
  * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
- * @summary Logged Stripe events, last received first. One entry per event id.
+ * @summary Logged Stripe events, newest `received_at` first. One entry per event id.
  */
 export const operatorListStripeEvents = async (params?: OperatorListStripeEventsParams, options?: RequestInit): Promise<operatorListStripeEventsResponse> => {
 
@@ -4409,7 +4409,7 @@ export const getOperatorReplayStripeEventUrl = (eventId: string,) => {
 
 /**
  * Needs the operator key (ANSEO_OPERATOR_API_KEY) in X-Anseo-API-Key. The 401 for a missing key and the 403 for any other key have an empty body. On a hosted deployment a bearer token sent together with the key is a 400 `mixed_credentials`, with `detail` instead of `message`.
- * @summary Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when a check that comes before the duplicate test fails.
+ * @summary Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when something goes wrong before the duplicate test is done.
  */
 export const operatorReplayStripeEvent = async (eventId: string,
     operatorStripeReplayRequest: OperatorStripeReplayRequest, options?: RequestInit): Promise<operatorReplayStripeEventResponse> => {

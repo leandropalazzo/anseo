@@ -15,24 +15,24 @@ export interface OperatorCreditLedgerEntry {
   /** Quarter-credits: 4 are one credit. */
   delta_qcr: number;
   /**
-     * Engine tier of a run debit or its refund.
+     * Engine tier of a run debit or its refund. Null for other entries, and when the debit named no tier.
      * @nullable
      */
   engine_tier: string | null;
   /**
-     * Expiry of the credits a top-up purchase added.
+     * Expiry of the credits a top-up purchase added. Null for other entries.
      * @nullable
      */
   expires_at: string | null;
   id: string;
   reason: string;
   /**
-     * What caused the entry; for `manual_adjustment` the idempotency key.
+     * A reference to what caused the entry; for `manual_adjustment` the idempotency key. Null when the entry names none.
      * @nullable
      */
   ref_id: string | null;
   /**
-     * The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase covers the entry.
+     * The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase is recorded in this field. Some `topup_expiry` entries name the purchase in `ref_id` instead.
      * @nullable
      */
   topup_allocation_id: string | null;

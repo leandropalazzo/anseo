@@ -21,7 +21,8 @@ class OperatorStripeEventAttempt:
     """
     Attributes:
         actor (None | str): The operator who replayed the event. Null for a delivery.
-        failure_reason (None | str): A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.
+        failure_reason (None | str): A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the
+            other outcomes.
         finished_at (datetime.datetime | None): Null while no result is recorded.
         id (UUID):
         kind (OperatorStripeEventAttemptKind):

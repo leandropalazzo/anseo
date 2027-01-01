@@ -395,8 +395,12 @@ async fn an_adjustment_applies_once_and_is_audited(admin: PgPool) {
             (409, "insufficient_credits"),
         ),
         (adjustment(-1, "topup", "k3"), (409, "insufficient_credits")),
-        // A positive top-up delta is refused before the used key is looked up;
-        // the balance is checked after it.
+        // Invalid input and a positive top-up delta are refused before the used
+        // key is looked up; the balance is checked after it.
+        (
+            adjustment(i64::from(i32::MIN), "monthly", "k1"),
+            (400, "invalid_delta_qcr"),
+        ),
         (
             adjustment(1, "topup", "k1"),
             (422, "topup_credit_not_supported"),
@@ -452,9 +456,15 @@ async fn an_invalid_adjustment_writes_nothing(admin: PgPool) {
         Some(json!(1.5)),
         Some(json!("5")),
         Some(json!(2_147_483_648_i64)),
+        Some(json!(i32::MIN)),
+        Some(json!(i64::from(i32::MIN) - 1)),
     ] {
         cases.push((with("delta_qcr", bad), "invalid_delta_qcr"));
     }
+    cases.push((
+        adjustment(i64::from(i32::MIN), "topup", "k"),
+        "invalid_delta_qcr",
+    ));
     for bad in [None, Some(json!("weekly")), Some(json!(1))] {
         cases.push((with("bucket", bad), "invalid_bucket"));
     }
@@ -494,6 +504,16 @@ async fn an_invalid_adjustment_writes_nothing(admin: PgPool) {
     ];
     let (status, text) = send(&app, "POST", &uri, &headers, b"{}".to_vec()).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE, "{text}");
+    // The smallest accepted delta gets as far as the balance.
+    for bucket in ["monthly", "topup"] {
+        let smallest = adjustment(i64::from(-i32::MAX), bucket, "k");
+        let (status, body) = operator(&app, "POST", &uri, Some(smallest)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(
+            body["message"],
+            "the bucket holds 0 qcr; the adjustment needs 2147483647 qcr"
+        );
+    }
     let huge = adjustment(5, "monthly", &"k".repeat(3 << 20));
     assert_eq!(
         refusal(&app, "POST", &uri, Some(huge)).await,

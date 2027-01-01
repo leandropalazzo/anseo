@@ -11,7 +11,10 @@ T = TypeVar("T", bound="OperatorStripeEventDetailPayload")
 
 @_attrs_define
 class OperatorStripeEventDetailPayload:
-    """The stored part of the event: ids, amounts, periods and statuses from an allow-list."""
+    """The stored part of the event: fields from an allow-list. For an event type without a handler only the id, type and
+    time.
+
+    """
 
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 

@@ -2502,7 +2502,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
     let outcome = json!({ "type": "string", "enum": attempt_outcomes, "description": "`received` means that no result is recorded: the attempt is running, was interrupted, or its result could not be written." });
     let failure_reason = nullable(
         string.clone(),
-        "A fixed code. Also set for `ignored_stale` and `ignored_unhandled`.",
+        "A fixed code for `failed`, `ignored_stale` and `ignored_unhandled`. Null for the other outcomes.",
     );
 
     let schemas = json!({
@@ -2529,10 +2529,10 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         "OperatorCreditLedgerEntry": shape(json!({
             "id": uuid, "delta_qcr": qcr, "delta_credits": credits, "bucket": bucket,
             "reason": string,
-            "ref_id": nullable(string.clone(), "What caused the entry; for `manual_adjustment` the idempotency key."),
-            "engine_tier": nullable(string.clone(), "Engine tier of a run debit or its refund."),
-            "topup_allocation_id": nullable(uuid.clone(), "The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase covers the entry."),
-            "expires_at": nullable(time.clone(), "Expiry of the credits a top-up purchase added."),
+            "ref_id": nullable(string.clone(), "A reference to what caused the entry; for `manual_adjustment` the idempotency key. Null when the entry names none."),
+            "engine_tier": nullable(string.clone(), "Engine tier of a run debit or its refund. Null for other entries, and when the debit named no tier."),
+            "topup_allocation_id": nullable(uuid.clone(), "The top-up purchase the entry belongs to. Null for the monthly bucket, and when no single purchase is recorded in this field. Some `topup_expiry` entries name the purchase in `ref_id` instead."),
+            "expires_at": nullable(time.clone(), "Expiry of the credits a top-up purchase added. Null for other entries."),
             "created_at": time
         })),
         "OperatorCreditLedgerPage": shape(json!({
@@ -2543,7 +2543,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
             "additionalProperties": false,
             "required": ["delta_qcr", "bucket", "reason", "idempotency_key"],
             "properties": {
-                "delta_qcr": { "type": "integer", "format": "int32", "description": "Quarter-credits to add, or to remove when negative. Not zero. Only negative values are accepted for bucket `topup`." },
+                "delta_qcr": { "type": "integer", "format": "int32", "description": "Quarter-credits to add, or to remove when negative. Not zero, and not below -2147483647. Only negative values are accepted for bucket `topup`." },
                 "bucket": bucket,
                 "reason": { "type": "string", "minLength": 1, "description": "Not blank, at most 1000 bytes. Surrounding whitespace is removed." },
                 "idempotency_key": { "type": "string", "minLength": 1, "description": "Not blank, at most 200 bytes. Surrounding whitespace is removed. Unique within the organization." }
@@ -2562,12 +2562,13 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         })),
         "OperatorStripeEvent": shape(json!({
             "event_id": string, "event_type": string,
-            "org_id": nullable(uuid.clone(), "Null when the event was not resolved to an organization."),
+            "org_id": nullable(uuid.clone(), "The organization recorded for the event. Null when no attempt resolved one, or when no result that names one is recorded."),
             "outcome": outcome, "failure_reason": failure_reason,
-            "source": { "type": "string", "enum": ["global", "org_path"], "description": "The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path." },
+            "source": { "type": "string", "enum": ["global", "org_path"], "description": "The webhook route whose rules a replay follows: `/v1/webhooks/stripe` or the one with the organization in its path. It is the route of the last logged delivery that started before the outcome was `processed` or `ignored_stale`." },
             "replayable": { "type": "boolean", "description": "The event type has a handler and the stored payload holds everything processing reads. An `ignored_unhandled` event is not replayed even so." },
             "replay_count": count, "duplicate_count": count,
-            "received_at": time, "updated_at": time
+            "received_at": { "type": "string", "format": "date-time", "description": "When the first logged delivery was recorded. Later deliveries do not change it." },
+            "updated_at": time
         })),
         "OperatorStripeEventAttempt": shape(json!({
             "id": uuid,
@@ -2583,7 +2584,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         })),
         "OperatorStripeEventDetail": shape(json!({
             "event": reference("OperatorStripeEvent"),
-            "payload": { "type": "object", "description": "The stored part of the event: ids, amounts, periods and statuses from an allow-list." },
+            "payload": { "type": "object", "description": "The stored part of the event: fields from an allow-list. For an event type without a handler only the id, type and time." },
             "attempts": { "type": "array", "items": reference("OperatorStripeEventAttempt"), "description": "Newest first, at most 200." },
             "attempts_truncated": boolean
         })),
@@ -2611,7 +2612,7 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
     let actor = json!({
         "name": "X-Anseo-Operator-Actor", "in": "header", "required": true,
         "schema": { "type": "string", "minLength": 1 },
-        "description": "The person making the request. Recorded for balance and ledger reads, adjustments and replays. ASCII text, at most 200 bytes."
+        "description": "The person making the request. Recorded with balance and ledger reads, applied adjustments and started replays. ASCII text, at most 200 bytes."
     });
     let limit = query(
         "limit",
@@ -2706,11 +2707,11 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         ), "OperatorCreditAdjustmentRequest") },
         "/v1/operator/stripe/events": { "get": operation(
             "operatorListStripeEvents",
-            "Logged Stripe events, last received first. One entry per event id.",
+            "Logged Stripe events, newest `received_at` first. One entry per event id.",
             vec![
                 &query("type", string.clone(), "Only this exact event type."),
-                &query("outcome", json!({ "type": "string", "enum": attempt_outcomes }), "Only this outcome. `duplicate` also finds events that were handled before and delivered again."),
-                &query("org_id", uuid.clone(), "Only events of this organization."),
+                &query("outcome", json!({ "type": "string", "enum": attempt_outcomes }), "Only this outcome. `duplicate` also finds events with a `duplicate_count` above zero, whatever their own outcome is."),
+                &query("org_id", uuid.clone(), "Only events recorded for this organization."),
                 &from, &to, &limit, &cursor,
             ],
             json!({
@@ -2730,14 +2731,14 @@ fn add_operator_billing(spec: &mut serde_json::Value) {
         ) },
         "/v1/operator/stripe/events/{event_id}/replay": { "post": body(operation(
             "operatorReplayStripeEvent",
-            "Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when a check that comes before the duplicate test fails.",
+            "Process a logged Stripe event again, with the code of the webhook routes. An event that was handled before, applied or skipped as `ignored_stale`, grants nothing: it is a `duplicate`, or `failed` when something goes wrong before the duplicate test is done.",
             vec![&event_id],
             json!({
                 "200": response("The replay ran and was recorded. `replay.outcome` can be `failed`.", "OperatorStripeReplayResult"),
                 "400": response("`invalid_body`, `invalid_reason` or `invalid_operator_actor`.", "Error"),
                 "404": response("`stripe_event_not_found`.", "Error"),
                 "409": response("`event_not_replayable`: the event was `ignored_unhandled`.", "Error"),
-                "422": response("`stored_payload_incomplete`: the stored payload does not hold everything processing reads.", "Error")
+                "422": response("`stored_payload_incomplete`: the event was not `ignored_unhandled`, but its type has no handler, or the stored payload does not hold everything processing reads.", "Error")
             }),
         ), "OperatorStripeReplayRequest") }
     });

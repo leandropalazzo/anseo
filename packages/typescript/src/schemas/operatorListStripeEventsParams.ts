@@ -10,11 +10,11 @@ export type OperatorListStripeEventsParams = {
  */
 type?: string;
 /**
- * Only this outcome. `duplicate` also finds events that were handled before and delivered again.
+ * Only this outcome. `duplicate` also finds events with a `duplicate_count` above zero, whatever their own outcome is.
  */
 outcome?: OperatorListStripeEventsOutcome;
 /**
- * Only events of this organization.
+ * Only events recorded for this organization.
  */
 org_id?: string;
 /**

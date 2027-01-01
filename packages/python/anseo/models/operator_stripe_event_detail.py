@@ -24,8 +24,8 @@ class OperatorStripeEventDetail:
         attempts (list[OperatorStripeEventAttempt]): Newest first, at most 200.
         attempts_truncated (bool):
         event (OperatorStripeEvent):
-        payload (OperatorStripeEventDetailPayload): The stored part of the event: ids, amounts, periods and statuses
-            from an allow-list.
+        payload (OperatorStripeEventDetailPayload): The stored part of the event: fields from an allow-list. For an
+            event type without a handler only the id, type and time.
     """
 
     attempts: list[OperatorStripeEventAttempt]

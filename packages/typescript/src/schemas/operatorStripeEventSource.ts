@@ -4,7 +4,7 @@
  */
 
 /**
- * The webhook route that received the event: `/v1/webhooks/stripe` or the one with the organization in its path.
+ * The webhook route whose rules a replay follows: `/v1/webhooks/stripe` or the one with the organization in its path. It is the route of the last logged delivery that started before the outcome was `processed` or `ignored_stale`.
  */
 export type OperatorStripeEventSource = typeof OperatorStripeEventSource[keyof typeof OperatorStripeEventSource];
 

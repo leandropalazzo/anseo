@@ -21,13 +21,18 @@ Every request needs two headers:
   answer is 401, with any other key 403; both have an empty body.
 - `X-Anseo-Operator-Actor`: the person making the request, as ASCII text of at
   most 200 bytes. When it is missing, blank or not ASCII, the answer is
-  `401 operator_actor_required`. The API does not check who the value names; the
+  `401 operator_actor_required`; when it is too long, the answer is
+  `400 invalid_operator_actor`. The API does not check who the value names; the
   caller must fill it from a signed-in user.
 
 Refusals by the routes themselves are `{"error": "<code>", "message": "<text>"}`.
-A failure inside the database is `500 storage_error`; the cause is only in the
-server log. A request can also be refused before it reaches the route, in
-another form:
+A database failure is `500 storage_error`, and its cause is only in the server
+log. There is one exception: when the database fails while a replayed event is
+processed, but the result can still be recorded, the answer is 200 with the
+outcome `failed` and the reason `internal_error`. The log line then has no
+further detail.
+
+A request can also be refused before it reaches the route, in another form:
 
 - 401 or 403 with an empty body, as above.
 - 503 with an empty body when `ANSEO_OPERATOR_API_KEY` is not set.
@@ -48,8 +53,9 @@ so `"delta_qcr": -1` comes with `"delta_credits": "-0.25"`.
 
 `limit` is 1 to 200, by default 50. `next_cursor` is passed back as `cursor`;
 `null` means there are no more rows. On the balance list `next_cursor` is set
-whenever the page is full, so the next page can be empty. `from` is inclusive
-and `to` exclusive, both RFC 3339. An unknown or repeated parameter is a 400.
+whenever the page is full, so the next page can be empty. The ledger and the
+event list also take `from` (inclusive) and `to` (exclusive), both RFC 3339. An
+unknown or repeated parameter is a 400.
 
 ## Balances and ledger
 
@@ -64,7 +70,7 @@ and `to` exclusive, both RFC 3339. An unknown or repeated parameter is a 400.
 Each organization in a balance page, and each ledger page, adds one row to
 `org_audit_events` of that organization (`operator.credits.balances_read`,
 `operator.credits.ledger_read`). If that row cannot be written, the request
-fails.
+fails; rows already written for other organizations of the page stay.
 
 ## Adjustments
 
@@ -75,8 +81,9 @@ fails.
 One transaction writes one `manual_adjustment` ledger row, whose `ref_id` is the
 idempotency key, the new balance, and one `operator.credits.adjusted` audit
 event. Top-up expiries, the monthly renewal of an annual subscription and the
-end of a cancelled subscription are booked first when they are due. They have
-ledger rows of their own.
+end of a cancelled subscription are booked first when they are due. Expiries and
+renewals have ledger rows of their own; the end of a subscription has one only
+when monthly credits were left.
 
 - **Idempotency.** The key belongs to the organization and never expires. The
   first request answers 201. The same request again answers 200 with
@@ -85,18 +92,21 @@ ledger rows of their own.
   `409 idempotency_key_conflict`. Invalid input (400) and a positive top-up
   delta (422) are refused before the key is looked up, so they get their own
   answer also when the key was used.
+- **Range.** A delta of zero, or outside -2147483647 to 2147483647, is
+  `400 invalid_delta_qcr`.
 - **Never below zero.** A bucket that holds too little is
   `409 insufficient_credits`. The other bucket is not used.
 - **Top-up credits can only be removed.** They belong to a purchase with an
   expiry date, so a positive delta is `422 topup_credit_not_supported`. A
-  negative delta takes from the purchase that expires first.
+  negative delta takes from the purchase that expires first, then from the next.
 - **No balance yet.** A positive adjustment creates the balance with that amount
   and nothing else. For an annual subscription the first renewal is then 30 days
   away.
-- The grant for a paid subscription invoice and the monthly renewal of an annual
-  subscription set the monthly balance to the plan's allowance. What is left of
-  an earlier monthly adjustment is then replaced.
-- A monthly balance that would be too large is `422 balance_out_of_range`.
+- The grant for a paid subscription checkout or invoice and the monthly renewal
+  of an annual subscription set the monthly balance to the plan's allowance. What
+  is left of an earlier monthly adjustment is then replaced.
+- A monthly balance that would be above 2147483647 qcr is
+  `422 balance_out_of_range`.
 
 A refused request writes nothing and does not use up its key.
 
@@ -117,20 +127,26 @@ started is an attempt below it.
 | `duplicate` | The event had been handled before: applied, or skipped as `ignored_stale` |
 | `ignored_stale` | Skipped: `newer_event_applied` or `other_subscription` |
 | `ignored_unhandled` | `event_type_not_handled`, or `org_unresolved` when the event names neither a valid organization id nor a customer |
-| `failed` | Not applied; `failure_reason` is a fixed code |
+| `failed` | The event could not be read, or processing it ended with an error; `failure_reason` is a fixed code. Normally nothing was applied; the exceptions are below. |
 
-An entry that is `processed` or `ignored_stale` keeps that outcome. Duplicate
-deliveries raise `duplicate_count`; duplicate replays do not. The filter
+An entry that is `processed` or `ignored_stale` keeps that outcome, and one that
+is `duplicate` changes only to one of those two. Recorded duplicate deliveries
+raise `duplicate_count`; duplicate replays do not. The filter
 `outcome=duplicate` also finds events with a `duplicate_count` above zero.
+
+An event that is `received` or `failed` may still have been applied: when a
+delivery or replay applied it but the result was not recorded, or when the
+database connection was lost during the commit. Replaying it is safe.
 
 **What is stored.** Only fields from a fixed allow-list. For an event type
 without a handler these are the event id, type and time. For the other types the
 list covers what processing reads: also Stripe ids, the organization id, amounts,
-currency, quantities, periods, statuses and similar fixed words, the
-cancellation flag, and the plan, pack, purchase type and auto-top-up flag from
-metadata. A value is stored only if it has the form its field must have. The
-fields for emails, names and card details, other metadata and the signature are
-not on the list. Deliveries without a valid signature are not logged at all.
+currency, quantities, periods, the end of a trial, statuses and similar fixed
+words, the cancellation flag, and the plan, pack, purchase type and auto-top-up
+flag from metadata. A value is stored only if it has the form its field must
+have. The fields for emails, names and card details, other metadata and the
+signature are not on the list. Deliveries without a valid signature are not
+logged at all.
 
 There is no automatic deletion. `stripe_event_log` and `stripe_event_attempts`
 are under forced row security that no tenant scope satisfies.
@@ -146,22 +162,27 @@ Fix the cause first, then replay with a reason:
 A replay runs the same code as the webhook. `stripe_events` and
 `stripe_payment_dedup` keep an event from being applied twice, also when two
 replays run at the same time. So replaying an event that was handled before
-grants nothing. Its outcome is then `duplicate`, or `failed` when a check that
-comes before the duplicate test fails: for example, the invoice of a paid
-subscription checkout is read from Stripe first. The entry keeps its outcome.
+grants nothing. Its outcome is then `duplicate`, or `failed` when something goes
+wrong before the duplicate test is done. For example, for an event from
+`/v1/webhooks/stripe`, the invoice of a paid subscription checkout is read from
+Stripe first. An entry that was `processed`, `ignored_stale` or `duplicate` then
+keeps its outcome; an entry that was `received` or `failed` takes the new one.
 
 - 200 means the replay ran. Read `replay.outcome`: it can be `failed` again.
 - `409 event_not_replayable`: the event was `ignored_unhandled`.
-- `422 stored_payload_incomplete`: something that processing reads was not
-  stored, or was already missing from the event. Resend the event from Stripe;
-  in the second case that fails in the same way, and the event itself must be
-  corrected.
+- `422 stored_payload_incomplete`: one of two cases.
+  - The event type has no handler, and the event was logged as
+    `unreadable_event`. Then there is nothing to process.
+  - The stored payload does not hold everything processing reads. Resending the
+    event from Stripe runs the webhook on the original event. If the reason was
+    `missing_required_field` or `unreadable_event`, that fails in the same way
+    until the event or the API is corrected.
 - `500 storage_error`: the replay did not run, or its result could not be
   recorded, or the event could not be read afterwards. Check the event, then
   repeat; an applied event is not applied again.
 
 Every replay that started is an attempt with actor and reason, and raises
 `replay_count`. Its result is there too, unless it could not be recorded; then
-the attempt stays `received`. A recorded result for an existing organization is
-also an `operator.stripe_event.replayed` event in `org_audit_events`. Refused
-replays are not recorded.
+the attempt stays `received`. When the replay resolved the event to an existing
+organization, a recorded result is also an `operator.stripe_event.replayed`
+event in `org_audit_events`. Refused replays are not recorded.
