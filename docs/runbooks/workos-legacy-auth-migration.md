@@ -224,8 +224,9 @@ key, whether a project key or the operator key, answers
   project scope answers 403. `/v1/entities/:domain` reads the shared entity
   registry and returns no citation data.
 - Refused to every key: creating and archiving projects, BYO-key and analytics model key
-  changes, dashboard share links, billing, deployment-wide settings (provider
-  API keys, ClickHouse install), account sessions, MCP call logs.
+  changes, reading the analytics model key metadata, dashboard share links,
+  billing, deployment-wide settings (provider API keys, ClickHouse install),
+  account sessions, MCP call logs.
 
 **Behaviour changes for existing hosted integrations:**
 

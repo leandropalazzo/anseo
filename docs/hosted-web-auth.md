@@ -122,19 +122,37 @@ has none of their routes.
 | Screen | Offered to | What it does |
 |---|---|---|
 | Billing | Owner, Admin, Billing | Plan and Run Credit balance. Owner and Billing can start a plan or credit-pack checkout and open the billing portal. Admin is read-only. |
-| Project provider keys | Owner, Admin, Operator, Viewer | Per project: stored keys by provider and last characters. Owner, Admin and Operator can set, rotate and remove. Viewer is read-only. |
-| Analytics model keys | Owner, Admin, Operator, Viewer | The organization's own model endpoint for analytics questions, or the managed default. |
+| Project provider keys | Owner, Admin, Operator, Viewer | Per project: stored keys by provider and last characters. Owner, Admin and Operator can set, rotate and remove; removing a key shared by the whole organization needs Owner or Admin. Viewer is read-only. |
+| Analytics model keys | Owner, Admin, Operator, Viewer | The organization's own model endpoint for analytics questions, or the managed default. Owner and Admin can set, rotate, remove and choose the default. Operator and Viewer are read-only. |
 
 - **Role.** The screens take the role from the session's access token to decide
   which controls to show (`GET /api/settings/access`). The API decides every
   request from the membership it stores, and a refusal is shown as such.
-- **Plan.** Your own provider keys and analytics endpoint need the Agency or
-  Enterprise plan. On Free, Starter and Pro the API refuses even the read with
-  `byok_requires_agency_or_enterprise`; the screens then explain managed credits
-  and show no key form.
-- **Analytics model keys today.** The API requires `org.update` on every
-  analytics key route, so Operators and Viewers are refused the read as well and
-  see a notice instead of metadata.
+- **After a role change.** When Settings is opened, its controls follow the role
+  in the access token, which can be out of date by at most that token's lifetime
+  (the request gate refreshes an expired token before the role is read); they
+  then stay as they are until Settings is opened again. The lifetime is set in
+  the WorkOS dashboard, not in this repository. Meanwhile the API decides each
+  request from the membership it stores, and an action it refuses for the role
+  shows "Your role does not allow this. Nothing was changed."; signing out and in
+  again gives the session a new token.
+- **Plan: provider keys.** Setting, rotating and using your own provider keys
+  need the Agency or Enterprise plan. On Free, Starter and Pro the API refuses a
+  set or rotate with `byok_requires_agency_or_enterprise`, but still lists the
+  stored keys' metadata (with `"usable_on_plan": false`) and removes them, for
+  the same roles as on Agency. The screen explains managed credits, shows no key
+  form and lists any stored keys with their remove control.
+- **Stored keys after a downgrade.** No provider is called with them. A run with
+  `credential_mode` `byo_key` is refused, and one with `auto` (the default) is
+  recorded as failed (`provider_unauthorized`) while a key for its provider is
+  stored. Neither is charged, and neither falls back to managed credits: remove
+  the key, or use `managed`, to run on them.
+- **Plan: analytics model keys.** The API refuses the read, set, rotate and
+  remove with `byok_requires_agency_or_enterprise` on Free, Starter and Pro.
+  Choosing the managed default is allowed on every plan.
+- **Analytics model keys by role.** Reading the metadata needs `api_key.list`,
+  the capability that lists provider keys. Every change also needs `org.update`,
+  which Operators and Viewers do not have.
 - **Secrets are write-only.** A key is sent once and only `key_hint` (its last
   four characters) comes back. Nothing is kept in browser storage.
 - **Routes.** `/api/billing/{credits,checkout,credit-packs/checkout,portal}`,

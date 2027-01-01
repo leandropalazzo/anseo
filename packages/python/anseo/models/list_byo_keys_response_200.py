@@ -22,9 +22,12 @@ class ListBYOKeysResponse200:
     """
     Attributes:
         keys (list[ListBYOKeysResponse200KeysItem] | Unset):
+        usable_on_plan (bool | Unset): `false` when the organization's plan does not include own keys: the listed keys
+            are stored but not used. Absent on the Agency and Enterprise plans.
     """
 
     keys: list[ListBYOKeysResponse200KeysItem] | Unset = UNSET
+    usable_on_plan: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -35,11 +38,15 @@ class ListBYOKeysResponse200:
                 keys_item = keys_item_data.to_dict()
                 keys.append(keys_item)
 
+        usable_on_plan = self.usable_on_plan
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
         if keys is not UNSET:
             field_dict["keys"] = keys
+        if usable_on_plan is not UNSET:
+            field_dict["usable_on_plan"] = usable_on_plan
 
         return field_dict
 
@@ -59,8 +66,11 @@ class ListBYOKeysResponse200:
 
                 keys.append(keys_item)
 
+        usable_on_plan = d.pop("usable_on_plan", UNSET)
+
         list_byo_keys_response_200 = cls(
             keys=keys,
+            usable_on_plan=usable_on_plan,
         )
 
         list_byo_keys_response_200.additional_properties = d

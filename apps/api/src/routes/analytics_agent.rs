@@ -635,11 +635,26 @@ pub struct ByokRequest {
     model: String,
 }
 
-/// Capability and plan gate shared by the configuration endpoints.
+/// Capability and plan gate for storing and removing the configuration.
 async fn byok_gate(state: &AppState, caller: &Caller, cap: &str) -> Result<Uuid, Response> {
     let ctx = caller.as_ref().ok_or_else(byok_forbidden)?.0;
     require_cap(state, caller, cap).await?;
     require_cap(state, caller, caps::ORG_UPDATE).await?;
+    require_byok_plan(state, ctx.org_id).await?;
+    Ok(ctx.org_id)
+}
+
+/// Gate for reading the configuration's metadata: the capability that lists
+/// provider-key metadata, and the plan. A hosted project API key acts as an
+/// operator and holds that capability too, but this configuration belongs to
+/// the whole organization, so a key is still asked for `org:update`, which an
+/// operator lacks.
+async fn byok_read_gate(state: &AppState, caller: &Caller) -> Result<Uuid, Response> {
+    let ctx = caller.as_ref().ok_or_else(byok_forbidden)?.0;
+    require_cap(state, caller, caps::API_KEY_LIST).await?;
+    if KeyLimit::of(state, Some(ctx)).is_limited() {
+        require_cap(state, caller, caps::ORG_UPDATE).await?;
+    }
     require_byok_plan(state, ctx.org_id).await?;
     Ok(ctx.org_id)
 }
@@ -725,7 +740,7 @@ async fn put_byok(
 }
 
 async fn get_byok(State(state): State<AppState>, caller: Caller) -> Result<Json<Value>, Response> {
-    let org_id = byok_gate(&state, &caller, caps::API_KEY_LIST).await?;
+    let org_id = byok_read_gate(&state, &caller).await?;
     byok_metadata(&state, org_id).await.map(Json)
 }
 

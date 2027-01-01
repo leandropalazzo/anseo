@@ -1375,8 +1375,11 @@ async fn organization_admin_routes_are_tenant_scoped(admin: PgPool) {
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
 async fn operator_reads_span_organizations(admin: PgPool) {
     configure_operator_key();
-    let a = tenant_fixture(&admin, "aaa").await;
-    let b = tenant_fixture(&admin, "bbb").await;
+    // Project ids come from the tag, and the KEK status reads the process-wide
+    // secret store. `no_write_route_changes_another_organization_or_sibling_project`
+    // stores a KEK for "aaa" there, so this test uses tags of its own.
+    let a = tenant_fixture(&admin, "opa").await;
+    let b = tenant_fixture(&admin, "opb").await;
     let domain = "acme.example";
     sqlx::query("INSERT INTO entities (domain, display_name, role) VALUES ($1, $1, 'brand')")
         .bind(domain)
@@ -3389,12 +3392,21 @@ async fn signed_in_users_reach_billing_byok_and_legacy_reads(admin: PgPool) {
         assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
     }
 
-    // Past authentication: the plan gate answers for the caller's own project.
+    // Past authentication: this organization has no plan. It may list its keys,
+    // and the plan gate answers a write for the caller's own project.
     let own = format!("/v1/projects/{}/providers/byo-key", brand_uuid(a.project));
     let (status, body) = call(&api, "GET", &own, &tok("owner"), None, None).await;
-    assert!(
-        body.contains("byok_requires_agency_or_enterprise"),
-        "{status} {body}"
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json_body(&body),
+        json!({"keys": [], "usable_on_plan": false})
+    );
+    let set = Some(json!({"provider": "openai", "api_key": "sk-test-key-abcdefgh"}));
+    let (status, body) = call(&api, "POST", &own, &tok("owner"), None, set).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(
+        json_body(&body)["error"],
+        "byok_requires_agency_or_enterprise"
     );
     let other = format!("/v1/projects/{}/providers/byo-key", brand_uuid(b.project));
     let (status, body) = call(&api, "GET", &other, &tok("owner"), None, None).await;
@@ -3956,6 +3968,321 @@ async fn signed_in_owner_manages_provider_keys(admin: PgPool) {
 
     let (status, text) = call(&api, "DELETE", &delete(&own), &owner, None, None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{text}");
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+const ROLES: [&str; 5] = ["owner", "admin", "billing", "operator", "viewer"];
+
+async fn set_plan(admin: &PgPool, org: Uuid, plan: &str) {
+    sqlx::query(
+        "INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES ($1, $2, 1) \
+         ON CONFLICT (org_id) DO UPDATE SET plan = EXCLUDED.plan",
+    )
+    .bind(org)
+    .bind(plan)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// Store an encrypted key whose last four characters are `wxyz`.
+async fn store_provider_key(admin: &PgPool, org: Uuid, project: Option<Uuid>, provider: &str) {
+    let id = Uuid::new_v4();
+    let (ciphertext, nonce) = anseo_core::vault_cipher::encrypt_key(
+        &[0x42; 32],
+        id,
+        org,
+        project,
+        provider,
+        b"sk-stored-NEVER-SHOWN-wxyz",
+    )
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO org_provider_keys \
+         (id, org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'wxyz')",
+    )
+    .bind(id)
+    .bind(org)
+    .bind(project)
+    .bind(provider)
+    .bind(ciphertext)
+    .bind(&nonce as &[u8])
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+async fn store_analytics_config(admin: &PgPool, org: Uuid) {
+    store_provider_key(admin, org, None, "analytics_llm").await;
+    sqlx::query(
+        "INSERT INTO analytics_llm_configs (org_id, base_url, model) \
+         VALUES ($1, 'https://llm.example.test/v1', 'model-a')",
+    )
+    .bind(org)
+    .execute(admin)
+    .await
+    .unwrap();
+}
+
+/// Everything stored for the organization's keys, as text.
+async fn stored_keys(admin: &PgPool, org: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT k::text FROM org_provider_keys k WHERE org_id = $1 \
+         UNION ALL SELECT c::text FROM analytics_llm_configs c WHERE org_id = $1 ORDER BY 1",
+    )
+    .bind(org)
+    .fetch_all(admin)
+    .await
+    .unwrap()
+}
+
+/// Story 66.7, PM decision 8 (a): every role that may list provider keys reads
+/// the analytics key metadata an Owner reads, and nothing more.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn analytics_key_metadata_is_read_by_every_role_that_lists_keys(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ROLES {
+        // The configuration is the organization's: no brand grant is needed.
+        member_without_grant(&admin, &format!("user_{role}"), role, &a).await;
+    }
+    let key = api_key(&admin, &a).await;
+    set_plan(&admin, a.org, "agency").await;
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+
+    for mount in ["/v1", "/api/v1"] {
+        let uri = format!("{mount}/analytics/byok");
+        for stored in [false, true] {
+            if stored {
+                store_analytics_config(&admin, a.org).await;
+            }
+            let (status, text) = call(&api, "GET", &uri, &tok("owner"), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{text}");
+            let seen = json_body(&text);
+            if stored {
+                // All an Owner is shown of the key is its last four characters.
+                assert!(seen["updated_at"].is_string(), "{text}");
+                assert_eq!(
+                    seen,
+                    json!({
+                        "configured": true,
+                        "base_url": "https://llm.example.test/v1",
+                        "model": "model-a",
+                        "key_hint": "wxyz",
+                        "use_managed_default": false,
+                        "updated_at": seen["updated_at"],
+                    })
+                );
+            } else {
+                assert_eq!(seen, json!({"configured": false}));
+            }
+            for role in ["viewer", "operator", "admin"] {
+                let (status, answer) = call(&api, "GET", &uri, &tok(role), None, None).await;
+                assert_eq!(status, StatusCode::OK, "{role} {uri}: {answer}");
+                assert_eq!(answer, text, "{role} {uri}");
+            }
+            let (status, answer) = call(&api, "GET", &uri, &tok("billing"), None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(json_body(&answer)["error"], "auth_forbidden", "{answer}");
+            // A project's API key does not read the organization's configuration.
+            let (status, answer) = call_with_key(&api, "GET", &uri, &key, None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(json_body(&answer)["error"], "auth_forbidden", "{answer}");
+        }
+        sqlx::query("DELETE FROM analytics_llm_configs")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM org_provider_keys")
+            .execute(&admin)
+            .await
+            .unwrap();
+    }
+
+    // The plan still decides after the role.
+    store_analytics_config(&admin, a.org).await;
+    for plan in ["free", "starter", "pro"] {
+        set_plan(&admin, a.org, plan).await;
+        for role in ROLES {
+            let uri = "/v1/analytics/byok";
+            let (status, text) = call(&api, "GET", uri, &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{plan} {role}: {text}");
+            let code = if role == "billing" {
+                "auth_forbidden"
+            } else {
+                "byok_requires_agency_or_enterprise"
+            };
+            assert_eq!(json_body(&text)["error"], code, "{plan} {role}: {text}");
+        }
+    }
+    assert_eq!(residual_app_org(&pool).await, "");
+}
+
+/// Story 66.7, PM decision 8 (a): reading the metadata gives no role a write.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn analytics_key_writes_stay_with_owners_and_admins(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    for role in ROLES {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    set_plan(&admin, a.org, "agency").await;
+    let (_idp, _pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    // Refused for its empty model, after the role and the plan were accepted.
+    let set = json!({"base_url": "https://llm.example.test/v1", "api_key": "sk-new-abcdefgh", "model": ""});
+
+    for mount in ["/v1", "/api/v1"] {
+        let uri = format!("{mount}/analytics/byok");
+        let default = format!("{uri}/use-managed-default");
+        let writes = [
+            ("POST", &uri, Some(set.clone())),
+            ("POST", &default, None),
+            ("DELETE", &uri, None),
+        ];
+        store_analytics_config(&admin, a.org).await;
+        let before = stored_keys(&admin, a.org).await;
+        for role in ["billing", "operator", "viewer"] {
+            for (method, uri, body) in &writes {
+                let (status, text) = call(&api, method, uri, &tok(role), None, body.clone()).await;
+                assert_eq!(
+                    status,
+                    StatusCode::FORBIDDEN,
+                    "{role} {method} {uri}: {text}"
+                );
+                assert_eq!(
+                    json_body(&text)["error"],
+                    "auth_forbidden",
+                    "{role} {method} {uri}: {text}"
+                );
+            }
+        }
+        assert_eq!(stored_keys(&admin, a.org).await, before);
+
+        for role in ["owner", "admin"] {
+            let (status, text) =
+                call(&api, "POST", &uri, &tok(role), None, Some(set.clone())).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{role}: {text}");
+            assert_eq!(json_body(&text)["error"], "validation_failed", "{role}");
+            let (status, text) = call(&api, "POST", &default, &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::OK, "{role}: {text}");
+            assert_eq!(json_body(&text), json!({"use_managed_default": true}));
+            let (status, text) = call(&api, "DELETE", &uri, &tok(role), None, None).await;
+            assert_eq!(status, StatusCode::NO_CONTENT, "{role}: {text}");
+            assert!(stored_keys(&admin, a.org).await.is_empty(), "{role}");
+            if role == "owner" {
+                store_analytics_config(&admin, a.org).await;
+            }
+        }
+    }
+}
+
+/// Story 66.7, PM decision 8 (d): after a downgrade the same roles list and
+/// remove the stored provider keys as before it, and none can set or rotate.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_downgraded_organization_lists_and_removes_its_provider_keys(admin: PgPool) {
+    let a = tenant_fixture(&admin, "aaa").await;
+    sqlx::query("UPDATE projects SET organization_id = org_id WHERE id = $1")
+        .bind(a.project)
+        .execute(&admin)
+        .await
+        .unwrap();
+    for role in ROLES {
+        member(&admin, &format!("user_{role}"), role, &[&a]).await;
+    }
+    let (_idp, pool, state) = app(&admin).await;
+    let api = router(state);
+    let tok = |role: &str| token(&format!("user_{role}"), Some(&a.workos_org), Some(role));
+    let project = brand_uuid(a.project);
+    let uri = format!("/v1/projects/{project}/providers/byo-key");
+    let remove_own = format!("{uri}?provider=openai");
+    let remove_shared = format!("{uri}?provider=mistral&scope=organization");
+
+    for plan in ["agency", "free", "starter", "pro"] {
+        set_plan(&admin, a.org, plan).await;
+        let lower = plan != "agency";
+        for role in ROLES {
+            sqlx::query("DELETE FROM org_provider_keys")
+                .execute(&admin)
+                .await
+                .unwrap();
+            store_provider_key(&admin, a.org, Some(project), "openai").await;
+            store_provider_key(&admin, a.org, None, "mistral").await;
+            let before = stored_keys(&admin, a.org).await;
+            let as_role = tok(role);
+            let who = format!("{plan} {role}");
+            let (lists, removes, removes_shared) = match role {
+                "owner" | "admin" => (true, true, true),
+                "operator" => (true, true, false),
+                "viewer" => (true, false, false),
+                _ => (false, false, false),
+            };
+
+            let listed = |text: &str| -> Vec<String> {
+                let body = json_body(text);
+                assert_eq!(
+                    body.get("usable_on_plan"),
+                    lower.then_some(&json!(false)),
+                    "{who}: {text}"
+                );
+                let mut providers: Vec<String> = body["keys"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|k| k["provider"].as_str().unwrap().to_string())
+                    .collect();
+                providers.sort();
+                providers
+            };
+            let (status, text) = call(&api, "GET", &uri, &as_role, None, None).await;
+            assert!(!text.contains("NEVER-SHOWN"), "{who}: {text}");
+            if lists {
+                assert_eq!(status, StatusCode::OK, "{who}: {text}");
+                assert_eq!(listed(&text), ["mistral", "openai"], "{who}");
+            } else {
+                assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {text}");
+                assert_eq!(json_body(&text)["error"], "auth_forbidden", "{who}");
+            }
+
+            if lower {
+                for provider in ["openai", "anthropic"] {
+                    let set = json!({"provider": provider, "api_key": "sk-new-key-abcdefgh"});
+                    let (status, text) = call(&api, "POST", &uri, &as_role, None, Some(set)).await;
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who}: {text}");
+                    let code = if removes {
+                        "byok_requires_agency_or_enterprise"
+                    } else {
+                        "auth_forbidden"
+                    };
+                    assert_eq!(json_body(&text)["error"], code, "{who}: {text}");
+                }
+                assert_eq!(stored_keys(&admin, a.org).await, before, "{who}");
+            }
+
+            for (target, allowed) in [(&remove_shared, removes_shared), (&remove_own, removes)] {
+                let (status, text) = call(&api, "DELETE", target, &as_role, None, None).await;
+                if allowed {
+                    assert_eq!(status, StatusCode::NO_CONTENT, "{who} {target}: {text}");
+                } else {
+                    assert_eq!(status, StatusCode::FORBIDDEN, "{who} {target}: {text}");
+                    assert_eq!(json_body(&text)["error"], "auth_forbidden", "{who}");
+                }
+            }
+            if lists {
+                let (_, text) = call(&api, "GET", &uri, &as_role, None, None).await;
+                let left: &[&str] = match (removes_shared, removes) {
+                    (true, _) => &[],
+                    (false, true) => &["mistral"],
+                    _ => &["mistral", "openai"],
+                };
+                assert_eq!(listed(&text), left, "{who}");
+            } else {
+                assert_eq!(stored_keys(&admin, a.org).await, before, "{who}");
+            }
+        }
+    }
     assert_eq!(residual_app_org(&pool).await, "");
 }
 
@@ -4536,6 +4863,7 @@ async fn hosted_api_keys_hold_no_administrative_power(admin: PgPool) {
         let shares = format!("{mount}/dashboards/{dashboard}/share-links");
         refused.push(("DELETE", format!("{shares}/{link_id}")));
         refused.push(("POST", shares));
+        refused.push(("GET", format!("{mount}/analytics/byok")));
         refused.push(("POST", format!("{mount}/analytics/byok")));
         refused.push(("DELETE", format!("{mount}/analytics/byok")));
         refused.push((

@@ -231,7 +231,7 @@ async fn delete_byo_key_returns_401_without_api_key() {
 }
 
 // ---------------------------------------------------------------------------
-// 403 — Plan gate: Free/Starter/Pro plans are denied
+// 403 — Plan gate: Free/Starter/Pro plans cannot set a key
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
@@ -259,46 +259,271 @@ async fn post_byo_key_returns_403_for_free_plan(pool: sqlx::PgPool) {
     );
 }
 
-#[sqlx::test(migrations = "../../crates/storage/migrations")]
-async fn get_byo_key_returns_403_for_starter_plan(pool: sqlx::PgPool) {
-    let (org_id, project_uuid) = seed_org_project_key(&pool).await;
-    seed_entitlement(&pool, org_id, "starter").await;
-    let state = build_state(pool, project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
-    let app = router(state);
-    let (status, body) = oneshot_json(
-        app,
-        "GET",
-        &format!("/v1/projects/{project_uuid}/providers/byo-key"),
-        Some(org_admin::PROJECT_KEY),
-        None,
+// ---------------------------------------------------------------------------
+// Story 66.7 — a plan without own keys: list and delete, no set, rotate or use
+// ---------------------------------------------------------------------------
+
+const PLANS_WITHOUT_OWN_KEYS: [&str; 3] = ["free", "starter", "pro"];
+const STORED_KEY: &str = "sk-stored-NEVER-SHOWN-wxyz";
+
+/// Store a key as an upsert would, encrypted with the bytes of
+/// `TEST_MASTER_KEY_B64`, without needing that key in this process.
+async fn store_key(pool: &sqlx::PgPool, org_id: Uuid, project: Option<Uuid>, provider: &str) {
+    let id = Uuid::new_v4();
+    let (ciphertext, nonce) = anseo_core::vault_cipher::encrypt_key(
+        &[0x42; 32],
+        id,
+        org_id,
+        project,
+        provider,
+        STORED_KEY.as_bytes(),
     )
-    .await;
-    assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "GET must be 403 for Starter plan: {body}"
-    );
+    .expect("encrypt");
+    sqlx::query(
+        "INSERT INTO org_provider_keys \
+         (id, org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, $3, $4, $5, $6, 'wxyz')",
+    )
+    .bind(id)
+    .bind(org_id)
+    .bind(project)
+    .bind(provider)
+    .bind(ciphertext)
+    .bind(&nonce as &[u8])
+    .execute(pool)
+    .await
+    .expect("store key");
+}
+
+/// The rows of the vault as text, to compare before and after a refused write.
+async fn vault(pool: &sqlx::PgPool, org_id: Uuid) -> Vec<String> {
+    sqlx::query_scalar("SELECT k::text FROM org_provider_keys k WHERE org_id = $1 ORDER BY id")
+        .bind(org_id)
+        .fetch_all(pool)
+        .await
+        .expect("read vault")
 }
 
 #[sqlx::test(migrations = "../../crates/storage/migrations")]
-async fn delete_byo_key_returns_403_for_pro_plan(pool: sqlx::PgPool) {
+async fn get_byo_key_lists_metadata_on_a_plan_without_own_keys(pool: sqlx::PgPool) {
     let (org_id, project_uuid) = seed_org_project_key(&pool).await;
-    seed_entitlement(&pool, org_id, "pro").await;
-    let state = build_state(pool, project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let state =
+        build_state(pool.clone(), project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
     let app = router(state);
-    let (status, body) = oneshot_json(
-        app,
-        "DELETE",
-        &format!("/v1/projects/{project_uuid}/providers/byo-key?provider=openai"),
-        Some(org_admin::PROJECT_KEY),
-        None,
-    )
-    .await;
+    let uri = format!("/v1/projects/{project_uuid}/providers/byo-key");
+    let list = || oneshot_json(app.clone(), "GET", &uri, Some(org_admin::PROJECT_KEY), None);
+
+    // No entitlement row at all is the Free plan, with nothing stored.
+    let (status, body) = list().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
-        status,
-        StatusCode::FORBIDDEN,
-        "DELETE must be 403 for Pro plan: {body}"
+        body,
+        serde_json::json!({"keys": [], "usable_on_plan": false})
     );
+
+    store_key(&pool, org_id, Some(project_uuid), "openai").await;
+    store_key(&pool, org_id, None, "mistral").await;
+    for plan in PLANS_WITHOUT_OWN_KEYS {
+        seed_entitlement(&pool, org_id, plan).await;
+        let (status, body) = list().await;
+        assert_eq!(status, StatusCode::OK, "{plan}: {body}");
+        assert_eq!(body["usable_on_plan"], false, "{plan}: {body}");
+        let keys = body["keys"].as_array().expect("keys");
+        assert_eq!(keys.len(), 2, "{plan}: {body}");
+        for (provider, project) in [
+            ("openai", serde_json::json!(project_uuid)),
+            ("mistral", serde_json::Value::Null),
+        ] {
+            let entry = keys
+                .iter()
+                .find(|k| k["provider"] == provider)
+                .unwrap_or_else(|| panic!("{plan}: no {provider} in {body}"));
+            let mut fields: Vec<_> = entry.as_object().unwrap().keys().cloned().collect();
+            fields.sort();
+            assert_eq!(
+                fields,
+                [
+                    "created_at",
+                    "id",
+                    "key_hint",
+                    "project_id",
+                    "provider",
+                    "updated_at"
+                ],
+                "{plan}"
+            );
+            assert_eq!(entry["project_id"], project, "{plan}");
+            assert_eq!(entry["key_hint"], "wxyz", "{plan}");
+        }
+        assert!(!body.to_string().contains("NEVER-SHOWN"), "{plan}: {body}");
+    }
+
+    // A plan with own keys answers as it did before: no extra field.
+    for plan in ["agency", "enterprise"] {
+        seed_entitlement(&pool, org_id, plan).await;
+        let (status, body) = list().await;
+        assert_eq!(status, StatusCode::OK, "{plan}: {body}");
+        let fields: Vec<_> = body.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(fields, ["keys"], "{plan}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn delete_byo_key_removes_stored_keys_on_a_plan_without_own_keys(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_project_key(&pool).await;
+    let state =
+        build_state(pool.clone(), project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+    let uri = format!("/v1/projects/{project_uuid}/providers/byo-key");
+    let send = |method: &'static str, query: &'static str| {
+        let (app, uri) = (app.clone(), format!("{uri}{query}"));
+        async move { oneshot_json(app, method, &uri, Some(org_admin::PROJECT_KEY), None).await }
+    };
+
+    for plan in PLANS_WITHOUT_OWN_KEYS {
+        seed_entitlement(&pool, org_id, plan).await;
+        // The same provider in both scopes: each removal takes only its own.
+        store_key(&pool, org_id, Some(project_uuid), "openai").await;
+        store_key(&pool, org_id, None, "openai").await;
+
+        let (status, body) = send("DELETE", "?provider=openai").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{plan}: {body}");
+        let (_, body) = send("GET", "").await;
+        let keys = body["keys"].as_array().expect("keys");
+        assert_eq!(keys.len(), 1, "{plan}: {body}");
+        assert!(keys[0]["project_id"].is_null(), "{plan}: {body}");
+
+        let (status, body) = send("DELETE", "?provider=openai&scope=organization").await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{plan}: {body}");
+        let (status, body) = send("GET", "").await;
+        assert_eq!(status, StatusCode::OK, "{plan}: {body}");
+        assert_eq!(
+            body,
+            serde_json::json!({"keys": [], "usable_on_plan": false}),
+            "{plan}"
+        );
+        assert!(vault(&pool, org_id).await.is_empty(), "{plan}");
+
+        let (status, body) = send("DELETE", "?provider=openai").await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{plan}: {body}");
+        assert_eq!(body["error"], "key_not_found", "{plan}: {body}");
+    }
+}
+
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn set_and_rotate_stay_refused_on_a_plan_without_own_keys(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_project_key(&pool).await;
+    store_key(&pool, org_id, Some(project_uuid), "openai").await;
+    store_key(&pool, org_id, None, "mistral").await;
+    let before = vault(&pool, org_id).await;
+    let state =
+        build_state(pool.clone(), project_uuid).with_caller_resolver(Arc::new(FixedOrg(org_id)));
+    let app = router(state);
+
+    for plan in PLANS_WITHOUT_OWN_KEYS {
+        seed_entitlement(&pool, org_id, plan).await;
+        // Rotate the project's key, rotate the organization's, set a new one.
+        for (provider, scope) in [
+            ("openai", "project"),
+            ("mistral", "organization"),
+            ("anthropic", "project"),
+        ] {
+            let (status, body) = oneshot_json(
+                app.clone(),
+                "POST",
+                &format!("/v1/projects/{project_uuid}/providers/byo-key"),
+                Some(org_admin::PROJECT_KEY),
+                Some(serde_json::json!({
+                    "provider": provider, "api_key": "sk-another-key-abcdefgh", "scope": scope
+                })),
+            )
+            .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{plan} {provider}: {body}");
+            assert_eq!(
+                body["error"], "byok_requires_agency_or_enterprise",
+                "{plan} {provider}: {body}"
+            );
+        }
+        assert_eq!(vault(&pool, org_id).await, before, "{plan}");
+    }
+}
+
+/// A stored key is not used for a provider call on a plan without own keys.
+/// `byo_key` is refused and `auto` records a failed run: neither calls a
+/// provider, charges credits or falls back to managed access. `managed` runs as
+/// it does without a stored key.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn a_stored_key_is_not_used_on_a_plan_without_own_keys(pool: sqlx::PgPool) {
+    use anseo_providers::PreFlightHook;
+
+    let (app, org_id, project_uuid, calls) =
+        model_gate_app(&pool, "free", "openai", "gpt-4o").await;
+    store_key(&pool, org_id, Some(project_uuid), "openai").await;
+    let gate = anseo_api::billing_gate::BillingCreditGate::new(Arc::new(
+        anseo_storage::Storage::from_pool(pool.clone()),
+    ));
+
+    for (n, plan) in (1i64..).zip(PLANS_WITHOUT_OWN_KEYS) {
+        seed_entitlement(&pool, org_id, plan).await;
+
+        let (status, body) = post_run(app.clone(), "openai", "byo_key").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{plan}: {body}");
+        assert_eq!(
+            body["error"], "byok_requires_agency_or_enterprise",
+            "{plan}: {body}"
+        );
+
+        let (status, body) = post_run(app.clone(), "openai", "auto").await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{plan}: {body}");
+        assert_eq!(body["status"], "failed", "{plan}: {body}");
+        // The one kind a plan refusal has; a key that could not be decrypted,
+        // or a provider that was called, would leave another.
+        let kinds: Vec<Option<String>> = sqlx::query_scalar(
+            "SELECT r.error_kind FROM prompt_runs r \
+             JOIN prompts p ON p.id = r.prompt_id WHERE p.project_id = $1",
+        )
+        .bind(project_uuid)
+        .fetch_all(&pool)
+        .await
+        .expect("read runs");
+        assert_eq!(
+            kinds,
+            vec![Some("provider_unauthorized".to_string()); n as usize],
+            "{plan}"
+        );
+        let resolved = gate
+            .try_resolve_byo(org_id, project_uuid, "openai")
+            .await
+            .map(|provider| provider.is_some());
+        assert!(
+            matches!(
+                resolved,
+                Err(anseo_providers::PreFlightError::ByokIneligible)
+            ),
+            "{plan}: {resolved:?}"
+        );
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{plan}");
+        assert_eq!(
+            side_effects(&pool, org_id, project_uuid).await,
+            (SEEDED_QCR, 0, n),
+            "{plan}"
+        );
+    }
+
+    let (status, body) = post_run(app, "openai", "managed").await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["status"], "ok", "{body}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let tiers: Vec<String> = sqlx::query_scalar(
+        "SELECT engine_tier FROM credit_ledger WHERE org_id = $1 AND reason = 'debit'",
+    )
+    .bind(org_id)
+    .fetch_all(&pool)
+    .await
+    .expect("read ledger");
+    assert_eq!(tiers.len(), 1, "{tiers:?}");
+    assert!(!tiers[0].contains("byo"), "charged as managed: {tiers:?}");
 }
 
 // ---------------------------------------------------------------------------

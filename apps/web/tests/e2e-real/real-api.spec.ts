@@ -159,15 +159,15 @@ test("provider keys are read for a project named by the id the project list give
     expect(JSON.parse(removed.text).error).toBe("key_not_found");
   }
 
-  // Org B is on the Free plan. The plan refusal comes from the handler, after
-  // it has read the id from the path.
+  // Org B is on the Free plan: the list is readable there too, and says that
+  // the plan does not include own keys.
   const viewer = await signedIn(browser, "viewer");
   const [theirs] = await listed(viewer);
   expect(theirs.name).toBe("beta-brand");
   expect(theirs.project_id).toMatch(ULID);
-  const gated = await call(viewer, "GET", keysOf(theirs.project_id));
-  expect(gated.status, gated.text).toBe(403);
-  expect(JSON.parse(gated.text).error).toBe("byok_requires_agency_or_enterprise");
+  const free = await call(viewer, "GET", keysOf(theirs.project_id));
+  expect(free.status, free.text).toBe(200);
+  expect(JSON.parse(free.text)).toEqual({ keys: [], usable_on_plan: false });
 
   // Another organization's project is not found, and no id that is not one is passed on.
   const foreign = await call(admin, "GET", keysOf(theirs.project_id));

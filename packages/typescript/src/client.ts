@@ -322,7 +322,7 @@ export const getGetAnalyticsByokUrl = () => {
 
 /**
  * Also served at `/api/v1/analytics/byok` with identical authentication and schemas.
- * @summary BYOK endpoint metadata (Agency and Enterprise). Never returns the key.
+ * @summary BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four characters. Hosted: every organization role except Billing may read it; a project API key may not.
  */
 export const getAnalyticsByok = async ( options?: RequestInit): Promise<getAnalyticsByokResponse> => {
 
@@ -4363,7 +4363,7 @@ export const getDeleteBYOKeyUrl = (projectId: string,
 }
 
 /**
- * @summary Story 60.3 — Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan. Returns 204 on success, 404 when no key exists for the given provider.
+ * @summary Story 60.3 — Hard-delete a BYO provider API key for a project. Allowed on every plan, so a downgraded organization can remove its stored keys. Returns 204 on success, 404 when no key exists for the given provider.
  */
 export const deleteBYOKey = async (projectId: string,
     params: DeleteBYOKeyParams, options?: RequestInit): Promise<deleteBYOKeyResponse> => {
@@ -4412,7 +4412,7 @@ export const getListBYOKeysUrl = (projectId: string,) => {
 }
 
 /**
- * @summary Story 60.3 — List BYO provider API key metadata for a project (no plaintext). Requires Agency or Enterprise plan.
+ * @summary Story 60.3 — List BYO provider API key metadata for a project (no plaintext; `key_hint` is the last four characters). Allowed on every plan; the keys are used for runs on the Agency and Enterprise plans only.
  */
 export const listBYOKeys = async (projectId: string, options?: RequestInit): Promise<listBYOKeysResponse> => {
 

@@ -202,7 +202,8 @@ export function handleSettings(request, claims, projects, state) {
     if (!UUID_TEXT.test(raw)) {
       return { status: 400, text: `Invalid URL: \`${raw}\` is not a UUID` };
     }
-    if (!BYOK_PLANS.has(plan)) return byokPlan();
+    // Only storing a key needs the plan. Listing and removing work on every plan.
+    if (method === "POST" && !BYOK_PLANS.has(plan)) return byokPlan();
     // Stored and returned as the API writes a `Uuid`: lower case, hyphenated.
     const projectId = projectUuidOf(named);
     const stored = (state.providerKeys[org] ??= []);
@@ -215,7 +216,11 @@ export function handleSettings(request, claims, projects, state) {
     if (method === "GET") {
       return {
         status: 200,
-        body: { keys: stored.filter((key) => key.project_id === projectId || key.project_id === null) },
+        body: {
+          keys: stored.filter((key) => key.project_id === projectId || key.project_id === null),
+          // Present only when the plan does not include own keys.
+          ...(BYOK_PLANS.has(plan) ? {} : { usable_on_plan: false }),
+        },
       };
     }
     if (method === "POST") {
@@ -262,8 +267,9 @@ export function handleSettings(request, claims, projects, state) {
   const analytics = path.replace(/^\/api\/v1\//, "/v1/");
   if (analytics === "/v1/analytics/byok" && ["GET", "POST", "DELETE"].includes(method)) {
     const capability = { GET: "key.list", POST: "key.create", DELETE: "key.revoke" }[method];
-    // Every verb also needs `org.update`, as the API's `byok_gate` does.
-    if (!can(capability) || !can("org.update")) return forbidden();
+    // A change also needs `org.update`, as the API's `byok_gate` does. The read
+    // does not (`byok_read_gate`; the callers here are users, never API keys).
+    if (!can(capability) || (method !== "GET" && !can("org.update"))) return forbidden();
     if (!BYOK_PLANS.has(plan)) return byokPlan();
     const current = state.analytics[org];
     const metadata = () => (state.analytics[org] ? { configured: true, ...state.analytics[org] } : { configured: false });

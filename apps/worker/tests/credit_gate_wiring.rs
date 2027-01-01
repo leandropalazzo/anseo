@@ -896,3 +896,117 @@ async fn rejected_scheduled_run_persists_reason_without_debit_or_call(pool: sqlx
     .expect("count debits");
     assert_eq!(debits, 0);
 }
+
+// ---------------------------------------------------------------------------
+// Story 66.7 — a stored key is not used on a plan without own keys
+// ---------------------------------------------------------------------------
+
+/// The scheduled run of a downgraded organization whose own key is still
+/// stored: the key is not resolved, no provider is called and nothing is
+/// charged. The run is recorded as failed, with the reason.
+#[sqlx::test(migrations = "../../crates/storage/migrations")]
+async fn scheduled_run_does_not_use_a_stored_key_after_a_downgrade(pool: sqlx::PgPool) {
+    let (org_id, project_uuid) = seed_org_with_schedule(&pool).await;
+    let key_id = Uuid::new_v4();
+    let (ciphertext, nonce) = anseo_core::vault_cipher::encrypt_key(
+        &[0x42; 32],
+        key_id,
+        org_id,
+        Some(project_uuid),
+        "openrouter",
+        b"sk-stored-key-wxyz",
+    )
+    .expect("encrypt");
+    sqlx::query(
+        "INSERT INTO org_provider_keys \
+         (id, org_id, project_id, provider, ciphertext, nonce, key_hint) \
+         VALUES ($1, $2, $3, 'openrouter', $4, $5, 'wxyz')",
+    )
+    .bind(key_id)
+    .bind(org_id)
+    .bind(project_uuid)
+    .bind(ciphertext)
+    .bind(&nonce as &[u8])
+    .execute(&pool)
+    .await
+    .expect("store key");
+    sqlx::query("UPDATE schedules SET providers = $2 WHERE project_id = $1")
+        .bind(project_uuid)
+        .bind(serde_json::json!(["openrouter:openai/gpt-4o-mini"]))
+        .execute(&pool)
+        .await
+        .expect("set schedule provider");
+
+    let storage = Arc::new(Storage::from_pool(pool.clone()));
+    storage
+        .credits()
+        .grant_monthly_credits(
+            org_id,
+            1000,
+            chrono::Utc::now() + chrono::Duration::days(30),
+            Some("downgrade-grant"),
+        )
+        .await
+        .expect("grant credits");
+    let gate: Arc<dyn PreFlightHook> = Arc::new(BillingCreditGate::new(Arc::clone(&storage)));
+
+    for plan in ["free", "pro", "starter"] {
+        sqlx::query("UPDATE org_entitlements SET plan = $2 WHERE org_id = $1")
+            .bind(org_id)
+            .bind(plan)
+            .execute(&pool)
+            .await
+            .expect("downgrade");
+        assert!(
+            matches!(
+                gate.try_resolve_byo(org_id, project_uuid, "openrouter")
+                    .await,
+                Err(PreFlightError::ByokIneligible)
+            ),
+            "{plan}: the stored key must not be resolved"
+        );
+    }
+
+    let provider = Arc::new(CountingProvider::default());
+    let mut registry: ProviderRegistry = std::collections::HashMap::new();
+    registry.insert(ProviderName::Openrouter, provider.clone());
+    fan_out_dispatch(
+        &storage,
+        &test_config(),
+        &registry,
+        "test-worker",
+        chrono::Utc::now(),
+        DEFAULT_MAX_PROJECT_CONCURRENCY,
+        Arc::new(Unlimited),
+        Some(gate),
+    )
+    .await
+    .expect("fan_out_dispatch must not error");
+
+    let rows: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT r.status, r.raw_response FROM prompt_runs r \
+         JOIN prompts p ON p.id = r.prompt_id WHERE p.project_id = $1",
+    )
+    .bind(project_uuid)
+    .fetch_all(&pool)
+    .await
+    .expect("read prompt_runs");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "failed", "{rows:?}");
+    assert!(
+        rows[0].1["error_message"]
+            .as_str()
+            .is_some_and(|m| m.contains("auto_byok_requires_agency_or_enterprise")),
+        "{rows:?}"
+    );
+    assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+    assert_eq!(monthly_balance(&storage, org_id).await, 1000);
+    let debits: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM credit_ledger WHERE org_id = $1 AND reason = 'debit'",
+    )
+    .bind(org_id)
+    .fetch_one(&pool)
+    .await
+    .expect("count debits");
+    assert_eq!(debits, 0);
+}

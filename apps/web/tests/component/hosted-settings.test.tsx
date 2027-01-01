@@ -15,7 +15,7 @@ import { HostedBillingSection, LEAVING_MS } from "@/app/settings/_components/hos
 import { HostedProviderKeysSection } from "@/app/settings/_components/hosted-provider-keys";
 import SettingsPage from "@/app/settings/page";
 import { HostedProvider } from "@/components/auth/hosted-context";
-import { accessFor, NO_ACCESS, ROLES, type Role } from "@/lib/settings/access";
+import { accessFor, analyticsKeyWrites, NO_ACCESS, ROLES, type Role } from "@/lib/settings/access";
 import { explain, redirectTarget } from "@/lib/settings/client";
 
 import { providerKeysPath } from "@/lib/settings/bff";
@@ -200,6 +200,26 @@ describe("the role matrix the screens follow", () => {
     expect(accessFor("viewer")).toEqual({ ...NO_ACCESS, keyList: true });
   });
 
+  // `byok_gate`, `byok_read_gate` and `use_managed_default` in
+  // apps/api/src/routes/analytics_agent.rs, and the fake API that stands in for them.
+  it.each(ROLES)("agrees with the analytics key gates for a %s", (role) => {
+    const access = accessFor(role);
+    const all = role === "owner" || role === "admin";
+    expect(analyticsKeyWrites(access)).toEqual({ set: all, remove: all, useDefault: all });
+    const allowed = (method: string, path: string) => {
+      const state = createSettingsState();
+      seedAnalytics(state);
+      const body = JSON.stringify({ base_url: "https://llm.example.test/v1", model: "m", api_key: SECRET });
+      const answer = handleSettings({ method, path, search: "", body }, { org_id: ORG, role }, PROJECTS, state);
+      if (answer?.status === 403) expect(answer.body).toEqual({ error: "auth_forbidden" });
+      return answer?.status !== 403;
+    };
+    expect(allowed("GET", "/v1/analytics/byok")).toBe(access.keyList);
+    expect(allowed("POST", "/v1/analytics/byok")).toBe(all);
+    expect(allowed("DELETE", "/v1/analytics/byok")).toBe(all);
+    expect(allowed("POST", "/v1/analytics/byok/use-managed-default")).toBe(all);
+  });
+
   it.each([undefined, null, "", "superuser", "OWNER", 7, {}])("offers nothing for the role %j", (role) => {
     expect(accessFor(role)).toEqual(NO_ACCESS);
   });
@@ -306,7 +326,7 @@ describe("self-host settings", () => {
     expect(await screen.findByTestId("settings-providers")).toBeInTheDocument();
     expect(await screen.findByText(/No providers configured yet\. Add a key above/)).toBeInTheDocument();
 
-    for (const hostedOnly of ["hosted-billing", "hosted-provider-keys", "hosted-analytics-keys"]) {
+    for (const hostedOnly of ["hosted-billing", "hosted-provider-keys", "hosted-analytics-keys", "provider-keys-unused"]) {
       expect(screen.queryByTestId(hostedOnly)).toBeNull();
     }
     expect(screen.queryByTestId("settings-section-provider-keys")).toBeNull();
@@ -1005,7 +1025,7 @@ describe("project provider keys screen", () => {
     ["starter", "operator"],
     ["pro", "viewer"],
   ])("explains managed credits on the %s plan and offers a %s no key form", async (plan, role) => {
-    const { calls } = api({ role, plan });
+    const { calls, received } = api({ role, plan });
     show(role);
     const managed = await screen.findByTestId("provider-keys-managed");
     expect(managed).toHaveTextContent("managed credits");
@@ -1015,6 +1035,80 @@ describe("project provider keys screen", () => {
     expect(buttons(/Save|Rotate|Remove|Replace/)).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(calls.every((c) => c.method === "GET")).toBe(true);
+    // The API answers the list; with nothing stored the screen adds nothing.
+    expect(received.at(-1)).toBe('{"keys":[],"usable_on_plan":false}');
+    for (const extra of ["list", "none", "unused", "read-only", "error"]) {
+      expect(screen.queryByTestId(`provider-keys-${extra}`), extra).toBeNull();
+    }
+  });
+
+  // PM decision 8 (d): keys stored before a downgrade are listed and can be removed.
+  describe("on a plan without own keys, with keys still stored", () => {
+    const downgraded = (role: Role, plan: Plan) => {
+      const mock = api({ role });
+      seedProviderKey(mock.state);
+      seed(mock.state, `/v1/projects/${projectUuidOf("alpha-second")}/providers/byo-key`, {
+        provider: "mistral",
+        api_key: SECRET,
+        scope: "organization",
+      });
+      mock.state.plans.org_test_a = plan;
+      return mock;
+    };
+
+    it.each<[Plan, Role, number]>([
+      ["free", "owner", 2],
+      ["starter", "owner", 2],
+      ["pro", "owner", 2],
+      ["pro", "admin", 2],
+      ["starter", "operator", 1],
+      ["free", "viewer", 0],
+      ["pro", "viewer", 0],
+    ])("on %s lists them for a %s, unused, with %i to remove", async (plan, role, removable) => {
+      const { received, calls } = downgraded(role, plan);
+      show(role);
+      expect(await screen.findByTestId("provider-key-anthropic")).toHaveTextContent("••••wxyz");
+      expect(screen.getByTestId("provider-key-mistral")).toHaveTextContent("all projects in this organization");
+      expect(screen.getByTestId("provider-keys-managed")).toHaveTextContent("managed credits");
+      const note = screen.getByTestId("provider-keys-unused");
+      expect(note).toHaveTextContent("These keys are stored but not used on the current plan.");
+      expect(screen.getByTestId("hosted-provider-keys").textContent).not.toMatch(PRICE);
+      expect(buttons(/^Remove the/)).toHaveLength(removable);
+      // Nothing that would store or rotate a key.
+      expect(screen.queryByTestId("provider-keys-form")).toBeNull();
+      expect(document.querySelector("input")).toBeNull();
+      expect(buttons(/Rotate|Save|Replace|Add/)).toEqual([]);
+      expect(screen.queryByTestId("provider-keys-read-only") !== null).toBe(role === "viewer");
+      expect(calls.every((c) => c.method === "GET")).toBe(true);
+      expectSecretGone(received);
+    });
+
+    it("removes each one after the usual confirmation, and then shows the plain explanation", async () => {
+      const { calls, state } = downgraded("owner", "starter");
+      show("owner");
+      fireEvent.click(await screen.findByRole("button", { name: "Remove the Anthropic key" }));
+      expect(screen.getByTestId("provider-keys-confirm-text")).toHaveTextContent(
+        "Remove the Anthropic key from the project alpha-second?",
+      );
+      expect(calls.some((c) => c.method === "DELETE")).toBe(false);
+      fireEvent.click(
+        screen.getByRole("button", { name: "Confirm removal of the Anthropic key from the project alpha-second" }),
+      );
+      await waitFor(() => expect(screen.queryByTestId("provider-key-anthropic")).toBeNull());
+      expect(screen.getByTestId("provider-key-mistral")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole("button", { name: "Remove the Mistral key" }));
+      fireEvent.click(screen.getByRole("button", { name: /^Confirm removal of the Mistral key from all projects/ }));
+      await waitFor(() => expect(screen.queryByTestId("provider-keys-list")).toBeNull());
+      expect(screen.getByTestId("provider-keys-managed")).toBeInTheDocument();
+      expect(screen.queryByTestId("provider-keys-unused")).toBeNull();
+      expect(screen.queryByTestId("provider-keys-form")).toBeNull();
+      expect(state.providerKeys).toEqual({ org_test_a: [] });
+      expect(calls.filter((c) => c.method === "DELETE").map((c) => c.path)).toEqual([
+        `${keysOf("alpha-second")}?provider=anthropic`,
+        `${keysOf("alpha-second")}?provider=mistral&scope=organization`,
+      ]);
+    });
   });
 
   it("explains a write the API refuses for the plan, and keeps nothing", async () => {
@@ -1144,61 +1238,68 @@ describe("analytics model keys screen", () => {
     expectSecretGone(received);
   });
 
-  // The API asks for `org.update` on every analytics key route, so today it
-  // refuses Operators and Viewers the read as well. The screen says so.
-  it.each<[Role]>([["operator"], ["viewer"]])("tells a %s the API refuses the read", async (role) => {
-    const { state, calls } = api({ role });
+  // PM decision 8 (a): the metadata is for every role that lists keys; each
+  // change also needs `org.update`.
+  it.each<[Role]>([["operator"], ["viewer"]])("shows a %s the metadata read-only, with no notice of a refusal", async (role) => {
+    const { state, calls, received } = api({ role });
     seedAnalytics(state);
     show(role);
-    expect(await screen.findByTestId("analytics-keys-forbidden")).toHaveTextContent("Ask an Owner or an Admin");
-    expect(screen.queryByTestId("analytics-keys-form")).toBeNull();
+    const metadata = await screen.findByTestId("analytics-keys-metadata");
+    expect(metadata).toHaveTextContent("https://llm.example.test/v1");
+    expect(metadata).toHaveTextContent("model-a");
+    expect(screen.getByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
+    expect(screen.getByText("Your endpoint is in use")).toBeInTheDocument();
+    expect(screen.getByTestId("analytics-keys-read-only")).toHaveTextContent("An Owner or an Admin can.");
+    expect(screen.queryByTestId("analytics-keys-forbidden")).toBeNull();
+    expect(screen.queryByTestId("analytics-keys-error")).toBeNull();
+    for (const control of ["form", "use-default", "remove", "confirm-remove", "save", "secret"]) {
+      expect(screen.queryByTestId(`analytics-keys-${control}`), control).toBeNull();
+    }
     expect(screen.queryAllByRole("button")).toEqual([]);
-    expect(calls.every((c) => c.method === "GET")).toBe(true);
+    expect(document.querySelector("input")).toBeNull();
+    expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/analytics/byok"]);
+    expectSecretGone(received);
   });
 
-  describe("when the API allows the read", () => {
-    const CONFIGURED = {
-      configured: true,
-      base_url: "https://llm.example.test/v1",
-      model: "model-a",
-      key_hint: "wxyz",
-      use_managed_default: false,
-      updated_at: "2026-12-01T10:00:00Z",
-    };
-    const allowRead = (role: Role) => {
-      const { control, calls } = api({ role });
-      control.override = (call) =>
-        call.path === "/api/analytics/byok" && call.method === "GET" ? { status: 200, body: CONFIGURED } : null;
-      return calls;
-    };
+  it.each<[Role]>([["operator"], ["viewer"]])("tells a %s when nothing is configured, or the endpoint is not used", async (role) => {
+    const { state } = api({ role });
+    show(role);
+    expect(await screen.findByTestId("analytics-keys-none")).toBeInTheDocument();
+    expect(screen.getByTestId("analytics-keys-read-only")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    cleanup();
 
-    it("shows a Viewer the metadata and no controls", async () => {
-      const calls = allowRead("viewer");
-      show("viewer");
-      expect(await screen.findByTestId("analytics-keys-hint")).toHaveTextContent("••••wxyz");
-      expect(screen.getByTestId("analytics-keys-read-only")).toBeInTheDocument();
-      expect(screen.queryByTestId("analytics-keys-form")).toBeNull();
-      expect(screen.queryAllByRole("button")).toEqual([]);
-      expect(calls.every((c) => c.method === "GET")).toBe(true);
-    });
+    seedAnalytics(state);
+    seed(state, "/v1/analytics/byok/use-managed-default", {});
+    show(role);
+    expect(await screen.findByText("The endpoint above is stored but not used.")).toBeInTheDocument();
+    // Saving it again is not something this role can do.
+    expect(screen.queryByText(/Save it again/)).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
 
-    it("offers the managed default only to roles with org.update", async () => {
-      allowRead("operator");
-      show("operator");
-      await screen.findByTestId("analytics-keys-hint");
-      // An Operator holds the key capabilities, not org.update.
+  it("offers the changes only to roles with org.update", async () => {
+    for (const role of ["owner", "admin"] as const) {
+      const { state } = api({ role });
+      seedAnalytics(state);
+      show(role);
+      expect(await screen.findByTestId("analytics-keys-use-default")).toBeInTheDocument();
       expect(screen.getByTestId("analytics-keys-form")).toBeInTheDocument();
       expect(screen.getByTestId("analytics-keys-remove")).toBeInTheDocument();
-      expect(screen.queryByTestId("analytics-keys-use-default")).toBeNull();
+      expect(screen.queryByTestId("analytics-keys-read-only")).toBeNull();
       cleanup();
+    }
+  });
 
-      for (const role of ["owner", "admin"] as const) {
-        allowRead(role);
-        show(role);
-        expect(await screen.findByTestId("analytics-keys-use-default")).toBeInTheDocument();
-        cleanup();
-      }
-    });
+  // No menu entry leads a Billing member here. If the role changed while the
+  // screen was open, the refusal is explained.
+  it("explains a read the API refuses for the role", async () => {
+    const { state } = api({ role: "billing" });
+    seedAnalytics(state);
+    show("billing");
+    expect(await screen.findByTestId("analytics-keys-forbidden")).toHaveTextContent("Ask an Owner or an Admin");
+    expect(screen.queryByTestId("analytics-keys-metadata")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
   it.each<[Plan]>([["free"], ["starter"], ["pro"]])("explains the managed default on the %s plan, with no key form", async (plan) => {

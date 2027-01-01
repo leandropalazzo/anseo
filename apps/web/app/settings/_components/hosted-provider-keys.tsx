@@ -1,8 +1,9 @@
 "use client";
 
 // Hosted project provider keys screen (Story 66.7). Your own provider keys are
-// an Agency and Enterprise feature: on other plans the API refuses the list
-// itself, and the screen explains managed credits and offers no form.
+// an Agency and Enterprise feature: on other plans the screen explains managed
+// credits and offers no form. Keys stored before a downgrade are still listed
+// there, and can be removed, but the API does not use them.
 //
 // A key is write-only. It lives in this form until it is sent, and only the
 // `key_hint` the API returns is ever shown again.
@@ -12,7 +13,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import type { SettingsAccess } from "@/lib/settings/access";
-import { BYOK_PLAN_CODE, explain, formatDate, isRoleRefusal, settingsFetch } from "@/lib/settings/client";
+import { explain, formatDate, isRoleRefusal, settingsFetch } from "@/lib/settings/client";
 
 import { bodyText, Field, fieldClass, maskedHint, Note, useWriteGuard } from "./hosted-shared";
 
@@ -38,8 +39,8 @@ type Projects =
 
 type Keys =
   | { kind: "loading" }
-  | { kind: "ready"; keys: KeyEntry[] }
-  | { kind: "managed" }
+  /** `usable` is false when the plan does not include own keys. */
+  | { kind: "ready"; keys: KeyEntry[]; usable: boolean }
   | { kind: "forbidden" }
   | { kind: "error"; text: string };
 
@@ -70,9 +71,10 @@ const removalScope = (entry: KeyEntry, projectName: string): string =>
   entry.project_id === null ? "all projects in this organization" : `the project ${projectName}`;
 
 async function readKeys(projectId: string): Promise<Keys> {
-  const result = await settingsFetch<{ keys?: KeyEntry[] }>(keysPath(projectId));
-  if (result.ok) return { kind: "ready", keys: result.data?.keys ?? [] };
-  if (result.code === BYOK_PLAN_CODE) return { kind: "managed" };
+  const result = await settingsFetch<{ keys?: KeyEntry[]; usable_on_plan?: boolean }>(keysPath(projectId));
+  if (result.ok) {
+    return { kind: "ready", keys: result.data?.keys ?? [], usable: result.data?.usable_on_plan !== false };
+  }
   if (isRoleRefusal(result)) return { kind: "forbidden" };
   return { kind: "error", text: explain(result) };
 }
@@ -247,6 +249,8 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
   }
 
   const stored = keys.kind === "ready" ? keys.keys : [];
+  const usable = keys.kind === "ready" && keys.usable;
+  const unusable = keys.kind === "ready" && !keys.usable;
   const replacing = stored.some((entry) => entry.provider === provider && entry.project_id !== null);
   /** An organization-wide key can only be removed with `org.update`. */
   const canRemove = (entry: KeyEntry) => access.keyRevoke && (entry.project_id !== null || access.orgUpdate);
@@ -289,7 +293,7 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
               Keys could not be loaded. {keys.text}
             </Note>
           )}
-          {keys.kind === "managed" && (
+          {unusable && (
             <div className="flex flex-col gap-[6px]" data-testid="provider-keys-managed">
               <p className="m-0 text-[length:var(--font-size-base)] text-[color:var(--text)]">
                 This workspace runs on managed credits.
@@ -300,12 +304,18 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
               </p>
             </div>
           )}
-          {keys.kind === "ready" && stored.length === 0 && (
+          {unusable && stored.length > 0 && (
+            <Note testId="provider-keys-unused">
+              These keys are stored but not used on the current plan. While a key is stored, runs with its provider can
+              fail.
+            </Note>
+          )}
+          {usable && stored.length === 0 && (
             <Note testId="provider-keys-none">
               No provider key is stored for this project. Runs use managed provider access.
             </Note>
           )}
-          {keys.kind === "ready" && stored.length > 0 && (
+          {stored.length > 0 && (
             <ul className="m-0 flex list-none flex-col p-0" data-testid="provider-keys-list">
               {stored.map((entry) => {
                 const removal = removalOf(entry);
@@ -326,7 +336,7 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-[6px]">
-                    {access.keyCreate && entry.project_id !== null && !removal && (
+                    {usable && access.keyCreate && entry.project_id !== null && !removal && (
                       <Button
                         size="sm"
                         disabled={busy !== null}
@@ -377,9 +387,11 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
               })}
             </ul>
           )}
-          {keys.kind === "ready" && !access.keyCreate && !access.keyRevoke && (
+          {(usable || stored.length > 0) && !access.keyCreate && !access.keyRevoke && (
             <Note testId="provider-keys-read-only">
-              You can see which keys are stored but not change them. An Owner, Admin or Operator can.
+              {usable
+                ? "You can see which keys are stored but not change them. An Owner, Admin or Operator can."
+                : "You can see which keys are stored but not remove them. An Owner or an Admin can."}
             </Note>
           )}
           {saved && <Note testId="provider-keys-saved">{saved}</Note>}
@@ -391,7 +403,7 @@ export function HostedProviderKeysSection({ access }: { access: SettingsAccess }
         </div>
       </Card>
 
-      {keys.kind === "ready" && access.keyCreate && (
+      {usable && access.keyCreate && (
         <Card title={replacing ? "Rotate a key" : "Add a key"}>
           <form
             className="flex flex-col gap-[12px]"

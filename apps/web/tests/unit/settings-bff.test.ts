@@ -345,6 +345,41 @@ describe("what the API answers is passed through", () => {
     expect(JSON.stringify(hosted.api.state.settings)).not.toContain(SECRET.slice(-4));
   });
 
+  it.each(["free", "starter", "pro"])("lists and removes stored keys for an organization now on %s", async (plan) => {
+    await saveBoth();
+    hosted.api.state.settings.plans.org_test_a = plan;
+    await signIn("olivia");
+    const list = ROUTES.find((r) => r.method === "GET" && r.path === KEYS) as Route;
+    const before = await (await call(list)).response.json();
+    expect(before.usable_on_plan).toBe(false);
+    expect(before.keys).toHaveLength(1);
+    expect(before.keys[0]).toMatchObject({ provider: "openai", project_id: PROJECT_UUID, key_hint: "wxyz" });
+    expect((await call(AFTER_SAVE[0])).response.status).toBe(204);
+    expect(await (await call(list)).response.json()).toEqual({ keys: [], usable_on_plan: false });
+  });
+
+  it.each([
+    ["alice", 200],
+    ["vera", 200],
+    ["bill", 403],
+  ])("relays the analytics metadata read for %s with %i, and refuses the changes", async (user, status) => {
+    await saveBoth();
+    await signIn(user);
+    for (const route of [...ROUTES, ...AFTER_SAVE].filter((r) => r.path.startsWith("/api/analytics/"))) {
+      const { response } = await call(route);
+      const body = await response.json();
+      expect(response.status, label(route)).toBe(route.method === "GET" ? status : 403);
+      if (response.ok) {
+        expect(Object.keys(body).sort()).toEqual(
+          ["base_url", "configured", "key_hint", "model", "updated_at", "use_managed_default"],
+        );
+        expect(body.key_hint).toBe(SECRET.slice(-4));
+      } else {
+        expect(body.error).toBe("auth_forbidden");
+      }
+    }
+  });
+
   it("keeps 204 for a removal", async () => {
     await saveBoth();
     await signIn("olivia");

@@ -1482,7 +1482,7 @@ fn add_governed_analytics(spec: &mut serde_json::Value) {
             "/v1/analytics/byok": {
                 "get": {
                     "operationId": "getAnalyticsByok",
-                    "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key.",
+                    "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four characters. Hosted: every organization role except Billing may read it; a project API key may not.",
                     "parameters": [project],
                     "responses": { "200": response("Configuration.", "AnalyticsByokConfig"), "401": unauthorized, "403": byok_forbidden }
                 },

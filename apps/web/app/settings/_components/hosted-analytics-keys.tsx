@@ -2,7 +2,8 @@
 
 // Hosted analytics model keys screen (Story 66.7): the model endpoint that
 // answers analytics questions for this organization. Agency and Enterprise can
-// set their own; other plans use the managed default.
+// set their own; other plans use the managed default. Owners and Admins change
+// it; Operators and Viewers read it.
 //
 // The key is write-only. Only the metadata the API returns is shown.
 
@@ -11,7 +12,7 @@ import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
-import type { SettingsAccess } from "@/lib/settings/access";
+import { analyticsKeyWrites, type SettingsAccess } from "@/lib/settings/access";
 import { BYOK_PLAN_CODE, explain, formatDate, isRoleRefusal, settingsFetch, type ApiResult } from "@/lib/settings/client";
 
 import { bodyText, Detail, Field, fieldClass, maskedHint, Note, useWriteGuard } from "./hosted-shared";
@@ -51,6 +52,7 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const guard = useWriteGuard();
+  const may = analyticsKeyWrites(access);
 
   /** Show what the API holds, and start the form from it. */
   function show(next: Load) {
@@ -189,7 +191,7 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
             It is included in this plan, so there is no key to add here. Using your own model endpoint is available
             on the Agency and Enterprise plans.
           </p>
-          {access.orgUpdate && access.keyRevoke && (
+          {may.useDefault && (
             <>
               <p className={bodyText}>
                 If this organization set its own endpoint on an earlier plan, you can make sure it is no longer used.
@@ -242,22 +244,22 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
           )}
           {configured && !usingOwn && (
             <p className={bodyText}>
-              The endpoint above is stored but not used. Save it again with its key to use it.
+              The endpoint above is stored but not used.{may.set && " Save it again with its key to use it."}
             </p>
           )}
-          {!access.keyCreate && !access.keyRevoke && (
+          {!may.set && !may.remove && (
             <Note testId="analytics-keys-read-only">
               You can see this configuration but not change it. An Owner or an Admin can.
             </Note>
           )}
-          {configured && (access.keyRevoke || access.orgUpdate) && (
+          {configured && (may.remove || may.useDefault) && (
             <div className="flex flex-wrap items-center gap-[6px]">
-              {access.orgUpdate && access.keyRevoke && usingOwn && (
+              {may.useDefault && usingOwn && (
                 <Button disabled={busy !== null} onClick={switchToManagedDefault} data-testid="analytics-keys-use-default">
                   {busy === "default" ? "Switching…" : "Use the managed default"}
                 </Button>
               )}
-              {access.keyRevoke && !confirming && (
+              {may.remove && !confirming && (
                 <Button
                   variant="ghost"
                   disabled={busy !== null}
@@ -288,7 +290,7 @@ export function HostedAnalyticsKeysSection({ access }: { access: SettingsAccess 
         </div>
       </Card>
 
-      {access.keyCreate && (
+      {may.set && (
         <Card title={configured ? "Change the endpoint or rotate its key" : "Use your own model endpoint"}>
           <form
             className="flex flex-col gap-[12px]"

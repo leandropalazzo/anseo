@@ -77,7 +77,7 @@ function seed() {
       );
     }
   }
-  // Story 66.7: Org A is on the Agency plan, which may read provider keys.
+  // Story 66.7: Org A is on the Agency plan, which may use its own provider keys.
   // Org B has no entitlement row, which the API reads as the Free plan.
   sql.push(
     `INSERT INTO org_entitlements (org_id, plan, seat_count) VALUES (${orgId("org_real_a")}, 'agency', 5) ` +

@@ -212,6 +212,48 @@ for (const plan of ["free", "starter", "pro"] as const) {
   });
 }
 
+for (const [plan, user, removes] of [
+  ["free", USERS.owner, true],
+  ["starter", USERS.operator, true],
+  ["pro", USERS.viewer, false],
+] as const) {
+  test(`keys stored before a change to ${plan} are listed as unused for ${user}`, async ({
+    page,
+    browser,
+    baseURL,
+    axe,
+  }) => {
+    await seedKeys(browser, baseURL as string);
+    await setPlan(plan);
+    await openSettings(page, user, "provider-keys");
+    const row = page.getByTestId("provider-key-anthropic");
+    await expect(row).toContainText("••••wxyz");
+    await expect(page.getByTestId("provider-keys-managed")).toContainText("managed credits");
+    await expect(page.getByTestId("provider-keys-unused")).toContainText(
+      "These keys are stored but not used on the current plan.",
+    );
+    await expect(page.getByTestId("provider-keys-form")).toHaveCount(0);
+    await expect(page.locator('[data-testid="hosted-provider-keys"] input')).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Rotate the Anthropic key" })).toHaveCount(0);
+    await axe('[data-testid="settings-page"]');
+
+    const remove = page.getByRole("button", { name: "Remove the Anthropic key" });
+    if (!removes) {
+      await expect(remove).toHaveCount(0);
+      await expect(page.getByTestId("provider-keys-read-only")).toBeVisible();
+      return;
+    }
+    await remove.click();
+    await expect(page.getByTestId("provider-keys-confirm-text")).toContainText("Remove the Anthropic key from the project");
+    await page.getByRole("button", { name: "Confirm removal of the Anthropic key" }).click();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByTestId("provider-keys-unused")).toHaveCount(0);
+    await page.reload();
+    await expect(page.getByTestId("provider-keys-managed")).toBeVisible();
+    await expect(row).toHaveCount(0);
+  });
+}
+
 test("the Enterprise plan offers the key form", async ({ page }) => {
   await setPlan("enterprise");
   await openSettings(page, USERS.owner, "provider-keys");
@@ -268,15 +310,32 @@ test("an Owner sets an analytics endpoint, switches to the managed default and r
   await expect(page.getByTestId("analytics-keys-none")).toBeVisible();
 });
 
-test("an Operator and a Viewer are told the API refuses the analytics key read", async ({ page, browser, baseURL }) => {
+test("an Operator and a Viewer read the analytics key metadata and cannot change it", async ({
+  page,
+  browser,
+  baseURL,
+  axe,
+}) => {
   await seedKeys(browser, baseURL as string);
   for (const user of [USERS.operator, USERS.viewer]) {
     await page.context().clearCookies();
     await openSettings(page, user, "analytics-keys");
-    await expect(page.getByTestId("analytics-keys-forbidden")).toContainText("Ask an Owner or an Admin");
-    await expect(page.getByTestId("analytics-keys-form")).toHaveCount(0);
-    const refused = await writeFromPage(page, "/api/analytics/byok/use-managed-default", {});
-    expect(refused.status).toBe(403);
+    await expect(page.getByTestId("analytics-keys-metadata")).toContainText("https://llm.example.test/v1");
+    await expect(page.getByTestId("analytics-keys-hint")).toHaveText("••••wxyz");
+    await expect(page.getByTestId("analytics-keys-read-only")).toBeVisible();
+    await expect(page.getByTestId("analytics-keys-forbidden")).toHaveCount(0);
+    await expect(page.getByTestId("hosted-analytics-keys").locator("button, input")).toHaveCount(0);
+    expect(await secretVisibleIn(page, SECRET)).toEqual([]);
+    await axe('[data-testid="settings-page"]');
+    for (const [method, path] of [
+      ["POST", "/api/analytics/byok"],
+      ["DELETE", "/api/analytics/byok"],
+      ["POST", "/api/analytics/byok/use-managed-default"],
+    ] as const) {
+      const refused = await writeFromPage(page, path, {}, method);
+      expect(refused.status, `${user} ${method} ${path}`).toBe(403);
+      expect(JSON.parse(refused.text).error).toBe("auth_forbidden");
+    }
   }
 });
 

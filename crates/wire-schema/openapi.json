@@ -4201,7 +4201,7 @@
             "description": "service_unavailable: a capability, plan, caller-resolution, or brand access check could not be completed."
           }
         },
-        "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key."
+        "summary": "BYOK endpoint metadata (Agency and Enterprise). Never returns the key: `key_hint` is its last four characters. Hosted: every organization role except Billing may read it; a project API key may not."
       },
       "post": {
         "description": "Also served at `/api/v1/analytics/byok` with identical authentication and schemas.",
@@ -8760,7 +8760,7 @@
     "/v1/projects/{project_id}/providers/byo-key": {
       "delete": {
         "operationId": "deleteBYOKey",
-        "summary": "Story 60.3 \u2014 Hard-delete a BYO provider API key for a project. Requires Agency or Enterprise plan. Returns 204 on success, 404 when no key exists for the given provider.",
+        "summary": "Story 60.3 \u2014 Hard-delete a BYO provider API key for a project. Allowed on every plan, so a downgraded organization can remove its stored keys. Returns 204 on success, 404 when no key exists for the given provider.",
         "parameters": [
           {
             "in": "path",
@@ -8810,7 +8810,7 @@
                 }
               }
             },
-            "description": "Missing agency/enterprise plan or missing OrgContext"
+            "description": "`auth_forbidden`: a missing capability (`organization` scope also needs `org:update`); `project_key_forbidden`: the API key belongs to another project; or `byok_requires_agency_or_enterprise` when the request has no organization."
           },
           "404": {
             "content": {
@@ -8826,7 +8826,7 @@
       },
       "get": {
         "operationId": "listBYOKeys",
-        "summary": "Story 60.3 \u2014 List BYO provider API key metadata for a project (no plaintext). Requires Agency or Enterprise plan.",
+        "summary": "Story 60.3 \u2014 List BYO provider API key metadata for a project (no plaintext; `key_hint` is the last four characters). Allowed on every plan; the keys are used for runs on the Agency and Enterprise plans only.",
         "parameters": [
           {
             "in": "path",
@@ -8875,6 +8875,10 @@
                           }
                         }
                       }
+                    },
+                    "usable_on_plan": {
+                      "type": "boolean",
+                      "description": "`false` when the organization's plan does not include own keys: the listed keys are stored but not used. Absent on the Agency and Enterprise plans."
                     }
                   }
                 }
@@ -8893,7 +8897,7 @@
                 }
               }
             },
-            "description": "Missing agency/enterprise plan or missing OrgContext"
+            "description": "`auth_forbidden`: a missing capability; `project_key_forbidden`: the API key belongs to another project; or `byok_requires_agency_or_enterprise` when the request has no organization."
           }
         }
       },

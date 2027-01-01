@@ -19,7 +19,7 @@ export interface SettingsAccess {
   keyCreate: boolean;
   /** `api_key.revoke`: remove a key. */
   keyRevoke: boolean;
-  /** `org.update`: organization-wide keys and the managed default. */
+  /** `org.update`: organization-wide keys, and every change to the analytics model key. */
   orgUpdate: boolean;
 }
 
@@ -52,6 +52,18 @@ const MATRIX: Readonly<Record<Role, SettingsAccess>> = {
 
 export const isRole = (value: unknown): value is Role =>
   typeof value === "string" && (ROLES as readonly string[]).includes(value);
+
+/**
+ * Who may change the analytics model key. Each change needs `org.update` with
+ * the key capability, as `byok_gate` and `use_managed_default` ask in
+ * `apps/api/src/routes/analytics_agent.rs`. Reading its metadata needs
+ * `keyList` only.
+ */
+export const analyticsKeyWrites = (access: SettingsAccess) => ({
+  set: access.keyCreate && access.orgUpdate,
+  remove: access.keyRevoke && access.orgUpdate,
+  useDefault: access.keyRevoke && access.orgUpdate,
+});
 
 export function accessFor(role: unknown): SettingsAccess {
   return isRole(role) ? MATRIX[role] : NO_ACCESS;

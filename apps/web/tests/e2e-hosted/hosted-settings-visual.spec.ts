@@ -76,13 +76,25 @@ const SHOTS: ReadonlyArray<Shot> = [
   { screen: "provider-keys", role: "owner", plan: "starter", ready: "provider-keys-managed" },
   { screen: "provider-keys", role: "owner", plan: "pro", ready: "provider-keys-managed" },
   { screen: "provider-keys", role: "viewer", plan: "pro", ready: "provider-keys-managed" },
+  // Keys stored before a downgrade: listed, unused, and removable by role.
+  { screen: "provider-keys", role: "owner", plan: "pro", seeded: true, ready: "provider-keys-unused" },
+  { screen: "provider-keys", role: "operator", plan: "starter", seeded: true, ready: "provider-keys-unused" },
+  { screen: "provider-keys", role: "viewer", plan: "free", seeded: true, ready: "provider-keys-read-only" },
+  {
+    screen: "provider-keys",
+    role: "owner",
+    plan: "pro",
+    seeded: true,
+    ready: "provider-keys-unused",
+    confirmRemoval: true,
+  },
 
   // Analytics model keys.
   { screen: "analytics-keys", role: "owner", plan: "agency", seeded: true, ready: "analytics-keys-metadata" },
   { screen: "analytics-keys", role: "owner", plan: "agency", ready: "analytics-keys-none" },
   { screen: "analytics-keys", role: "admin", plan: "enterprise", seeded: true, ready: "analytics-keys-metadata" },
-  { screen: "analytics-keys", role: "operator", plan: "agency", seeded: true, ready: "analytics-keys-forbidden" },
-  { screen: "analytics-keys", role: "viewer", plan: "agency", seeded: true, ready: "analytics-keys-forbidden" },
+  { screen: "analytics-keys", role: "operator", plan: "agency", seeded: true, ready: "analytics-keys-read-only" },
+  { screen: "analytics-keys", role: "viewer", plan: "agency", seeded: true, ready: "analytics-keys-read-only" },
   { screen: "analytics-keys", role: "owner", plan: "free", ready: "analytics-keys-managed" },
   { screen: "analytics-keys", role: "owner", plan: "starter", ready: "analytics-keys-managed" },
   { screen: "analytics-keys", role: "owner", plan: "pro", ready: "analytics-keys-managed" },
