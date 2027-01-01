@@ -1,7 +1,8 @@
 //! The WorkOS management API calls provisioning needs.
 //!
-//! Every failure is one [`Unavailable`]: the caller writes nothing and answers
-//! 503. Errors are logged without URLs, which can carry an email address.
+//! Every failure is one [`Unavailable`]. The caller decides what follows: most
+//! answer 503 and write nothing, and some make a second call first. Errors are
+//! logged without URLs, which can carry an email address.
 //!
 //! A 404 is an answer for three calls and a failure for the other five:
 //!

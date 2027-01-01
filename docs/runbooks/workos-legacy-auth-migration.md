@@ -201,16 +201,16 @@ Each membership event the API handles gets one of these outcomes in
 | `membership_not_applied_user_deleted` | the WorkOS user was deleted: the stored memberships name a role, it was not written, and nothing was removed |
 
 Provisioning uses the same stored memberships. `POST /v1/workspaces` stores
-the WorkOS membership it read from the WorkOS API as one more event, with a
-time taken before that read, and the role is then what the stored memberships
-say. So the `organization_membership.created` event that WorkOS sends for the
-owner of a new organization changes nothing, whether it arrives before or
-after the workspace is created and whatever role slug it carries, unless it
-is a real later change in WorkOS (an event created after that time with
-another known role, a suspension or a deletion). Such a change is applied. If
-it is already stored when provisioning writes, provisioning writes nothing,
-logs `provisioning.superseded` and answers 503; a later request reads WorkOS
-again. `docs/hosted-web-auth.md` has the details.
+each WorkOS membership it uses as one more event, with a time taken before it
+read WorkOS, and the role is then what the stored memberships say. So the
+`organization_membership.created` event that WorkOS sends for the owner of a new organization changes no role, whether it arrives before or
+after the workspace is created, if it carries the slug `owner` or a slug that
+is not one of the five. An event created after that time with another known
+role, a suspension or a deletion counts as a later change and is applied. If
+it is already stored when provisioning writes a new workspace, provisioning
+writes nothing, logs `provisioning.superseded` and answers 503; a later
+request reads WorkOS again. A user who joins an organization gets the role of
+such an event instead. `docs/hosted-web-auth.md` has the details.
 
 **Operator requirement: a synchronized clock on the API host (for example
 NTP).** The time of the state that provisioning stores comes from the API
@@ -253,19 +253,21 @@ processed. The outcome stored in `workos_webhook_events.outcome` is one of:
 | `operator_already_deactivated` | the mapped operator was deactivated earlier; the tombstone is recorded |
 
 After a tombstone, `POST /v1/workspaces` answers 403 `account_deactivated` for
-that user before it calls WorkOS, whether or not WorkOS still knows the user. A
-deactivated operator gets the same answer. Neither the webhook (`membership_not_applied_user_deleted`) nor
+that user before it calls the WorkOS API, whether or not WorkOS still knows the
+user. The checks of the token, the switch, the rate limits, the request body
+and Turnstile come first. A deactivated operator gets the same answer. Neither the webhook (`membership_not_applied_user_deleted`) nor
 the worker sweep (`email.membership_not_applied_user_deleted` in its log)
 gives them a role or changes one. Removals still apply to a deleted user: a
-deleted or inactive membership removes their role (`membership_removed`),
-also when another membership of theirs is active, and a deleted membership
-removes their brand grants. A membership event with an unknown role slug is
-`membership_role_unknown` for a deleted user as for anyone, with the same
-warning. No code path removes a tombstone.
+deleted or inactive membership that was not applied yet removes their role in
+that organization (`membership_removed`), also when another membership of
+theirs there is active, and a deleted membership removes their brand grants
+there. A membership event with an unknown role slug logs the same warning for a
+deleted user as for anyone, and is `membership_role_unknown` when the user has
+an operator. No code path removes a tombstone.
 
 Locks: `user.deleted`, the membership handler, the worker sweep and
 provisioning all take a lock on the WorkOS user first, and membership locks of
-that user only after it. They cannot deadlock.
+that user only after it. So these locks cannot deadlock.
 
 The receiver writes `workos_webhook_events`, `workos_memberships` and
 `workos_deleted_users` as the runtime role of section 1.1. The tombstone
@@ -294,16 +296,16 @@ set `ANSEO_WEB_CLIENT_IP_SOURCE_HEADER` to the header the hosting platform sets
 to the real client address (for example `Fly-Client-IP`) and `ANSEO_CLIENT_IP_HEADER`
 to the same header name the API reads; the BFF then forwards that one address.
 
-Log events to watch. None of them carries a token or an email address. Only
-those with `workos_user_id` in the column "Fields" say which user it was about.
+Log events to watch. None of them has a field for a token or an email address.
+Only those with `workos_user_id` in the column "Fields" say which user it was about.
 
 | Event | Level | Fields | What to do |
 |---|---|---|---|
 | `provisioning.workos_organization_left` | warning | `workos_user_id`, `workos_org_id`, `created_by_request`, `reason`. With the reason `creation_unanswered`: `external_id` instead of `workos_org_id` | A request left in WorkOS an organization for a self-created workspace, or possibly one, that no workspace is known to be bound to. Follow the steps below |
 | `provisioning.workos_organization_cleanup_failed` | warning | `workos_user_id`, `workos_org_id` | The API tried to delete the organization it had created for a user who is gone, and WorkOS did not confirm it. Follow the steps below; do not delete it without them |
 | `provisioning.workos_organization_discarded` | info | `workos_user_id`, `workos_org_id` | The API deleted the organization it had created for a user who is gone, or WorkOS answered that it does not exist (404). Nothing to do, except at the first such line: look in WorkOS whether the organization is really gone |
-| `provisioning.workos_failed` | error | `operation`, `status`, `error`. No `status` when WorkOS gave no answer or the answer was about something else | A call to WorkOS failed or its answer was not usable. `operation` names the call. The line does not say which user it was about. Most such requests answer 503. Many lines with the same `operation` point to an outage or to a wrong assumption about WorkOS: see "Before sign-ups open" below |
-| `provisioning.workos_listing_too_long` | error | `operation` | A WorkOS list did not end after 20 pages. The request answered 503 |
+| `provisioning.workos_failed` | error | `operation`, `status`, `error`. No `status` when WorkOS gave no answer or the answer was about something else | A call to WorkOS failed or its answer was not usable. `operation` names the call. The line does not say which user it was about. Most such requests answer 503; a request can also recover with a second call. Many lines with the same `operation` point to an outage or to a wrong assumption about WorkOS: see "Before sign-ups open" below |
+| `provisioning.workos_listing_too_long` | error | `operation` | A WorkOS list did not end after 20 pages. It counts as a failed call |
 | `provisioning.superseded` | info | `workos_user_id` | The request answered 503 because the stored membership events do not give the role that the request read (a newer event, or a deleted membership). See the text on the two clocks above |
 | `workspace_provisioning.unknown_role` | warning | `workos_user_id` | A WorkOS membership has no role or one that is not an Anseo role. It was skipped. Correct the role in WorkOS |
 
@@ -319,20 +321,20 @@ every reason. Keep their order: a user can try again between any two of them.
 Run the queries on the primary database, not on a replica: a replica can lack
 a workspace that was just committed.
 
-1. **Find the organization in WorkOS**, by the `workos_org_id` of the warning. With the reason `creation_unanswered` the warning has no organization id: look for the organization with the `external_id` of the warning and take its organization id. If WorkOS has no such organization, there is nothing to delete; stop. With `creation_unanswered` look once more a quarter of an hour later, in case WorkOS finished the creation late.
+1. **Find the organization in WorkOS**, by the `workos_org_id` of the warning. With the reason `creation_unanswered` the warning has no organization id: look for the organization with the `external_id` of the warning and take its organization id. If WorkOS has no such organization, there is nothing to delete; stop. If WorkOS has more than one with that external id, take each of them through the steps. With `creation_unanswered` look once more a quarter of an hour later, in case WorkOS finished the creation late.
 2. **Find out whether a request can still bind it.** Do this before step 3, never after it.
    1. `SELECT id, deactivated_at FROM operators WHERE workos_user_id = '<workos_user_id>'`. If there is a row, no request can bind the organization from now on: a new workspace and its operator are committed together, and a user who has an operator, active or not, never gets another workspace from a request. Go to step 3.
    2. No row: `SELECT deleted_at FROM workos_deleted_users WHERE workos_user_id = '<workos_user_id>'`. If there is a row, every write for this user is refused from now on. Go to step 3.
    3. No row in either: look the user up in WorkOS by the user id.
       - **WorkOS no longer has the user.** The `user.deleted` event has not been recorded yet, and a request that is still running can commit a workspace. Do not delete the organization yet. Start step 2 again when the event has been recorded. If it never is, wait one hour from the moment you saw that the user is gone, then go to step 3. New requests of this user are refused with 401, and a request runs for minutes at most.
-      - **WorkOS still has the user.** Do not delete the organization; stop. A request of this user can bind it at any moment. This is also so while their requests are refused (for example 403 `membership_removed` or 409 `invitation_pending`), because that ends when the membership or the invitation changes in WorkOS. Note the organization and run these steps again later: they come to an end when the user has an operator or is deleted. If the user joined another organization, the operator row is there and the steps lead to the deletion.
+      - **WorkOS still has the user.** Do not delete the organization; stop. A request of this user can bind it at any moment. This is also so while their requests are refused (for example 403 `membership_removed` or 409 `invitation_pending`), because that can end when the membership or the invitation changes in WorkOS. Note the organization and run these steps again later: they come to an end when the user has an operator or is deleted. If the user joined another organization, the operator row is there and the steps lead to the deletion.
 3. **Right before every deletion**, also when you ran it earlier: `SELECT id FROM organizations WHERE workos_org_id = '<organization id>'`.
    - There is a row: stop. The organization has a workspace. Never delete it.
    - There is no row: delete the organization in the WorkOS dashboard now. If anything comes between this query and the deletion, run the query again first.
 
 When the API process stops during a request, or the request panics because
-of a bug, nothing is logged, and an organization that WorkOS had already
-created stays there. A restart that waits for open connections does not wait
+of a bug, no warning names an organization that WorkOS had already created, and
+the organization stays there. A restart that waits for open connections does not wait
 for a request whose caller has closed the connection. Such an organization has
 an external id that starts with `anseo-selfserve:`, and no row of
 `organizations` has its id in `workos_org_id`. The same steps apply to it; the
@@ -345,35 +347,44 @@ users:
 1. Try the full flow against a real WorkOS environment. This has never been
    done from this repository; the tests use a local fake. Compare the result of
    EVERY step with the expected one; looking for 503 is not enough.
-   `docs/hosted-web-auth.md` ("Expected results") has the steps in full:
+   `docs/hosted-web-auth.md` ("Trial steps") has the steps in full. The
+   letters are the same there.
 
    | Step | Expected result |
    |---|---|
-   | New user | 201, role `owner`, one workspace |
-   | The same request again, a few minutes later | 200, same `org_id`, role still `owner` |
-   | A retry with the WorkOS organization of an earlier attempt | 201, role `owner`, and that same organization; no second one in WorkOS |
-   | Invited user who has not accepted | 409 `invitation_pending` |
-   | Invited user who accepted | 200, the inviting workspace, the invited role |
-   | Invited user who accepted and was removed or deactivated in WorkOS | 403 `membership_removed` |
-   | Role changed in WorkOS | the repeated request shows the new role; webhook outcome `membership_synced` |
-   | User deleted in WorkOS, with a token that has not expired | 401 until the event is recorded, then 403 `account_deactivated` |
+   | A. New user | 201, role `owner`, one workspace |
+   | B. The same user again, a few minutes later | 200, same `org_id`, role still `owner` |
+   | C. New user whose WorkOS organization exists already, with the role `viewer` | 201, role `owner`, that same organization |
+   | D. Invited user who has not accepted | 409 `invitation_pending` |
+   | E. As D, with a capital letter in the invited address | 409 `invitation_pending` |
+   | F. The user of D after accepting | 200, the inviting workspace, the invited role |
+   | G. Invited user who accepted and was removed in WorkOS | 403 `membership_removed` |
+   | H. User added in WorkOS **without an invitation**, then deactivated | 403 `membership_removed` |
+   | I. Role changed in WorkOS | 200 with the new role; webhook outcome `membership_synced` |
+   | J. Member removed in WorkOS, then added again | 403 `membership_removed`, then 200 |
+   | K. User deleted in WorkOS, with a token that has not expired | 401 until the event is recorded, then 403 `account_deactivated` |
 
-   A wrong assumption about WorkOS shows in one of these ways:
-   - 503, mostly with `provisioning.workos_failed`. A missing or ignored role
-     gives 503 for new users without that event.
-   - 401 for everyone, with nothing in the log: the path of `get_user` is wrong.
-   - 403 for everyone: `email_not_verified` when `email_verified` has another
-     name. 403 `unknown_role` for invited users when the role is missing.
-   - **A normal answer that is wrong.** These cases do NOT fail closed, and the
-     log shows no failure. If the invitation states `pending` or `accepted`, or
-     the organization id of an invitation, have another name, an invited or a
-     removed user gets 201 and a workspace of their own. If the paging field of
-     lists has another name, only the first 100 entries are read. If WorkOS
-     sends no event for a change or a deletion, or answers with an old state,
-     an old role stays or an operator is not deactivated.
+   During the steps the API log has none of the events
+   `provisioning.workos_failed`, `provisioning.workos_listing_too_long`,
+   `provisioning.workos_organization_left` and
+   `workspace_provisioning.unknown_role`.
 
-   `docs/hosted-web-auth.md` ("What a wrong assumption looks like") goes
-   through every assumption.
+   The steps do not show every wrong assumption. Make the four direct checks
+   of `docs/hosted-web-auth.md` too: P1 paging of lists, P2 external id and
+   deletion of an organization, P3 the fields and states of invitations, P4 a
+   deleted user.
+
+   **Some wrong assumptions do not fail closed.** The caller gets a normal
+   answer, and the log need not show anything:
+   - an invited user, a removed user or a **deactivated member** gets 201 and a
+     workspace of their own instead of 409 or 403 (steps D, E, G and H, and P3);
+   - only the first page of a list is read (P1);
+   - a member gets or keeps an old role, or the operator of a deleted user is
+     not deactivated, because WorkOS answers with an old state or sends no
+     event. The steps show this only for the changes made in them.
+
+   "What shows a wrong assumption" in `docs/hosted-web-auth.md` goes through
+   every assumption and names the step or the check.
 2. Confirm in the WorkOS dashboard that the access-token duration is 10
    minutes or less (`docs/hosted-web-auth.md`, `session.revoked`).
 3. Create the five role slugs in WorkOS (section 1.2 above).
