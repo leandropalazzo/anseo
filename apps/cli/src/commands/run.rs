@@ -58,8 +58,7 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
         build_real_registry(&config)?
     };
 
-    let orchestrator = Orchestrator::new(config.clone(), registry);
-    let records = orchestrator.run_all(filter).await;
+    let records = run_matrix(&config, registry, filter).await;
     let summary = RunSummary::from_records(&records);
 
     emit_records(&records);
@@ -69,17 +68,8 @@ pub async fn run(args: RunArgs) -> Result<(), OpenGeoError> {
     // forget — useful for `--use-mock-provider` smoke tests in CI and dry-run
     // shell pipelines.
     if let Ok(database_url) = std::env::var("DATABASE_URL") {
-        let storage = Storage::connect(&database_url).await.map_err(|e| {
-            OpenGeoError::Internal(anyhow::anyhow!("connecting to {database_url}: {e}"))
-        })?;
-        storage
-            .migrate()
-            .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("migrate: {e}")))?;
-        persist_records(&storage, &config, &records)
-            .await
-            .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("persist: {e}")))?;
-        eprintln!("Persisted {} runs to the database.", records.len());
+        let persisted = persist_to_database(&database_url, &config, &records).await?;
+        eprintln!("Persisted {persisted} runs to the database.");
     }
 
     // Exit code mapping (FR-2):
@@ -139,7 +129,80 @@ fn build_filter(
     })
 }
 
-fn build_real_registry(config: &Config) -> Result<ProviderRegistry, OpenGeoError> {
+/// Run the (prompt × provider × model) matrix of `config` through the
+/// orchestrator. One record per cell, success or failure.
+///
+/// This is the single run path of the CLI: `anseo prompt run` and the Tier 0
+/// first benchmark of `anseo init` (Story 37.13) both call it, so a record's
+/// `source` is decided in one place, by the provider that answered
+/// (Story 37.15).
+pub(crate) async fn run_matrix(
+    config: &Config,
+    registry: ProviderRegistry,
+    filter: OrchestratorFilter,
+) -> Vec<PromptRunRecord> {
+    Orchestrator::new(config.clone(), registry)
+        .run_all(filter)
+        .await
+}
+
+/// Connect to `database_url`, apply pending migrations and store `records`
+/// through [`persist_records`], which writes each record's own `source`.
+/// Returns the number of runs stored.
+pub(crate) async fn persist_to_database(
+    database_url: &str,
+    config: &Config,
+    records: &[PromptRunRecord],
+) -> Result<usize, OpenGeoError> {
+    let storage = Storage::connect(database_url).await.map_err(|e| {
+        OpenGeoError::Internal(anyhow::anyhow!(
+            "connecting to {}: {e}",
+            redact_database_url(database_url)
+        ))
+    })?;
+    storage
+        .migrate()
+        .await
+        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("migrate: {e}")))?;
+    let persisted = persist_records(&storage, config, records)
+        .await
+        .map_err(|e| OpenGeoError::Internal(anyhow::anyhow!("persist: {e}")))?;
+    Ok(persisted.len())
+}
+
+/// `database_url` as it may be shown in an error message: host, port, user
+/// and database name stay, the password is replaced. A value that is not a
+/// URL is not shown at all, since nothing in it can be told apart from a
+/// password.
+pub(crate) fn redact_database_url(database_url: &str) -> String {
+    match reqwest::Url::parse(database_url) {
+        Ok(mut url) => {
+            if url.password().is_some() && url.set_password(Some("***")).is_err() {
+                return "the database (URL not shown)".to_string();
+            }
+            // A password can also travel as a query parameter
+            // (`?password=…`, `?sslpassword=…`).
+            let query: Vec<(String, String)> = url
+                .query_pairs()
+                .map(|(key, value)| {
+                    let value = if key.to_ascii_lowercase().contains("password") {
+                        "***".to_string()
+                    } else {
+                        value.into_owned()
+                    };
+                    (key.into_owned(), value)
+                })
+                .collect();
+            if !query.is_empty() {
+                url.query_pairs_mut().clear().extend_pairs(query);
+            }
+            url.to_string()
+        }
+        Err(_) => "the database (URL not shown)".to_string(),
+    }
+}
+
+pub(crate) fn build_real_registry(config: &Config) -> Result<ProviderRegistry, OpenGeoError> {
     // Shared with the API path; see `crates/providers/src/registry.rs`.
     // Missing-secret providers are omitted from the registry; the
     // orchestrator synthesises a `failed` record for them on dispatch.
@@ -221,6 +284,54 @@ providers:
   - name: openrouter
     models: [openai/gpt-4o, anthropic/claude-3.5-sonnet]
 "#;
+
+    #[test]
+    fn database_url_is_shown_without_its_password() {
+        assert_eq!(
+            redact_database_url("postgres://anseo:s3cret-pw@db.example:5432/anseo"),
+            "postgres://anseo:***@db.example:5432/anseo"
+        );
+        // Nothing to hide: unchanged.
+        assert_eq!(
+            redact_database_url("postgres://anseo@localhost/anseo"),
+            "postgres://anseo@localhost/anseo"
+        );
+        // Percent-encoded password, and a password in the query string.
+        let shown = redact_database_url(
+            "postgresql://u:p%40ss%2Fword@h/db?sslmode=require&password=q-secret&sslpassword=k-secret",
+        );
+        for secret in ["p%40ss", "p@ss", "q-secret", "k-secret"] {
+            assert!(!shown.contains(secret), "{shown}");
+        }
+        assert!(shown.contains("sslmode=require"), "{shown}");
+        assert!(shown.starts_with("postgresql://u:***@h/db?"), "{shown}");
+        // Not a URL: nothing of it is repeated.
+        let shown = redact_database_url("host=db password=kv-secret");
+        assert!(!shown.contains("kv-secret"), "{shown}");
+        assert!(!shown.contains("host=db"), "{shown}");
+    }
+
+    /// The connection error of `anseo prompt run` and of the first benchmark
+    /// names the database without the password.
+    #[sqlx::test]
+    async fn connection_error_does_not_show_the_database_password(_pool: PgPool) {
+        let mut url =
+            reqwest::Url::parse(&std::env::var("DATABASE_URL").expect("DATABASE_URL")).unwrap();
+        // The test server, a database that does not exist: refused at once.
+        // (A fixed short name: the server cuts database names at 63 bytes, so
+        // a suffix on this test's own database name could be cut away.)
+        url.set_path("anseo_37_13_no_such_database");
+        url.set_password(Some("pw-canary-run")).unwrap();
+        let config = Config::from_yaml_str(YAML).unwrap();
+
+        let error = persist_to_database(url.as_str(), &config, &[])
+            .await
+            .unwrap_err();
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("pw-canary-run"), "{shown}");
+        assert!(shown.contains(":***@"), "{shown}");
+        assert!(shown.contains("/anseo_37_13_no_such_database"), "{shown}");
+    }
 
     /// Story 37.15: everything `--use-mock-provider` registers is a mock.
     #[test]

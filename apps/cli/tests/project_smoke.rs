@@ -11,18 +11,20 @@
 //! `apps/cli/src/commands/project.rs` (marker round-trip, name/id matching);
 //! these binary-level tests prove the verbs and the global flag are reachable.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 fn scaffold() -> TempDir {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -145,11 +147,4 @@ fn global_project_flag_position_independent() {
         .failure()
         .code(64)
         .stderr(contains("DATABASE_URL"));
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

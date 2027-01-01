@@ -3,20 +3,30 @@
 //!
 //! Tests spawn the real `ogeo` binary via `assert_cmd` against a temp dir so
 //! they exercise argument parsing, exit codes, and stdout/stderr.
+//!
+//! Every `anseo init` here goes through `common::init_scaffold`: an isolated
+//! home directory (the Story 37.9 sentinel file must not be shared between
+//! tests or with the developer's machine), no `DATABASE_URL`, provider key or
+//! passphrase in the child's environment, and `--skip-benchmark`, because
+//! these tests are about the scaffold, the tier and the flags. Since
+//! Story 37.13 a Tier 0 init without that flag needs a provider key and runs
+//! a benchmark; that path is covered in `init_benchmark.rs`.
+
+mod common;
 
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 #[test]
 fn init_in_empty_dir_scaffolds_three_files() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -32,8 +42,8 @@ fn init_in_empty_dir_scaffolds_three_files() {
 #[test]
 fn init_writes_a_valid_schema_v0_1_config() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -56,8 +66,8 @@ fn init_writes_a_valid_schema_v0_1_config() {
 #[test]
 fn init_yes_writes_tier_0() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--yes", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -81,8 +91,8 @@ fn init_yes_writes_tier_0() {
 fn init_non_tty_stdin_defaults_to_tier_0() {
     // Any piped stdin is non-TTY → tier 0, regardless of content.
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .write_stdin("2\n") // would be tier 2 in a TTY; non-TTY → tier 0
         .assert()
@@ -99,8 +109,8 @@ fn init_no_overwrite_exits_nonzero_on_preexisting_file() {
     // Pre-create one file.
     std::fs::write(dir.path().join("README.md"), "preexisting\n").unwrap();
 
-    anseo()
-        .args(["init", "--no-overwrite", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--no-overwrite", "--dir"])
         .arg(dir.path())
         .assert()
         .failure()
@@ -119,8 +129,8 @@ fn init_force_overwrites_without_prompt() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("anseo.yaml"), "stale\n").unwrap();
 
-    anseo()
-        .args(["init", "--force", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--force", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -137,8 +147,8 @@ fn init_non_interactive_without_force_fails_on_preexisting() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("README.md"), "preexisting\n").unwrap();
 
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .failure();
@@ -147,8 +157,8 @@ fn init_non_interactive_without_force_fails_on_preexisting() {
 #[test]
 fn prompt_add_non_interactive_appends_to_yaml() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -170,8 +180,8 @@ fn prompt_add_non_interactive_appends_to_yaml() {
 #[test]
 fn prompt_add_rejects_duplicate_name() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -190,8 +200,8 @@ fn prompt_add_rejects_duplicate_name() {
 #[test]
 fn prompt_add_rejects_invalid_slug() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -210,8 +220,8 @@ fn prompt_add_rejects_invalid_slug() {
 #[test]
 fn prompt_add_non_interactive_without_required_flags_fails() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -229,8 +239,8 @@ fn prompt_add_non_interactive_without_required_flags_fails() {
 #[test]
 fn prompt_list_table_default_includes_example_prompt() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -248,8 +258,8 @@ fn prompt_list_table_default_includes_example_prompt() {
 #[test]
 fn prompt_list_json_emits_stable_array() {
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -281,10 +291,11 @@ fn cli_help_prints_subcommands() {
 #[test]
 fn init_yes_tier_0_bring_up_exits_zero() {
     // --yes → tier 0 → no server to start → exits 0 cleanly.
-    // DATABASE_URL is not set in CI; tier 0 still exits 0 (just prints a hint).
+    // The helper removes DATABASE_URL from the child; tier 0 still exits 0
+    // (it just prints a hint).
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--yes", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -298,8 +309,8 @@ fn init_recovery_skips_scaffold_when_anseo_yaml_exists() {
     //   - exit 0 (bring-up for tier 0 is a no-op)
     let dir = TempDir::new().unwrap();
     // First init to get a valid anseo.yaml.
-    anseo()
-        .args(["init", "--yes", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -309,8 +320,8 @@ fn init_recovery_skips_scaffold_when_anseo_yaml_exists() {
     std::fs::write(&readme, "SENTINEL\n").unwrap();
 
     // Second init (no --force) → recovery path, no scaffold.
-    anseo()
-        .args(["init", "--yes", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -329,8 +340,8 @@ fn init_recovery_skips_scaffold_when_anseo_yaml_exists() {
 fn init_yes_with_no_open_flag_exits_zero() {
     // --no-open is accepted; --yes → T0 → no health-wait → exits 0 cleanly.
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--yes", "--no-open", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--no-open", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -340,8 +351,8 @@ fn init_yes_with_no_open_flag_exits_zero() {
 fn init_yes_with_timeout_secs_flag_exits_zero() {
     // --timeout-secs is accepted; --yes → T0 → no health-wait → exits 0 cleanly.
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--yes", "--timeout-secs", "5", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--timeout-secs", "5", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -351,11 +362,11 @@ fn init_yes_with_timeout_secs_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_adopt_instance_flag_exits_zero() {
-    // --adopt-instance is accepted by the CLI; DATABASE_URL not set → preflight
-    // skips the DB check → exits 0 cleanly.
+    // --adopt-instance is accepted by the CLI; the helper removes DATABASE_URL
+    // from the child → preflight skips the DB check → exits 0 cleanly.
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--yes", "--adopt-instance", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--adopt-instance", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -363,11 +374,12 @@ fn init_yes_with_adopt_instance_flag_exits_zero() {
 
 #[test]
 fn init_yes_with_reinit_flag_exits_zero() {
-    // --reinit is accepted by the CLI; DATABASE_URL not set → preflight skips
-    // the DB check → exits 0 cleanly.
+    // --reinit is accepted by the CLI; the helper removes DATABASE_URL from the
+    // child → preflight skips the DB check → exits 0 cleanly, and no shared
+    // database has its sentinel replaced.
     let dir = TempDir::new().unwrap();
-    anseo()
-        .args(["init", "--yes", "--reinit", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--yes", "--reinit", "--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -384,11 +396,4 @@ fn config_error_exits_with_code_64() {
         .assert()
         .failure()
         .code(64);
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

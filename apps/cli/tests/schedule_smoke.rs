@@ -1,11 +1,13 @@
 //! Smoke tests for Phase 2 `ogeo schedule` CLI declarations.
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 fn write_config(dir: &TempDir) -> std::path::PathBuf {
@@ -190,11 +192,4 @@ fn worker_status_is_explicit_placeholder() {
         .success()
         .stdout(contains("not-running"))
         .stdout(contains("Story 10.2"));
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }

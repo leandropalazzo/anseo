@@ -68,7 +68,9 @@ pub fn resolve_provider_secret(
     }
 }
 
-fn env_var_for(provider: &ProviderName) -> &'static str {
+/// The environment variable that overrides the stored key of `provider`.
+/// Empty for plugin providers, which do not use the first-party chain.
+pub fn env_var_for(provider: &ProviderName) -> &'static str {
     match provider {
         ProviderName::Openai => "OPENAI_API_KEY",
         ProviderName::Anthropic => "ANTHROPIC_API_KEY",

@@ -2,7 +2,7 @@
 //!
 //! Story 37.11 replaces `generate_first_run_code()` with a real API-minted token.
 
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use anseo_core::OpenGeoError;
@@ -38,12 +38,30 @@ pub fn wait_for_health(port: u16, timeout: Duration) -> Result<(), OpenGeoError>
 /// command. Errors are silently ignored — terminal output is the fallback.
 pub fn open_browser(url: &str) {
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(url).spawn();
+    let _ = spawn_opener("open", &[], url);
     #[cfg(target_os = "linux")]
-    let _ = Command::new("xdg-open").arg(url).spawn();
+    let _ = spawn_opener("xdg-open", &[], url);
     #[cfg(target_os = "windows")]
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    let _ = spawn_opener("cmd", &["/C", "start", ""], url);
     // Unsupported platforms: silently skip.
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    let _ = url;
+}
+
+/// Start `<program> <args…> <url>` without waiting for it.
+///
+/// The child gets no stdin and no stdout of ours. An opener, or the browser
+/// it starts, may write to its stdout and may outlive `anseo init`: with an
+/// inherited stdout that text would land in front of the `--json` object,
+/// and a caller reading our stdout through a pipe would wait for the browser
+/// to exit.
+fn spawn_opener(program: &str, args: &[&str], url: &str) -> std::io::Result<Child> {
+    Command::new(program)
+        .args(args)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
 }
 
 /// Print the handoff URL and first-run code unconditionally to stderr.
@@ -224,6 +242,27 @@ mod tests {
     fn open_browser_does_not_panic_on_invalid_url() {
         // Should silently ignore errors, not panic.
         open_browser("not-a-real-url");
+    }
+
+    /// The opener must not inherit our stdout (Story 37.13: `anseo init
+    /// --json` prints one object there and nothing else). `/bin/sh` stands in
+    /// for the opener and records whether its stdout is `/dev/null`; the
+    /// "URL" it is given is the file to record that in.
+    #[cfg(unix)]
+    #[test]
+    fn opener_does_not_inherit_stdout() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let verdict = dir.path().join("stdout-is");
+        let script = "if [ /dev/stdout -ef /dev/null ]; then echo null > \"$1\"; \
+                      else echo inherited > \"$1\"; fi";
+        let mut child = spawn_opener(
+            "/bin/sh",
+            &["-c", script, "opener"],
+            verdict.to_str().unwrap(),
+        )
+        .unwrap();
+        assert!(child.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&verdict).unwrap(), "null\n");
     }
 
     // Spin up a minimal HTTP/1.1 server that returns 200 OK for any request.

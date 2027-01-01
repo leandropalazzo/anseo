@@ -31,6 +31,9 @@ anseo-audit = { path = "../../crates/audit" }
 anseo-benchmark = { path = "../../crates/benchmark" }
 anseo-core = { path = "../../crates/core", features = ["sqlx"] }
 anseo-crawler-ingest = { path = "../../crates/crawler-ingest" }
+# Story 37.13: the first-benchmark verdict of `anseo init` uses the same
+# mention matcher as the persisted pipeline (already linked through anseo-api).
+anseo-extractors = { path = "../../crates/extractors" }
 anseo-plugin-manifest = { path = "../../crates/plugin-manifest" }
 # Story 41.4: the CLI is the signing *producer* (keygen + sign), so it enables
 # the plugin-host `signing-tools` feature. The worker / install path keeps the
@@ -74,3 +77,5 @@ predicates = { workspace = true }
 tempfile = { workspace = true }
 ed25519-dalek = { workspace = true }
 rand = "0.8"
+# Story 37.13: loopback stub for the real provider adapters.
+wiremock = { workspace = true }

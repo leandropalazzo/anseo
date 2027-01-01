@@ -15,17 +15,19 @@
 //!
 //! trace: P0-009 (FR-15)
 
+mod common;
+
 use assert_cmd::Command;
 use predicates::str::contains;
 use tempfile::TempDir;
 
 fn anseo() -> Command {
-    with_keyring_disabled(Command::cargo_bin("anseo").expect("anseo binary built"))
+    common::anseo()
 }
 
 fn init_project(dir: &TempDir) {
-    anseo()
-        .args(["init", "--dir"])
+    common::init_scaffold(dir.path())
+        .args(["--dir"])
         .arg(dir.path())
         .assert()
         .success();
@@ -123,11 +125,4 @@ fn check_visibility_no_run_flag_still_exits_in_phase_1_stub() {
         .assert()
         .failure()
         .code(2);
-}
-
-/// The CLI under test never reaches the OS keychain: its secret store falls
-/// back to the age-file and in-memory legs.
-fn with_keyring_disabled(mut cmd: Command) -> Command {
-    cmd.env(anseo_core::secret_store::DISABLE_KEYRING_ENV, "1");
-    cmd
 }
